@@ -1,0 +1,166 @@
+<ns0:MetaDataObject xmlns:ns0="http://v8.1c.ru/8.3/MDClasses" xmlns:ns1="http://v8.1c.ru/8.3/xcf/readable" xmlns:ns3="http://v8.1c.ru/8.1/data/core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.21" xmlns="http://v8.1c.ru/8.3/MDClasses">
+	<ns0:AccumulationRegister uuid="2385e9b7-636d-421a-a491-100c7e78752e">
+		<ns0:InternalInfo>
+			<ns1:GeneratedType name="AccumulationRegisterRecord.AddressedIndexRegister" category="Record">
+				<ns1:TypeId>6611e019-0141-4943-b1d4-7902477e0294</ns1:TypeId>
+				<ns1:ValueId>1cf6a45f-df1e-4c58-9c67-06e62f16c106</ns1:ValueId>
+			</ns1:GeneratedType>
+			<ns1:GeneratedType name="AccumulationRegisterManager.AddressedIndexRegister" category="Manager">
+				<ns1:TypeId>d1a8b4cb-5424-439f-a1f0-37b86ef39e95</ns1:TypeId>
+				<ns1:ValueId>ebad960f-6ed0-477f-919d-8a1e19547f57</ns1:ValueId>
+			</ns1:GeneratedType>
+			<ns1:GeneratedType name="AccumulationRegisterSelection.AddressedIndexRegister" category="Selection">
+				<ns1:TypeId>67da0792-6e43-4451-bc07-d6e183da5378</ns1:TypeId>
+				<ns1:ValueId>e5d693c4-9f19-4ec7-8c05-7eb52bae92b0</ns1:ValueId>
+			</ns1:GeneratedType>
+			<ns1:GeneratedType name="AccumulationRegisterList.AddressedIndexRegister" category="List">
+				<ns1:TypeId>39e423b1-a9b8-4683-892f-a0bc57368305</ns1:TypeId>
+				<ns1:ValueId>c9159b14-c0c8-477f-909a-98746703c6ac</ns1:ValueId>
+			</ns1:GeneratedType>
+			<ns1:GeneratedType name="AccumulationRegisterRecordSet.AddressedIndexRegister" category="RecordSet">
+				<ns1:TypeId>f6f5bed8-9884-4c74-b5a0-35c1a4345e30</ns1:TypeId>
+				<ns1:ValueId>c2586ba6-e687-416b-a790-f1acfdf2584a</ns1:ValueId>
+			</ns1:GeneratedType>
+			<ns1:GeneratedType name="AccumulationRegisterRecordKey.AddressedIndexRegister" category="RecordKey">
+				<ns1:TypeId>3e5bbeca-a4cf-4a6d-989b-390a319c55ab</ns1:TypeId>
+				<ns1:ValueId>8a62a020-5ff2-4910-b609-3aab0a2fa1c8</ns1:ValueId>
+			</ns1:GeneratedType>
+		</ns0:InternalInfo>
+		<ns0:Properties>
+			<ns0:Name>AddressedIndexRegister</ns0:Name>
+			<ns0:Synonym />
+			<ns0:Comment />
+			<ns0:UseStandardCommands>true</ns0:UseStandardCommands>
+			<ns0:DefaultListForm />
+			<ns0:AuxiliaryListForm />
+			<ns0:RegisterType>Turnovers</ns0:RegisterType>
+			<ns0:IncludeHelpInContents>true</ns0:IncludeHelpInContents>
+			<ns0:StandardAttributes>
+				<ns1:StandardAttribute name="Active">
+					<ns1:LinkByType />
+					<ns1:FillChecking>DontCheck</ns1:FillChecking>
+					<ns1:MultiLine>false</ns1:MultiLine>
+					<ns1:FillFromFillingValue>false</ns1:FillFromFillingValue>
+					<ns1:CreateOnInput>Auto</ns1:CreateOnInput>
+					<ns1:TypeReductionMode>TransformValues</ns1:TypeReductionMode>
+					<ns1:MaxValue xsi:nil="true" />
+					<ns1:ToolTip />
+					<ns1:ExtendedEdit>false</ns1:ExtendedEdit>
+					<ns1:Format />
+					<ns1:ChoiceForm />
+					<ns1:QuickChoice>Auto</ns1:QuickChoice>
+					<ns1:ChoiceHistoryOnInput>Auto</ns1:ChoiceHistoryOnInput>
+					<ns1:EditFormat />
+					<ns1:PasswordMode>false</ns1:PasswordMode>
+					<ns1:DataHistory>Use</ns1:DataHistory>
+					<ns1:MarkNegatives>false</ns1:MarkNegatives>
+					<ns1:MinValue xsi:nil="true" />
+					<ns1:Synonym />
+					<ns1:Comment />
+					<ns1:FullTextSearch>Use</ns1:FullTextSearch>
+					<ns1:ChoiceParameterLinks />
+					<ns1:FillValue xsi:nil="true" />
+					<ns1:Mask />
+					<ns1:ChoiceParameters />
+				</ns1:StandardAttribute>
+				<ns1:StandardAttribute name="LineNumber">
+					<ns1:LinkByType />
+					<ns1:FillChecking>DontCheck</ns1:FillChecking>
+					<ns1:MultiLine>false</ns1:MultiLine>
+					<ns1:FillFromFillingValue>false</ns1:FillFromFillingValue>
+					<ns1:CreateOnInput>Auto</ns1:CreateOnInput>
+					<ns1:TypeReductionMode>TransformValues</ns1:TypeReductionMode>
+					<ns1:MaxValue xsi:nil="true" />
+					<ns1:ToolTip />
+					<ns1:ExtendedEdit>false</ns1:ExtendedEdit>
+					<ns1:Format />
+					<ns1:ChoiceForm />
+					<ns1:QuickChoice>Auto</ns1:QuickChoice>
+					<ns1:ChoiceHistoryOnInput>Auto</ns1:ChoiceHistoryOnInput>
+					<ns1:EditFormat />
+					<ns1:PasswordMode>false</ns1:PasswordMode>
+					<ns1:DataHistory>Use</ns1:DataHistory>
+					<ns1:MarkNegatives>false</ns1:MarkNegatives>
+					<ns1:MinValue xsi:nil="true" />
+					<ns1:Synonym />
+					<ns1:Comment />
+					<ns1:FullTextSearch>Use</ns1:FullTextSearch>
+					<ns1:ChoiceParameterLinks />
+					<ns1:FillValue xsi:nil="true" />
+					<ns1:Mask />
+					<ns1:ChoiceParameters />
+				</ns1:StandardAttribute>
+				<ns1:StandardAttribute name="Recorder">
+					<ns1:LinkByType />
+					<ns1:FillChecking>DontCheck</ns1:FillChecking>
+					<ns1:MultiLine>false</ns1:MultiLine>
+					<ns1:FillFromFillingValue>false</ns1:FillFromFillingValue>
+					<ns1:CreateOnInput>Auto</ns1:CreateOnInput>
+					<ns1:TypeReductionMode>TransformValues</ns1:TypeReductionMode>
+					<ns1:MaxValue xsi:nil="true" />
+					<ns1:ToolTip />
+					<ns1:ExtendedEdit>false</ns1:ExtendedEdit>
+					<ns1:Format />
+					<ns1:ChoiceForm />
+					<ns1:QuickChoice>Auto</ns1:QuickChoice>
+					<ns1:ChoiceHistoryOnInput>Auto</ns1:ChoiceHistoryOnInput>
+					<ns1:EditFormat />
+					<ns1:PasswordMode>false</ns1:PasswordMode>
+					<ns1:DataHistory>Use</ns1:DataHistory>
+					<ns1:MarkNegatives>false</ns1:MarkNegatives>
+					<ns1:MinValue xsi:nil="true" />
+					<ns1:Synonym />
+					<ns1:Comment />
+					<ns1:FullTextSearch>Use</ns1:FullTextSearch>
+					<ns1:ChoiceParameterLinks />
+					<ns1:FillValue xsi:nil="true" />
+					<ns1:Mask />
+					<ns1:ChoiceParameters />
+				</ns1:StandardAttribute>
+				<ns1:StandardAttribute name="Period">
+					<ns1:LinkByType />
+					<ns1:FillChecking>ShowError</ns1:FillChecking>
+					<ns1:MultiLine>false</ns1:MultiLine>
+					<ns1:FillFromFillingValue>false</ns1:FillFromFillingValue>
+					<ns1:CreateOnInput>Auto</ns1:CreateOnInput>
+					<ns1:TypeReductionMode>TransformValues</ns1:TypeReductionMode>
+					<ns1:MaxValue xsi:nil="true" />
+					<ns1:ToolTip />
+					<ns1:ExtendedEdit>false</ns1:ExtendedEdit>
+					<ns1:Format />
+					<ns1:ChoiceForm />
+					<ns1:QuickChoice>Auto</ns1:QuickChoice>
+					<ns1:ChoiceHistoryOnInput>Auto</ns1:ChoiceHistoryOnInput>
+					<ns1:EditFormat />
+					<ns1:PasswordMode>false</ns1:PasswordMode>
+					<ns1:DataHistory>Use</ns1:DataHistory>
+					<ns1:MarkNegatives>false</ns1:MarkNegatives>
+					<ns1:MinValue xsi:nil="true" />
+					<ns1:Synonym />
+					<ns1:Comment />
+					<ns1:FullTextSearch>Use</ns1:FullTextSearch>
+					<ns1:ChoiceParameterLinks />
+					<ns1:FillValue xsi:nil="true" />
+					<ns1:Mask />
+					<ns1:ChoiceParameters />
+				</ns1:StandardAttribute>
+			</ns0:StandardAttributes>
+			<ns0:DataLockControlMode>Managed</ns0:DataLockControlMode>
+			<ns0:FullTextSearch>DontUse</ns0:FullTextSearch>
+			<ns0:EnableTotalsSplitting>true</ns0:EnableTotalsSplitting>
+			<ns0:ListPresentation>
+				<ns3:item>
+					<ns3:lang>ru</ns3:lang>
+					<ns3:content>Регистр продаж</ns3:content>
+				</ns3:item>
+			</ns0:ListPresentation>
+			<ns0:ExtendedListPresentation />
+			<ns0:Explanation>
+				<ns3:item>
+					<ns3:lang>ru</ns3:lang>
+					<ns3:content>Регистр продаж контрагентам</ns3:content>
+				</ns3:item>
+			</ns0:Explanation>
+		</ns0:Properties>
+		</ns0:AccumulationRegister>
+</ns0:MetaDataObject>

@@ -1,0 +1,176 @@
+{
+  "template": "{1,{20,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,{0,{3,{1,0,00000000-0000-0000-0000-000000000000},\"\",{0},\"\",0,0,00000000-0000-0000-0000-000000000000,0}},0,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,2,1,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,{0},{0},{0},{0},{0,{0}},0},4,{33f2e54b-37ce-4a7a-a569-b648d7aa4634,0},{3daea016-69b7-4ed4-9453-127911372fe6,0},{6d8d73a7-ba29-401d-9032-3872ec2d6433,0},{bee0a08c-07eb-40c0-8544-5c364c171465,0}}",
+  "defaults": {
+    "UseStandardCommands": "false",
+    "Characteristics": "",
+    "QuickChoice": "true",
+    "ChoiceMode": "BothWays",
+    "DefaultListForm": "",
+    "DefaultChoiceForm": "",
+    "AuxiliaryListForm": "",
+    "AuxiliaryChoiceForm": "",
+    "ListPresentation": "",
+    "ExtendedListPresentation": "",
+    "Explanation": "",
+    "ChoiceHistoryOnInput": "Auto"
+  },
+  "generated_slots": [
+    1,
+    2,
+    3,
+    4,
+    7,
+    8
+  ],
+  "input_fields": [],
+  "localized_properties": {
+    "ListPresentation": [
+      1,
+      15
+    ],
+    "ExtendedListPresentation": [
+      1,
+      16
+    ],
+    "Explanation": [
+      1,
+      17
+    ]
+  },
+  "scalar_properties": {
+    "UseStandardCommands": {
+      "path": [
+        1,
+        6
+      ],
+      "values": {
+        "false": 0,
+        "true": 1
+      }
+    },
+    "QuickChoice": {
+      "path": [
+        1,
+        12
+      ],
+      "values": {
+        "false": 0,
+        "true": 1
+      }
+    },
+    "ChoiceMode": {
+      "path": [
+        1,
+        11
+      ],
+      "values": {
+        "FromForm": 0,
+        "QuickChoice": 1,
+        "BothWays": 2
+      }
+    }
+  },
+  "common_slot": 5,
+  "generated_categories": [
+    "Ref",
+    "Manager",
+    "List"
+  ],
+  "value_template": "{{1,{3,{1,0,00000000-0000-0000-0000-000000000000},\"\",{0},\"\",0,0,00000000-0000-0000-0000-000000000000,0},{4,4,{0},4}},0}",
+  "values_slot": 6,
+  "value_color_path": [
+    0,
+    2
+  ],
+  "command_collections": {
+    "Command": {
+      "slot": 5,
+      "template": "{{0,{0,0,0,{1,{2,00000000-0000-0000-0000-000000000000,078a6af8-d22c-4248-9c33-7e90075a3d2c},{9,{4,0,{0},\"\",-1,-1,1,0,\"\"},3,{0},1,{0,0,0},0,{1,77ea1b8f-dd79-4717-9dba-5628e7f348cf},{\"Pattern\"},{3,{1,0,00000000-0000-0000-0000-000000000000},\"\",{0},\"\",0,0,00000000-0000-0000-0000-000000000000,0},0,0,0}}}},0}",
+      "common_path": [
+        0,
+        1,
+        3,
+        2,
+        9
+      ],
+      "id_path": [
+        0,
+        1,
+        3,
+        1,
+        1
+      ],
+      "defaults": {
+        "Group": "NavigationPanelOrdinary",
+        "CommandParameterType": "",
+        "ParameterUseMode": "Single",
+        "ModifiesData": "false",
+        "Representation": "Auto",
+        "ToolTip": "",
+        "Picture": "",
+        "Shortcut": "",
+        "OnMainServerUnavalableBehavior": "Auto"
+      },
+      "module_suffix": ".2",
+      "scalar_properties": {
+        "ModifiesData": {
+          "path": [
+            0,
+            1,
+            3,
+            2,
+            10
+          ],
+          "values": {
+            "false": 0,
+            "true": 1
+          }
+        },
+        "Representation": {
+          "path": [
+            0,
+            1,
+            3,
+            2,
+            2
+          ],
+          "values": {
+            "Auto": 3,
+            "Text": 0,
+            "Picture": 1,
+            "PictureAndText": 2
+          }
+        },
+        "ParameterUseMode": {
+          "path": [
+            0,
+            1,
+            3,
+            2,
+            11
+          ],
+          "values": {
+            "Single": 0,
+            "Multiple": 1
+          }
+        }
+      },
+      "localized_properties": {
+        "ToolTip": [
+          0,
+          1,
+          3,
+          2,
+          3
+        ]
+      },
+      "type_path": [
+        0,
+        1,
+        3,
+        2,
+        8
+      ]
+    }
+  }
+}

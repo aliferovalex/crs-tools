@@ -1,0 +1,246 @@
+{
+  "defaults": {
+    "UseStandardCommands": "true",
+    "IncludeHelpInContents": "false",
+    "Correspondence": "false",
+    "PeriodAdjustmentLength": "0",
+    "DefaultListForm": "",
+    "AuxiliaryListForm": "",
+    "DataLockControlMode": "Managed",
+    "EnableTotalsSplitting": "false",
+    "FullTextSearch": "DontUse",
+    "ListPresentation": "",
+    "ExtendedListPresentation": "",
+    "Explanation": ""
+  },
+  "common_path": [
+    1,
+    15,
+    1
+  ],
+  "generated_slots": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14
+  ],
+  "generated_categories": [
+    "Record",
+    "ExtDimensions",
+    "RecordSet",
+    "RecordKey",
+    "Selection",
+    "List",
+    "Manager"
+  ],
+  "generated_layout_variants": [
+    {
+      "generated_shape": {
+        "body_marker": "1",
+        "body_length": 9,
+        "header_marker": "22",
+        "header_length": 31,
+        "header_prefix": ["22", "22"]
+      },
+      "common_path": [1, 16, 1],
+      "generated_slots": [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    }
+  ],
+  "input_fields": [],
+  "inline_collections": {
+    "Resource": {
+      "slot": 5,
+      "class_id": "63405499-7491-4ce3-ac72-43433cbe4112",
+      "template": "{{2,{27,{2,{3,{1,0,00000000-0000-0000-0000-000000000000},\"\",{0},\"\",0,0,00000000-0000-0000-0000-000000000000,0},{\"Pattern\",{\"N\",15,2,0}}},0,{0},{0},0,\"\",0,{\"U\"},{\"U\"},0,00000000-0000-0000-0000-000000000000,2,0,{5006,0},{3,0,0},{0,0},0,{0},{\"S\",\"\"},0,0,0},1,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,1},0}",
+      "defaults": {
+        "Balance": [
+          "{http://v8.1c.ru/8.3/MDClasses}Balance",
+          {},
+          "true",
+          []
+        ],
+        "AccountingFlag": [
+          "{http://v8.1c.ru/8.3/MDClasses}AccountingFlag",
+          {},
+          "",
+          []
+        ],
+        "ExtDimensionAccountingFlag": [
+          "{http://v8.1c.ru/8.3/MDClasses}ExtDimensionAccountingFlag",
+          {},
+          "",
+          []
+        ]
+      },
+      "allowed_type_codes": [
+        "N"
+      ],
+      "filling": false,
+      "properties": [
+        "Name",
+        "Synonym",
+        "Comment",
+        "Type",
+        "PasswordMode",
+        "Format",
+        "EditFormat",
+        "ToolTip",
+        "MarkNegatives",
+        "Mask",
+        "MultiLine",
+        "ExtendedEdit",
+        "MinValue",
+        "MaxValue",
+        "FillChecking",
+        "ChoiceFoldersAndItems",
+        "ChoiceParameterLinks",
+        "ChoiceParameters",
+        "QuickChoice",
+        "CreateOnInput",
+        "ChoiceForm",
+        "LinkByType",
+        "ChoiceHistoryOnInput",
+        "Balance",
+        "AccountingFlag",
+        "ExtDimensionAccountingFlag",
+        "FullTextSearch"
+      ]
+    },
+    "Dimension": {
+      "slot": 3,
+      "class_id": "35b63b9d-0adf-4625-a047-10ae874c19a3",
+      "template": "{{6,{27,{2,{3,{1,0,00000000-0000-0000-0000-000000000000},\"\",{0},\"\",0,0,00000000-0000-0000-0000-000000000000,0},{\"Pattern\",{\"S\",32,1}}},0,{0},{0},0,\"\",0,{\"U\"},{\"U\"},0,00000000-0000-0000-0000-000000000000,2,0,{5006,0},{3,0,0},{0,0},0,{0},{\"S\",\"\"},0,0,0},1,00000000-0000-0000-0000-000000000000,0,0,1},0}",
+      "defaults": {
+        "Balance": [
+          "{http://v8.1c.ru/8.3/MDClasses}Balance",
+          {},
+          "true",
+          []
+        ],
+        "AccountingFlag": [
+          "{http://v8.1c.ru/8.3/MDClasses}AccountingFlag",
+          {},
+          "",
+          []
+        ],
+        "DenyIncompleteValues": [
+          "{http://v8.1c.ru/8.3/MDClasses}DenyIncompleteValues",
+          {},
+          "false",
+          []
+        ]
+      }
+    },
+    "Attribute": {
+      "slot": 7,
+      "class_id": "9d28ee33-9c7e-4a1b-8f13-50aa9b36607b",
+      "template": "{{3,{27,{2,{3,{1,0,00000000-0000-0000-0000-000000000000},\"\",{0},\"\",0,0,00000000-0000-0000-0000-000000000000,0},{\"Pattern\",{\"S\",120,1}}},0,{0},{0},0,\"\",0,{\"U\"},{\"U\"},0,00000000-0000-0000-0000-000000000000,2,0,{5006,0},{3,0,0},{0,0},0,{0},{\"S\",\"\"},0,0,0},0,1,0,{1,00000000-0000-0000-0000-000000000000}},0}",
+      "defaults": {}
+    }
+  },
+  "reference_values": {
+    "ChartOfAccounts": {
+      "path": [
+        1,
+        18
+      ],
+      "target": "ChartOfAccounts",
+      "required": true
+    }
+  },
+  "template": "{1,{21,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,{0,{3,{1,0,00000000-0000-0000-0000-000000000000},\"\",{0},\"\",0,0,00000000-0000-0000-0000-000000000000,0}},1,0,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,0,1,0,0,{0},00000000-0000-0000-0000-000000000000,{0},{0},{0},0},6,{35b63b9d-0adf-4625-a047-10ae874c19a3,0},{3daea016-69b7-4ed4-9453-127911372fe6,0},{63405499-7491-4ce3-ac72-43433cbe4112,0},{7162da60-f7fe-4d78-ad5d-e31700f9af18,0},{9d28ee33-9c7e-4a1b-8f13-50aa9b36607b,0},{d3b5d6eb-4ea2-4610-a3e2-624d4e815934,0}}",
+  "command_collections": {
+    "Command": {
+      "slot": 6,
+      "template": "{{0,{1,{2,00000000-0000-0000-0000-000000000000,078a6af8-d22c-4248-9c33-7e90075a3d2c},{9,{4,0,{0},\"\",-1,-1,1,0,\"\"},3,{0},1,{0,0,0},0,{1,77ea1b8f-dd79-4717-9dba-5628e7f348cf},{\"Pattern\"},{3,{1,0,00000000-0000-0000-0000-000000000000},\"\",{0},\"\",0,0,00000000-0000-0000-0000-000000000000,0},0,0,0}}},0}",
+      "common_path": [
+        0,
+        1,
+        2,
+        9
+      ],
+      "id_path": [
+        0,
+        1,
+        1,
+        1
+      ],
+      "defaults": {
+        "Group": "NavigationPanelOrdinary",
+        "CommandParameterType": "",
+        "ParameterUseMode": "Single",
+        "ModifiesData": "false",
+        "Representation": "Auto",
+        "ToolTip": "",
+        "Picture": "",
+        "Shortcut": "",
+        "OnMainServerUnavalableBehavior": "Auto"
+      },
+      "module_suffix": ".2",
+      "scalar_properties": {
+        "ModifiesData": {
+          "path": [
+            0,
+            1,
+            2,
+            10
+          ],
+          "values": {
+            "false": 0,
+            "true": 1
+          }
+        },
+        "Representation": {
+          "path": [
+            0,
+            1,
+            2,
+            2
+          ],
+          "values": {
+            "Auto": 3,
+            "Text": 0,
+            "Picture": 1,
+            "PictureAndText": 2
+          }
+        },
+        "ParameterUseMode": {
+          "path": [
+            0,
+            1,
+            2,
+            11
+          ],
+          "values": {
+            "Single": 0,
+            "Multiple": 1
+          }
+        }
+      },
+      "localized_properties": {
+        "ToolTip": [
+          0,
+          1,
+          2,
+          3
+        ]
+      },
+      "type_path": [
+        0,
+        1,
+        2,
+        8
+      ]
+    }
+  }
+}

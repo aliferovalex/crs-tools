@@ -1,0 +1,8 @@
+{
+  "source": "Generated root MainSectionCommandInterface; ibcmd-rs 0.4.1",
+  "owner_id": "dbce6d2f-1ace-431c-b0e9-f84d3fe84d65",
+  "stream": "817a4e86-7183-4029-9e8c-07b9fe0ec1a0.9",
+  "command_id": "e2298f05-6f73-4f45-8a96-3d28212c026f",
+  "native": "77u/ezcsMSwxLA0KezAsZTIyOThmMDUtNmY3My00ZjQ1LThhOTYtM2QyODIxMmMwMjZmfSwNCnswLA0KezAsDQp7IkIiLDF9LDB9DQp9LDAsMCwwLDAsMH0=",
+  "xml": "<CommandInterface xmlns=\"http://v8.1c.ru/8.3/xcf/extrnprops\" xmlns:xr=\"http://v8.1c.ru/8.3/xcf/readable\" version=\"2.21\"><CommandsVisibility><Command name=\"Catalog.CRSAPI_TestCatalog.Command.CRSAPI_EmbeddedCommand\"><Visibility><xr:Common>true</xr:Common></Visibility></Command></CommandsVisibility></CommandInterface>"
+}

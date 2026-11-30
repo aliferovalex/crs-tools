@@ -1,0 +1,195 @@
+{
+  "Constant": {
+    "change_platforms": [
+      "legacy"
+    ],
+    "modules": {
+      "ValueManagerModule": ".0",
+      "ManagerModule": ".1"
+    }
+  },
+  "Catalog": {
+    "modules": {
+      "ObjectModule": ".0",
+      "ManagerModule": ".3"
+    }
+  },
+  "Document": {
+    "modules": {
+      "ObjectModule": ".0",
+      "ManagerModule": ".2"
+    }
+  },
+  "Enum": {
+    "modules": {
+      "ManagerModule": ".0"
+    }
+  },
+  "CommonModule": {},
+  "DataProcessor": {
+    "folder": "DataProcessors",
+    "modules": {
+      "ObjectModule": ".0",
+      "ManagerModule": ".2"
+    }
+  },
+  "Report": {
+    "folder": "Reports",
+    "modules": {
+      "ObjectModule": ".0",
+      "ManagerModule": ".2"
+    }
+  },
+  "Subsystem": {
+    "folder": "Subsystems",
+    "modules": {}
+  },
+  "Role": {
+    "folder": "Roles",
+    "modules": {},
+    "files": {
+      "Rights": {
+        "file": "Rights.xml",
+        "suffix": ".0",
+        "codec": "role-rights",
+        "partial": true
+      }
+    }
+  },
+  "CommandGroup": {
+    "folder": "CommandGroups",
+    "modules": {}
+  },
+  "SessionParameter": {
+    "folder": "SessionParameters",
+    "modules": {}
+  },
+  "HTTPService": {
+    "folder": "HTTPServices",
+    "modules": {
+      "Module": ".0"
+    }
+  },
+  "WebService": {
+    "folder": "WebServices",
+    "modules": {
+      "Module": ".0"
+    }
+  },
+  "InformationRegister": {
+    "folder": "InformationRegisters",
+    "modules": {
+      "RecordSetModule": ".1",
+      "ManagerModule": ".2"
+    }
+  },
+  "DocumentJournal": {
+    "folder": "DocumentJournals",
+    "modules": {
+      "ManagerModule": ".1"
+    }
+  },
+  "AccumulationRegister": {
+    "folder": "AccumulationRegisters",
+    "modules": {
+      "RecordSetModule": ".1",
+      "ManagerModule": ".2"
+    },
+    "reverse_references": {
+      "kind": "Document",
+      "property": "RegisterRecords"
+    }
+  },
+  "ChartOfAccounts": {
+    "folder": "ChartsOfAccounts",
+    "modules": {
+      "ObjectModule": ".14",
+      "ManagerModule": ".15"
+    }
+  },
+  "AccountingRegister": {
+    "folder": "AccountingRegisters",
+    "modules": {
+      "RecordSetModule": ".6",
+      "ManagerModule": ".7"
+    },
+    "reverse_references": {
+      "kind": "Document",
+      "property": "RegisterRecords"
+    }
+  },
+  "XDTOPackage": {
+    "folder": "XDTOPackages",
+    "modules": {},
+    "files": {
+      "Package": {
+        "file": "Package.bin",
+        "suffix": ".0",
+        "codec": "xdto-package",
+        "required": true
+      }
+    }
+  },
+  "DefinedType": {
+    "folder": "DefinedTypes",
+    "modules": {}
+  },
+  "ScheduledJob": {
+    "folder": "ScheduledJobs",
+    "modules": {}
+  },
+  "SettingsStorage": {
+    "folder": "SettingsStorages",
+    "modules": {
+      "ManagerModule": ".8"
+    }
+  },
+  "EventSubscription": {
+    "folder": "EventSubscriptions",
+    "modules": {}
+  },
+  "DocumentNumerators": {
+    "xml_kind": "DocumentNumerator",
+    "folder": "DocumentNumerators",
+    "modules": {}
+  },
+  "ChartOfCharacteristicType": {
+    "xml_kind": "ChartOfCharacteristicTypes",
+    "folder": "ChartsOfCharacteristicTypes",
+    "modules": {
+      "ObjectModule": ".15",
+      "ManagerModule": ".16"
+    }
+  },
+  "ChartOfCalculationTypes": {
+    "folder": "ChartsOfCalculationTypes"
+  },
+  "BusinessProcess": {
+    "folder": "BusinessProcesses"
+  },
+  "Task": {},
+  "ExchangePlan": {},
+  "CalculationRegister": {},
+  "FilterCriterion": {
+    "folder": "FilterCriteria"
+  },
+  "ExternalDataSource": {
+    "folder": "ExternalDataSources",
+    "modules": {}
+  },
+  "Cube": {
+    "folder": "Cubes",
+    "owner_kind": "ExternalDataSource",
+    "modules": {}
+  },
+  "Table": {
+    "folder": "Tables",
+    "owner_kind": "ExternalDataSource",
+    "modules": {}
+  },
+  "DimensionTable": {
+    "folder": "DimensionTables",
+    "owner_kind": "Cube",
+    "modules": {}
+  }
+}

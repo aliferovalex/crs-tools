@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Parameters captured from 1C 8.5.1.1529 in an isolated repository; credentials and identity replaced. -->
+<crs:call xmlns:crs="http://v8.1c.ru/8.2/crs" alias="synthetic" name="DevDepot_createVersionLabel" version="8.5.1.1529">
+ <crs:auth user="test" password="redacted"/>
+ <crs:bind bindID="00000000-0000-0000-0000-000000000000"/>
+ <crs:params>
+  <crs:verNum value="1"/>
+  <crs:label>
+   <crs:verNum value="1"/>
+   <crs:userID value="00000000-0000-0000-0000-000000000000"/>
+   <crs:date value="0001-01-01T00:00:00"/>
+   <crs:name value="#CRS-API-LABEL"/>
+   <crs:comment>API oracle</crs:comment>
+  </crs:label>
+ </crs:params>
+</crs:call>

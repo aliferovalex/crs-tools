@@ -1,0 +1,492 @@
+"""Repository contracts for externally compiled, graph-preserving changes.
+
+The compiler owns application contents. Native readers prove identities,
+features and dependencies for repository packet metadata.
+"""
+import copy
+import re
+from collections import Counter
+from xml.etree import ElementTree as E
+
+import metadata_context
+import metadata_identifiers
+import native_content
+import native_metadata as s
+import export_xml
+import serialization_context
+import native_streams
+import native_features
+import native_object_profiles
+import metadata_type_references
+import native_form_reader
+import metadata_references
+import native_configuration_reader
+import native_object_reader
+import compiled_dependencies
+import object_view_context
+import xml_namespaces
+
+OWNERS = {'Catalog', 'Document', 'DataProcessor', 'Report'}
+
+Q = export_xml.Q
+FORM = '{http://v8.1c.ru/8.3/xcf/logform}'
+
+
+def validate_form_xml(text):
+    """Check identities in the complete form, independently of control kinds."""
+    root=E.fromstring(text)
+    if root.tag!=FORM+'Form':raise ValueError('Expected complete managed Form.xml')
+    groups=[(root.find(FORM+name),name) for name in ('ChildItems','Attributes','Commands','Parameters')]
+    groups.extend((group,'Columns') for group in root.iter(FORM+'Columns'))
+    groups.extend((group,'AdditionalColumns') for group in root.iter(FORM+'AdditionalColumns'))
+    for group,collection in groups:
+        if group is None:continue
+        ids=set();names=set()
+        nodes=(node for node in group.iter() if 'id' in node.attrib) if collection=='ChildItems' else iter(group)
+        for node in nodes:
+            if 'id' in node.attrib:
+                key=node.get('id')
+                if not key.isdecimal() or int(key)<=0 or int(key) in ids:raise ValueError('Duplicate or invalid compiled control ID in '+collection)
+                ids.add(int(key))
+            if 'name' in node.attrib:
+                key=node.get('name').casefold()
+                if not key or key in names:raise ValueError('Duplicate compiled name in '+collection)
+                names.add(key)
+    return root
+
+
+def validate_xml(change, baseline, directory, relative):
+    kind = change['kind']
+    if kind in OWNERS:
+        change['_owner_contract']=True
+    if kind.endswith('Form'):
+        interface = relative.with_suffix('') / 'Ext/Form.xml'
+        target = export_xml.read(directory / interface)
+        validate_form_xml(target)
+        change['_form_interface'] = target
+
+
+def guid_counts(node):
+    result = Counter()
+    def walk(value):
+        if isinstance(value, list):
+            for item in value:
+                walk(item)
+        elif not value.quoted and re.fullmatch('[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', s.val(value)):
+            key = s.val(value).lower()
+            if key != s.ZERO:
+                result[key] += 1
+    walk(node)
+    return result
+
+
+def validate_graph(frame, oid, objects, *, allow_bound_dependency=False):
+    saved, current = frame.saved[0], frame.metadata
+    if s.render(saved[12]) != '{0}' and sorted(metadata_context.children(saved)) != sorted(metadata_context.children(current)):
+        raise ValueError('Compiled source child map differs from context')
+    for row in (saved, current):
+        features = row[13]
+        if int(s.val(features[0])) != len(features) - 1 or len({s.val(v) for v in features[1:]}) != len(features) - 1:
+            raise ValueError('Invalid compiled source feature map')
+    if ({s.val(v) for v in saved[13][1:]} != {s.val(v) for v in current[13][1:]}
+            or s.metadata_relations(saved[14]) != s.metadata_relations(current[14])):
+        raise ValueError('Compiled source features or relations differ from context')
+    parent = s.val(current[3])
+    relations = s.metadata_relations(current[14])
+    root=parent==s.ZERO and s.val(current[2])==native_configuration_reader.ROOT_CLASS
+    if not root and (parent not in objects or relations.get(parent)!=1):
+        raise ValueError('Invalid compiled source owner relation')
+    owner=s.val(current[4])
+    if owner!=s.ZERO:
+        if (not allow_bound_dependency or root
+                or (oid,s.val(current[2])) not in metadata_context.children(objects[parent][0])):
+            raise ValueError('Invalid compiled source owner relation')
+        metadata_context.guid(owner)
+    for child, cls in metadata_context.children(current):
+        if child not in objects or s.val(objects[child][0][2]) != cls or s.val(objects[child][0][3]) != oid:
+            raise ValueError('Invalid compiled source child identity')
+
+
+def verify_update_owner(frame, oid, objects, root, platform, read_parent):
+    """Prove a retained repository owner against the source parent body."""
+    m=frame.metadata
+    owner=s.val(m[4])
+    if owner not in (s.ZERO,root):
+        raise ValueError('Unsupported repository owner for metadata update')
+    validate_graph(frame,oid,objects,allow_bound_dependency=owner!=s.ZERO)
+    if owner==s.ZERO:return
+    parent=s.val(m[3])
+    kind=metadata_identifiers.class_labels().get(s.val(objects[parent][0][2]))
+    body=read_parent(parent)
+    if kind is None or body is None:
+        raise ValueError('Missing native parent for root-owned update')
+    plan=object_view_context.plan(body,parent,kind,platform)
+    if not any(row['class_id']==s.val(m[2]) and oid in row['ids'] for row in plan['collections']):
+        raise ValueError('Root-owned object is absent from its native parent collection')
+
+
+def verify_retained_binding(oid, original, projected, *, target_name=None, target_position=None):
+    final=projected[oid][0]
+    cls,parent=s.val(original[2]),s.val(original[3])
+    name=s.val(original[9]) if target_name is None else target_name
+    position=int(s.val(original[10])) if target_position is None else target_position
+    if (any(s.val(original[slot])!=s.val(final[slot]) for slot in (1,2,3,4))
+            or s.val(final[9])!=name or int(s.val(final[10]))!=position
+            or parent not in projected or (oid,cls) not in metadata_context.children(projected[parent][0])):
+        raise ValueError('Root-owned update changed its native identity or parent registration')
+
+
+def verify_deleted_binding(oid, original, projected, changed, removed):
+    """A retained parent must carry the removal in its own packet record."""
+    parent=s.val(original[3])
+    if parent in removed:return
+    if (parent not in changed or parent not in projected
+            or any(child==oid for child,_ in metadata_context.children(projected[parent][0]))):
+        raise ValueError('Root-owned deletion requires the updated parent collection in the packet')
+
+
+def verify_child_delta(source, target, removed, added, moved=()):
+    """Keep surviving class membership and order when binding planned edits."""
+    expected={cls:tuple(oid for oid in group if oid not in removed) for cls,group in source.items()}
+    retained={cls:tuple(oid for oid in group if oid not in added) for cls,group in target.items()}
+    source_ids={oid for group in source.values() for oid in group}
+    target_ids={oid for group in target.values() for oid in group}
+    if (target_ids-source_ids!=set(added)
+            or {cls:set(group) for cls,group in expected.items() if group}!={cls:set(group) for cls,group in retained.items() if group}
+            or any(tuple(oid for oid in group if oid not in moved)
+                   !=tuple(oid for oid in retained.get(cls,()) if oid not in moved) for cls,group in expected.items())):
+        raise ValueError('Root-owned collection changed outside the verified plan')
+
+
+def project_renames(objects, records, source_descriptors):
+    """Compute native paths from verified source names and target declarations."""
+    result=dict(objects);changed=set();done={}
+    def source_descriptor(oid):
+        return source_descriptors.get(oid,s.val(objects[oid][0][15]))
+    def descriptor(oid,seen=()):
+        if oid in done:return done[oid]
+        if oid in seen:raise ValueError('Cyclic renamed protocol ownership')
+        m=objects[oid][0];parent=s.val(m[3]);old_name=s.val(m[9]);name=records.get(oid,{}).get('name',old_name)
+        old_value=value=source_descriptor(oid)
+        if value:
+            if parent!=s.ZERO and s.val(objects[parent][0][2])!=native_configuration_reader.ROOT_CLASS:
+                before=source_descriptor(parent);after=descriptor(parent,seen+(oid,))
+                if before!=after:
+                    if not value.startswith(before):raise ValueError('Unrecognized source descriptor prefix for renamed owner: '+oid)
+                    value=after+value[len(before):]
+            if name!=old_name:
+                if not value.endswith(old_name):raise ValueError('Unrecognized source descriptor for renamed object: '+oid)
+                value=value[:-len(old_name)]+name
+        done[oid]=value
+        if oid in records:
+            header=list(m);header[9]=s.atom(name,True);header[15]=s.atom(value,True)
+            result[oid]=[header,*objects[oid][1:]]
+            if name!=old_name or value!=old_value:changed.add(oid)
+        return value
+    for oid in records:
+        if oid in objects:descriptor(oid)
+    return result,changed
+
+
+def reconcile_owner(request, change, objects, source, target, docs):
+    """Read native feature/type identities; no XML-to-native writer is used."""
+    kind = change['kind']; oid = change['object_id']
+    layout = native_object_profiles.layout(kind, request['platform'])
+    import native_object_reader,metadata_structure
+    source_children=native_object_reader.stored_collections(source,kind)
+    target_children=native_object_reader.stored_collections(target,kind)
+    expected_children={cls:set(children)-set(change.get('_removed_children',{})) for cls,children in source_children.items()}
+    for child,row in change.get('_new_children',{}).items():
+        cls=next(v['item_class_id'] for v in metadata_structure.profile(kind)['collections'] if row['kind'] in (v['runtime_item_kind'],v['item_type']))
+        expected_children.setdefault(cls,set()).add(child)
+    if {cls:values for cls,values in expected_children.items() if values}!={cls:set(values) for cls,values in target_children.items() if values}:
+        raise ValueError('Compiler changed undeclared stored child identities')
+    source_features = native_features.features(source[0], layout)
+    target_features = native_features.features(target[0], layout)
+    current = {s.val(v) for v in docs[0][13][1:]}
+    if set(source_features) != current:
+        raise ValueError('Source native features differ from repository metadata')
+    final_xml=E.fromstring(change['object_xml'])[0]
+    declared={metadata_context.guid(node.get('uuid')) for node in final_xml.iter() if 'uuid' in node.attrib}-{oid}
+    if set(target_features)!=declared:raise ValueError('Compiled native features differ from complete XML identities')
+    taken=set(objects)
+    for row in objects.values():taken.update(s.val(v) for v in row[0][13][1:])
+    taken.update(guid_counts(source))
+    if (set(target_features)-current)&taken:raise ValueError('New feature UUID collides with an existing identity')
+    for slot in layout.get('generated_slots',[]):
+        if s.render(source[0][1][slot])!=s.render(target[0][1][slot]):raise ValueError('Compiler changed generated type identity')
+    expected_types = set(metadata_type_references.resolve(change['object_xml'], request).values())
+    if metadata_type_references.type_ids(target) != expected_types:
+        raise ValueError('Compiled reference type IDs differ from current definitions')
+    relations = metadata_type_references.reconcile(request, source[0], target[0], layout,
+                s.metadata_relations(docs[0][14]), oid, change['object_xml'])
+    identities=guid_counts(target)
+    for child in change.get('_removed_children',{}):
+        if child not in identities:relations.pop(child,None)
+    for child in change.get('_new_children',{}):relations[child]=1
+    docs[0][13] = [s.atom(len(target_features))] + [s.atom(key) for key in target_features]
+    docs[0][14] = [s.atom(len(relations))] + [s.atom(key) for key in relations] + [s.atom(value) for value in relations.values()]
+
+
+def require_native_paths(required, form, type_id):
+    if required and form is not None and not required<=native_form_reader.bound_chains(form,{type_id}):
+        raise ValueError('Compiled form is missing a native reference path, aggregate or indexed binding')
+
+
+def foreign_indexed_paths(root, main, index, owner, type_name):
+    """Validate indexed paths whose main object belongs to a different owner."""
+    prefix=main.get('name','')+'.'
+    paths=['Object.'+node.text[len(prefix):] for node in root.iter(FORM+'DataPath')
+           if node.text and node.text.startswith(prefix) and '[' in node.text]
+    if not paths:
+        return set()
+    import form_attribute_types,form_reference_paths
+    resolver=form_reference_paths.Resolver(index)
+    fields=resolver.fields(owner)
+    if fields is None or type_name not in fields.main_types:
+        return set()
+    columns=form_attribute_types.additional_column_bindings(main,fields)
+    result=set()
+    for path in paths:
+        binding=resolver.named_binding(fields,path,owner,columns=columns)
+        if binding:
+            result.add(binding[0])
+            continue
+        collection=path.split('[',1)[0]
+        if collection in fields or fields.resolves(collection,table=True):
+            raise ValueError('Compiled form references an unavailable final DataPath: '+prefix+path.removeprefix('Object.'))
+    return result
+
+
+def verify_indexed_paths(xml, form, index):
+    """Check identifiable main collections of a form with no native owning object."""
+    if '[' not in xml:
+        return
+    import form_attribute_types
+    root,scopes=xml_namespaces.parse(xml)
+    for main in root.findall(FORM+'Attributes/'+FORM+'Attribute'):
+        if main.findtext(FORM+'MainAttribute')!='true':
+            continue
+        alias=form_attribute_types.single_reference_type(main.find(FORM+'Type'),scopes)
+        if alias in index.aliases:
+            type_id,owner=index.aliases[alias]
+            needed=foreign_indexed_paths(root,main,index,owner,alias)
+            require_native_paths(needed,form,type_id)
+
+
+def validate_form_paths(xml, owner, kind, *, index=None, parent=None, native_form=None):
+    """Return the declared name and native type of the verified main binding."""
+    root,scopes = xml_namespaces.parse(xml)
+    main = [node for node in root.findall(FORM + 'Attributes/' + FORM + 'Attribute') if node.findtext(FORM + 'MainAttribute') == 'true']
+    if len(main)>1:raise ValueError('Compiled form has multiple main attributes')
+    if not main:return None
+    alias = main[0].get('name')
+    declaration = main[0].find(FORM + 'Type')
+    import form_attribute_types
+    import common_form_attributes
+    import metadata_type_sets
+    standalone=form_attribute_types.standalone_type(declaration,scopes)
+    if standalone is not None:
+        return standalone,metadata_type_sets.profile()[standalone]
+    builtin = form_attribute_types.builtin_main_type(declaration,scopes)
+    if builtin is not None:
+        return None,builtin
+    key = form_attribute_types.single_reference_type(declaration,scopes)
+    if key is not None and index is not None and parent is not None:
+        type_id, type_owner = index.reference(key)
+        if type_owner != parent:
+            common=common_form_attributes.declared_bindings(root,main[0],None,index,type_owner)
+            common_form_attributes.verify(common,native_form,type_id)
+            if type_owner in getattr(index,'inventory',{}):
+                needed=foreign_indexed_paths(root,main[0],index,type_owner,key)
+                require_native_paths(needed,native_form,type_id)
+            return key,type_id
+    paths = native_form_reader.object_paths(owner, kind)
+    if key not in paths.main_types:raise ValueError('Compiled main attribute type differs from its owner')
+    local_columns = form_attribute_types.local_column_paths(main[0], paths)
+    common=common_form_attributes.declared_bindings(root,main[0],paths,index,parent)
+    common_form_attributes.verify(common,native_form,paths.main_types[key])
+    required_bindings=set()
+    resolver=None
+    indexed_columns=None
+    movement_paths = set()
+    if kind=='Document':
+        import form_register_records
+        movement_paths = form_register_records.declared_paths(root, main[0])
+        if movement_paths:
+            movement_links = form_register_records.declared_links(movement_paths,owner,index)
+            if native_form is not None and not movement_links<=form_register_records.native_links(native_form,paths.main_types[key]):
+                raise ValueError('Compiled form is missing a declared native document movement')
+    for node in root.iter(FORM + 'DataPath'):
+        value = node.text or ''
+        if value == alias:continue
+        if not value.startswith(alias + '.'):
+            continue  # Local attributes and parameters are verified by the complete ibcmd round trip.
+        path='Object'+value[len(alias):]
+        if value in local_columns or value in movement_paths or value in common or paths.resolves(path):
+            continue
+        if resolver is None:
+            import form_reference_paths
+            resolver=form_reference_paths.Resolver(index)
+        if '[' in path and indexed_columns is None:
+            indexed_columns=form_attribute_types.additional_column_bindings(main[0],paths)
+        binding=resolver.named_binding(paths,path,parent,columns=indexed_columns)
+        if binding:
+            required_bindings.add(binding[0])
+            continue
+        raise ValueError('Compiled form references an unavailable final DataPath: ' + value)
+    require_native_paths(required_bindings,native_form,paths.main_types[key])
+    return key,paths.main_types[key]
+
+
+def validate_form_interface(xml,owner,kind,raw,request,*,parent=None):
+    """Prove main ownership and declared references in a compiled whole form."""
+    validate_form_xml(xml)
+    form=native_form_reader.interface(raw)
+    expected_main=validate_form_paths(xml,owner,kind,index=request.get('_compiled_types'),parent=parent,native_form=form)
+    entries=[v for v in native_form_reader.attribute_entries(form) if s.val(v[10])=='1']
+    if expected_main is None:
+        if entries:raise ValueError('Compiled native form has an undeclared main attribute')
+    else:
+        pattern=entries[0][5] if len(entries)==1 else None
+        _,type_id=expected_main
+        if type_id=='S':
+            matches=native_form_reader.scalar_type(pattern)=='S' and s.val(pattern[0])=='Pattern'
+        else:
+            matches=pattern is not None and s.render(pattern)=='{"Pattern",{"#",'+type_id+'}}'
+        if not matches:raise ValueError('Compiled native main type differs from its XML declaration')
+    storage=serialization_context.storage(request,'Oversized form storage') if serialization_context.has_storage(request) else None
+    if expected_main and expected_main[0] is not None and '_compiled_types' not in request:
+        type_name,type_id=expected_main
+        values=metadata_references.resolve(xml,request,storage,verified_types={type_name:type_id})
+    else:
+        values=metadata_references.resolve(xml,request,storage)
+    import form_attribute_types
+    import metadata_type_sets
+    if metadata_type_sets.REPORT_OBJECT in values:
+        form_attribute_types.verify_report_attributes(xml,form)
+    expected=set()
+    for value in values.values():expected.update(value if isinstance(value,tuple) else (value,))
+    expected.discard(s.ZERO)
+    if not expected<=set(guid_counts(form)):
+        raise ValueError('Compiled form is missing declared native reference identities')
+
+
+def content(request, change, objects, before, after):
+    oid = change['object_id']
+    frame = serialization_context.complete_frame(request, oid, objects)
+    serialization_context.complete_original(request, oid, frame.metadata)
+    m=frame.metadata
+    if s.val(m[4])==s.ZERO:
+        validate_graph(frame,oid,objects)
+    else:
+        verify_update_owner(frame,oid,objects,request.get('_repository_root'),request['platform'],before.get)
+        cls,parent,name=s.val(m[2]),s.val(m[3]),s.val(m[9])
+        source_types=request['_source_types']
+        source_facts=source_types.facts(oid)
+        target_types=request['_compiled_types']
+        target_facts=target_types.facts(oid)
+        if (source_facts.class_id,source_facts.parent_id,source_facts.name)!=(cls,parent,name):
+            raise ValueError('Compiled source identity differs from repository metadata')
+        if (target_facts.class_id,target_facts.parent_id,target_facts.name)!=(cls,parent,change['_record']['name']):
+            raise ValueError('Root-owned update changed its compiled identity')
+        source_children=source_types.facts(parent).children.get(cls,())
+        target_children=target_types.facts(parent).children.get(cls,())
+        if oid not in source_children or oid not in target_children:
+            raise ValueError('Root-owned update changed its native parent registration')
+        target_position=target_children.index(oid)
+        if source_children.index(oid)!=target_position:
+            if change.get('_position')!=target_position:
+                raise ValueError('Root-owned planned position differs from the native target ordinal')
+        verify_child_delta(source_facts.children,target_facts.children,
+                           change.get('_removed_children',{}),change.get('_new_children',{}),request.get('_position_changes',()))
+    if change.get('_position_only'):
+        parent=s.val(m[3]);cls=s.val(m[2]);position=change['_position']
+        children=request['_compiled_types'].facts(parent).children.get(cls,())
+        if not 0<=position<len(children) or children[position]!=oid:
+            raise ValueError('Stored position differs from compiled parent order')
+        names=native_streams.select(m,before.keys()|after.keys())
+        if before[oid]!=after[oid] or any(before.get(name)!=after.get(name) for name in names):
+            raise ValueError('Position-only stored object has content changes')
+        return native_content.compiled_stream_changes(copy.deepcopy(frame.docs),frame.saved,after[oid],oid,before,after,names)
+    source = s.Parser(before[oid].decode('utf-8-sig')).documents()
+    target = s.Parser(after[oid].decode('utf-8-sig')).documents()
+    if '_compiled_types' in request and change['kind']!='Configuration' and not change['kind'].endswith('Form'):
+        old=request['_source_types'].facts(oid);new=request['_compiled_types'].facts(oid)
+        if (old.class_id,old.parent_id,old.name)!=(s.val(frame.metadata[2]),s.val(frame.metadata[3]),s.val(frame.metadata[9])):
+            raise ValueError('Compiled source identity differs from repository metadata')
+        if set(old.features)!={s.val(value) for value in frame.metadata[13][1:]}:raise ValueError('Compiled source features differ from repository metadata')
+        taken=set(objects)|set(request['_source_types'].feature_owners)|set(request['_source_types'].owners)|set(guid_counts(source))
+        if (set(new.features)-set(old.features)) & taken:raise ValueError('New metadata feature collides with a source identity')
+        docs=copy.deepcopy(frame.docs)
+        docs[0][13]=[s.atom(len(new.features))]+[s.atom(value) for value in new.features]
+        docs[0][14]=compiled_dependencies.reconcile(request,change,after[oid],after,s.metadata_relations(frame.metadata[14]),before[oid],before)
+        names=native_streams.select(docs[0],before.keys()|after.keys())|native_streams.select(frame.metadata,before.keys()|after.keys())
+        return native_content.compiled_stream_changes(docs,frame.saved,after[oid],oid,before,after,names)
+    if change['kind']=='Configuration':
+        old=native_configuration_reader.contained_objects(source,oid,request['platform'])
+        new=native_configuration_reader.contained_objects(target,oid,request['platform'])
+        if old!=new or set(old.values())!={s.val(v) for v in frame.metadata[13][1:]}:
+            raise ValueError('Compiler changed configuration feature identities')
+        if '_compiled_types' in request:
+            collections=[request['_source_types'].facts(oid).children,request['_compiled_types'].facts(oid).children]
+            # A previously unknown class can be inferred only on the nonempty
+            # side. Prove its empty native row on the other side as well.
+            classes=set().union(*(groups.keys() for groups in collections))
+            collections=[native_object_reader.stored_collections(body,'Configuration',classes) for body in (source,target)]
+        else:collections=[native_configuration_reader.stored_collections(body,oid,request['platform']) for body in (source,target)]
+        expected={key:s.val(row[0][2]) for key,row in objects.items() if s.val(row[0][3])==oid}
+        for index,groups in enumerate(collections):
+            actual={child:cls for cls,children in groups.items() for child in children}
+            wanted={child:cls for child,cls in expected.items() if index==0 or child not in change.get('_removed_children',{})}
+            if index:
+                import metadata_structure
+                if '_compiled_types' in request:
+                    import configuration_export
+                    wanted.update({child:configuration_export.class_id(row,request['_compiled_types'].inventory) for child,row in change.get('_new_children',{}).items()})
+                else:wanted.update({child:metadata_structure.profile(row['kind'])['class_id'] for child,row in change.get('_new_children',{}).items()})
+            if actual!=wanted:raise ValueError('Compiled configuration collections differ from repository identities')
+        counts=[guid_counts(body) for body in (source,target)]
+        counts=[compiled_dependencies.without_collections(row,groups) for row,groups in zip(counts,collections)]
+        for row in counts:
+            if '_compiled_types' not in request:
+                for child in change.get('_removed_children',{}):row.pop(child,None)
+        counts=[+row for row in counts]
+        if '_compiled_types' in request:
+            compiled_dependencies.validate_reference_changes(request['_source_types'], request['_compiled_types'], counts[0], counts[1], oid)
+            docs=copy.deepcopy(frame.docs)
+            docs[0][14]=compiled_dependencies.reconcile(request,change,after[oid],after,
+                s.metadata_relations(frame.metadata[14]),before[oid],before)
+            return native_content.compiled_stream_changes(docs,frame.saved,after[oid],oid,before,after,
+                native_streams.select(docs[0],before.keys()|after.keys()))
+        if counts[0]!=counts[1]:raise ValueError('Compiler changed undeclared configuration references')
+        docs=copy.deepcopy(frame.docs);relations=s.metadata_relations(docs[0][14]);identities=guid_counts(target)
+        for child in change.get('_removed_children',{}):
+            if child not in identities:relations.pop(child,None)
+        for child in change.get('_new_children',{}):relations[child]=1
+        docs[0][14]=[s.atom(len(relations))]+[s.atom(key) for key in relations]+[s.atom(value) for value in relations.values()]
+        return native_content.compiled_stream_changes(docs,frame.saved,after[oid],oid,before,after,
+                native_streams.select(docs[0],before.keys()|after.keys()))
+    if '_owner_contract' not in change and guid_counts(source) != guid_counts(target):
+        raise ValueError('Compiler changed definition UUIDs or native references: ' + oid)
+    features = {s.val(v) for v in frame.metadata[13][1:]}
+    if not features <= set(guid_counts(source)) or oid not in guid_counts(source):
+        raise ValueError('Compiled definition does not contain its declared identities')
+    docs = copy.deepcopy(frame.docs)
+    if change['kind'] in OWNERS:
+        if '_owner_contract' in change:reconcile_owner(request, change, objects, source, target, docs)
+        names=native_streams.select(docs[0],before.keys()|after.keys())|native_streams.select(frame.metadata,before.keys()|after.keys())
+        return native_content.compiled_stream_changes(docs,frame.saved,after[oid],oid,before,after,names)
+    name = oid + '.0'
+    expected = serialization_context.external_versions(frame.metadata[11])
+    if name not in expected or name not in before or name not in after:
+        raise ValueError('Compiled form is missing its source or target interface stream')
+    parent = s.val(frame.metadata[3]); kind = 'CommonForm' if change['kind']=='CommonForm' else change['kind'][:-4]
+    owner = s.Parser(after[parent].decode('utf-8-sig')).documents()[0]
+    xml = change.get('_form_interface', change.get('form_xml'))
+    validate_form_interface(xml,owner,kind,after[name],request,parent=parent)
+    storage = serialization_context.storage(request,'Oversized form storage')
+    docs[0][14] = metadata_references.form_relations(xml, request, parent, s.metadata_relations(docs[0][14]), before[name], storage,
+                                                     target_raw=after[name])
+    names={key for key in before.keys()|after.keys() if key.startswith(oid+'.')}
+    return native_content.compiled_stream_changes(docs,frame.saved,after[oid],oid,before,after,names)

@@ -1,0 +1,469 @@
+"""Compiler admission, effective CF images and lossless XML staging."""
+import io
+import json
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+import sys
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
+
+import ibcmd_backend as backend
+import native_metadata as s
+
+
+class BackendTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.exe = self.root / 'ibcmd.exe'
+        self.exe.write_bytes(b'placeholder')
+        self.base = self.root / 'base.cf'
+        self.image = {'root': b'root', 'version': b'version', 'versions': b'versions', 'object': b'original'}
+        backend.write_cf(self.base, self.image)
+        self.request = {'compiler': dict(backend='ibcmd', executable=str(self.exe), base_cf=str(self.base))}
+
+    def compiler(self):
+        return backend.Compiler(self.request)
+
+    def test_explicit_base_free_compiler_does_not_admit_whole_base_preparation(self):
+        options=dict(compiler=dict(backend='ibcmd',executable=str(self.exe)))
+        with self.assertRaisesRegex(ValueError,'base_cf'):backend.Compiler(options)
+        compiler=backend.Compiler(options,base_free=True);self.assertIsNone(compiler.base)
+        with self.assertRaisesRegex(ValueError,'requires a base CF'):compiler.prepare({}, {}, [], {})
+
+    def test_partial_tree_is_rejected_before_full_cf_load_or_any_compiler_call(self):
+        directory=self.root/'partial';directory.mkdir();(directory/'.crs-partial.json').write_text('{}')
+        with mock.patch.object(backend,'read_cf',side_effect=AssertionError('Do not decode full CF')),\
+             mock.patch.object(backend.subprocess,'run',side_effect=AssertionError('Do not compile/bootstrap')):
+            with self.assertRaisesRegex(ValueError,'Partial XML'):
+                self.compiler().prepare(dict(directory=str(directory)),{},[],{})
+
+    def test_diagnostic_verification_override_never_reaches_the_compiler(self):
+        with mock.patch.dict(backend.os.environ,{'IBCMD_RS_LOAD_NO_VERIFY':'1'}),mock.patch.object(backend.subprocess,'run') as run:
+            with self.assertRaisesRegex(ValueError,'diagnostic mode'):
+                self.compiler().execute('cf','load','source','target')
+            run.assert_not_called()
+
+    def test_cf_normalization_preserves_all_records(self):
+        self.assertEqual(backend.read_cf(self.base), self.image)
+
+    def test_compiler_accepts_supported_release_without_requiring_exact_build_catalog(self):
+        with mock.patch.object(backend.subprocess,'run',return_value=subprocess.CompletedProcess([],0,b'{"ok":true}',b'')) as run:
+            for version,expected in [('8.3.27.1936','8.3.27'),('8.5.1.1529','8.5.1'),('8.5.4.1878','8.5.4.1878')]:
+                self.compiler().execute('cf','export',self.base,self.root/'xml','--platform',version)
+                self.assertEqual(run.call_args.args[0][-1],expected)
+
+    def test_compiler_timeout_is_configurable_and_invalid_values_never_launch(self):
+        with mock.patch.object(backend.subprocess,'run',return_value=subprocess.CompletedProcess([],0,b'{"ok":true}',b'')) as run:
+            with mock.patch.dict(backend.os.environ,CRS_COMPILER_TIMEOUT_SECONDS='3600'):
+                self.compiler().execute('cf','export','source','target')
+            self.assertEqual(run.call_args.kwargs['timeout'],3600)
+            run.reset_mock()
+            for value in ('0','-1','True','1.5','86401'):
+                with mock.patch.dict(backend.os.environ,CRS_COMPILER_TIMEOUT_SECONDS=value),self.assertRaisesRegex(ValueError,'CRS_COMPILER_TIMEOUT_SECONDS'):
+                    self.compiler().execute('cf','export','source','target')
+            run.assert_not_called()
+
+    def test_explicit_profile_timeout_does_not_require_process_environment_mutation(self):
+        with mock.patch.object(backend.subprocess,'run',return_value=subprocess.CompletedProcess([],0,b'{"ok":true}',b'')) as run,\
+             mock.patch.dict(backend.os.environ,CRS_COMPILER_TIMEOUT_SECONDS='240'):
+            backend.Compiler(dict(self.request,compiler_timeout_seconds=1200)).execute('cf','export','source','target')
+            self.assertEqual(run.call_args.kwargs['timeout'],1200)
+            self.assertEqual(backend.os.environ['CRS_COMPILER_TIMEOUT_SECONDS'],'240')
+
+    def test_large_image_uses_64_bit_offsets_and_preserves_records(self):
+        from cf_container import Container,Container64,detect_format
+        with self.base.open('rb') as source:
+            self.assertIs(type(detect_format(source)),Container)
+        with mock.patch.object(backend,'FORMAT15_OFFSET_LIMIT',1):
+            backend.write_cf(self.base,self.image)
+        with self.base.open('rb') as source:
+            self.assertIs(type(detect_format(source)),Container)
+            offset=backend.primary_container_offset(source)
+            self.assertEqual(offset,0x1359)
+            self.assertIs(type(detect_format(source,offset)),Container64)
+        self.assertEqual(backend.read_cf(self.base),self.image)
+
+    def test_format16_compatibility_envelope_has_native_payloads_and_marker(self):
+        from cf_container import Container
+        import base64
+        raw=backend.format16_preamble();reader=Container();reader.read(io.BytesIO(raw))
+        self.assertEqual(reader.size,0x1359);self.assertEqual(len(reader.files),5)
+        self.assertTrue(all(item.size>0 for item in reader.files.values()))
+        root=s.Parser(s.inflate(b''.join(reader.files['root'].data)).decode('utf-8-sig')).documents()[0]
+        self.assertEqual(s.val(root[0]),'2');self.assertIn(s.val(root[1]),reader.files)
+        self.assertEqual(len(base64.b64decode(s.val(root[2]))),64)
+
+    def test_corrupted_format16_envelope_is_rejected_before_use(self):
+        profile=json.loads(Path(backend.__file__).with_name('cf_format16_envelope.json').read_text(encoding='utf-8'))
+        profile['sha256']='0'*64
+        with mock.patch.object(backend.json,'loads',return_value=profile),self.assertRaisesRegex(ValueError,'compatibility envelope'):
+            backend.format16_preamble()
+
+    def test_cf_catalog_does_not_retain_all_compressed_payloads(self):
+        from cf_container import detect_format
+        image=dict(self.image,object=backend.os.urandom(128*1024))
+        backend.write_cf(self.base,image)
+        class CountingReader(io.BytesIO):
+            bytes_read=0
+            def read(self,size=-1):
+                data=super().read(size);self.bytes_read+=len(data);return data
+        source=CountingReader(self.base.read_bytes());container=detect_format(source);container.read(source)
+        self.assertLess(source.bytes_read,16384)
+        self.assertEqual({name:s.inflate(b''.join(item.data)) for name,item in container.files.items()},image)
+        self.assertGreater(source.bytes_read,128*1024)
+
+    def test_cf_deflate_writes_bounded_chunks_and_matches_native_encoding(self):
+        raw=backend.os.urandom(128*1024)
+        class Sink(io.BytesIO):
+            largest_write=0
+            def write(self,data):
+                self.largest_write=max(self.largest_write,len(data));return super().write(data)
+        output=Sink()
+        with mock.patch.object(backend,'CF_IO_CHUNK_BYTES',16*1024):backend._deflate_to_file(output,raw)
+        self.assertEqual(output.getvalue(),s.compress(raw))
+        self.assertLess(output.largest_write,64*1024)
+
+    def test_last_container_is_effective_and_does_not_merge_compatibility_objects(self):
+        from cf_container import Container64
+        image = dict(self.image, object=b'active')
+        image.pop('object')
+        image['active'] = b'new'
+        path = self.root / 'dual.cf'
+        compatibility = self.base.read_bytes()
+        from cf_container import detect_format
+        with self.base.open('rb') as source:
+            first = detect_format(source, 0)
+            first.read(source, 0)
+            for item in first.files.values():
+                b''.join(item.data)
+        # Match the fixed-block image extent reported by the container reader.
+        compatibility += bytes(max(0, first.size - len(compatibility)))
+        # A real Format16 header has an offset, not a Format15-style magic.
+        with tempfile.TemporaryFile() as buffer:
+            writer = Container64()
+            writer.file = buffer
+            writer.write_header(len(image))
+            for name, value in image.items():
+                with tempfile.TemporaryFile() as item:
+                    item.write(s.compress(value)); item.seek(0)
+                    writer.add_file(item, name, False)
+            writer.write_table_off_content()
+            buffer.seek(0)
+            active = bytearray(buffer.read())
+            struct.pack_into('<Q', active, 0, 100)
+        path.write_bytes(compatibility + active)
+        self.assertEqual(backend.read_cf(path), image)
+
+    def test_missing_cf_and_non_cf_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'Missing'):
+            backend.read_cf(self.root / 'missing.cf')
+        self.base.write_bytes(b'not a configuration')
+        with self.assertRaisesRegex(ValueError, 'header'):
+            backend.read_cf(self.base)
+
+    def test_unused_namespace_is_aligned_without_changing_complete_xml(self):
+        text = '<Form xmlns="urn:form" xmlns:unused="urn:unused"><Title>Entire file</Title></Form>'
+        template = '<Form xmlns="urn:form"><Title>old</Title></Form>'
+        result = backend.align_xml(text, template)
+        self.assertNotIn('unused', result)
+        self.assertIn('Entire file', result)
+        self.assertEqual(backend.canonical(text), backend.canonical(result))
+
+    def test_used_qname_binding_cannot_be_discarded_or_rebound(self):
+        text = '<Form xmlns="urn:form" xmlns:cfg="urn:cfg"><Type>cfg:CatalogRef.Test</Type></Form>'
+        for template in ('<Form xmlns="urn:form"/>', '<Form xmlns="urn:form" xmlns:cfg="urn:other"/>'):
+            with self.assertRaisesRegex(ValueError, 'namespace'):
+                backend.align_xml(text, template)
+        with self.assertRaisesRegex(ValueError, 'namespace'):
+            backend.align_xml("<Form xmlns='urn:form' xmlns:cfg='urn:cfg'><Type>cfg:CatalogRef.Test</Type></Form>",
+                              '<Form xmlns="urn:form" xmlns:cfg="urn:other"/>')
+
+    def test_xml_header_attributes_and_doctype_cannot_be_silently_changed(self):
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            backend.align_xml('<Form version="2.21"/>', '<Form version="2.20"/>')
+        with self.assertRaisesRegex(ValueError, 'DOCTYPE'):
+            backend.canonical('<!DOCTYPE Form><Form/>')
+
+    def test_invalid_backend_and_unknown_options_are_rejected(self):
+        for options in ({'backend': 'other'}, dict(self.request['compiler'], unexpected=True)):
+            with self.assertRaisesRegex(ValueError, 'requires'):
+                backend.Compiler({'compiler': options})
+
+    def test_external_process_is_argv_and_has_a_bounded_timeout(self):
+        result = types.SimpleNamespace(returncode=0, stdout=b'{"ok":true}', stderr=b'')
+        with mock.patch.object(backend.subprocess, 'run', return_value=result) as execute:
+            self.compiler().execute('cf', 'load', 'a path/with spaces')
+        args, kwargs = execute.call_args
+        self.assertEqual(args[0], [str(self.exe), 'cf', 'load', 'a path/with spaces'])
+        self.assertEqual(kwargs['timeout'], 240)
+        self.assertNotIn('shell', kwargs)
+
+    def test_rejected_overlay_uses_base_free_compiler_and_preserves_bound_service_headers(self):
+        with self.compiler() as compiler:
+            source=compiler.work/'source';source.mkdir();(source/'Configuration.xml').write_text('whole target')
+            (source/'.ibcmd').mkdir();(source/'.ibcmd/index.tsv').write_text('overlay index')
+            candidate=dict(self.image,version=b'bootstrap selector',object=b'compiled target')
+            def execute(*args):
+                if args[:2]==('cf','load'):raise backend.CompilationRejected('missing nested entry')
+                self.assertEqual(args[:2],('cf','bootstrap'))
+                self.assertEqual(Path(args[2]).joinpath('Configuration.xml').read_text(),'whole target')
+                self.assertFalse(Path(args[2]).joinpath('.ibcmd').exists())
+                backend.write_cf(Path(args[3]),candidate)
+            output=compiler.work/'target.cf'
+            with mock.patch.object(compiler,'execute',side_effect=execute):
+                compiler.compile_tree(source,self.base,output,self.image,'8.5.1.1529')
+            self.assertEqual(compiler.route,'bootstrap')
+            self.assertEqual(backend.read_cf(output),dict(candidate,version=self.image['version']))
+
+    def test_base_free_cannot_change_root_and_cannot_hide_two_rejections(self):
+        for foreign in (True,False):
+            with self.subTest(foreign=foreign),self.compiler() as compiler:
+                source=compiler.work/'source';source.mkdir()
+                def execute(*args):
+                    if args[:2]==('cf','load'):raise backend.CompilationRejected('overlay rejection')
+                    if not foreign:raise backend.CompilationRejected('bootstrap rejection')
+                    backend.write_cf(Path(args[3]),dict(self.image,root=b'foreign root'))
+                with mock.patch.object(compiler,'execute',side_effect=execute):
+                    with self.assertRaisesRegex(ValueError,'root identity' if foreign else 'overlay rejection.*bootstrap rejection'):
+                        compiler.compile_tree(source,self.base,compiler.work/'target.cf',self.image,'8.5.1.1529')
+
+    def test_base_free_keeps_bound_root_bytes_when_only_the_line_ending_changes(self):
+        with self.compiler() as compiler:
+            source=compiler.work/'source';source.mkdir()
+            before=dict(self.image,root=b'\xef\xbb\xbf{2,11111111-1111-4111-8111-111111111111}')
+            def execute(*args):
+                if args[:2]==('cf','load'):raise backend.ExportMismatch('retired record')
+                backend.write_cf(Path(args[3]),dict(before,root=before['root']+b'\n'))
+            output=compiler.work/'target.cf'
+            with mock.patch.object(compiler,'execute',side_effect=execute):
+                compiler.compile_tree(source,self.base,output,before,'8.5.1.1529')
+            self.assertEqual(backend.read_cf(output)['root'],before['root'])
+
+    def test_base_free_assembly_is_followed_by_full_export_verification(self):
+        for matches in (True,False):
+            with self.subTest(matches=matches),self.compiler() as compiler:
+                source=compiler.work/'source';source.mkdir();events=[]
+                def execute(*args):
+                    if args[:2]==('cf','load'):raise backend.CompilationRejected('overlay rejected')
+                    backend.write_cf(Path(args[3]),self.image)
+                def assemble(image):
+                    events.append('assemble');return dict(image,object=b'preserved source')
+                def verify(path):
+                    events.append('verify');self.assertEqual(backend.read_cf(path)['object'],b'preserved source')
+                    if not matches:raise backend.ExportMismatch('target still differs')
+                with mock.patch.object(compiler,'execute',side_effect=execute):
+                    if matches:compiler.compile_tree(source,self.base,compiler.work/'out.cf',self.image,'8.5.1.1529',verify,assemble)
+                    else:
+                        with self.assertRaisesRegex(backend.CompilationRejected,'target still differs'):
+                            compiler.compile_tree(source,self.base,compiler.work/'out.cf',self.image,'8.5.1.1529',verify,assemble)
+                self.assertEqual(events,['assemble','verify'])
+
+    def test_base_free_preserves_all_records_only_for_completely_unchanged_owners(self):
+        records={'object':dict(path='Object.xml',files=['Object.xml','Object/Module.bsl']),
+                 'other':dict(path='Other.xml',files=['Other.xml','Other/Form.xml'])}
+        files={'Object.xml':b'<Object>old</Object>','Object/Module.bsl':b'old module','Other.xml':b'<Other/>','Other/Form.xml':b'<Form/>'}
+        before=dict(self.image,other=b'original other',**{'other.0':b'original form','other.1':b'original binary'})
+        candidate=dict(self.image,object=b'compiled edit',other=b'normalized other',**{'other.0':b'normalized form','other.extra':b'compiler addition'})
+        target=dict(files,**{'Object.xml':b'<Object>edited</Object>'})
+        result=backend.retain_unchanged_objects(before,candidate,records,records,{},files,target)
+        self.assertEqual(result,dict(before,object=b'compiled edit'))
+        # A companion-only edit makes the owner changed too; none of its
+        # native streams may be silently restored from the source.
+        target['Other/Form.xml']=b'<Form>edited</Form>'
+        self.assertEqual(backend.retain_unchanged_objects(before,candidate,records,records,{},files,target),candidate)
+        candidate['unclassified']=b'cannot be hidden'
+        with self.assertRaisesRegex(ValueError,'Unclassified native CF record'):
+            backend.retain_unchanged_objects(before,candidate,records,records,{},files,target)
+
+    def test_base_free_keeps_unchanged_owner_despite_xml_and_module_formatting(self):
+        records={'object':dict(path='Object.xml',files=['Object.xml','Object/Module.bsl'])}
+        files={'Object.xml':b'<Object><Name>Same</Name></Object>','Object/Module.bsl':b'// unchanged\r\n'}
+        target={'Object.xml':b'\xef\xbb\xbf<Object>\n  <Name>Same</Name>\n</Object>','Object/Module.bsl':b'\xef\xbb\xbf// unchanged\n'}
+        candidate=dict(self.image,object=b'compiler normalization',**{'object.0':b'new stream'})
+        self.assertEqual(backend.retain_unchanged_objects(self.image,candidate,records,records,{},files,target),self.image)
+
+    def test_staging_keeps_indexed_asset_only_for_an_unchanged_owner_and_matching_stream(self):
+        definition = 'Documents/Document/Forms/DocumentForm.xml'
+        path = 'Documents/Document/Forms/DocumentForm/Ext/Form.xml'
+        records = {'other': dict(path=definition, files=[definition, path])}
+        root = b'<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.21">'
+        authored = root + b'<AutoTime>CurrentOrLast</AutoTime></Form>'
+        indexed = root + b'</Form>'
+        baseline = {definition: b'<Other/>', path: authored}
+        self.assertTrue(backend.xml_compare.file_equal(path, authored, indexed))
+        directory = self.root / 'target'
+        (directory / path).parent.mkdir(parents=True)
+        for changed_owner, indexed_key in ((False, 'other.0'), (True, 'other.0'), (False, 'other.2')):
+            with self.subTest(changed_owner=changed_owner, indexed_key=indexed_key), self.compiler() as compiler:
+                target = dict(baseline)
+                if changed_owner:
+                    target[definition] = b'<Other><Name>Changed</Name></Other>'
+                for name, raw in target.items():
+                    (directory / name).write_bytes(raw)
+                unchanged = backend.unchanged_export_owners(records, records, baseline, target)
+                retained = {path: ('other', 'other.0')} if 'other' in unchanged else {}
+
+                def export_index(*args):
+                    source = args[3]
+                    (source / path).parent.mkdir(parents=True)
+                    (source / path).write_bytes(indexed)
+                    return {'export':{'storage':{'entries':[]}}}
+
+                with mock.patch.object(compiler, 'execute', side_effect=export_index), \
+                     mock.patch.object(backend, 'require_complete_export', return_value={path: indexed_key}):
+                    stage, projected = compiler.stage_tree(dict(directory=directory, platform='8.5.1.1529'),
+                        self.base, self.image, records, baseline, target, set(), retained)
+                if not changed_owner and indexed_key == 'other.0':
+                    self.assertEqual(projected, {path: ('other', indexed)})
+                    self.assertEqual((stage / path).read_bytes(), indexed)
+                else:
+                    self.assertEqual(projected, {})
+                    self.assertEqual((stage / path).read_bytes(), authored)
+
+    def test_retained_asset_requires_unchanged_body_and_stream_inventory(self):
+        path = 'Other/Ext/Form.xml'
+        target = {path: b'<Form><AutoTime>CurrentOrLast</AutoTime></Form>', 'Other.xml': b'<Other/>'}
+        indexed = {path: ('other', b'<Form/>')}
+        before = dict(self.image, other=b'original body', **{'other.0': b'original stream'})
+        owners = {'object', 'other'}
+        for updates, removed in (({}, ()), ({'object': b'edited sibling'}, ()),
+                                 ({'other': b'changed body'}, ()), ({'other.0': b'changed stream'}, ()),
+                                 ({'other.1': b'new stream'}, ()), ({}, ('other.0',))):
+            with self.subTest(updates=updates, removed=removed):
+                candidate = {name: raw for name, raw in dict(before, **updates).items() if name not in removed}
+                delta = backend.compiled_image.Delta(before, candidate, owners, owners, {})
+                if updates.keys() <= {'object'} and not removed:
+                    self.assertEqual(backend.retained_asset_targets(target, indexed, delta),
+                                     {**target, path: b'<Form/>'})
+                else:
+                    with self.assertRaisesRegex(backend.ExportMismatch, 'changed native records'):
+                        backend.retained_asset_targets(target, indexed, delta)
+
+    def test_reassembled_cf_retains_source_versions_and_matches_final_record_inventory(self):
+        import repository_cache
+
+        original = '11111111-1111-4111-8111-111111111111'
+        compiled = '22222222-2222-4222-8222-222222222222'
+
+        def version_record(keys, version):
+            return s.text_bytes([[s.atom(1), s.atom(len(keys))] + [
+                atom for key in keys for atom in (s.atom(key, True), s.atom(version))]])
+
+        before = dict(self.image, retained=b'retained', restored=b'restored', deleted=b'deleted')
+        source_keys = before.keys() | {''}
+        before['versions'] = version_record(source_keys, original)
+        image = dict(self.image, object=b'changed', retained=b'retained', restored=b'restored', added=b'added')
+        compiled_keys = (image.keys() | {'', 'obsolete'}) - {'restored'}
+        image['versions'] = version_record(compiled_keys, compiled)
+
+        unchanged = {'root', 'version', 'retained', 'restored'}
+        expected = {key: original if key in unchanged else compiled for key in image.keys() | {''}}
+        self.assertEqual(repository_cache.versions(backend.reassembled_versions(before, image)), expected)
+
+        missing = dict(before, versions=version_record(source_keys - {'retained'}, original))
+        with self.assertRaisesRegex(backend.ExportMismatch, 'reassembled CF record: retained'):
+            backend.reassembled_versions(missing, image)
+        image['versions'] = version_record(compiled_keys - {'added'}, compiled)
+        with self.assertRaisesRegex(backend.ExportMismatch, 'reassembled CF record: added'):
+            backend.reassembled_versions(before, image)
+
+    def test_invalid_reports_and_timeouts_do_not_trigger_another_route(self):
+        with self.compiler() as compiler,mock.patch.object(compiler,'execute',side_effect=ValueError('invalid JSON')) as execute:
+            with self.assertRaisesRegex(ValueError,'invalid JSON'):
+                compiler.compile_tree(compiler.work/'source',self.base,compiler.work/'out.cf',self.image,'8.5.1.1529')
+            self.assertEqual(execute.call_count,1)
+
+    def test_no_changes_does_not_rebuild_unchanged_configuration(self):
+        with self.compiler() as compiler,mock.patch.object(compiler,'execute',side_effect=backend.CompilationRejected('no changes',['no_changes'])) as execute:
+            with self.assertRaisesRegex(ValueError,'no changes'):
+                compiler.compile_tree(compiler.work/'source',self.base,compiler.work/'out.cf',self.image,'8.5.1.1529')
+            self.assertEqual(execute.call_count,1)
+
+    def test_successful_overlay_with_wrong_output_rebuilds_and_reverifies_the_target(self):
+        for bootstrap_matches in (True,False):
+            with self.subTest(bootstrap_matches=bootstrap_matches),self.compiler() as compiler:
+                source=compiler.work/'source';source.mkdir();routes=[]
+                def execute(*args):
+                    if args[:2]==('cf','bootstrap'):backend.write_cf(Path(args[3]),self.image)
+                def verify(path):
+                    routes.append(compiler.route)
+                    if compiler.route=='overlay' or not bootstrap_matches:raise backend.ExportMismatch('wrong target XML')
+                with mock.patch.object(compiler,'execute',side_effect=execute):
+                    if bootstrap_matches:
+                        compiler.compile_tree(source,self.base,compiler.work/'out.cf',self.image,'8.5.1.1529',verify)
+                    else:
+                        with self.assertRaisesRegex(ValueError,'base-free verification'):
+                            compiler.compile_tree(source,self.base,compiler.work/'out.cf',self.image,'8.5.1.1529',verify)
+                self.assertEqual(routes,['overlay','bootstrap'])
+
+    def test_complete_export_cannot_gain_drop_or_change_an_unrequested_binary(self):
+        output=self.root/'exported';output.mkdir()
+        xml=b'<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.21"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Cfg</Name></Properties><ChildObjects/></Configuration></MetaDataObject>'
+        (output/'Configuration.xml').write_bytes(xml);(output/'Ext').mkdir()
+        target={'Configuration.xml':xml,'Ext/data.bin':b'\x00\xff'}
+        binary=output/'Ext/data.bin';binary.write_bytes(target['Ext/data.bin'])
+        backend.verify_export(target,output)
+        binary.write_bytes(b'wrong bytes')
+        with self.assertRaisesRegex(ValueError,'differs from target XML/file'):backend.verify_export(target,output)
+        binary.unlink()
+        with self.assertRaisesRegex(ValueError,'file set differs'):backend.verify_export(target,output)
+        binary.write_bytes(target['Ext/data.bin']);(output/'Ext/extra.bin').write_bytes(b'unrequested')
+        with self.assertRaisesRegex(ValueError,'file set differs'):backend.verify_export(target,output)
+
+    def test_failed_or_invalid_compiler_reports_and_timeouts_are_rejected(self):
+        for result in (types.SimpleNamespace(returncode=2, stdout=b'{"ok":false,"errors":[{"message":"unsupported form"}]}'),
+                       types.SimpleNamespace(returncode=0, stdout=b'not JSON')):
+            with mock.patch.object(backend.subprocess, 'run', return_value=result), self.assertRaises(ValueError):
+                self.compiler().execute('cf', 'load')
+        with mock.patch.object(backend.subprocess, 'run', side_effect=subprocess.TimeoutExpired('ibcmd', 240)):
+            with self.assertRaisesRegex(ValueError, 'timed out'):
+                self.compiler().execute('cf', 'load')
+
+    def test_compiler_has_no_per_class_xml_admission_policy(self):
+        with mock.patch.object(backend.subprocess,'run') as execute,mock.patch.object(backend.configuration_export,'inventory',return_value=(self.root,{}, {},None)),mock.patch.object(backend,'read_cf',side_effect=RuntimeError('admitted')):
+            with self.assertRaisesRegex(RuntimeError,'admitted'):
+                self.compiler().prepare(dict(directory=str(self.root)),dict(new_ids=['new'],removed_ids=[]),[dict(kind='Constant',object_id='new')],{})
+            execute.assert_not_called()
+
+    def test_structured_error_on_stderr_is_reported(self):
+        result = types.SimpleNamespace(returncode=2, stdout=b'', stderr=b'{"ok":false,"errors":[{"message":"unsupported Document layout"}]}')
+        with mock.patch.object(backend.subprocess, 'run', return_value=result):
+            with self.assertRaisesRegex(backend.CompilationRejected, 'unsupported Document layout') as failed:
+                self.compiler().execute('cf', 'load')
+        self.assertEqual(failed.exception.report,json.loads(result.stderr))
+
+    def test_stale_base_object_is_rejected_before_execution(self):
+        request = dict(self.request, snapshots={'object': 'snapshot'})
+        frame = types.SimpleNamespace(data=s.compress(b'changed on repository'))
+        for removed in ([],['object']):
+            plan=dict(new_ids=[],removed_ids=removed,snapshot_ids=['object'])
+            with self.subTest(removed=removed),mock.patch.object(backend.serialization_context,'read',return_value=frame),mock.patch.object(backend.subprocess,'run') as execute:
+                with self.assertRaisesRegex(ValueError,'Stale or foreign.*object'):
+                    self.compiler().prepare(request,plan,[],{})
+                execute.assert_not_called()
+
+    def test_implicit_dependent_form_cannot_receive_an_uncompiled_stream(self):
+        compiler = self.compiler()
+        compiler.object_ids = {'planned-catalog'}
+        with self.assertRaisesRegex(ValueError, 'implicit dependent-object'):
+            compiler.content({}, {'object_id': 'additional-dependent-form'}, {})
+
+    def test_compiler_workspace_is_removed_on_failure(self):
+        with self.assertRaisesRegex(ValueError, 'failure'):
+            with self.compiler() as compiler:
+                directory = compiler.work
+                (directory / 'input').write_bytes(b'data')
+                raise ValueError('failure')
+        self.assertFalse(directory.exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

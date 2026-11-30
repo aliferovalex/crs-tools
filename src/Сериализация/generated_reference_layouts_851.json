@@ -1,0 +1,52 @@
+{
+  "BusinessProcess": {
+    "generated_shape": {"body_marker": "1", "body_length": 8, "header_marker": "30", "header_length": 49},
+    "common_path": [1, 1],
+    "generated_slots": [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+    "generated_categories": ["Object", "Ref", "Selection", "List", "Manager", "RoutePointRef"]
+  },
+  "Task": {
+    "generated_shape": {"body_marker": "1", "body_length": 9, "header_marker": "33", "header_length": 52},
+    "common_path": [1, 1],
+    "generated_slots": [3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    "generated_categories": ["Object", "Ref", "Selection", "List", "Manager"]
+  },
+  "ExchangePlan": {
+    "generated_shape": {"body_marker": "1", "body_length": 8, "header_marker": "37", "header_length": 51},
+    "alternate_generated_shapes": [
+      {"body_marker": "1", "body_length": 8, "header_marker": "35", "header_length": 49}
+    ],
+    "common_path": [1, 12],
+    "generated_slots": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    "generated_categories": ["Object", "Ref", "Selection", "List", "Manager"]
+  },
+  "CalculationRegister": {
+    "generated_shape": {"body_marker": "1", "body_length": 10, "header_marker": "21", "header_length": 33},
+    "common_path": [1, 15, 1],
+    "generated_slots": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+    "generated_categories": ["Record", "Manager", "Selection", "List", "RecordSet", "RecordKey", "Recalcs"],
+    "generated_prefixes": {"Recalcs": "RecalculationsManager"}
+  },
+  "FilterCriterion": {
+    "generated_shape": {"body_marker": "1", "body_count_slot": 2, "header_marker": "14", "header_length": 13},
+    "common_path": [1, 5, 1],
+    "common_container": {"marker": "2", "length": 3},
+    "generated_slots": [1, 2, 3, 4],
+    "generated_categories": ["Manager", "List"]
+  },
+  "Catalog": {
+    "alternate_generated_shapes": [
+      {"body_marker": "1", "body_length": 8, "header_marker": "56", "header_length": 61}
+    ]
+  },
+  "DataProcessor": {
+    "alternate_generated_shapes": [
+      {"body_marker": "1", "body_length": 8, "header_marker": "16", "header_length": 12}
+    ]
+  },
+  "Report": {
+    "alternate_generated_shapes": [
+      {"body_marker": "1", "body_length": 8, "header_marker": "19", "header_length": 18}
+    ]
+  }
+}

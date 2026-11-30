@@ -1,0 +1,22 @@
+{
+  "evidence": "Own generated configuration, native Designer 8.5.1.1529; ibcmd-rs 0.4.1 full reverse export verified",
+  "streams": {
+    "exchange-plan-content": {
+      "name": "632f7ad7-e5ed-4cc6-9673-4494c8698a6e.1",
+      "owner_id": "632f7ad7-e5ed-4cc6-9673-4494c8698a6e",
+      "native": "77u/ezIsMixiNGI4NjgxOC1jYWM2LTQyOTctOTFhYy04OTI0MzA3NzJiNTksMSxiZDJlMDY2Yy00NzdhLTQ5NjEtYWEyZC03MDQxMDE2YTNiZDAsMCwwfQ==",
+      "references": [
+        "b4b86818-cac6-4297-91ac-892430772b59",
+        "bd2e066c-477a-4961-aa2d-7041016a3bd0"
+      ]
+    },
+    "home-page": {
+      "name": "817a4e86-7183-4029-9e8c-07b9fe0ec1a0.8",
+      "owner_id": "dbce6d2f-1ace-431c-b0e9-f84d3fe84d65",
+      "native": "77u/ezEsMCwxLA0KezAsDQp7MCwyOTJiZDY2YS0xYjRkLTRjYzUtOGE0Yy00NTYwMjE5OTUwMTJ9LDEwLA0KezAsDQp7MCwNCnsiQiIsMX0sMH0NCn0NCn0sMCwyfQ==",
+      "references": [
+        "292bd66a-1b4d-4cc5-8a4c-456021995012"
+      ]
+    }
+  }
+}

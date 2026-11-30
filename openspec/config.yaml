@@ -1,0 +1,11 @@
+schema: spec-driven
+
+context: |
+  Language: Russian
+  All artifacts must be written in Russian.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+  CRS Tools работает с хранилищем конфигураций 1С через OneScript, CLI и MCP.
+  Полные файлы выгрузки компилирует ibcmd-rs. CRS проверяет результат и формирует пакет.
+  Частичная XML-основа связана с неизменяемым CF и версиями его нативных записей.
+  Подготовка и проверки выполняются локально. Для записи в хранилище 1С нужно
+  явное одобрение пользователя на конкретный план помещения.

@@ -1,0 +1,24 @@
+{
+  "generated_shape": {
+    "body_marker": "1",
+    "body_length": 8,
+    "header_marker": "35",
+    "header_length": 63
+  },
+  "common_path": [1, 1, 1],
+  "generated_slots": [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
+  "generated_categories": [
+    "Object", "Ref", "Selection", "List", "Manager",
+    "DisplacingCalculationTypes", "DisplacingCalculationTypesRow",
+    "BaseCalculationTypes", "BaseCalculationTypesRow",
+    "LeadingCalculationTypes", "LeadingCalculationTypesRow"
+  ],
+  "generated_prefixes": {
+    "DisplacingCalculationTypes": "DisplacingCalculationTypes",
+    "DisplacingCalculationTypesRow": "DisplacingCalculationTypesRow",
+    "BaseCalculationTypes": "BaseCalculationTypes",
+    "BaseCalculationTypesRow": "BaseCalculationTypesRow",
+    "LeadingCalculationTypes": "LeadingCalculationTypes",
+    "LeadingCalculationTypesRow": "LeadingCalculationTypesRow"
+  }
+}
