@@ -1,0 +1,24 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<PredefinedData xmlns="http://v8.1c.ru/8.3/xcf/predef" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CalculationTypePredefinedItems" version="2.21">
+	<Item id="8db626f3-4c38-445b-959b-5bb49e02d7d9">
+		<Name>First</Name>
+		<Code>1</Code>
+		<Description>First</Description>
+		<ActionPeriodIsBase>false</ActionPeriodIsBase>
+	</Item>
+	<Item id="7d34714d-03db-44c0-9feb-bbb2306d1201">
+		<Name>Second</Name>
+		<Code>2</Code>
+		<Description>Second</Description>
+		<ActionPeriodIsBase>false</ActionPeriodIsBase>
+		<Base>
+			<CalculationType>ChartOfCalculationTypes.CRSAPI_PredefinedChartOfCalculationTypes.First</CalculationType>
+		</Base>
+		<Leading>
+			<CalculationType>ChartOfCalculationTypes.CRSAPI_PredefinedChartOfCalculationTypes.First</CalculationType>
+		</Leading>
+		<Displaced>
+			<CalculationType>ChartOfCalculationTypes.CRSAPI_PredefinedChartOfCalculationTypes.First</CalculationType>
+		</Displaced>
+	</Item>
+</PredefinedData>

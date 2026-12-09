@@ -1,0 +1,249 @@
+"""Use native target identities as source context for ibcmd-rs Rights.xml."""
+from collections import defaultdict
+from contextlib import nullcontext
+from xml.etree import ElementTree as ET
+
+import compiled_graph
+import configuration_export as export
+import ibcmd_backend
+import metadata_identifiers
+import metadata_structure
+import native_metadata as native
+import native_object_profiles
+import native_object_reader
+import native_owner_paths
+import native_references
+import native_streams
+import role_rights_members
+import role_rights_native
+import xml_compare
+import xml_metadata_references
+
+RIGHTS_TAG='{'+xml_metadata_references.ROLES+'}'
+RIGHTS_SUFFIX='/Ext/Rights.xml'
+RIGHTS_STREAM,=(suffix for suffix,row in native_streams.routes('Role').items() if row['codec']=='Rights')
+
+# Compiler context only. The resulting target bodies are never installed.
+CONTEXT_PROPERTIES={'Subsystem':{},'CommonForm':{'FormType':'Managed'}}
+CONTEXT_KINDS=role_rights_members.OWNER_KINDS|CONTEXT_PROPERTIES.keys()
+REGISTER_CONTEXT={
+    'AccountingRegister':('ChartOfAccounts','ExtDimensionTypes'),
+    'CalculationRegister':('ChartOfCalculationTypes',),
+}
+
+
+def target_names(path,raw):
+    xml_compare.file_document(path,raw)
+    tree=ET.fromstring(raw)
+    names=set()
+    for node in tree.findall(RIGHTS_TAG+'object'):
+        name=(node.findtext(RIGHTS_TAG+'name') or '').strip()
+        parts=name.split('.')
+        names.add('.'.join(parts[:2]) if len(parts)>=4 and parts[2] in ('StandardAttribute','StandardTabularSection') else name)
+        if fields:=role_rights_members.restriction_fields(name):
+            for field in node.findall('/'.join(RIGHTS_TAG+part for part in ('right','restrictionByCondition','field'))):
+                if field.text:names.update(name+'.'+kind+'.'+field.text.strip() for kind in fields)
+    return names
+
+
+def registered_targets(data,read,platform,names):
+    members={name:path for name in names if (path:=role_rights_members.owner_path(name))}
+    registered=native_owner_paths.registered_names(data,read,platform,names|{owner for owner,_ in members.values()},
+                                                   label='Role rights')
+    result={name:row for name,row in registered.items() if name in names and row['kind'] in CONTEXT_KINDS}
+    owners={}
+    for name,(owner,path) in sorted(members.items()):
+        row=registered.get(owner)
+        if row is None:continue
+        oid=row['owner_id']
+        if oid not in owners:owners[oid]=role_rights_members.read_members(read(oid)[1],row)
+        chain=role_rights_members.member_chain(owners[oid],path)
+        if chain:result[name]=dict(row,members=chain,reference_id=chain[-1]['id'])
+    return result
+
+
+def opaque_routes(data,paths,source,platform):
+    """Find a whole existing Rights.xml whose Role body has no XML declaration."""
+    return native_owner_paths.retained_resource_routes(data,paths,source,platform,kind='Role',codec='Rights')
+
+
+def routes(data,frozen,working,snapshot,source,platform,targets,*,unprojected=None):
+    from partial_compilation import frozen_file
+
+    paths={path for path in snapshot if path.endswith(RIGHTS_SUFFIX)}
+    changed_roles={oid for oid,row in targets.items() if row['kind']=='Role'}
+    paths.update(row['path'][:-4]+RIGHTS_SUFFIX for oid,row in targets.items()
+                 if oid in changed_roles and row['path'][:-4]+RIGHTS_SUFFIX in data['files'])
+    if source is None or not paths or all(row['definition'] is not None for row in data['objects'].values()):return {}
+    candidates={}
+    defined={row['definition']['path']:oid for oid,row in data['objects'].items() if row['definition']
+             and row['definition']['kind']=='Role'}
+    defined.update((row['path'],oid) for oid,row in targets.items() if row['kind']=='Role')
+    opaque={row['path']:(key,row) for key,row in opaque_routes(data,paths,source,platform).items()}
+    for path in sorted(paths):
+        declaration=path[:-len(RIGHTS_SUFFIX)]+'.xml';owner=defined.get(declaration)
+        if owner is None:
+            if path not in opaque:continue
+            key,route=opaque[path];owner=route['owner_id']
+        else:
+            key=owner+RIGHTS_STREAM;route=dict(path=path,owner_id=owner)
+        old=data['files'].get(path)
+        if old is not None:
+            entry=data['entries'].get(key)
+            if not entry or entry['owner_id']!=owner or entry['outputs']!=[path] or old['owner_ids']!=[owner]:
+                raise ValueError('Role rights source ownership differs: '+path)
+            if owner not in changed_roles and snapshot[path]['sha256']==old['sha256']:continue
+        prior=frozen_file(frozen,path,old).read_bytes() if old is not None else None
+        raw=(unprojected or {}).get(path)
+        if raw is None:raw=frozen_file(working,path,snapshot[path]).read_bytes() if path in snapshot else prior
+        if owner not in changed_roles and prior is not None and xml_compare.file_equal(path,prior,raw):continue
+        candidates[key]=(route,prior,raw)
+    return prove_routes(data,source,platform,candidates)
+
+
+def prove_routes(data,source,platform,candidates):
+    """Bind hidden targets in submitted or inferred Rights.xml files."""
+    if not candidates:return {}
+    parsed={}
+    names=set()
+    for key,(route,old,new) in candidates.items():
+        path=route['path']
+        before=target_names(path,old) if old is not None else set()
+        after=target_names(path,new)
+        names.update(before|after)
+        parsed[key]=(route,before,after)
+    result={}
+    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+        registered=registered_targets(data,read,platform,names)
+        for key,(route,old,new) in parsed.items():
+            before={name:registered[name] for name in old&registered.keys()}
+            after={name:registered[name] for name in new&registered.keys()}
+            if before:verify_stream(read(key)[1],before)
+            if before or after or route.get('opaque'):result[key]=dict(route,before=before,after=after)
+    return result
+
+
+def verify_stream(raw,proof):
+    if {row.get('reference_id',row['owner_id']) for row in proof.values()}-role_rights_native.file_references(raw):
+        raise ValueError('Native role rights omitted a verified target')
+
+
+def register_context(data,read,platform,targets):
+    """Resolve the required metadata plans for the rights compiler."""
+    scope={};properties=defaultdict(dict)
+    for register,row in targets.items():
+        oid=register
+        kind=row['kind']
+        for prop in REGISTER_CONTEXT.get(kind,()):
+            docs=native.Parser(read(oid)[1].decode('utf-8-sig')).documents()
+            if len(docs)!=1:raise ValueError('Invalid native role rights context: '+oid)
+            layout=native_references.generated_layout(docs[0],native_object_profiles.layout(kind,platform))
+            rule=layout['reference_values'][prop]
+            dependency=compiled_graph.identifier(native.val(native_object_reader.at(docs[0],rule['path'])))
+            registration=data['objects'].get(dependency)
+            if registration is None or registration['class_id']!=metadata_identifiers.class_id(rule['target']):
+                raise ValueError('Missing native role rights dependency for '+kind+'.'+prop)
+            profile=metadata_structure.profile(rule['target'])
+            definition=registration['definition']
+            dependency_kind=profile['xml_name']
+            dependency_docs=native.Parser(read(dependency)[1].decode('utf-8-sig')).documents()
+            name=native.val(compiled_graph.common_identity(dependency_docs,dependency)[2])
+            path=export.folder(dependency_kind)+'/'+name+'.xml'
+            chain=native_owner_paths.owner_chain(data,dependency)
+            actual=list(native_owner_paths.declarations(data,read,platform,[chain],{path},label='Role rights'))
+            if actual!=[(dependency,dependency_kind,name,path)]:
+                raise ValueError('Unverified native role rights dependency for '+kind+'.'+prop)
+            properties[oid][prop]=dependency_kind+'.'+name
+            if definition is None:
+                scope[dependency]=dict(owner_id=dependency,kind=dependency_kind,name=name,path=path)
+            oid=dependency
+            kind=profile['runtime_name']
+    return scope,properties
+
+
+def compiler_owner_context(data,inputs,source,platform,plans,*,extra_targets=(),read_record=None):
+    """Make temporary compiler declarations for verified native owners and fields."""
+    from platform_profiles import version_parts
+
+    targets=[row for plan in plans.values() for row in plan['after'].values()]
+    targets.extend(extra_targets)
+    scope={row['owner_id']:row for row in targets}
+    if not scope:return data,inputs,set()
+    files=dict(inputs);objects=dict(data['objects']);q=export.Q
+    version='2.20' if version_parts(platform)[:2]<=(8,3) else '2.21'
+    children=defaultdict(set)
+    members=defaultdict(dict)
+    for row in targets:
+        if row.get('members'):
+            chain=row['members']
+            members[row['owner_id']][tuple((item['kind'],item['name']) for item in chain)]=chain
+    for oid,row in objects.items():
+        if row['parent_id'] in scope:
+            found=scope.get(oid) or row['definition']
+            if found:children[row['parent_id']].add((found['kind'],found['name']))
+    reader=ibcmd_backend.open_cf_records(source,file_backed=True) if read_record is None else nullcontext(read_record)
+    with reader as read:
+        dependencies,overrides=register_context(data,read,platform,scope)
+        scope.update(dependencies)
+        for oid,row in scope.items():
+            kind=row['kind'];name=row['name'];path=row['path']
+            definition=dict(kind=kind,name=name,path=path)
+            if objects[oid]['definition']==definition and path in files and path not in data['files']:continue
+            if objects[oid]['definition'] or path in files or path in data['files']:
+                raise ValueError('Role rights context overlaps a source declaration: '+path)
+            tree=ET.Element(q+'MetaDataObject',version=version)
+            node=ET.SubElement(tree,q+kind,uuid=oid)
+            if kind not in CONTEXT_PROPERTIES:
+                runtime=metadata_structure.profile(kind)['runtime_name']
+                layout=native_object_profiles.layout(runtime,platform)
+                properties=layout['defaults']|overrides.get(oid,{})
+                native_owner_paths.write_generated_types(node,runtime,name,oid,read(oid)[1],layout)
+            else:
+                properties=CONTEXT_PROPERTIES[kind]
+            props=ET.SubElement(node,q+'Properties')
+            ET.SubElement(props,q+'Name').text=name
+            for prop,value in properties.items():ET.SubElement(props,q+prop).text=value
+            if kind=='ChartOfCharacteristicTypes':
+                types=ET.SubElement(props,q+'Type',{'xmlns:xs':'http://www.w3.org/2001/XMLSchema'})
+                ET.SubElement(types,'{http://v8.1c.ru/8.1/data/core}Type').text='xs:string'
+            if kind=='Subsystem':
+                nested=ET.SubElement(node,q+'ChildObjects')
+                for child,name in sorted(children[oid]):ET.SubElement(nested,q+child).text=name
+            if oid in members:
+                role_rights_members.write_members(node,kind,name,[chain for _,chain in sorted(members[oid].items())],layout)
+            files[path]=ET.tostring(tree,encoding='utf-8',xml_declaration=True)
+            objects[oid]=dict(objects[oid],definition=definition)
+    return dict(data,objects=objects),files,set(scope)
+
+
+def verify_bindings(data,target_data,source,target,platform,plans,objects,projected):
+    result=[]
+    for coverage,cf,context,side in ((data,source,objects,'before'),(target_data,target,projected,'after')):
+        bound={};checked=set();owners={}
+        with ibcmd_backend.open_cf_records(cf,file_backed=True) as read:
+            for key,plan in plans.items():
+                proof=plan[side]
+                if proof:verify_stream(read(key)[1],proof)
+                for name,row in proof.items():
+                    oid=row['owner_id']
+                    metadata=context[oid][0]
+                    if oid not in checked:
+                        chain=native_owner_paths.owner_chain(coverage,oid);path=row['path']
+                        actual=list(native_owner_paths.declarations(coverage,read,platform,[chain],{path},label='Role rights'))
+                        registration=coverage['objects'][oid]
+                        if (actual!=[(oid,row['kind'],row['name'],path)]
+                                or tuple(native.val(metadata[slot]) for slot in (2,3,9))!=
+                                (registration['class_id'],registration['parent_id'],row['name'])):
+                            raise ValueError('Role rights target differs from the native graph: '+name)
+                        checked.add(oid)
+                    reference=row.get('reference_id',oid)
+                    if members:=row.get('members'):
+                        if oid not in owners:owners[oid]=role_rights_members.read_members(read(oid)[1],row)
+                        _,path=role_rights_members.owner_path(name)
+                        if (role_rights_members.member_chain(owners[oid],path)!=members
+                                or not {member['id'] for member in members}<=native_references.feature_ids(metadata)):
+                            raise ValueError('Role rights member differs from the native graph: '+name)
+                    if bound.setdefault(reference,oid)!=oid:
+                        raise ValueError('Ambiguous native role rights target: '+name)
+        result.append(bound)
+    return result

@@ -1,8 +1,10 @@
 """Shared complete-export versions and safe snapshot file writing."""
 from pathlib import Path
-import re,uuid
+import re
 from xml.etree import ElementTree as E
 import configuration_export as export
+import repository_metadata
+import resource_limits as limits
 
 
 def version_map(files):
@@ -21,9 +23,10 @@ def version_map(files):
 
 
 def expected_versions(state):
-    result={oid:row['local'] for oid,row in state['objects'].items()}
-    for row in state['objects'].values():result.update(row['externals'])
-    return {key:uuid.UUID(value).bytes_le.hex()+'00000000' for key,value in result.items()}
+    from repository_cache import record_versions
+
+    return {key:repository_metadata.wire_version(repository_metadata.compiler_uuid(value))
+            for key,value in record_versions(state['objects']).items()}
 
 
 def check_versions(actual,wanted,permitted=(),*,error):
@@ -39,10 +42,24 @@ def verify_complete_versions(files,state,bindings,*,error):
     check_versions(version_map(files),expected_versions(state),permitted_version_gap(bindings),error=error)
 
 
-def write_files(directory,files,*,exclusive=False):
+def write_files(directory,files,*,exclusive=False,file_backed=False,transform=None):
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
+    space=limits.OutputSpace(directory,purpose='XML export') if file_backed else None
+    total_budget=limits.get('export_total_bytes',file_backed=True) if file_backed else None
+    transformed_file_budget=limits.get('export_file_bytes',file_backed=file_backed) if transform is not None else None
+    count_budget=limits.get('export_files',file_backed=True) if file_backed else None
+    if count_budget is not None and len(files)>count_budget:raise ValueError('XML snapshot exceeds export_files')
+    total=0
     for name,raw in files.items():
         path=directory/name
         if Path(name).is_absolute() or '..' in Path(name).parts or directory.resolve() not in path.resolve().parents:raise ValueError('Invalid XML output path')
+        if transform is not None:
+            raw=transform(name,raw)
+            if transformed_file_budget is not None and len(raw)>transformed_file_budget:
+                raise ValueError('Oversized XML snapshot file: '+name)
+        if space:
+            total+=len(raw)
+            if total_budget is not None and total>total_budget:raise ValueError('Oversized XML snapshot')
+            space.consume(len(raw))
         path.parent.mkdir(parents=True,exist_ok=True)
         with path.open('xb' if exclusive else 'wb') as output:output.write(raw)

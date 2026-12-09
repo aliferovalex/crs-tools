@@ -32,6 +32,43 @@ class ExportCoverageTests(unittest.TestCase):
         image={OID+suffix:raw for suffix,raw in streams.items()}
         coverage.require_complete_export(image,{OID:dict(kind=kind,path=path,node=node)},files)
 
+    def test_opaque_recalculation_removal_identifies_native_generated_pairs(self):
+        import compiled_graph
+        import metadata_identifiers
+        import opaque_root_removals
+
+        fixture=json.loads((Path(__file__).parent/'fixtures'/'native_recalculation_module.json').read_text(encoding='utf-8'))
+        oid=fixture['object_id']
+        body=base64.b64decode(fixture['body'])
+        node=ET.fromstring(fixture['xml'])[0]
+        data=dict(objects={oid:dict(parent_id=OID,class_id=metadata_identifiers.class_id('Recalculation'),
+                                   definition=None,entries=[oid,oid+'.0'])})
+        proof=opaque_root_removals.prove(data,{oid:body},{oid},'8.5.1.1529')[oid]
+        self.assertEqual(set(proof['generated']),compiled_graph.generated(dict(node=node)))
+        self.assertEqual(len(proof['generated']),6)
+        self.assertEqual(proof['children'],{})
+        invalid=body.replace(b'{0,\r\n{3,',b'{1,\r\n{3,',1)
+        self.assertNotEqual(invalid,body)
+        with self.assertRaisesRegex(ValueError,'common identity container'):
+            opaque_root_removals.prove(data,{oid:invalid},{oid},'8.5.1.1529')
+
+    def test_opaque_template_removal_requires_the_measured_header(self):
+        import metadata_identifiers
+        import opaque_root_removals
+
+        identity=f'{{3,{{1,0,{OID}}},"TextDocument",{{0}},"",0,0,{s.ZERO},0}}'
+        headers={'CommonTemplate':f'{{4,{identity},4}}','Template':f'{{2,4,{identity}}}'}
+        for kind,header in headers.items():
+            with self.subTest(kind=kind):
+                data=dict(objects={OID:dict(parent_id=s.ZERO,class_id=metadata_identifiers.class_id(kind),
+                                            entries=[OID,OID+'.0'])})
+                body=f'{{1,{header},0}}'.encode('utf-8-sig')
+                proof=opaque_root_removals.prove(data,{OID:body},{OID},'8.5.1.1529')[OID]
+                self.assertEqual((proof['name'],proof['generated']),('TextDocument',[]))
+                unexpected=f'{{1,{header},1,{{0}}}}'.encode('utf-8-sig')
+                with self.assertRaisesRegex(ValueError,'Unsupported reference type native layout'):
+                    opaque_root_removals.prove(data,{OID:unexpected},{OID},'8.5.1.1529')
+
     def test_root_picture_decoder_requires_the_exact_binary_inventory(self):
         import root_asset_export
 

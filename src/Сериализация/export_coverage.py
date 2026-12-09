@@ -16,6 +16,7 @@ import native_metadata as s
 import native_predefined_reader
 import native_resource_references
 import native_streams
+import xml_compare
 
 Q='{http://v8.1c.ru/8.3/MDClasses}'
 XR='{http://v8.1c.ru/8.3/xcf/readable}'
@@ -57,26 +58,48 @@ def companion_outputs(outputs,names,read_file):
     for key,paths in list(result.items()):
         if '.' not in key:continue
         for primary in list(paths):
-            if Path(primary).suffix.lower()!='.xml':continue
-            prefix=str(Path(primary).with_suffix(''))+'/'
+            if not xml_compare.xml_source_file(primary):continue
+            definition=xml_compare.is_ws_definition(primary)
+            directory=Path(primary).parent if definition else Path(primary).with_suffix('')
+            prefix=str(directory)+'/'
             start=bisect_left(names,prefix);children=[]
             for index in range(start,len(names)):
                 if not names[index].startswith(prefix):break
+                if definition and (names[index]==primary or Path(names[index]).parent!=directory):continue
                 children.append(names[index])
             if Path(primary).name!='Flowchart.xml' and (not children or all(claims.get(name)=={key} for name in children)):continue
-            raw=read_file(primary)
-            if b'<!DOCTYPE' in raw.upper() or b'<!ENTITY' in raw.upper():raise ValueError('Unsafe compound resource XML')
-            root=ET.fromstring(raw)
-            if root.get('version') not in ('2.20','2.21'):continue
-            if root.tag==native_streams.SCHEME+'GraphicalSchema':
-                declared={prefix+'Items/'+item+'/'+file for item,file in native_streams.graphical_pictures(root)}
-                if set(children)!=declared:raise ValueError('Graphical scheme picture inventory differs from XML: '+primary)
-            elif root.tag not in roots:continue
+            if not definition:
+                raw=read_file(primary)
+                if b'<!DOCTYPE' in raw.upper() or b'<!ENTITY' in raw.upper():raise ValueError('Unsafe compound resource XML')
+                root=ET.fromstring(raw)
+                if root.get('version') not in ('2.20','2.21'):continue
+                if root.tag==native_streams.SCHEME+'GraphicalSchema':
+                    declared={prefix+'Items/'+item+'/'+file for item,file in native_streams.graphical_pictures(root)}
+                    if set(children)!=declared:raise ValueError('Graphical scheme picture inventory differs from XML: '+primary)
+                elif root.tag not in roots:continue
             for name in children:
                 if claims.get(name,set())-{key}:raise ValueError('Compound resource file has competing native owners: '+name)
                 if name not in paths:paths.append(name)
                 claims[name]={key}
     return result
+
+
+def ws_definition(raw):
+    """Read the WSDL and import members without interpreting their schemas."""
+    stream=io.BytesIO(raw)
+    container=cf_container.detect_format(stream)
+    container.read(stream)
+    names=set();definitions=[];imports={}
+    for name,file in container.files.items():
+        native_streams.asset_component(name)
+        folded=name.casefold()
+        if folded in names or folded=='wsdefinition.xml':raise ValueError('Conflicting WSReference member name: '+name)
+        names.add(folded)
+        data=b''.join(file.data)
+        if Path(name).suffix.lower()=='.wsdl':definitions.append(data)
+        else:imports[name]=data
+    if len(definitions)!=1:raise ValueError('WSReference container must have one WSDL member')
+    return definitions[0],imports
 
 
 def _module(raw):
@@ -121,32 +144,48 @@ def _form_module(raw):
     raise ValueError('Unsupported native managed form module slot')
 
 
-def _help(raw,path,files,require,*,exact=False):
-    fields=_group(raw)
+def help_slots(fields):
+    """Find the native page and attachment slots without discarding other fields."""
     if len(fields)<2 or s.val(fields[0])!='5':raise ValueError('Unsupported native help record')
-    count=int(s.val(fields[1]));pos=2;pages=[];attachments=[];contents={}
+    count=int(s.val(fields[1]));pos=2;pages={};attachments={}
     if count<0 or count>(len(fields)-2)//2:raise ValueError('Invalid native help page count')
-    def payload(node):
-        if not isinstance(node,list) or len(node)!=1:raise ValueError('Invalid native help payload')
-        token=s.val(node[0])
-        if not token.startswith('#base64:'):raise ValueError('Invalid native help payload')
-        return base64.b64decode(''.join(token[8:].split()),validate=True)
+    def add(slots,name,index):
+        name=native_streams.asset_component(name)
+        if name in slots:raise ValueError('Duplicate native help filenames')
+        slots[name]=index
     for _ in range(count):
         language=fields[pos]
         if not isinstance(language,s.Atom) or not language.quoted:raise ValueError('Invalid help language')
-        page=native_streams.asset_component(s.val(language));pages.append(page);contents[page+'.html']=payload(fields[pos+1]);pos+=2
+        add(pages,s.val(language),pos+1);pos+=2
     if pos<len(fields):
         size=int(s.val(fields[pos]));pos+=1
         if size<0 or size>(len(fields)-pos)//2:raise ValueError('Invalid help attachment count')
         for _ in range(size):
+            if pos+1>=len(fields):raise ValueError('Invalid native help attachment count')
             name=fields[pos]
             if not isinstance(name,s.Atom) or not name.quoted:raise ValueError('Invalid help attachment name')
-            attachments.append(native_streams.asset_component(s.val(name)));pos+=1
-            if pos<len(fields) and isinstance(fields[pos],s.Atom) and s.val(fields[pos]).isdigit():pos+=1
-            contents['_files/'+attachments[-1]]=payload(fields[pos]);pos+=1
+            pos+=1
+            if isinstance(fields[pos],s.Atom) and s.val(fields[pos]).isdigit():pos+=1
+            if pos>=len(fields):raise ValueError('Invalid native help payload')
+            add(attachments,s.val(name),pos);pos+=1
     if pos!=len(fields):raise ValueError('Unmapped native help fields')
-    if len(set(pages))!=len(pages) or len(set(attachments))!=len(attachments):
-        raise ValueError('Duplicate native help filenames')
+    return pages,attachments
+
+
+def help_payload(node):
+    if not isinstance(node,list) or len(node)!=1:raise ValueError('Invalid native help payload')
+    field=node[0]
+    if not isinstance(field,s.Atom) or field.quoted:raise ValueError('Invalid native help payload')
+    token=s.val(field)
+    if not token.startswith('#base64:'):raise ValueError('Invalid native help payload')
+    return base64.b64decode(''.join(token[8:].split()),validate=True)
+
+
+def _help(raw,path,files,require,*,exact=False):
+    fields=_group(raw)
+    pages,attachments=help_slots(fields)
+    contents={name+'.html':help_payload(fields[slot]) for name,slot in pages.items()}
+    contents.update({'_files/'+name:help_payload(fields[slot]) for name,slot in attachments.items()})
     if not pages and not attachments:
         if path in files:require(path)
         return
@@ -159,8 +198,18 @@ def _help(raw,path,files,require,*,exact=False):
         target=str(directory/name)
         if name.startswith('_files/') and target not in files and str(directory/name[7:]) in files:target=str(directory/name[7:])
         require(target)
-        same=(files[target].replace(b'\r\n',b'\n')==expected.replace(b'\r\n',b'\n')) if not name.startswith('_files/') else files[target]==expected
-        if exact and not same:raise ValueError('Compiler changed native help content: '+target)
+        if exact:
+            actual=files[target]
+            same=actual==expected if name.startswith('_files/') else xml_compare.file_equal(target,expected,actual)
+            if not same:raise ValueError('Compiler changed native help content: '+target)
+
+
+class OmittedPredefinedExport(ValueError):
+    """Verified native predefined data had no corresponding exported file."""
+    def __init__(self,stream,path):
+        super().__init__('Compiler omitted nonempty predefined data from complete XML export: '+path)
+        self.stream=stream
+        self.path=path
 
 
 def require_complete_export(image,records,files,*,exact_streams=()):
@@ -170,10 +219,11 @@ def require_complete_export(image,records,files,*,exact_streams=()):
     vendor.verify_image(image,bindings,files)
     vendor_keys=set(bindings.values())
     records=native_streams.asset_owners(records)
-    for name,raw in sorted(image.items()):
+    for name in sorted(image):
         if name in vendor_keys:continue
         owner,separator,suffix=name.partition('.')
         if not separator or not re.fullmatch(r'[0-9a-fA-F-]{36}',owner):continue
+        raw=image[name]
         if not raw:continue
         record=records.get(owner)
         if record is None:raise ValueError('Native stream owner is absent from XML export: '+name)
@@ -187,7 +237,7 @@ def require_complete_export(image,records,files,*,exact_streams=()):
         if codec=='Predefined':
             values=native_predefined_reader.read(raw,kind) if kind=='ChartOfCalculationTypes' or path not in files else None
             if path not in files and values:
-                raise ValueError('Compiler omitted nonempty predefined data from complete XML export: '+path)
+                raise OmittedPredefinedExport(name,path)
             if path in files:require(path)
         elif codec=='Module':
             text=_module(raw)
@@ -198,16 +248,33 @@ def require_complete_export(image,records,files,*,exact_streams=()):
             module=str(Path(path).with_suffix('')/'Module.bsl')
             if _form_module(raw) or module in files:require(module)
         elif codec=='Help':_help(raw,path,files,require,exact=name in exact_streams)
+        elif codec=='WSDefinition':
+            definition,imports=ws_definition(raw)
+            require(path)
+            if not xml_compare.file_equal(path,definition,files[path]):
+                raise ValueError('Compiler changed native WSDL: '+path)
+            for filename,expected in imports.items():
+                relative=str(Path(path).parent/filename)
+                require(relative)
+                if files[relative]!=expected:raise ValueError('Compiler changed native WSReference import: '+relative)
         elif codec=='Picture':
             require(path)
-            for node in ET.fromstring(files[path]).iter(XR+'Abs'):
+            if name in exact_streams:
+                import native_picture
+                filename,transparent,point=native_picture.declaration(files[path])
+                binary=str(Path(path).with_suffix('')/filename)
+                require(binary)
+                if native_picture.payload(raw)!=(files[binary],transparent,point):
+                    raise ValueError('Compiler changed native picture content or options: '+path)
+            else:
+                for node in ET.fromstring(files[path]).iter(XR+'Abs'):
                     require(str(Path(path).with_suffix('')/native_streams.asset_component(node.text)))
         elif codec=='Flowchart' or codec=='Template':
             # The declaration selects the whole-file representation.
             node=record.get('node');template_type=None
             if node is not None:
                 template_type=next((n.text for n in node.iter() if n.tag.rsplit('}',1)[-1]=='TemplateType'),None)
-            if template_type=='HTMLDocument':_help(raw,path,files,require)
+            if template_type=='HTMLDocument':_help(raw,path,files,require,exact=name in exact_streams)
             elif codec=='Flowchart' or template_type=='GraphicalSchema':
                 require(path)
                 for item,file in native_streams.graphical_pictures(ET.fromstring(files[path])):

@@ -1,7 +1,10 @@
 """Incomplete XML cannot delete/replace the complete native configuration."""
 import copy
 from contextlib import nullcontext
+import errno
+import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -87,6 +90,84 @@ class PartialBaselineTests(unittest.TestCase):
              mock.patch.object(repository_cache.Cache,'load',side_effect=AssertionError('Complete native image must not be decoded')):
             return baseline.run(dict(self.request,**extra))
 
+    def publish_current_cache(self):
+        stored = self.cf.parent/'repository-state.json'
+        partial.json_file(stored, self.state)
+        partial.json_file(self.cache/'current.json',
+                          dict(generation=self.state['generation'], state_sha256=repository_cache.digest(stored.read_bytes())))
+
+    def reuse(self, working, *, allow_partial=True, **binding):
+        expected = {key: self.state[key] for key in ('repository_version', 'repository_id', 'platform')}
+        return baseline.reuse_current(repository_cache.Cache(self.cache), working,
+                                      allow_partial=allow_partial, **(expected | binding))
+
+    def test_revision6_coverage_uses_projected_dump_versions_and_preserves_native_tokens(self):
+        from export_snapshot import expected_versions
+        import native_metadata
+
+        row=self.state['objects'][self.selected]
+        stream=self.selected+'.0'
+        row['local']='ab'*20
+        image=ibcmd_backend.read_cf(self.cf)
+        row['externals'][stream]=hashlib.sha1(native_metadata.compress(image[stream])).hexdigest()
+        image['versions']=repository_cache.service_versions(image,self.state['objects'])
+        ibcmd_backend.write_cf(self.cf,image)
+        self.state['cf_sha256']=repository_cache.digest(self.cf.read_bytes())
+        dump=self.xml/'ConfigDumpInfo.xml';tree=ET.parse(dump)
+        projected=expected_versions(self.state)
+        for node in tree.iter(export.D+'Metadata'):
+            if node.get('configVersion') is not None:node.set('configVersion',projected[node.get('id')])
+        tree.write(dump,encoding='utf-8',xml_declaration=True)
+        result=self.initialize()
+        coverage=partial.verify(Path(result['manifest_file']).parent,result)
+        self.assertEqual(coverage['objects'][self.selected]['local_version'],row['local'])
+        self.assertEqual(coverage['entries'][stream]['version'],row['externals'][stream])
+
+    def test_partial_workspace_reuse_preserves_edit_and_requires_matching_binding(self):
+        result = self.initialize()
+        self.publish_current_cache()
+        working = Path(result['working_directory'])
+        edited = working/'Configuration.xml'
+        raw = edited.read_bytes() + b'\n'
+        edited.write_bytes(raw)
+        pointer = (self.cache/'baseline.json').read_bytes()
+
+        with mock.patch.object(ibcmd_backend.Compiler, 'export_configuration',
+                               side_effect=AssertionError('A current workspace must not export again')):
+            reused = self.reuse(working)
+        self.assertEqual(reused, dict(result, reused=True, working_directory_created=False))
+        self.assertEqual(edited.read_bytes(), raw)
+        self.assertEqual((self.cache/'baseline.json').read_bytes(), pointer)
+        self.assertIsNone(self.reuse(working, allow_partial=False))
+        self.assertIsNone(self.reuse(working, repository_version=str(uuid.uuid4())))
+        self.assertIsNone(self.reuse(working, repository_id=str(uuid.uuid4())))
+        self.assertIsNone(self.reuse(working.parent))
+        (working/partial.MARKER).unlink()
+        with self.assertRaisesRegex(ValueError, 'belongs to another partial baseline'):
+            self.reuse(working)
+
+    def test_complete_workspace_reuse_checks_frozen_source_and_working_identity(self):
+        shutil.copytree(Path(__file__).with_name('fixtures')/'ibcmd_document'/'baseline', self.xml, dirs_exist_ok=True)
+        working = self.work/'complete-workspace'
+        shutil.copytree(self.xml, working)
+        cache = repository_cache.Cache(self.cache)
+        manifest = {key: self.state[key] for key in ('repository_version', 'repository_id', 'platform', 'root_id', 'cf_sha256')}
+        result = baseline.publish(cache, self.folder, dict(manifest, schema=1, baseline_id=self.identity,
+            cache_generation=self.state['generation'], xml_fingerprint=export.fingerprint(export.index_files(self.xml)),
+            working_directory=str(working), working_directory_created=True))
+        self.publish_current_cache()
+        target = working/'Configuration.xml'
+        edit = target.read_bytes() + b'\n'
+        target.write_bytes(edit)
+        self.assertEqual(self.reuse(working, allow_partial=False), dict(result, reused=True, working_directory_created=False))
+        self.assertEqual(target.read_bytes(), edit)
+        target.write_bytes(edit.replace(self.state['root_id'].encode(), str(uuid.uuid4()).encode()))
+        with self.assertRaisesRegex(ValueError, 'declaration differs from native identity'):
+            self.reuse(working, allow_partial=False)
+        (self.xml/'Configuration.xml').write_bytes(edit)
+        with self.assertRaisesRegex(ValueError, 'Frozen baseline XML was modified'):
+            self.reuse(working, allow_partial=False)
+
     def test_sparse_basis_keeps_missing_owner_and_complete_cf(self):
         cf=self.cf.read_bytes();result=self.initialize()
         self.assertEqual(result['kind'],'partial');self.assertFalse(result['automatic_deletion'])
@@ -153,7 +234,7 @@ class PartialBaselineTests(unittest.TestCase):
         for suffix,name in (('.3',help_index),('.6',module),('.9',interfaces[0]),('.a',interfaces[1]),('.b',wrong_route)):
             key=root_id+suffix
             self.state['objects'][root_id]['externals'][key]=version
-            image[key]=b'unchanged native module'
+            image[key]=b'{7,0,0,0,0,0,0}' if name in interfaces else b'unchanged native module'
             raw=source if name in interfaces else help_source if name==help_index else b'// source\n'
             (self.xml/name).write_bytes(raw)
             ET.SubElement(tree.getroot(),export.D+'Metadata',dict(id=key,configVersion=uuid.UUID(version).bytes_le.hex()+'00000000'))
@@ -286,6 +367,61 @@ class PartialBaselineTests(unittest.TestCase):
              mock.patch.object(ibcmd_backend.Compiler,'execute',autospec=True,side_effect=execute):
             result=baseline.initialize(request)
         self.assertEqual(result['export_counts']['failed'],1)
+
+    def test_disk_full_report_preserves_the_active_partial_baseline(self):
+        previous=self.initialize()
+        disk_error=112 if os.name=='nt' else errno.ENOSPC
+        self.rows[-1].update(disposition='failed',outputs=[],message=f'failed to write XML (os error {disk_error})')
+        self.recount()
+        exe=self.work/'compiler.exe';exe.touch()
+        request=dict(self.request,mode='initialize',executable=str(exe),allow_partial=True,
+                     working_directory=str(self.work/'replacement'))
+
+        def execute(compiler,*args):
+            shutil.copytree(self.xml,args[3])
+            report=copy.deepcopy(self.report);report['output_dir']=str(args[3])
+            raise ibcmd_backend.CompilationRejected('entry failure',['entry_export_failed'],report)
+
+        with mock.patch.object(repository_cache.Cache,'load_state',return_value=(self.state,self.cf)),\
+             mock.patch.object(ibcmd_backend.Compiler,'execute',autospec=True,side_effect=execute),\
+             mock.patch('external_form_export.recover') as recover:
+            with self.assertRaisesRegex(ValueError,'Insufficient disk space for XML export'):
+                baseline.initialize(request)
+            recover.assert_not_called()
+        folder,=set((self.cache/'baselines').iterdir())-{self.folder}
+        saved=json.loads((folder/'export-report.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['export']['storage']['failed'],1)
+        self.assertFalse((folder/'manifest.json').exists())
+        self.assertFalse(Path(request['working_directory']).exists())
+        self.assertEqual(baseline.read(self.cache),previous)
+
+        self.report['output_dir']=str(folder/'xml')
+        with mock.patch.object(partial,'scan') as scan:
+            with self.assertRaisesRegex(ValueError,'Insufficient disk space for XML export'):
+                self.initialize(snapshot_id=folder.name,working_directory=request['working_directory'])
+            scan.assert_not_called()
+        self.assertEqual(baseline.read(self.cache),previous)
+
+    def test_returned_report_survives_invalid_coverage(self):
+        exe=self.work/'compiler.exe';exe.touch()
+        request=dict(self.request,mode='initialize',executable=str(exe),allow_partial=True)
+
+        def execute(compiler,*args):
+            shutil.copytree(self.xml,args[3])
+            report=copy.deepcopy(self.report)
+            report['output_dir']=str(args[3])
+            report['export']['files_written']+=1
+            return report
+
+        with mock.patch.object(repository_cache.Cache,'load_state',return_value=(self.state,self.cf)),\
+             mock.patch.object(ibcmd_backend.Compiler,'execute',autospec=True,side_effect=execute):
+            with self.assertRaisesRegex(ValueError,'file count differs'):
+                baseline.initialize(request)
+        folder,=set((self.cache/'baselines').iterdir())-{self.folder}
+        saved=json.loads((folder/'export-report.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['export']['files_written'],self.report['export']['files_written']+1)
+        self.assertFalse((folder/'manifest.json').exists())
+        self.assertFalse((self.cache/'baseline.json').exists())
 
     def test_limits_apply_to_partial_files_and_fatal_failure_keeps_pointer_absent(self):
         with resource_limits.scope(dict(export_files=1)):

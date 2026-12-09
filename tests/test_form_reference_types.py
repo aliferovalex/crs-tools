@@ -98,6 +98,47 @@ def local_column_form(original, type_name, column, table=None):
 
 
 class FormReferenceTypesTests(unittest.TestCase):
+    def test_type_id_replacement_reorders_only_the_affected_canonical_pattern(self):
+        retained='22222222-7214-45df-8222-1c878a222222'
+        old='eeeeeeee-82e4-48b0-8eee-29d52beeeeee'
+        new='01010101-a63a-4b80-8101-7c84db010101'
+        other=['33333333-7214-45df-8222-1c878a222222','44444444-7214-45df-8222-1c878a222222']
+
+        def pattern(*ids):
+            return [s.atom('Pattern',True),*([s.atom('#',True),s.atom(type_id)] for type_id in ids)]
+
+        before=s.text_bytes([[pattern(retained,old),pattern(*other)]])
+        after=s.text_bytes([[pattern(new,retained),pattern(*other)]])
+        metadata_references.verify_native_substitutions(before,after,{},types={old:new})
+        unrelated=s.text_bytes([[pattern(new,retained),pattern(*reversed(other))]])
+        with self.assertRaisesRegex(ValueError,'outside verified'):
+            metadata_references.verify_native_substitutions(before,unrelated,{},types={old:new})
+
+    def test_type_id_replacement_keeps_primitive_qualifiers(self):
+        old=b'eeeeeeee-82e4-48b0-8eee-29d52beeeeee'
+        new=b'01010101-a63a-4b80-8101-7c84db010101'
+        mapping={old.decode():new.decode()}
+        before=b'{"Pattern",\r\n{"S",9,0},\r\n{"#",'+old+b'}}'
+        after=b'{"Pattern",\r\n{"#",'+new+b'},\r\n{"S",9,0}}'
+        metadata_references.verify_native_substitutions(before,after,{},types=mapping)
+        with self.assertRaisesRegex(ValueError,'outside verified'):
+            metadata_references.verify_native_substitutions(before,after.replace(b'9,0',b'10,0'),{},types=mapping)
+        noncanonical=b'{"Pattern",\r\n{"#",'+old+b'},\r\n{"S",9,0}}'
+        with self.assertRaisesRegex(ValueError,'outside verified'):
+            metadata_references.verify_native_substitutions(noncanonical,
+                b'{"Pattern",\r\n{"S",9,0},\r\n{"#",'+new+b'}}',{},types=mapping)
+
+    def test_form_type_rename_only_changes_qnames_in_the_configuration_namespace(self):
+        old='CatalogObject.Old'
+        xml=form('cfg:'+old).replace('<Attributes>',
+            '<Title>cfg:'+old+'</Title><Attributes xmlns:other="urn:other">')
+        xml=xml.replace('</Attribute>',
+            '<v8:TypeSet>other:'+old+'</v8:TypeSet><v8:Type/></Attribute>')
+        result=forms.project_type_names(xml.encode('utf-8'),{old:'CatalogObject.New'}).decode('utf-8')
+        self.assertIn('cfg:CatalogObject.New',result)
+        self.assertIn('other:CatalogObject.Old',result)
+        self.assertIn('>cfg:CatalogObject.Old<',result)
+
     def external_sources(self):
         from test_repository_cache import ROOT,context,docs,snapshot
 

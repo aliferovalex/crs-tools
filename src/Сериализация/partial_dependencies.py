@@ -1,9 +1,10 @@
 """Reuse compiled dependency rules over a verified partial declaration closure.
 
-Only participating declarations and native records are read. Complete stored
-children come from the coherent repository context; unavailable XML is never
-fabricated, and opaque companions cannot justify removing an old dependency.
+Complete stored children come from the coherent repository context. Deletions
+also inspect retained native bodies when an identity can survive outside the graph.
+Unavailable XML is never fabricated.
 """
+from contextlib import ExitStack
 from pathlib import Path
 import copy
 
@@ -26,6 +27,7 @@ import native_metadata as native
 import native_streams
 import partial_baseline
 import partial_compilation
+import xml_compare
 import xml_namespaces
 import xml_type_text
 
@@ -41,12 +43,13 @@ def type_names(text):
     return result
 
 
-def reconcile_opaque_root_links(data,state,objects,rows,root,body,links,source,frozen,*,projected=None,opaque_generated=None,
-                                read_source=None,ensure_declaration=None):
+def reconcile_opaque_resource_links(data,state,objects,rows,owner_id,body,links,source,frozen,*,projected=None,opaque_generated=None,
+                                read_source=None,ensure_declaration=None,native_home_forms=None,
+                                owner_kind='Configuration',native_generated=None):
     """Modify only dependencies witnessed in the changed native resources."""
     from native_resource_references import READERS, references
 
-    previous=native.metadata_relations(objects[root][0][14])
+    previous=native.metadata_relations(objects[owner_id][0][14])
     if read_source is None:read_source=lambda names:ibcmd_backend.read_records(source,names)
     features={native.val(value):oid for oid,docs in objects.items() for value in docs[0][13][1:]}
     final=objects if projected is None else projected
@@ -56,7 +59,8 @@ def reconcile_opaque_root_links(data,state,objects,rows,root,body,links,source,f
             if features.setdefault(key,oid)!=oid:raise ValueError('Conflicting feature owner in configuration resource graph')
 
     def owner(value):
-        return value if value in objects or value in final or features.get(value)==root else features.get(value)
+        if value in objects or value in final or owner_kind=='Configuration' and features.get(value)==owner_id:return value
+        return features.get(value)
 
     def verify_owner(value):
         oid=features.get(value,value)
@@ -67,15 +71,26 @@ def reconcile_opaque_root_links(data,state,objects,rows,root,body,links,source,f
 
     original=set().union(*(before for before,_ in links.values()))
     updated=set().union(*(after for _,after in links.values()))
-    if any(owner(value) is None and previous.get(value)==0 for value in original-updated):
+    flags={0}
+    if owner_kind=='ExchangePlan':
+        routes=native_streams.routes(owner_kind)
+        if links and all(routes.get('.'+key.partition('.')[2],{}).get('codec')=='ExchangePlanContent' for key in links):
+            flags.add(1)
+    if any(owner(value) is None and previous.get(value) in flags for value in original-updated):
         raise ValueError('Removed configuration resource dependency cannot be bound to an owner')
     retained={owner(value) for value in updated}
     removed={owner(value) for value in original}-retained
-    pending={value for value in removed if previous.get(value)==0}
+    pending={value for value in removed if previous.get(value) in flags}
+    if 1 in flags:
+        import metadata_context
+
+        header=objects[owner_id][0]
+        pending.difference_update({native.val(header[3]),*(child for child,_ in metadata_context.children(header))})
     result=dict(previous);dependencies=set()
     for value in sorted(updated-original):
         target=owner(value)
-        if target is None or target==root:
+        if target==owner_id and owner_kind!='Configuration':continue
+        if target is None or target==owner_id:
             raise ValueError('Unknown configuration resource dependency: '+value)
         verified=verify_owner(target)
         if verified not in final:raise ValueError('Configuration resource references a removed object: '+value)
@@ -85,9 +100,9 @@ def reconcile_opaque_root_links(data,state,objects,rows,root,body,links,source,f
     if pending:
         retained_ids=updated|compiled_graph.atoms(native.Parser(body.decode('utf-8-sig')).documents())
         pending.difference_update(owner(value) for value in retained_ids)
-        streams=set(state['objects'][root]['externals'])-links.keys()
-        assets={key:dict(kind='Configuration',object_id=root) for key in native_streams.identities(objects[root][0])}
-        roles=native_streams.roles('Configuration',root,streams,assets)
+        streams=set(state['objects'][owner_id]['externals'])-links.keys()
+        assets={key:dict(kind=owner_kind,object_id=owner_id) for key in native_streams.identities(objects[owner_id][0])}
+        roles=native_streams.roles(owner_kind,owner_id,streams,assets)
         structured={key for key in streams if roles[key] in READERS}
         if pending and structured:
             for key,raw in read_source(structured).items():
@@ -95,19 +110,24 @@ def reconcile_opaque_root_links(data,state,objects,rows,root,body,links,source,f
             pending.difference_update(owner(value) for value in retained_ids)
         if pending:
             verified_codecs={'Module','Picture','Help','ClientApplicationInterface'}
-            routes=native_streams.routes('Configuration')
+            routes=native_streams.routes(owner_kind)
             for key in sorted(streams-structured):
                 route=routes.get('.'+key.partition('.')[2],{})
                 if route.get('codec') not in verified_codecs and route.get('role')!='MobileClientSignature':
                     raise ValueError('Cannot verify removed configuration dependency through native stream: '+key)
         for value in sorted(pending):
             oid=verify_owner(value);dependencies.add(oid)
-            if oid!=root:
+            if oid!=owner_id:
                 definition=data['objects'][oid]['definition']
-                if definition is None:
-                    if oid in final or oid not in (opaque_generated or {}):
+                if oid in (native_home_forms or {}):
+                    generated=compiled_graph.generated(native_home_forms[oid])
+                elif definition is None:
+                    if oid not in final and oid in (opaque_generated or {}):
+                        generated=opaque_generated[oid]
+                    elif native_generated is not None:
+                        generated=native_generated(oid)
+                    else:
                         raise ValueError('Removed configuration dependency needs a verified target: '+oid)
-                    generated=opaque_generated[oid]
                 else:
                     if ensure_declaration is not None:ensure_declaration(oid)
                     path=definition['path']
@@ -124,11 +144,17 @@ def reconcile_opaque_root_links(data,state,objects,rows,root,body,links,source,f
 
 
 def reconcile(request,review,data,state,objects,rows,frames,changed,source,folder,*,feature_updates=None,
-              read_source=None,read_target=None,ensure_declaration=None):
+              read_source=None,read_target=None,ensure_declaration=None,iter_source_bodies=None,opaque_forms=None,final_state=None,
+              native_home_forms=None,opaque_templates=None):
     directory=Path(request['compilation_directory']);submitted=directory/'submitted'
     if not isinstance(review.get('submitted_files'),dict):
         raise ValueError('Partial reference changes require graph declarations from a current whole-file compilation')
-    declarations={};targets={};texts={};used=set();frozen_declarations={}
+    declarations={};targets={};texts={};used=set();frozen_declarations={};whole_declarations={}
+    opaque_forms=opaque_forms or {}
+    opaque_templates=opaque_templates or {}
+    native_home_forms=native_home_forms or {}
+    final_records,final_objects=final_state if final_state is not None else ({},objects)
+    renamed_paths=review.get('renamed_paths',{})
     def frozen_declaration(oid):
         if oid not in frozen_declarations:
             name=data['objects'][oid]['definition']['path'];proof=data['files'][name]
@@ -136,8 +162,58 @@ def reconcile(request,review,data,state,objects,rows,frames,changed,source,folde
             frozen_declarations[oid]=partial_baseline.metadata(path,oid,proof['sha256']),path.read_bytes()
         return frozen_declarations[oid]
 
+    def whole_records(oid):
+        if oid not in whole_declarations:
+            definition=data['objects'][oid]['definition']
+            name=definition['path']
+            old,raw=frozen_declaration(oid)
+            common=dict(id=oid,kind=definition['kind'],name=definition['name'],path=name,
+                        parent_id=state['objects'][oid]['parent_id'])
+            previous=dict(common,node=old,xml=raw.decode('utf-8-sig'))
+            current=None
+            if oid in final_objects:
+                current=final_records.get(oid,previous)
+                if final_state is None and oid in review['object_ids'] and name in review['submitted_files']:
+                    proof=review['submitted_files'][name]
+                    path=partial_compilation.frozen_file(submitted,name,proof)
+                    new=partial_baseline.metadata(path,oid,proof['sha256'])
+                    current=dict(common,node=new,xml=path.read_bytes().decode('utf-8-sig'))
+            whole_declarations[oid]=(previous,current)
+        return whole_declarations[oid]
+
     def load(oid,required=True):
-        if oid in declarations:return True
+        if oid in declarations or oid in targets:return True
+        if oid in native_home_forms and oid not in opaque_forms:
+            record=native_home_forms[oid]
+            declarations[oid]=dict(record)
+            if oid in final_objects:
+                targets[oid]=dict(record)
+                texts[oid]=(record['xml'],record['xml'])
+            used.add(oid)
+            return True
+        if oid in opaque_forms or oid in opaque_templates:
+            import opaque_help
+            from platform_profiles import version_parts
+            from xml.etree import ElementTree as ET
+
+            route=(opaque_forms if oid in opaque_forms else opaque_templates)[oid]
+            path=route.get('definition') or route['path'][:-len('/Ext/Form.xml')]+'.xml'
+            name=native.val(frames[oid].metadata[9])
+            if route['owner_id']!=oid or name!=path.split('/')[-1][:-4] or rows.get(oid)!=state['objects'].get(oid):
+                raise ValueError('Opaque resource identity differs from current source: '+oid)
+            dialect='2.20' if version_parts(review['platform'])[:2]<=(8,3) else '2.21'
+            if oid in opaque_forms:
+                raw=opaque_help.form_declaration(oid,name,dialect,kind=route['kind'])
+            else:
+                from opaque_templates import declaration
+                raw=declaration(oid,route['kind'],name,route['template_type'],dialect)
+            record=dict(id=oid,kind=route['kind'],name=name,path=path,parent_id=state['objects'][oid]['parent_id'],
+                node=ET.fromstring(raw)[0],xml=raw.decode('utf-8'))
+            declarations[oid]=dict(record);targets[oid]=dict(record);texts[oid]=(record['xml'],record['xml']);used.add(oid)
+            return True
+        if oid not in objects and oid in final_records:
+            targets[oid]=dict(final_records[oid])
+            return True
         definition=data['objects'].get(oid,{}).get('definition')
         if not required and (definition is None or definition['path'] not in data['files']):return False
         if ensure_declaration is not None:ensure_declaration(oid)
@@ -146,25 +222,38 @@ def reconcile(request,review,data,state,objects,rows,frames,changed,source,folde
             if required:raise ValueError('Referenced partial object has no verified XML declaration: '+oid)
             return False
         if rows.get(oid)!=state['objects'].get(oid):raise ValueError('Referenced object version differs from partial source: '+oid)
-        name=definition['path'];old,raw=frozen_declaration(oid)
-        new=old;target=raw
-        if oid in review['object_ids']:
-            proof=review['submitted_files'].get(name)
-            if proof is None:raise ValueError('Missing whole target declaration for reference reconciliation')
-            path=partial_compilation.frozen_file(submitted,name,proof);target=path.read_bytes()
-            new=partial_baseline.metadata(path,oid,proof['sha256'])
-            partial_compilation.inline_changes(old,new)
-        common=dict(id=oid,kind=definition['kind'],name=definition['name'],path=name,parent_id=state['objects'][oid]['parent_id'])
-        declarations[oid]=dict(common,node=old,xml=raw.decode('utf-8-sig'))
-        targets[oid]=dict(common,node=new,xml=target.decode('utf-8-sig'))
-        texts[oid]=(declarations[oid]['xml'],targets[oid]['xml']);used.add(oid)
+        if oid in review['object_ids'] and final_state is None:
+            if definition['path'] not in review['submitted_files']:
+                raise ValueError('Missing whole target declaration for reference reconciliation')
+        previous,current=whole_records(oid)
+        if final_state is None and current is not None and current is not previous:
+            partial_compilation.inline_changes(previous['node'],current['node'])
+        declarations[oid]=dict(previous)
+        if current is not None:
+            targets[oid]=dict(current)
+            texts[oid]=(previous['xml'],current['xml'])
+        used.add(oid)
         return True
+
+    def type_candidates(oid):
+        if oid in declarations or oid in targets:
+            return declarations.get(oid),targets.get(oid)
+        if oid not in objects:
+            return None,final_records.get(oid)
+        if oid in native_home_forms:
+            record=native_home_forms[oid]
+            return record, record if oid in final_objects else None
+        if data['objects'][oid]['definition'] is not None:
+            return whole_records(oid)
+        return None,final_records.get(oid)
     features={}
-    for oid,docs in objects.items():
-        for value in docs[0][13][1:]:
-            key=native.val(value)
-            if key in features and features[key]!=oid:raise ValueError('Ambiguous context feature owner')
-            features[key]=oid
+    contexts=(objects,) if final_state is None else (objects,final_objects)
+    for context in contexts:
+        for oid,docs in context.items():
+            for value in docs[0][13][1:]:
+                key=native.val(value)
+                if key in features and features[key]!=oid:raise ValueError('Ambiguous context feature owner')
+                features[key]=oid
     aliases=set();named=set();structured={};opaque=set();forms={};common_names=set()
     def declared(text):
         aliases.update(type_names(text))
@@ -187,12 +276,21 @@ def reconcile(request,review,data,state,objects,rows,frames,changed,source,folde
                          or declarations[oid]['kind']=='ChartOfCalculationTypes' and name==oid+'.2'}
         if any(role=='opaque' for role in roles.values()):opaque.add(oid)
         for name in structured[oid]:
+            if oid in opaque_templates and roles[name]=='template-content':
+                # Compound resources can introduce XML members with no old path.
+                outputs=review.get('resource_entries',{}).get(name,{}).get('outputs',())
+                moved={renamed_paths.get(path,path) for path in data['entries'][name]['outputs']}
+                for entry in set(outputs)-moved:
+                    if xml_compare.xml_source_file(entry):
+                        path=partial_compilation.frozen_file(submitted,entry,review['submitted_files'][entry])
+                        declared(path.read_bytes().decode('utf-8-sig'))
             for entry in data['entries'][name]['outputs']:
-                if not entry.endswith('.xml'):continue
+                if not xml_compare.xml_source_file(entry):continue
                 old=partial_compilation.frozen_file(folder/'xml',entry,data['files'][entry]).read_bytes().decode('utf-8-sig')
                 target=old
-                if entry in review['submitted_files']:
-                    target=partial_compilation.frozen_file(submitted,entry,review['submitted_files'][entry]).read_bytes().decode('utf-8-sig')
+                target_path=renamed_paths.get(entry,entry)
+                if target_path in review['submitted_files']:
+                    target=partial_compilation.frozen_file(submitted,target_path,review['submitted_files'][target_path]).read_bytes().decode('utf-8-sig')
                 declared(old);declared(target)
                 if roles[name]=='managed-form' and entry.endswith('/Ext/Form.xml'):
                     forms[oid]=(name,old,target)
@@ -202,16 +300,21 @@ def reconcile(request,review,data,state,objects,rows,frames,changed,source,folde
                     if declarations[oid]['kind']!='CommonForm':load(parent,required=False)
     # Find aliases by names in the authoritative coverage, then require the
     # exact GeneratedType declaration. No class-specific type-writing rules.
-    by_name={}
+    by_name={};target_names={}
     for oid,row in data['objects'].items():
-        if row['definition']:by_name.setdefault(row['definition']['name'],set()).add(oid)
+        definition=row['definition'] or native_home_forms.get(oid)
+        if definition:
+            by_name.setdefault(definition['name'],set()).add(oid)
+            if oid in final_objects and oid not in final_records:target_names.setdefault(definition['name'],set()).add(oid)
+    for oid,row in final_records.items():target_names.setdefault(row['name'],set()).add(oid)
     for cls,name in named:
-        matches=[oid for oid in by_name.get(name,()) if data['objects'][oid]['class_id']==cls]
-        if len(matches)!=1:raise ValueError('Missing or ambiguous partial design-time reference: '+name)
-        load(matches[0])
+        old={oid for oid in by_name.get(name,()) if native.val(objects[oid][0][2])==cls}
+        new={oid for oid in target_names.get(name,()) if native.val(final_objects[oid][0][2])==cls}
+        if not (old or new) or len(old)>1 or len(new)>1:raise ValueError('Missing or ambiguous partial design-time reference: '+name)
+        for oid in old|new:load(oid)
     for name in common_names:
-        for oid in by_name.get(name,()):
-            if data['objects'][oid]['class_id']==common_form_attributes.CLASS:
+        for oid in by_name.get(name,set())|target_names.get(name,set()):
+            if native.val((final_objects.get(oid) or objects[oid])[0][2])==common_form_attributes.CLASS:
                 load(oid)
     native_group_root=None
     for alias in sorted(aliases):
@@ -225,15 +328,15 @@ def reconcile(request,review,data,state,objects,rows,frames,changed,source,folde
                 used.add(root)
             else:load(root)
             continue
-        candidates=set().union(*(by_name.get(part,set()) for part in alias.partition(':')[2].split('.')[1:]))
-        found=[]
+        candidates=set().union(*(by_name.get(part,set())|target_names.get(part,set()) for part in alias.partition(':')[2].split('.')[1:]))
+        before=set();after=set()
         for oid in sorted(candidates):
-            load(oid)
-            name=data['objects'][oid]['definition']['path']
-            node=partial_baseline.metadata(partial_compilation.frozen_file(folder/'xml',name,data['files'][name]),oid)
-            if any(item.get('name')==alias[4:] for item in node.iter(compiled_graph.XR+'GeneratedType')):
-                load(oid);found.append(oid)
-        if len(found)!=1:raise ValueError('Missing or ambiguous partial generated type declaration: '+alias)
+            previous,current=type_candidates(oid)
+            if previous is not None and alias in compiled_graph.generated_type_aliases(previous):before.add(oid)
+            if current is not None and alias in compiled_graph.generated_type_aliases(current):after.add(oid)
+        if not (before or after) or len(before)>1 or len(after)>1:
+            raise ValueError('Missing or ambiguous partial generated type declaration: '+alias)
+        for oid in sorted(before|after):load(oid)
     all_streams={name for names in structured.values() for name in names}
     source_read=read_source or (lambda names:ibcmd_backend.read_records(source,names))
     target_read=read_target or (lambda names:ibcmd_backend.read_records(directory/'compiled.cf',names))
@@ -253,14 +356,14 @@ def reconcile(request,review,data,state,objects,rows,frames,changed,source,folde
             references=[external_dependencies.stream_references(kind,oid,image[oid],{name:image[name] for name in structured[oid]},assets) for image in (left,right)]
             values.update(references[0]^references[1]);unchanged=references[0]&references[1]
         for value in values:
-            owner=value if value in data['objects'] else features.get(value)
+            owner=value if value in data['objects'] or value in final_records else features.get(value)
             if owner in direct and data['objects'][owner]['definition'] is None:
                 if rows.get(owner)!=state['objects'].get(owner):
                     raise ValueError('Referenced common attribute target differs from partial source: '+owner)
                 used.add(owner)
             elif owner is not None:load(owner)
         for value in unchanged:
-            owner=value if value in data['objects'] else features.get(value)
+            owner=value if value in data['objects'] or value in final_records else features.get(value)
             if owner is not None and rows.get(owner)==state['objects'].get(owner):load(owner,required=False)
     attributes={oid for oid in changed if declarations[oid]['kind']=='CommonAttribute'}
     availability=common_form_attributes.changed_rules(left,right,attributes)
@@ -286,14 +389,14 @@ def reconcile(request,review,data,state,objects,rows,frames,changed,source,folde
                 raise ValueError('Common attribute root version differs from partial source')
             native_group_root=root
             used.add(root)
-    missing=set(declarations)-left.keys()
-    if native_group_root is not None and native_group_root not in left:missing.add(native_group_root)
-    left.update(source_read(missing));right.update(target_read(missing))
+    group={native_group_root} if native_group_root is not None else set()
+    left.update(source_read((declarations.keys()|group)-left.keys()))
+    right.update(target_read((targets.keys()|group)-right.keys()))
     if native_group_root is not None and left[native_group_root]!=right[native_group_root]:
         raise ValueError('Partial compiler changed the native type-group root')
     for oid in used:
         if rows[oid]!=state['objects'][oid]:raise ValueError('Referenced partial source changed: '+oid)
-    target_context=dict(objects)
+    target_context=dict(final_objects)
     for oid,values in (feature_updates or {}).items():
         target_context[oid]=copy.deepcopy(objects[oid])
         target_context[oid][0][13]=[native.atom(len(values))]+[native.atom(value) for value in values]
@@ -329,7 +432,7 @@ def reconcile(request,review,data,state,objects,rows,frames,changed,source,folde
                 resolver.bound_links(native_form_reader.bundle(image[stream]),parent)
 
         discover(declarations,left,source_read,objects)
-        right.update(target_read(set(declarations)-right.keys()))
+        right.update(target_read(targets.keys()-right.keys()))
         discover(targets,right,target_read,target_context)
         left.update(source_read(set(declarations)-left.keys()))
     source_index=compiled_graph.TypeIndex(declarations,left,review['platform'],context=objects,native_group_root=native_group_root)
@@ -345,13 +448,22 @@ def reconcile(request,review,data,state,objects,rows,frames,changed,source,folde
         taken.update(native.val(docs[0][2]) for docs in objects.values())
         if (set(new_facts.features)-set(old_facts.features))&taken:raise ValueError('New partial feature collides with an existing identity')
         if declarations[oid]['kind']=='Configuration':
-            counts=[+dependencies.without_collections(compiled_metadata.guid_counts(native.Parser(image[oid].decode('utf-8-sig')).documents()),index.facts(oid).children)
-                    for image,index in ((left,source_index),(right,target_index))]
-            dependencies.validate_reference_changes(source_index,target_index,counts[0],counts[1],oid)
+            documents=[native.Parser(image[oid].decode('utf-8-sig')).documents() for image in (left,right)]
+            counts=[dependencies.without_collections(compiled_metadata.guid_counts(body),index.facts(oid).children)
+                    for body,index in zip(documents,(source_index,target_index))]
+            dependencies.exclude_default_role_markers(source_index,target_index,documents,oid,counts)
+            dependencies.validate_reference_changes(source_index,target_index,+counts[0],+counts[1],oid)
         old=native.metadata_relations(frames[oid].metadata[14]);xml=targets[oid]['xml']
         if oid in forms:
             stream,source_index.inventory[oid]['xml'],xml=forms[oid]
             parent=targets[oid]['parent_id']
+            if oid in opaque_forms:
+                from external_dependencies import stream_ids
+
+                kind=targets[oid]['kind']
+                old_ids=stream_ids(kind,left[oid],left[stream]);new_ids=stream_ids(kind,right[oid],right[stream])
+                dependencies.validate_reference_changes(source_index,target_index,dict.fromkeys(old_ids,1),dict.fromkeys(new_ids,1),oid,
+                    label='opaque form')
             kind='CommonForm' if targets[oid]['kind']=='CommonForm' else targets[oid]['kind'].removesuffix('Form')
             if kind in native_form_bindings.owners() and parent in targets:
                 owner=native.Parser(right[parent].decode('utf-8-sig')).documents()[0]
@@ -363,58 +475,58 @@ def reconcile(request,review,data,state,objects,rows,frames,changed,source,folde
         if oid in opaque and old.keys()-native.metadata_relations(relation).keys():
             raise ValueError('Cannot remove partial dependencies while an opaque companion is unverified: '+oid)
         result[oid]=relation
-    removed=set()
+    removed=set();deleted_types=set()
     for oid in feature_updates or {}:
         deleted=set(source_index.facts(oid).features)-set(target_index.facts(oid).features)
         removed.update(deleted)
         for feature,values in dependencies.generated_owners(declarations[oid]).items():
-            if feature in deleted:removed.update(values)
+            if feature in deleted:deleted_types.update(values)
     if removed:
-        check_inline_deletions(source,data,state,rows,objects,right,result,changed,removed,folder,
-            read_source=source_read,ensure_declaration=ensure_declaration,target_owners=native_streams.assets(target_index))
+        check_inline_deletions(source,data,state,rows,objects,right,result,changed,removed|deleted_types,folder,
+            read_source=read_source,ensure_declaration=ensure_declaration,target_owners=native_streams.assets(target_index),
+            deleted_types=deleted_types,iter_source_bodies=iter_source_bodies)
     return result,sorted(used-set(changed))
 
 
 def check_inline_deletions(source,data,state,rows,objects,after,relations,changed,removed,folder,*,affected=None,
-                           read_source=None,ensure_declaration=None,target_owners=None,verify_all_bodies=False):
-    """Check current retained native references, including unedited forms.
-
-    Read only metadata and structured streams; modules, images and other
-    opaque payloads are not searched as text. Stale retained watchers require
-    a refreshed basis instead of validating a different server generation.
-    """
+                           read_source=None,ensure_declaration=None,target_owners=None,verify_all_bodies=False,
+                           final_streams=None,created=(),deleted_types=frozenset(),iter_source_bodies=None):
+    """Check final bodies and structured streams against removed UUIDs."""
     import external_dependencies
-    affected=set(changed) if affected is None else set(affected);watchers=set(changed);owners={}
+    created=set(created)
+    affected=set(changed) if affected is None else set(affected);watchers=set(changed)|created;owners={}
+    final_streams=final_streams or {}
     for oid,docs in objects.items():
         relation=native.metadata_relations(relations.get(oid,docs[0][14]))
         if removed & relation.keys():raise ValueError('Final partial graph references deleted metadata: '+oid)
         if external_dependencies.watched(docs[0]) or affected & relation.keys():watchers.add(oid)
+    externals={}
     for oid in watchers:
+        if oid in created:
+            if oid in state['objects'] or oid not in objects or oid not in final_streams:
+                raise ValueError('Missing final descriptor for new deletion consumer: '+oid)
+            externals[oid]=final_streams[oid]
+            if ({oid}|externals[oid])-after.keys():
+                raise ValueError('Missing compiled record for new deletion consumer: '+oid)
+            continue
         if rows.get(oid)!=state['objects'].get(oid):raise ValueError('Retained deletion watcher changed; refresh partial basis: '+oid)
+        externals[oid]=final_streams.get(oid,state['objects'][oid]['externals'])
         definition=data['objects'].get(oid,{}).get('definition')
-        if definition is not None and ensure_declaration is not None and state['objects'][oid]['externals']:ensure_declaration(oid)
+        if definition is not None and ensure_declaration is not None and externals[oid]:ensure_declaration(oid)
         if definition is not None and definition['path'] in data['files']:
             name=definition['path'];node=partial_baseline.metadata(partial_compilation.frozen_file(folder/'xml',name,data['files'][name]),oid)
             owners[oid]=dict(id=oid,kind=definition['kind'],name=definition['name'],path=name,node=node)
     assets=native_streams.asset_owners(owners)
+    assets.update((key,row) for key,row in (target_owners or {}).items() if row['object_id'] in final_streams)
     assets.update(native_streams.style_reference_owners(native_streams.named_style_owners(data['objects'],state['root_id']),target_owners or {},removed))
-    image={};root=state['root_id']
-    if root in watchers and root not in owners and any(
-            key.partition('.')[0]!=root for key in state['objects'][root]['externals']):
-        from native_configuration_reader import ROOT_FEATURE_CLASS,contained_objects
-        image=read_source({root}) if read_source is not None else ibcmd_backend.read_records(source,{root})
-        documents=native.Parser(image[root].decode('utf-8-sig')).documents()
-        common=contained_objects(documents,root,state['platform'])[ROOT_FEATURE_CLASS]
-        if common not in native_streams.identities(objects[root][0]) or common in assets:
-            raise ValueError('Retained configuration stream owner differs from native root')
-        assets[common]=dict(kind='Configuration',object_id=root)
-    structured={};wanted=set(watchers);native_features={}
+    root=state['root_id'];structured={};native_features={}
+    kinds={oid:metadata_identifiers.class_labels()[native.val(objects[oid][0][2])] for oid in watchers}
     for oid in watchers:
-        kind=metadata_identifiers.class_labels()[native.val(objects[oid][0][2])]
+        kind=kinds[oid]
         assets.setdefault(oid,dict(kind=kind,object_id=oid))
-        if oid not in owners and kind!='Configuration':
+        if oid not in created and oid not in owners and kind!='Configuration':
             unbound={}
-            for key in state['objects'][oid]['externals']:
+            for key in externals[oid]:
                 prefix,dot,suffix=key.partition('.')
                 if dot and prefix not in assets:unbound.setdefault(prefix,set()).add('.'+suffix)
             if unbound:
@@ -426,33 +538,78 @@ def check_inline_deletions(source,data,state,rows,objects,after,relations,change
                         raise ValueError('Unrepresented inline stream has no verified resource route: '+prefix)
                     assets[prefix]=dict(kind=child,object_id=oid)
                 native_features[oid]=set(unbound)
-        roles=native_streams.roles(kind,oid,state['objects'][oid]['externals'],assets)
-        structured[oid]={key for key,role in roles.items() if role in native_streams.STRUCTURED_ROLES}
-        wanted.update(structured[oid])
-    missing=wanted-image.keys()
-    image.update(read_source(missing) if read_source is not None else ibcmd_backend.read_records(source,missing))
-    for oid in watchers:
-        kind=metadata_identifiers.class_labels()[native.val(objects[oid][0][2])]
-        if oid in native_features or oid not in owners and not state['objects'][oid]['externals'] and kind!='Configuration':
-            docs=native.Parser(image[oid].decode('utf-8-sig')).documents()
-            compiled_graph.common_identity(docs,oid,native.val(objects[oid][0][9]))
-            for feature in native_features.get(oid,()):
-                compiled_graph.common_identity(docs,feature)
-        body=after.get(oid,image[oid])
-        found=compiled_graph.atoms(native.Parser(body.decode('utf-8-sig')).documents()) & removed
-        if structured[oid]:
-            found.update(external_dependencies.stream_references(kind,oid,body,{key:after.get(key,image[key]) for key in structured[oid]},assets)&removed)
-        if found:raise ValueError('Final partial native content references deleted metadata: '+oid+'; '+','.join(sorted(found)))
-    if verify_all_bodies:
-        remaining=sorted(objects.keys()-watchers)
-        for start in range(0,len(remaining),32):
-            ids=set(remaining[start:start+32])
-            for oid in ids:
-                if rows.get(oid)!=state['objects'].get(oid):
-                    raise ValueError('Retained deletion source changed; refresh partial basis: '+oid)
-            missing=ids-after.keys()
-            bodies=(read_source(missing) if read_source is not None else ibcmd_backend.read_records(source,missing)) if missing else {}
-            for oid in sorted(ids):
-                body=after[oid] if oid in after else bodies[oid]
-                found=compiled_graph.atoms(native.Parser(body.decode('utf-8-sig')).documents())&removed
+
+    with ExitStack() as opened:
+        reader=None
+
+        def read(names):
+            nonlocal reader
+            if not names:return {}
+            if read_source is not None:return read_source(names)
+            if reader is None:reader=opened.enter_context(ibcmd_backend.open_cf_records(source,file_backed=True))
+            return {name:reader(name)[1] for name in sorted(names)}
+
+        source_root={}
+        if root in watchers and root not in owners and any(
+                key.partition('.')[0]!=root for key in externals[root]):
+            from native_configuration_reader import ROOT_FEATURE_CLASS,contained_objects
+            source_root=read({root})
+            documents=native.Parser(source_root[root].decode('utf-8-sig')).documents()
+            common=contained_objects(documents,root,state['platform'])[ROOT_FEATURE_CLASS]
+            if common not in native_streams.identities(objects[root][0]) or common in assets:
+                raise ValueError('Retained configuration stream owner differs from native root')
+            assets[common]=dict(kind='Configuration',object_id=root)
+        for oid in watchers:
+            roles=native_streams.roles(kinds[oid],oid,externals[oid],assets)
+            structured[oid]={key for key,role in roles.items() if role in native_streams.STRUCTURED_ROLES}
+        identity_checks=native_features.keys()|{oid for oid in watchers-created
+            if oid not in owners and not state['objects'][oid]['externals'] and kinds[oid]!='Configuration'}
+        ordered=sorted(watchers)
+
+        def body_references(body):
+            nodes=native.Parser(body.decode('utf-8-sig')).documents()
+            found=compiled_graph.atoms(nodes)&removed
+            if deleted_types:found.update(metadata_type_references.type_ids(nodes)&deleted_types)
+            return found
+
+        for start in range(0,len(ordered),32):
+            group=ordered[start:start+32]
+            wanted=set(group)
+            for oid in group:
+                keys=structured.get(oid,())
+                wanted.update(keys)
+                if oid in created:continue
+                if any(key not in state['objects'][oid]['externals'] and key not in after for key in keys):
+                    raise ValueError('Final deletion check needs the new native stream: '+oid)
+            prior={**read(((wanted-after.keys())|(identity_checks&wanted))-source_root.keys()),**source_root}
+            for oid in group:
+                if oid in identity_checks:
+                    docs=native.Parser(prior[oid].decode('utf-8-sig')).documents()
+                    compiled_graph.common_identity(docs,oid,native.val(objects[oid][0][9]))
+                    for feature in native_features.get(oid,()):compiled_graph.common_identity(docs,feature)
+                body=after[oid] if oid in after else prior[oid]
+                found=body_references(body)
+                if structured.get(oid):
+                    streams={key:after[key] if key in after else prior[key] for key in structured[oid]}
+                    found.update(external_dependencies.stream_references(kinds[oid],oid,body,streams,assets)&removed)
                 if found:raise ValueError('Final partial native content references deleted metadata: '+oid+'; '+','.join(sorted(found)))
+        if not (verify_all_bodies or deleted_types):return
+
+        retained=objects.keys()-watchers
+        for oid in sorted(retained):
+            if rows.get(oid)!=state['objects'].get(oid):
+                raise ValueError('Retained deletion source changed; refresh partial basis: '+oid)
+        missing=sorted(retained-after.keys())
+        from_source=(iter_source_bodies(missing) if iter_source_bodies is not None
+                     else ((oid,read({oid})[oid]) for oid in missing))
+
+        def effective_bodies():
+            for oid in sorted(retained&after.keys()):yield oid,after[oid]
+            yield from from_source
+
+        if verify_all_bodies:
+            for oid,body in effective_bodies():
+                found=body_references(body)
+                if found:raise ValueError('Final partial native content references deleted metadata: '+oid+'; '+','.join(sorted(found)))
+        else:
+            dependencies.validate_final_types(effective_bodies(),deleted_types)

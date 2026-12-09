@@ -1061,3 +1061,1154 @@ CRS SHALL восстанавливать автономный состав из 
 - **WHEN** существующий Git-снимок текущей версии содержит настройки по умолчанию вместо фактических значений CF
 - **THEN** CRS восстанавливает подтверждённый ресурс в основе слияния и рабочей копии результата
 - **AND** существующий коммит остаётся в истории без изменений
+
+### Requirement: Смена вида макета в полной XML-выгрузке
+
+При смене TemplateType существующего макета CRS SHALL использовать целевое объявление и общие правила принадлежности ресурсов. Составные файлы прежнего представления MAY находиться в рабочем дереве при подтверждённом совпадении с исходными байтами.
+
+#### Scenario: HTML-макет заменён табличным при прежнем Template.xml
+
+- **WHEN** целевой XML выбирает табличный макет и содержит его полный Template.xml
+- **THEN** прежние чистые HTML-файлы исключаются из компиляции, обратной сверки и снимка квитанции
+- **AND** исходный UUID макета и ключ потока сохраняются
+- **AND** хеш планирования охватывает исходные физические файлы
+
+#### Scenario: Подтверждение пакета или правка устаревшего файла
+
+- **WHEN** сверены нативные данные подтверждённого пакета
+- **THEN** при продвижении основы проверенные устаревшие рабочие файлы удаляются по ожидаемому SHA-256
+- **AND** конкурирующая правка устаревшего файла сохраняется и сообщается как конфликт
+
+### Requirement: Побайтовая подготовка вложений полной выгрузки
+
+CRS SHALL сохранять содержимое подтверждённых составных вложений при компиляции и сверять их побайтово при обратной выгрузке. Декларации и основные структурные файлы SHALL проходить проверку XML.
+
+#### Scenario: HTML-макет с бинарным вложением с расширением XML
+
+- **WHEN** рабочий полный XML-экспорт содержит HTML-макет с вложением `Ext/Template/_files/a.xml`
+- **THEN** вложение передаётся компилятору без перекодирования
+- **AND** проверка результата сверяет байты вложения и принадлежность потоку макета
+
+### Requirement: Табличные части плана обмена в полной выгрузке
+
+При точном обратном экспорте установленным компилятором CRS SHALL готовить добавление и удаление табличной части плана обмена из целой XML-выгрузки. Пакет SHALL сохранять UUID владельца и прежние версии неизменённых потоков.
+
+#### Scenario: Добавление и удаление табличной части существующего плана
+
+- **WHEN** целый XML плана обмена добавляет или удаляет табличную часть, а компилятор точно воспроизводит целевой XML
+- **THEN** пакет изменяет тело прежнего владельца и его список возможностей
+- **AND** отдельные объекты и неизменённые внешние потоки сохраняются
+
+### Requirement: Точечное наложение целых деклараций при отказе полной загрузки
+
+При отказе `cf load` для правок целых деклараций существующих объектов CRS SHALL иметь возможность попробовать штатный `cf overlay` перед сборкой bootstrap. При точечном наложении CRS SHALL сохранять все прикладные записи за пределами выбранных тел и обновлять отметки только изменившихся тел. CRS SHALL принимать конечный пакет только при совпадении полного целевого дерева после обратной выгрузки.
+
+#### Scenario: Правка комментария плана счетов с существующей табличной частью
+
+- **WHEN** `cf load` отклоняет целевой XML плана счетов, а `cf overlay` воспроизводит целевой файл вместе с прежней табличной частью
+- **THEN** CRS использует подтверждённое нативное тело плана счетов
+- **AND** UUID табличной части, её реквизитов и внешние потоки сохраняются
+
+#### Scenario: Компилятор пропустил изменение или поменял другую нативную запись
+
+- **WHEN** обратная выгрузка расходится с целевыми файлами либо изменилась запись вне выбранного тела
+- **THEN** CRS исключает неподтверждённое тело или кандидат, изменивший постороннюю запись, и проверяет результат обычной сборки bootstrap
+
+#### Scenario: Правка декларации вместе с другим файлом
+
+- **WHEN** одна из целых деклараций смешанного пакета точно воспроизводится через `cf overlay`, а остальные файлы требуют `cf load`
+- **THEN** CRS формирует новый индекс по промежуточному CF и применяет оставшиеся изменения
+- **AND** подтверждённые тела остаются побайтно исходными для второго шага
+- **AND** только полностью проверенный итог может стать пакетом помещения
+
+#### Scenario: Правка декларации вместе с созданием объекта
+
+- **WHEN** исходная декларация воспроизводится через `cf overlay`, а создание нового объекта поддерживает `cf bootstrap`
+- **THEN** CRS сохраняет подтверждённое нативное тело и использует bootstrap для остальных записей
+- **AND** итоговый пакет проходит полную сверку целевой выгрузки и графа
+
+### Requirement: Исходный контейнер неизменённого отдельного модуля
+
+При сборке CF CRS SHALL сохранять исходную нативную запись отдельного модуля, если его целевой путь подтверждён тем же владельцем и ключом, а целевой BSL совпадает с исходным файлом и читаемым текстом потока. Итоговый CF SHALL пройти полную обратную сверку.
+
+#### Scenario: Правка владельца и создание другого объекта
+
+- **WHEN** смешанная сборка меняет декларацию владельца и создаёт другой объект, а целевой BSL его отдельного модуля остался прежним
+- **THEN** прежние байты, служебные части и версия потока сохраняются
+- **AND** пакет не передаёт неизменённый поток заново
+
+#### Scenario: Изменилось содержимое или принадлежность модуля
+
+- **WHEN** целевой BSL отличается или принадлежность старого нативного ключа не подтверждена
+- **THEN** сохранение исходных байтов по этому правилу не выполняется
+
+### Requirement: Правка отдельного модуля при полной сборке с сохранением info
+
+CRS SHALL сохранять нестандартный info проверенного исходного модуля при правке BSL в полной подготовке. Если штатный компилятор не воспроизвёл прежние служебные записи, упакованный отдельно поток используется только после проверки исходной и целевой привязок.
+
+#### Scenario: Модуль и изменения других объектов
+
+- **WHEN** пакет содержит правку BSL модуля с нестандартным info и изменения других объектов
+- **THEN** исходный info и целевой BSL входят в одну проверенную нативную запись
+- **AND** итоговая конфигурация проходит полную обратную проверку
+
+### Requirement: Полная основа с нативным доказательством версий
+
+Python CLI и MCP CRS SHALL разрешать полную локальную основу без ConfigDumpInfo.xml только для собственной проверенной выгрузки из неизменяемого CF. CRS SHALL сверять идентичности, нативные версии, полноту дерева, принадлежность файлов и отпечатки перед подготовкой и при продвижении после подтверждения.
+
+#### Scenario: Полный экспорт без файла версий
+
+- **WHEN** ibcmd-rs выгружает полное дерево, но не создаёт ConfigDumpInfo.xml
+- **THEN** CRS сохраняет подтверждённое дерево как полную основу и использует её для подготовки изменений в той же версии хранилища
+- **AND** штатная компиляция и обратная проверка всего целевого дерева сохраняются
+
+#### Scenario: Внешняя или устаревшая основа
+
+- **WHEN** источник без ConfigDumpInfo.xml не связан с активным манифестом и текущим поколением CF или отличается по содержимому либо версиям
+- **THEN** CRS отклоняет подготовку
+
+#### Scenario: Подтверждённая новая версия
+
+- **WHEN** подтверждённое получение нового CF совпадает с пакетом и выгрузка по-прежнему не содержит ConfigDumpInfo.xml
+- **THEN** CRS продвигает полную замороженную основу с доказательством новой версии
+- **AND** последующая подготовка использует новую основу
+
+### Requirement: Независимая сверка отсутствия изменений
+
+При непустом плане полной XML-подготовки CRS SHALL проверять ответ
+`no_changes` от команды `cf load` обратной выгрузкой исходного CF и сравнением
+с полным целевым деревом.
+
+#### Scenario: Целевые файлы отличаются от исходного CF
+
+- **WHEN** первая команда возвращает `no_changes`, а целевое дерево расходится с обратным экспортом источника
+- **THEN** CRS использует действующие резервные маршруты ibcmd-rs
+- **AND** пакет создаётся только после обычных проверок целевых файлов, версий и графа
+
+#### Scenario: Обратный экспорт совпадает
+
+- **WHEN** независимая обратная выгрузка источника подтверждает весь целевой набор файлов
+- **THEN** CRS прекращает сборку без пакета и без резервной компиляции
+
+### Requirement: Повторно занятые пути метаданных полной конфигурации
+
+CRS SHALL учитывать смену UUID по каноническому пути на полной XML-основе
+при переносе исходных нативных записей. Сохранившиеся UUID MUST оставаться
+активными в итоговом графе.
+
+#### Scenario: Два объекта обмениваются именами
+
+- **WHEN** целый XML потребителя сохраняет имя, которое теперь принадлежит другому UUID
+- **THEN** пакет использует проверенные нативные ссылки из результата ibcmd-rs для тела и поддержанных структурированных ресурсов
+- **AND** посторонние записи сохраняют исходное содержимое и версии
+
+#### Scenario: Селектор плана обмена представлен именем в записи приоритета
+
+- **WHEN** исходный и целевой XML используют одну и ту же подтверждённую запись приоритета для селектора, а её имя занял другой план обмена
+- **THEN** CRS разрешает имя по целевым декларациям и сверяет итоговый селектор в нативном ресурсе
+
+### Requirement: Повторно занятые вложенные пути в полной XML-выгрузке
+
+CRS SHALL учитывать повторное занятие вложенного пути метаданных при
+сохранении исходных записей. Сопоставление SHALL использовать целую цепочку
+именованных классов внутри проверенного владельца.
+
+#### Scenario: Колонки меняются именами с сохранением UUID
+
+- **WHEN** DataPath целой формы сохраняет прежний текст, а его колонку замещает другой сохранившийся UUID
+- **THEN** пакет содержит форму со ссылкой из проверенного результата ibcmd-rs
+- **AND** UUID обеих колонок сохраняются
+
+### Requirement: Итоговые предопределённые виды ПВР сохраняют разрешимые ссылки
+
+CRS SHALL проверять базовые, ведущие и вытесняющие ссылки на выбывающие
+предопределённые виды по UUID плана и виду расчёта в потоках итогового CF.
+
+#### Scenario: Сохранённый ПВР ссылается на удалённый вид
+
+- **WHEN** итоговый поток ПВР хранит ссылку на удалённый предопределённый вид этого или другого плана
+- **THEN** CRS отклоняет подготовку до сборки пакета
+
+#### Scenario: Ссылка снята или перенаправлена в том же изменении
+
+- **WHEN** итоговый поток ПВР больше не ссылается на выбывающий вид
+- **THEN** проверка видит целевой поток и допускает подготовку при успешной обратной сверке
+
+### Requirement: Полное удаление ПВР проверяет связи из оставшихся планов
+
+CRS SHALL проверять UUID плана в нативных таблицах Base и Leading
+итоговых потоков при удалении плана видов расчёта.
+
+#### Scenario: Ссылки нет в исходном служебном графе
+
+- **WHEN** оставшийся план сохраняет нативную ссылку на удаляемый ПВР
+- **THEN** подготовка останавливается до упаковки
+
+#### Scenario: Целевой поток снимает связь
+
+- **WHEN** целый Predefined.xml снимает последнюю ссылку на удаляемый ПВР и компилятор подтверждает итоговый файл
+- **THEN** подготовка сверяет новый поток и учитывает его в том же пакете
+
+#### Scenario: Изменился вид расчёта в остающемся плане
+
+- **WHEN** UUID предопределённого вида выбывает
+- **THEN** CRS проверяет его точную пару UUID во всех сохранившихся потоках ПВР, включая планы без ребра в графе
+
+### Requirement: Полная подготовка проверяет выбывающие значения в новых объектах
+
+Проверка предопределённых значений в полном целевом CF SHALL охватывать
+создаваемые объекты наряду с сохранёнными.
+
+#### Scenario: Связь есть только в новом нативном объекте
+
+- **WHEN** новый объект содержит ссылку на прежний UUID выбывающего значения
+- **THEN** CRS отклоняет целевой CF до сборки пакета
+
+### Requirement: Полный пакет проверяет выбывающие генерируемые типы в итоговых телах
+
+Полная подготовка SHALL проверять нативные типы изменённых, новых и
+сохранённых тел против подтверждённых в исходном CF удаляемых идентичностей.
+
+#### Scenario: Ссылка сохранена только в нативном теле
+
+- **WHEN** в нативном типе сохранён UUID удаляемого объекта или его дочернего элемента, а граф не содержит ребра
+- **THEN** CRS отклоняет подготовку до сборки пакета
+
+#### Scenario: Итоговый тип изменён или UUID встречается как текст
+
+- **WHEN** итоговый нативный тип больше не содержит удаляемую идентичность или соответствующий UUID встречается только как текст
+- **THEN** проверка нативных типов допускает это тело
+
+### Requirement: FullTextSearch регистра расчёта в полной выгрузке
+
+CRS SHALL готовить полный пакет из явного или пропущенного FullTextSearch регистра расчёта. Пропущенное свойство в целевой декларации SHALL означать Use. Обратная проверка SHALL сверять нативный режим и всю декларацию. При подтверждённом исходном нативном Use CRS SHALL пропускать различие только в явности значения.
+
+#### Scenario: Сброс DontUse и правка комментария
+
+- **WHEN** целевая полная выгрузка удаляет FullTextSearch со значением DontUse и меняет комментарий
+- **THEN** пакет содержит новое значение Use и новый комментарий с подтверждённой обратной выгрузкой
+
+#### Scenario: Эквивалентное представление исходного Use
+
+- **WHEN** полная выгрузка отличается только явностью Use, которое подтверждено исходным CF
+- **THEN** план не добавляет для этой декларации изменение и сохраняет остальные правки
+
+### Requirement: Независимый порядок объектов в Rights.xml
+
+Для подтверждённого формата Rights.xml роли CRS SHALL сравнивать блоки объектов с уникальными именами независимо от их порядка. CRS SHALL сохранять все данные внутри блоков, порядок вложенных элементов, флаги и шаблоны. Нераспознанные структуры и неоднозначные имена SHALL сохранять строгую сверку порядка.
+
+#### Scenario: Компилятор упорядочил объекты роли при обратной выгрузке
+
+- **WHEN** роль содержит права нескольких объектов и порядок целых блоков изменился при экспорте
+- **THEN** CRS принимает результат при совпадении полного содержимого этих блоков, флагов и шаблонов
+- **AND** правка, меняющая только такой порядок, считается пустым изменением
+
+#### Scenario: Потеря ограничения права
+
+- **WHEN** в результате обратной выгрузки исчезло или изменилось условие ограничения
+- **THEN** CRS отклоняет результат независимо от порядка блоков
+
+### Requirement: Apply standalone module and root resource removals from a complete workspace
+
+Complete XML preparation SHALL accept a versioned removal manifest with
+supported root resources and standalone modules. It SHALL preserve the
+manifest in the planning fingerprint and exclude it from the application
+XML sent to the compiler and stored in the frozen baseline.
+
+#### Scenario: Compile one complete submission with mixed deletions
+
+- **WHEN** a caller supplies a supported root resource and a standalone module with their current stream versions
+- **THEN** one packet removes both streams and includes any other verified XML changes
+- **AND** inverse export verifies the complete target and the removal of both selected native records
+
+#### Scenario: An empty module has no BSL representation
+
+- **WHEN** the current native module and version are verified and the complete XML has no file for its empty contents
+- **THEN** the explicit removal still produces the native delta
+- **AND** the inverse export preserves the rest of the configuration
+
+#### Scenario: Reject invalid or competing inputs
+
+- **WHEN** a version changes or a local file supplies competing content for a removed stream
+- **THEN** preparation fails before publishing a packet
+
+#### Scenario: Advance a complete workspace from the verified receipt
+
+- **WHEN** native readback confirms all packet changes
+- **THEN** the complete baseline omits the removed assets and the control file
+- **AND** cleanup removes the applied control and obsolete files after checking their reviewed hashes
+
+### Requirement: Prepare the configuration prefix from whole XML
+
+CRS SHALL verify the final native Configuration NamePrefix against the intended XML. Compiler representations used for XML preparation SHALL preserve the actual unrelated root fields in the placement packet.
+
+#### Scenario: Change or clear the configuration prefix
+
+- **WHEN** a caller prepares a whole XML change to the NamePrefix in a supported layout
+- **THEN** the reviewed packet contains that exact value in the verified native field
+- **AND** a clear writes an empty string
+
+#### Scenario: Edit another field alongside an existing prefix
+
+- **WHEN** a caller prepares a whole XML edit and the NamePrefix is unchanged
+- **THEN** the resulting native body preserves the prefix
+- **AND** unrelated fields are verified independently of any compiler projection
+
+### Requirement: Verify placements of typed accounting flags
+
+CRS SHALL use the native chart body emitted by the compiler and support preparation of verified whole XML changes containing typed accounting flags. The result SHALL be checked against the whole intended chart declaration and the applicable native type and identity checks.
+
+#### Scenario: Prepare a chart and form using typed flags
+
+- **WHEN** valid XML declares typed flags in both scopes and a managed form binds to those flags
+- **THEN** preparation can retain the chart's native flag types, ownership and UUID bindings in the packet
+- **AND** the reverse export compares the whole chart and form declarations
+
+### Requirement: Prepare changes to predefined accounts without subkonto
+
+CRS SHALL prepare the verified whole predefined resource for charts with a zero subkonto limit. The compiled account properties and hierarchy SHALL survive the whole-file round trip, and the prepared native stream SHALL use the platform's Undefined subkonto values.
+
+#### Scenario: Edit existing accounts without changing their chart
+
+- **WHEN** a caller submits a valid Predefined.xml edit for a chart with zero subkonto
+- **THEN** the package contains the requested account values and preserves account UUIDs
+- **AND** a resource-only edit preserves the chart's native body
+
+### Requirement: Compare equivalent empty collections in predefined accounts
+
+CRS SHALL recognize the difference in representation of confirmed empty collections when comparing whole Predefined.xml files for charts of accounts. Comparison SHALL retain checks of item identity, populated collections, reference names, flag values, turnover and ordering.
+
+#### Scenario: Compile native Designer XML for a chart with enabled subkonto
+
+- **WHEN** Designer and the compiler differ only in which confirmed empty collection elements they emit
+- **THEN** this difference does not reject the otherwise verified configuration package
+- **AND** changing a populated value or switching between empty and populated still changes the whole-file comparison
+
+### Requirement: Retain verified native calculation links in complete preparation
+
+Complete preparation SHALL verify a whole Predefined.xml edit for an existing calculation plan when the original native Base and Leading cells can satisfy the selected links. It SHALL preserve the verified source cells, run a whole-configuration comparison, and keep unselected records unchanged for resource-only edits.
+
+#### Scenario: Complete XML changes a calculation type description
+
+- **WHEN** a caller changes a description in a complete configuration tree and leaves the existing references unchanged
+- **THEN** the packet contains a verified calculation stream with the new text and the original Base and Leading links
+- **AND** an unrelated object which cannot be recompiled by the installed version is preserved through resource-scoped compilation
+
+#### Scenario: Another declaration changes in the same complete tree
+
+- **WHEN** the compiler builds a combined change and emits the same ordered linked values without their plan IDs
+- **THEN** CRS reuses the verified native cells before comparing the entire resulting configuration
+- **AND** the packet contains both requested changes
+
+#### Scenario: Complete XML asks for an incompatible leading link
+
+- **WHEN** the installed compiler loses the plan UUID of a changed link and the old cell cannot satisfy the submitted reference
+- **THEN** comparison rejects the proposed packet
+
+### Requirement: Compose separately compiled calculation resources with other complete edits
+
+Complete preparation SHALL be able to use a verified calculation predefined resource as an intermediate CF input for other compatible edits in the same XML tree. The final candidate SHALL verify every submitted file and contain the selected changes in a single packet.
+
+#### Scenario: An unchanged form cannot be rebuilt by the compiler
+
+- **WHEN** a caller changes a calculation type description and the configuration comment, and an unchanged form uses a standard column the installed compiler cannot write
+- **THEN** preparation can apply the verified calculation resource before compiling the remaining edit
+- **AND** the form retains its original native body and external content
+- **AND** no intermediate packet is published
+
+#### Scenario: An independent root edit cannot be applied by indexed load
+
+- **WHEN** a caller changes a measured scalar property in the complete root declaration
+- **AND** indexed load cannot preserve the complete tree
+- **THEN** preparation can apply the verified compiler token to the original root, compare the whole resulting tree and leave unrelated native records unchanged
+
+#### Scenario: A staged file differs from the submitted target
+
+- **WHEN** the compiled resource or the final candidate differs from the complete requested XML or required native identities
+- **THEN** preparation cannot publish that candidate
+
+### Requirement: Compose verified stored removals with scoped complete edits
+
+Complete preparation SHALL be able to apply verified stored removals in the same packet as an existing calculation predefined resource edit and a measured root text edit. It SHALL retain the existing checks for ownership, required references, and whole-tree equality.
+
+#### Scenario: An unchanged form cannot be rebuilt after a stored removal
+
+- **WHEN** a caller removes a verified stored branch and changes an existing calculation description and the root comment in a complete configuration tree
+- **THEN** the packet contains the removals and both edits
+- **AND** an unaffected form and its native streams remain unchanged
+- **AND** the preserved calculation links are verified against the final configuration
+
+#### Scenario: A surviving object refers to a removed object
+
+- **WHEN** a remaining reference cannot be reconciled with the final graph
+- **THEN** no candidate packet is published
+
+### Requirement: Compose scoped edits with creation from complete XML
+
+Complete preparation SHALL be able to combine verified changes of existing calculation resources or measured root text with new metadata objects compiled from the same complete export. The final candidate SHALL verify the complete target XML, the created objects and their registrations, and preserve unaffected native records.
+
+#### Scenario: An existing form cannot be rebuilt while creating an object
+
+- **WHEN** a caller adds a constant and changes a calculation type description and the configuration comment in the same complete tree
+- **AND** an unchanged form uses a standard column the installed compiler cannot write
+- **THEN** the packet includes the new constant, its registration and both edits
+- **AND** the existing form and both calculation links remain unchanged
+
+#### Scenario: The compiler omits or changes a proposed creation
+
+- **WHEN** a new object or its registration cannot be verified against the complete target and the final native graph
+- **THEN** no candidate packet is published
+
+### Requirement: Compose created and removed stored objects from one complete export
+
+Complete preparation SHALL be able to compose verified stored removals, compiled new branches and supported existing file edits into one candidate CF and packet. It SHALL verify the complete target XML, the final native graph and the native records owned by selected objects.
+
+#### Scenario: Creation and removal accompany an existing resource edit
+
+- **WHEN** a caller adds a constant, removes a business process and its task, and edits the calculation resource and root text in the same complete tree
+- **THEN** the packet includes all verified changes
+- **AND** an unaffected form and its native stream are preserved
+
+#### Scenario: The target reuses an XML path for a different object UUID
+
+- **WHEN** a new declaration occupies the old path of a removed object
+- **THEN** the reviewed packet removes the old UUID and creates the new UUID only when the complete target and the final native graph verify
+
+#### Scenario: A surviving reference points to a removed identity
+
+- **WHEN** the compiled or retained objects refer to a removed identity that has not been resolved in the complete target
+- **THEN** preparation rejects the candidate without publishing a packet
+
+### Requirement: Rebind retained declarations when the same XML name resolves to a replacement
+
+When composing a verified stored replacement from a complete XML tree, preparation SHALL be able to compile affected retained declarations in the final target context, including when their XML files are unchanged. Existing stored child registrations and unchanged streams SHALL be preserved and the final candidate SHALL pass complete XML and native graph verification.
+
+#### Scenario: An unchanged business process points to the replaced task by name
+
+- **WHEN** a caller replaces a task with another UUID under the same declaration name and leaves the business process XML unchanged
+- **THEN** the packet includes a compiled business process body with the new task identity
+- **AND** unchanged form records and the existing calculation links are preserved
+
+#### Scenario: A retained declaration cannot be resolved in the target
+
+- **WHEN** an affected old reference remains unresolved or any final check fails
+- **THEN** preparation does not publish an intermediate candidate or package
+
+### Requirement: Rebind retained structured streams from the complete target
+
+Complete preparation SHALL be able to recompile an affected retained structured stream from its verified complete target files while replacing a referenced object. The prepared candidate SHALL preserve unrelated records and verify the resulting stream and complete target.
+
+#### Scenario: An existing role grants rights on the replaced task
+
+- **WHEN** a caller replaces a task with another UUID under the same XML name and its role Rights.xml remains unchanged
+- **THEN** the packet contains a compiled rights stream referring to the new task UUID
+- **AND** the preserved role declaration and unrelated streams are unchanged
+
+#### Scenario: A retained stream cannot be rebound
+
+- **WHEN** the compiled stream is missing, retains the retired identity or does not reproduce the target files
+- **THEN** preparation does not publish an intermediate candidate or package
+
+### Requirement: Rebind generated types in a retained managed form
+
+When a complete XML replacement changes the generated type identity referenced by a retained managed form, CRS SHALL prepare the entire form resource in the target metadata context and verify the resulting stream against the source form XML and final type inventory. CRS SHALL preserve the retained form declaration unless it requires a replacement of its own.
+
+#### Scenario: An unchanged form attribute references a replaced task
+
+- **WHEN** a task is replaced by another task with the same XML name and a common managed form keeps its task-reference attribute
+- **THEN** the packet includes the retained form's interface stream with the new generated type and no reference to the retired type
+- **AND** the declaration body and unrelated native records remain unchanged
+
+#### Scenario: An authored managed form is compacted onto one line
+
+- **WHEN** a new or retained managed form is submitted as compact XML during scoped bootstrap of the complete change
+- **THEN** CRS can add line breaks to the compiler's copy after proving it equals the submitted form XML
+- **AND** the authored file, all form properties and compiled-content checks are preserved
+
+#### Scenario: The compiler inserts layout properties that change the native form
+
+- **WHEN** the compiled form adds `WindowOpeningMode=DontBlock` or `Group=Vertical` where the submitted form omitted the property and the platform preserves that omission
+- **THEN** CRS does not count that result as a verified form, even when its types and layout elements otherwise match
+
+### Requirement: Preserve the layout of a namespace-prefixed managed form
+
+For scoped branch bootstrap of a managed form in format 2.21, CRS SHALL use an unprefixed `Form` root when `WindowOpeningMode` or `Group` is omitted and the default namespace can represent the same complete form. CRS SHALL verify the staged XML against the original, preserve the original bytes and require the compiled candidate to reproduce the complete requested resource.
+
+#### Scenario: An 8.5.1 managed form omits window mode and grouping
+
+- **WHEN** a managed form has a namespace prefix on its root and omits the window opening mode and grouping
+- **THEN** the supported scoped compilation path preserves the omission and uses the same native layout as it would for the equivalent default namespace spelling
+- **AND** an output with different properties still fails the whole-form verification
+
+### Requirement: Rebuild selected managed form streams in complete preparation
+
+When complete XML preparation needs a fallback and the remaining edits consist of existing selected managed form layouts and their embedded module files, CRS SHALL be able to compile those resources in a verified scoped context. CRS SHALL install only the selected form streams into the current native image and reverse-verify the complete submitted configuration.
+
+#### Scenario: An existing form adds a Boolean attribute next to an unsupported unchanged layout
+
+- **WHEN** a prefixed managed form adds a Boolean attribute and indexed load or overlay fails verification
+- **THEN** the scoped build can produce the edited form stream while retaining the owning declaration and the unrelated form records byte for byte
+
+#### Scenario: A form edit follows scoped preparation of other resources
+
+- **WHEN** a complete change also prepares root properties or calculation resources in a scoped pass
+- **THEN** the selected form streams can be rebuilt from the resulting native image without rewriting its already verified records
+- **AND** the assembled result is checked against the complete target before any packet is produced
+
+#### Scenario: An ordinary declaration remains pending alongside a form
+
+- **WHEN** a scoped form-only fallback cannot cover the remaining changes and stock full bootstrap is attempted
+- **THEN** the compiler receives semantically verified staged XML for the bound edited forms
+- **AND** CRS verifies the original submitted files and final graph before preparing the packet
+
+### Requirement: Preserve the native layout during a complete form-module edit
+
+CRS SHALL be able to compile bound embedded BSL edits through a scoped indexed input when the native form layout is not edited. CRS SHALL verify that the compiler changes only the module slot and keeps unrelated native records and versions. The existing native form relations may be retained after proving the form declaration, parent declaration and referenced native declarations are unchanged. A change to that context requires normal final form verification.
+
+#### Scenario: An existing PVR form keeps its standard row number binding
+
+- **WHEN** a module-only edit targets a managed calculation-plan form with a retained `LineNumber` binding
+- **THEN** the packet contains the new BSL and the exact original native layout and registration
+- **AND** reverse export and graph verification still apply to the assembled package
+
+#### Scenario: A form module is cleared with other scoped edits
+
+- **WHEN** a complete change clears the existing BSL and changes a root property or a calculation resource independently
+- **THEN** CRS can combine the scoped edits while preserving the original native form layout and the verified other records
+
+#### Scenario: A second form changes its layout in the same package
+
+- **WHEN** a complete change edits one form module and changes the layout of another form
+- **THEN** the module slot update and the rebuilt layout can be composed in one candidate with both original owning declarations
+- **AND** the final export and native graph are verified together
+
+### Requirement: Preserve canonical standard calculation table paths
+
+The converter SHALL expose the canonical managed form column paths during export of a CF when ibcmd-rs substitutes the control name for a standard calculation table segment. It SHALL establish the registered owner and identify the table and column native bindings by their control IDs and names. Preparation SHALL compare the entire target layout against the verified export of the compiled layout.
+
+#### Scenario: An existing form uses LineNumber and CalculationType
+
+- **WHEN** a managed calculation form has named controls bound to standard calculation table columns
+- **THEN** a verified XML export restores the canonical table segment in the affected column paths
+- **AND** preparation of a layout edit requires agreement of the complete compiled XML with the target
+
+#### Scenario: A substituted path lacks native proof
+
+- **WHEN** the calculated canonical path disagrees with the matched native control or registered owner
+- **THEN** the converter rejects the recovery and leaves the path unverified
+
+#### Scenario: Designer emits an empty standard table filter
+
+- **WHEN** a managed calculation form has an exact empty `RowFilter` with `xsi:nil="true"` on a standard table
+- **THEN** whole-file comparison treats that element and an absent filter as equivalent
+- **AND** an explicit nonempty filter remains significant
+
+### Requirement: Compare an omitted empty standard subkonto filter
+
+Whole managed form comparison for a chart of accounts SHALL treat the exact empty `RowFilter` marked `xsi:nil="true"` on its standard subkonto table as equivalent to an omitted filter in XML 2.21. It SHALL preserve the distinction for every explicit filter.
+
+#### Scenario: An existing subkonto table has its empty default filter
+
+- **WHEN** Designer exports an empty nil filter and ibcmd-rs omits it while editing the complete form layout
+- **THEN** comparison accepts the empty default after matching the remaining layout
+- **AND** an explicit nonempty filter remains material to verification
+
+### Requirement: Prepare complete XML changes with verified compiled form streams
+
+Complete preparation SHALL accept a local `form_cf` for selected retained
+or newly registered managed forms. CRS SHALL verify their identity,
+declarations, native registrations and modules, then use the exact form
+streams in the final complete target. It SHALL verify the complete target
+export and its repository graph before publishing a package.
+
+#### Scenario: An existing whole layout and an ordinary declaration change together
+
+- **WHEN** a caller supplies a matching compiled form and a separate change in complete XML
+- **THEN** the complete packet contains the exact selected stream and the ordinary change
+
+#### Scenario: A new managed form uses its compiled layout
+
+- **WHEN** the donor contains a whole target form under the newly submitted UUID and parent registration
+- **THEN** CRS verifies the new declaration and registration and includes the donor stream in the creation
+
+#### Scenario: An otherwise matching donor has stale form content
+
+- **WHEN** a donor with the correct form identity exports a different layout or module
+- **THEN** complete preparation rejects the donor before publishing a package
+
+### Requirement: Rebind root-owned common forms during scoped replacements
+
+When preparing a complete XML workspace, CRS SHALL use ordinary scoped compilation for root-owned common form layouts that need rebinding after replacement of a registered object.
+
+#### Scenario: An indexed load leaves the common form unchanged
+
+- **WHEN** a UUID replacement invalidates a retained common form's native references and indexed load omits its declaration
+- **THEN** CRS compiles the necessary declaration and layout in the ordinary scoped compiler and verifies the updated references before preparing the packet.
+
+### Requirement: Полная XML-основа обновляет стиль в графе макета оформления СКД
+
+Подготовка по полной XML-основе SHALL включать макет оформления СКД в пакет,
+если целый XML макета сохраняет типизированное имя элемента стиля, а это имя
+обозначает новый UUID после замены элемента.
+
+#### Scenario: Нативный поток совпадает с исходным
+
+- **WHEN** ibcmd-rs сохраняет байты тела и внешнего потока макета
+- **THEN** пакет обновляет связь в графе и сохраняет версию внешнего потока
+- **AND** новая связь подтверждается целым XML и проверенным нативным потоком
+
+### Requirement: Полная XML-основа обновляет стиль управляемой формы
+
+При подготовке по полной XML-основе CRS SHALL включать нативно подтверждённые
+зависимости на StyleItem в граф управляемой формы.
+
+#### Scenario: UUID элемента стиля заменён под тем же именем
+
+- **WHEN** целый XML формы использует прежнее типизированное имя элемента стиля
+- **THEN** CRS передаёт поток, скомпилированный с новым UUID, и обновляет граф зависимости
+- **AND** сохраняет неизменённый модуль формы
+
+### Requirement: Полная XML-основа обновляет стиль карты маршрута
+
+При подготовке по полной XML-основе CRS SHALL учитывать пользовательский
+элемент стиля карты маршрута по подтверждённому нативному UUID.
+
+#### Scenario: XML карты сохраняет имя заменённого элемента
+
+- **WHEN** UUID элемента стиля заменён при прежнем имени
+- **THEN** пакет включает пересобранный поток карты и связь с новым UUID
+- **AND** остальные подтверждённые связи карты сохраняются
+
+### Requirement: Полная XML-основа перепривязывает подпроцесс карты и макета
+
+При подготовке по полной XML-основе CRS SHALL учитывать нативные ссылки на
+подпроцесс в карте маршрута и графическом макете.
+
+#### Scenario: XML ресурсов сохраняет прежний путь подпроцесса
+
+- **WHEN** UUID подпроцесса заменён, а его имя сохранено
+- **THEN** пакет содержит потоки с новым UUID и соответствующие связи графа
+- **AND** нативные тела зависимых владельцев сохраняются
+
+### Requirement: Stable subprocess renames resolve existing graphical links
+
+For complete XML preparation, CRS SHALL resolve unchanged typed graphical subprocess links to a stable-UUID renamed process, given verified source bindings and an unoccupied former name. CRS SHALL preserve explicit link edits and verify the effective XML by reverse export.
+
+#### Scenario: An unchanged graphical link follows its renamed process
+
+- **WHEN** a process retains its UUID and a bound graphical point retains its source subprocess link
+- **THEN** the compiler receives the new qualified name and an otherwise unchanged native graphical resource keeps its original version
+
+#### Scenario: A graphical resource also has a deliberate edit
+
+- **WHEN** the user changes a separate property of the graphical resource or explicitly reassigns its subprocess link
+- **THEN** preparation preserves the explicit edit and includes the changed native resource when required
+
+### Requirement: Baseline advancement records projected subprocess links
+
+CRS SHALL record the verified effective XML on confirmed baseline advancement and guard corresponding working-file updates against concurrent edits.
+
+#### Scenario: An edit follows a confirmed packet
+
+- **WHEN** a projected working file has changed since packet preparation
+- **THEN** baseline advancement reports a workspace conflict and preserves the later edit
+
+### Requirement: Stable-UUID renames resolve existing role selectors
+
+Complete XML preparation SHALL resolve verified existing Rights.xml object names and restriction field selectors after a stable-UUID rename, given an unambiguous binding and an unoccupied former name. CRS SHALL preserve explicit role edits and verify the assembled configuration by reverse export.
+
+#### Scenario: An inline resource retains its identity with a new name
+
+- **WHEN** a resource has the same UUID after renaming and Rights.xml retains its object path and restriction field name
+- **THEN** compilation uses the new names and the unchanged role stream keeps its version
+
+#### Scenario: A role condition changes alongside the rename
+
+- **WHEN** the role also contains an explicit change to a restriction condition
+- **THEN** the packet includes the edited role stream with the intended condition and the same verified field UUID
+
+### Requirement: Confirmed role selector projections advance the XML baseline
+
+On confirmed baseline advancement, CRS SHALL record the verified effective Rights.xml and apply its projected paths to working files under the existing checksum conflict checks.
+
+#### Scenario: The workspace keeps its submitted Rights.xml until confirmation
+
+- **WHEN** the compiled packet contains a role selector projection and the work has not been confirmed
+- **THEN** preparation leaves the original working file intact
+
+### Requirement: Complete preparation resolves retained generated type names
+
+Complete preparation SHALL resolve unchanged typed selectors in existing declarations after a stable-UUID rename when their original native TypeId and the final registration are verified. CRS SHALL preserve explicit type edits and verify the assembled configuration by reverse export.
+
+#### Scenario: An existing declaration uses a renamed reference type
+
+- **WHEN** a declaration keeps its reference to a stable generated TypeId and the referenced object has a new readable name
+- **THEN** preparation uses the name from the target declaration and preserves the native TypeId
+
+#### Scenario: A separate declaration property is edited
+
+- **WHEN** the user changes a separate property alongside the type owner rename
+- **THEN** the packet preserves the property edit and the unchanged native type binding
+
+### Requirement: Complete preparation resolves retained generated types in managed forms
+
+Complete preparation SHALL resolve unchanged type names in top-level attributes of an existing Form.xml after a stable-UUID rename, when the corresponding attribute in the verified native form stream has the original TypeId. CRS SHALL preserve explicit form edits and verify the whole effective XML by reverse export.
+
+#### Scenario: An existing form property is edited alongside a rename
+
+- **WHEN** a managed form still uses the former readable type name and the user edits another layout property
+- **THEN** the packet preserves the layout edit and its type retains the original native TypeId
+
+#### Scenario: The form only reflects the retained TypeId under its new name
+
+- **WHEN** the form has no independent edit and the readable name changes after recompilation or export
+- **THEN** the unchanged native form stream keeps its version
+
+### Requirement: Complete preparation projects retained types of verified form columns and parameters
+
+Complete preparation SHALL resolve retained generated type names of managed form columns and parameters from the exact source native type slot after a stable-UUID metadata rename. It SHALL preserve an independently edited layout and verify the whole effective Form.xml. An unchanged native form stream SHALL retain its version.
+
+#### Scenario: An existing whole form uses a former name in a column or parameter
+
+- **WHEN** a managed form still uses the former name in a verified direct column, an unambiguously bound additional table column or a named parameter
+- **THEN** the effective XML uses the retained type's current name while the native slot keeps its original TypeId
+
+#### Scenario: A source slot lacks proof of the original TypeId
+
+- **WHEN** the former name occurs in a slot whose identity or native TypeId differs from the verified source
+- **THEN** the projection preserves the submitted slot text
+
+### Requirement: Complete preparation projects retained functional option paths
+
+Complete preparation SHALL update retained paths in functional options and their parameters when the referenced metadata keeps its UUID. It SHALL verify each path against its source native property and preserve explicit edits in the whole target declaration.
+
+#### Scenario: A functional option field is renamed alongside a comment edit
+
+- **WHEN** an option or parameter still names a formerly exported object or field and an independent property is edited
+- **THEN** the packet keeps that property's edit and the original metadata reference UUID while the effective XML shows the current path
+
+#### Scenario: A new path was explicitly submitted
+
+- **WHEN** a caller selects another valid object or field
+- **THEN** the explicit target path remains unchanged by the projection
+
+### Requirement: Complete preparation projects retained journal and sequence references
+
+Complete preparation SHALL project the current readable paths of retained UUIDs in native-proven document journal and sequence reference lists. A source inline mapping SHALL be matched to the UUID of its owning column or dimension. CRS SHALL preserve explicit edits and verify the whole effective declaration.
+
+#### Scenario: A dependent declaration has an independent edit
+
+- **WHEN** a caller renames a document or its attribute while editing a journal column or a sequence dimension that still refers to the previous name
+- **THEN** the packet preserves the declaration edit and the original reference UUIDs under the current metadata paths
+
+#### Scenario: Only the readable references change
+
+- **WHEN** the compiled journal or sequence declaration has no independent change
+- **THEN** its native body and unaffected stream versions are retained
+
+### Requirement: Complete preparation projects retained filter criterion reference paths
+
+Complete preparation SHALL project the current readable paths of proven retained UUIDs in the filter criterion Content list and owned form selectors. Projection SHALL verify each source property, compose with typed declarations, and preserve explicit edits in the whole XML.
+
+#### Scenario: An existing criterion still names a renamed field or owned form
+
+- **WHEN** a caller renames a source field or an owned form whose original UUID is proven by the source criterion body
+- **THEN** the effective criterion XML uses the retained UUID's current path and preserves separate criterion edits and unaffected form streams
+
+#### Scenario: The caller selects another valid object
+
+- **WHEN** a target property explicitly selects a different path
+- **THEN** the path and its replacement UUID are preserved
+
+### Requirement: Complete preparation projects retained shared assignments
+
+Complete preparation SHALL project the current readable paths of a retained document numerator or settings storage in verified assignment properties. The native UUID SHALL be proven separately in each source property.
+
+#### Scenario: An assignment retains its identity during a rename
+
+- **WHEN** a caller renames a shared numerator or settings storage and supplies a declaration with its former readable path
+- **THEN** the effective XML uses the retained UUID's current path in the verified property and preserves separately submitted edits
+
+#### Scenario: The caller selects a different assignment
+
+- **WHEN** a property explicitly names another object
+- **THEN** the projection preserves the submitted replacement
+
+### Requirement: Complete XML initialization recovers native dynamic list settings storage
+
+Complete XML initialization SHALL preserve the native DynamicListsUserSettingsStorage assignment in the whole verified Configuration.xml when the root layout, registered storage UUID and native target name are proven. An indexed export SHALL continue to identify the original CF and root version.
+
+#### Scenario: An existing Configuration uses a settings storage for dynamic lists
+
+- **WHEN** the checked native assignment names a registered SettingsStorage and blocks the stock root export
+- **THEN** CRS exports the whole Configuration.xml containing the qualified storage name, preserving the original native root
+
+### Requirement: Complete preparation writes verified dynamic list settings storage
+
+Complete preparation SHALL support assigning, replacing and clearing DynamicListsUserSettingsStorage in whole Configuration.xml when its native Configuration layout is verified. A nonempty assignment SHALL bind to exactly one registered SettingsStorage included in the final compiled metadata.
+
+#### Scenario: An assignment changes while preparing configuration XML
+
+- **WHEN** the caller submits a new or empty DynamicListsUserSettingsStorage
+- **THEN** the packet contains the corresponding native root UUID value, with independent XML edits and other assignments preserved
+
+#### Scenario: Only the assigned storage name changes
+
+- **WHEN** a settings storage retains its UUID while its readable name changes
+- **THEN** the effective XML uses the current name and the native assignment retains its UUID
+
+### Requirement: Complete preparation supports verified indexed loading with dynamic list settings storage
+
+Complete preparation SHALL support indexed loading when the Configuration root assignment can be verified and the other requested changes are accepted by the stock loader.
+
+#### Scenario: Only the verified assignment changes
+
+- **WHEN** the masked XML is unchanged and the native assignment differs
+- **THEN** preparation publishes the changed native root without a full bootstrap
+
+#### Scenario: An independent indexed edit retains the assignment
+
+- **WHEN** the stock indexed loader compiles other edited metadata with the root masked
+- **THEN** the original assignment, root body and root native version survive unchanged
+
+#### Scenario: Stock compilation rejects the staged edit
+
+- **WHEN** the compiler rejects another part of the indexed preparation
+- **THEN** the existing verified fallback remains available
+
+### Requirement: Complete XML preparation preserves XDTO package identities during renames
+
+Complete XML preparation SHALL project a renamed XDTO package's current readable path in the verified WebService.XDTOPackages list when the source native list proves the package UUID. It SHALL preserve namespace and type bindings, explicit changes to the package selection, and independently submitted edits to the service.
+
+#### Scenario: An XDTO package keeps its UUID
+
+- **WHEN** a package is renamed and a submitted or retained web service declaration uses the old readable path for the same package UUID
+- **THEN** the effective XML uses the current name and unchanged native service content stays reusable
+- **AND** if the complete root declaration differs only by the verified registration names and its native UUID collections and other files are unchanged, the original root body and record version are preserved
+
+#### Scenario: The caller edits the service alongside the rename
+
+- **WHEN** the caller also changes a service property or explicitly selects another package
+- **THEN** preparation preserves the independent change and compiles the service with the intended package selection
+
+### Requirement: Complete XML preparation accepts equivalent WebService XDTO input
+
+Complete XML preparation SHALL accept equivalent QName aliases for the typed items of WebService.XDTOPackages and preserve their namespace identities. Verification SHALL compare the native reference and namespace lists separately while preserving all values and relative order inside each list.
+
+#### Scenario: An editor changes prefixes or interleaves the two lists
+
+- **WHEN** XDTOPackages references and namespace strings use equivalent XML prefixes or appear interleaved
+- **THEN** the compiler receives its lexical type spellings and the exported service still passes whole declaration verification
+
+#### Scenario: The caller edits a list value or its position
+
+- **WHEN** the caller changes a package, namespace or relative position within one group
+- **THEN** verification requires the result to reproduce that change
+
+### Requirement: Complete XML preparation follows verified WebService operation renames in role rights
+
+Complete XML preparation SHALL project a WebService operation selector in Rights.xml when the WebService declaration, its native Operation collection and the retained rights stream prove the same operation UUID before and after the rename.
+
+#### Scenario: An operation keeps its identity
+
+- **WHEN** a caller renames a WebService operation without changing its UUID
+- **THEN** the readable role path reflects the new operation name and any new WebService name
+- **AND** unchanged rights retain their native stream and version
+
+#### Scenario: The caller edits the role alongside the rename
+
+- **WHEN** the caller submits other rights changes or explicitly selects another operation
+- **THEN** preparation preserves the independent change and compiles the complete updated Rights.xml
+
+### Requirement: Complete XML preparation preserves verified inline command identities in companion XML
+
+Complete XML preparation SHALL project retained Command paths in existing Rights.xml and command interface files when the source native owner collection and resource stream prove the referenced command UUID and the target retains that UUID.
+
+#### Scenario: An inline command keeps its identity
+
+- **WHEN** a caller renames an inline command with an unchanged UUID
+- **THEN** the effective readable selectors use its final path and unchanged native companion streams and versions are retained
+
+#### Scenario: The caller edits a companion beside the rename
+
+- **WHEN** the caller also changes a role right or an interface value or explicitly selects a different command
+- **THEN** the complete companion XML compiles with the intended change and the verified retained selectors
+
+### Requirement: Complete XML preparation preserves verified stored command interface selectors
+
+Complete XML preparation SHALL project a renamed role, command group, subsystem, common command or standard command owner in a command interface when the source native slot and the stable UUID prove the original binding. For a standard command it SHALL also verify the matching native action code.
+
+#### Scenario: An existing selector follows a rename
+
+- **WHEN** a caller renames objects used by an existing command interface
+- **THEN** the effective XML uses their current paths and the unchanged native stream and version can be retained
+
+#### Scenario: An independent interface edit accompanies the rename
+
+- **WHEN** the caller also changes a visibility value, order, placement or selector
+- **THEN** the complete compiled interface preserves that explicit edit and the verified retained bindings
+
+### Requirement: Complete XML preparation preserves exchange plan participants through renames
+
+Complete XML preparation SHALL project a renamed stored participant in ExchangePlan Content.xml when its UUID and original AutoRecord mode match the verified source native stream and its identity survives in the target.
+
+#### Scenario: An existing participant changes name
+
+- **WHEN** a caller renames an exchange plan participant while preserving its UUID
+- **THEN** the effective XML uses the new path and keeps the recording mode
+- **AND** unchanged native exchange plan content retains its existing stream and version
+- **AND** an existing standalone content selector follows the new name when its original native slot proves the UUID
+
+#### Scenario: The caller edits membership beside the rename
+
+- **WHEN** a caller also changes a mode, removes an item, or explicitly selects another participant
+- **THEN** preparation keeps the independent edit and verifies the whole compiled resource
+
+### Requirement: Complete XML preparation preserves verified Subsystem and home page references through renames
+
+Complete XML preparation SHALL project a renamed Subsystem Content member at a verified native source position and a home page form or visibility role in its verified native row when the underlying UUID remains stable.
+
+#### Scenario: An existing selector follows a rename
+
+- **WHEN** a caller renames objects already used in Subsystem Content or the home page
+- **THEN** the effective XML uses their current paths and the unchanged native body or stream and version can be retained
+
+#### Scenario: The caller edits membership or layout beside the rename
+
+- **WHEN** the caller also changes a member, row, height or visibility
+- **THEN** preparation preserves the independent change and verifies the whole compiled declaration or resource
+
+### Requirement: Complete preparation refreshes verified managed form interface selectors
+
+Complete preparation SHALL refresh stored command, command group and role selectors in NavigationPanel and CommandBar when the previous typed native slot proves a retained metadata identity.
+
+#### Scenario: An existing form uses an object whose name changes
+
+- **WHEN** a linked object is renamed with its UUID retained
+- **THEN** its verified selector uses the current name in the effective XML
+- **AND** preparation retains the original form stream and stream version if it still exports to the effective target
+
+#### Scenario: The form is separately edited
+
+- **WHEN** the caller also changes visibility or explicitly chooses another command
+- **THEN** preparation retains the edit and verifies the whole compiled form
+
+### Requirement: Complete preparation keeps verified external button commands through renames
+
+Preparation SHALL refresh a former Button/CommandName selector in an existing managed form when the original native control and its external command UUID and action code prove the retained identity.
+
+#### Scenario: An existing form uses a renamed external command or owner
+
+- **WHEN** an external command or a standard command owner is renamed with its UUID retained
+- **THEN** the effective Form.xml uses the current name in the verified button
+- **AND** preparation retains the original stream if it still exports to the effective target
+
+#### Scenario: The caller edits the same form
+
+- **WHEN** the caller also changes a separate form property or explicitly selects a different command
+- **THEN** preparation keeps the requested edit and verifies the whole compiled Form.xml
+- **AND** a local form command or a different button with the same command owner cannot supply proof
+
+### Requirement: Prepare verified conditional appearance with an independent CF form edit
+
+CRS SHALL prepare edits to existing managed forms from a complete XML baseline when supported conditional appearance can be preserved with verified native bindings. It SHALL compile the projected whole layout and any embedded BSL and verify the whole target export before assembling a packet.
+
+#### Scenario: An existing rule, layout and independent attribute change together
+
+- **WHEN** a managed form changes a verified AccountType operand, layout, and an independent attribute with optional embedded BSL changes
+- **THEN** the packet contains one changed form stream with the submitted edits and the original conditional bindings
+
+### Requirement: Собственная форма сохранённого заимствованного владельца
+
+CRS SHALL готовить помещение создания и удаления собственной управляемой формы у сохранённого в CFE заимствованного объекта верхнего уровня с поддерживаемой нативной коллекцией форм, если состав форм меняется при сохранении класса, UUID, привязки к основной конфигурации и остальных свойств декларации владельца.
+
+#### Scenario: Регистрация и удаление формы с сохранением привязки
+
+- **WHEN** целевая полная выгрузка добавляет или удаляет собственную управляемую форму сохранённого заимствованного объекта с поддерживаемой нативной коллекцией форм
+- **THEN** пакет обновляет нативную регистрацию формы и связанные тело и потоки
+- **AND** привязка владельца к основной конфигурации и его нативное тело вне коллекции форм сохраняются
+
+#### Scenario: Регистрация формы с подменой привязки
+
+- **WHEN** одновременно с изменением состава форм меняется UUID объекта основной конфигурации в привязке сохранённого владельца
+- **THEN** подготовка останавливается с ошибкой
+
+### Requirement: Собственный макет сохранённого заимствованного владельца
+
+CRS SHALL готовить помещение создания и удаления собственного макета поддерживаемого вида у сохранённого в CFE заимствованного объекта верхнего уровня с нативной коллекцией макетов при неизменных классе, UUID, привязке к основной конфигурации и остальных свойствах декларации владельца.
+
+#### Scenario: Регистрация и удаление макета
+
+- **WHEN** целевая полная выгрузка добавляет или удаляет собственный макет сохранённого заимствованного владельца
+- **THEN** пакет обновляет нативную регистрацию, отдельное тело и поток макета
+- **AND** сохраняет привязку владельца и нативное тело вне проверенных коллекций
+
+#### Scenario: Совместное изменение коллекций форм и макетов
+
+- **WHEN** выгрузка одновременно меняет состав собственных форм и макетов сохранённого заимствованного владельца
+- **THEN** пакет обновляет обе нативные коллекции в одном теле владельца и содержит проверенные изменения каждой дочерней записи
+
+### Requirement: Перестановка собственных форм и макетов CFE
+
+CRS SHALL готовить помещение перестановки существующих собственных управляемых форм и собственных макетов сохранённого владельца верхнего уровня в CFE, когда состав переставляемой коллекции и привязка владельца сохранены.
+
+#### Scenario: Перестановка без правки содержимого
+
+- **WHEN** целевая полная выгрузка переставляет зарегистрированные формы или макеты с сохранением UUID и содержимого
+- **THEN** пакет содержит целевой порядок нативной коллекции и позиции переставленных дескрипторов
+- **AND** тела и версии потоков неизменённых детей сохраняются
+
+#### Scenario: Перестановка с правкой потока
+
+- **WHEN** целевая полная выгрузка меняет порядок коллекции и содержимое потока одного из её элементов
+- **THEN** пакет совмещает целевые позиции с проверенным потоком изменённого элемента
+- **AND** сохраняет версии остальных потоков
+
+#### Scenario: Прямой путь компилятора не сохраняет порядок
+
+- **WHEN** целевой порядок допустим по нативной коллекции, а прямой путь компилятора отклоняет выгрузку из-за потери порядка
+- **THEN** CRS переносит подтверждённую перестановку в исходную нативную коллекцию
+- **AND** перед подготовкой пакета сверяет обратную выгрузку CFE с целевой выгрузкой
+
+### Requirement: Назначения собственных форм заимствованных владельцев CFE
+
+CRS SHALL готовить помещение назначения, замены и сброса подтверждённых основных и вспомогательных ролей заимствованного справочника, документа, отчёта и обработки по полному XML расширения со штатным состоянием свойства. Каждая назначаемая форма должна входить в целевую коллекцию своего владельца.
+
+#### Scenario: Назначение собственных форм
+
+- **WHEN** целевая декларация переопределяет одну или несколько ролей и ссылается на собственные формы из коллекции владельца
+- **THEN** нативное тело владельца содержит подтверждённые состояния Extended и UUID назначенных форм в соответствующих слотах
+- **AND** пакет сохраняет привязку владельца и неизменённые потоки
+
+#### Scenario: Создание и назначение формы одним пакетом
+
+- **WHEN** целевая выгрузка добавляет собственную форму и одновременно назначает ей роль
+- **THEN** пакет содержит тело и поток новой формы, её нативную регистрацию и проверенное состояние назначения
+- **AND** порядок коллекции соответствует целевой выгрузке, а неизменённые потоки сохраняют версии
+- **AND** перемежающиеся XML-записи независимых коллекций приводятся к последовательным группам в рабочей копии, если компиляции требуется такой порядок
+
+#### Scenario: Сброс назначения
+
+- **WHEN** целевая декларация снимает переопределение роли формы
+- **THEN** пакет очищает состояние переопределения и слот ссылки на форму
+
+#### Scenario: Сброс назначения вместе с удалением формы
+
+- **WHEN** целевая выгрузка снимает переопределение и удаляет ранее назначенную собственную форму
+- **THEN** пакет очищает состояние и слот владельца и удаляет тело и поток формы вместе с её регистрацией
+
+#### Scenario: Форма принадлежит другому владельцу
+
+- **WHEN** назначение ссылается на форму вне коллекции владельца
+- **THEN** подготовка останавливается с ошибкой
+
+#### Scenario: Назначения из полной выгрузки XML 2.20
+
+- **WHEN** профиль подключения использует 8.3.27.2342 для заимствованного справочника, документа, отчёта или обработки, а исходная CFE и целевая выгрузка XML 2.20 получены для этой платформы
+- **THEN** CRS проверяет назначение форм по общей карте нативных слотов и UUID состояний, подтверждённой для обеих версий
+- **AND** пакет и план проходят обычные проверки привязки, регистрации и версий потоков
+
+#### Scenario: Сокращённый заголовок отчёта
+
+- **WHEN** нативный отчёт использует подтверждённый заголовок с маркером 19 и без слота AuxiliaryVariantForm
+- **THEN** CRS читает и проверяет пять доступных назначений по общей карте и сохраняет формат заголовка
+- **AND** подготовка останавливается с указанием роли, если целевая декларация назначает AuxiliaryVariantForm
+
+#### Scenario: Повторная правка назначений после группировки XML
+
+- **WHEN** при подготовке назначения обратная выгрузка сгруппировала XML-записи независимых дочерних коллекций, сохранив порядок элементов внутри каждой
+- **THEN** при следующей проверке назначения CRS сравнивает порядок внутри каждой коллекции и принимает эквивалентную последовательность групп
+
+### Requirement: Preserve design-time enum value identity during a configuration rename
+
+Complete CF preparation SHALL verify a stable enum TypeId and value UUID
+before projecting the new display name in a typed reference in a metadata
+declaration or managed form. It SHALL preserve an unchanged consumer's
+native record and verify a separately edited consumer as a whole.
+
+#### Scenario: An existing form uses the former name of a retained value
+
+- **WHEN** a value is renamed and the native reference pair stays the same
+- **THEN** preparation can update the display name for verification and excludes the unchanged form from the packet
+
+### Requirement: Preserve typed predefined references during a stable name change
+
+Complete CF preparation SHALL verify the retained native reference TypeId
+and predefined value UUID before using a new display name in a typed
+metadata or managed-form reference. It SHALL preserve an unchanged
+consumer's native content while verifying the complete compiled export.
+
+#### Scenario: An existing predefined item gets a new name
+
+- **WHEN** the verified native reference pair stays identical and the original XML uses the former name
+- **THEN** preparation can project the new name and retains the unchanged consumer record
+
+### Requirement: Preserve verified flowchart addressing during complete CF preparation
+
+Complete CF preparation SHALL project the new name of a retained value in
+a bound flowchart using the native addressing reference pair. If the
+projected name is the only XML change and the whole export verifies, the
+original native stream SHALL be retained.
+
+#### Scenario: An addressing value is renamed in a complete export
+
+- **WHEN** a predefined value gets a new name with the same UUID and TypeId
+- **THEN** preparation can retain the original flowchart stream and include the provider change in the package
+
+### Requirement: Preserve verified calculation links on predefined item rename
+
+Complete XML preparation SHALL resolve retained Base, Leading and Displaced references to a renamed predefined item using verified identities of the source row, referenced plan and referenced item. CRS SHALL preserve the unchanged consumer stream when the change affects only a referenced name.
+
+#### Scenario: An existing plan refers to a renamed item in the same or another plan
+
+- **WHEN** the referenced plan and item retain their UUIDs and the native link is confirmed
+- **THEN** preparation uses the current XML name, preserves the unchanged consumer stream and verifies any separately edited resource against the expected XML
+
+### Requirement: Preserve verified subkonto links on predefined item rename
+
+Complete CF and CFE preparation SHALL project the new name of a retained subkonto item when the native account row proves the item UUID and the chart retains the same characteristic types provider. CRS SHALL preserve the unchanged consumer stream when only a referenced name changes.
+
+#### Scenario: An independently edited account uses the former name
+
+- **WHEN** an account change accompanies a rename with stable item and provider identity
+- **THEN** preparation uses the current name and verifies the independent account change and the retained subkonto values
+
+### Requirement: Preserve verified accumulation aggregate dimension names
+
+Complete CF preparation SHALL project the new name of a retained aggregate dimension when the source register declaration and native aggregate stream confirm its UUID. It SHALL preserve native aggregate content when only a referenced name changes.
+
+#### Scenario: An aggregate period changes with the dimension name
+
+- **WHEN** a whole aggregate resource retains the former name of a dimension whose UUID is unchanged
+- **THEN** preparation uses the current name and verifies the independent aggregate edit
+
+### Requirement: Preserve verified fields of additional indexes on metadata rename
+
+Complete CF preparation SHALL project the new name of a retained index
+selector only when the native index row, table and field group confirm
+the source identity. CRS SHALL preserve the stream and its version
+when the change affects only a referenced name.
+
+#### Scenario: An index is edited with a dimension rename
+
+- **WHEN** a whole index resource retains the former name of a dimension whose UUID is unchanged
+- **THEN** preparation uses the current name and verifies the independent index edit
+
+### Requirement: Validate platform support for index resources in CFE
+
+On platform series through 8.5.4, full extension preparation SHALL reject a nonempty additional-index resource for a registered owner and a nonempty aggregates resource for an own accumulation register. It SHALL identify the owner and resource before invoking the compiler, including when a native donor is supplied.
+
+#### Scenario: An extension target adds unsupported resources
+
+- **WHEN** a registered object supplies additional indexes or an own accumulation register supplies aggregates
+- **THEN** preparation reports the platform restriction before compiling the target
+
+#### Scenario: An extension enables ordinary field indexing
+
+- **WHEN** a supported field changes its ordinary indexing property with no additional-index definitions
+- **THEN** the resource check allows ordinary preparation and verification
+
+#### Scenario: An extension supplies an empty resource representation
+
+- **WHEN** the resource contains no definitions in an explicitly empty representation
+- **THEN** the platform boundary check allows the ordinary resource checks to continue

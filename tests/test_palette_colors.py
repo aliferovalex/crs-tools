@@ -2,11 +2,31 @@
 import json,os,unittest
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 from xml.etree import ElementTree as E
 import test_object_resources as fixtures
 import test_partial_resources as partial_fixtures
 import ibcmd_backend,metadata_identifiers,native_metadata as native,partial_preparation,repository_cache,xml_namespaces
+import native_object_reader,native_resource_references,partial_baseline
 from test_partial_structure_preparation import packet_objects
+
+
+def assert_style_replacement(test, dto, image, root, palette, style, previous, replacement):
+    sent = packet_objects(dto)
+    test.assertEqual(dto['new_ids'],[replacement])
+    test.assertEqual(dto['removed_ids'],[previous])
+    test.assertEqual(set(sent),{root,replacement,palette,style})
+    for oid in (palette,style):
+        relations = native.metadata_relations(sent[oid][0][0][14])
+        test.assertIn(replacement,relations)
+        test.assertNotIn(previous,relations)
+    body = sent[palette][1]
+    nodes = native.Parser(body.decode('utf-8-sig')).documents()
+    test.assertEqual(native_object_reader.palette_style_reference(nodes),replacement)
+    test.assertEqual(body,image[palette].replace(previous.encode(),replacement.encode()))
+    key = style+'.0'
+    test.assertEqual(native_resource_references.style(sent[style][2][key]),{replacement})
+    test.assertEqual(sent[style][2][key],image[key].replace(previous.encode(),replacement.encode()))
 
 
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
@@ -79,6 +99,31 @@ class PaletteColorTests(unittest.TestCase):
         q=self.life.model.inline.q;tree[0].find(q+'Properties/'+q+'Color').text='#ABCDEF';path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
         dto=self.life.prepare();self.assertNotIn(color,native.metadata_relations(packet_objects(dto)[oid][0][0][14]))
 
+    def linked_style_and_palette(self):
+        color,palette,dto = self.palette_with_style()
+        self.life.promote_locally(dto)
+        style,path = self.resource.style_source()
+        raw = path.read_text(encoding='utf-8-sig')
+        tree,scopes = xml_namespaces.parse(raw)
+        tree.set('xmlns:style','http://v8.1c.ru/8.1/data/ui/style')
+        tree[0][0].text = 'style:PaletteSourceColor'
+        path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
+        self.life.promote_locally(self.life.prepare())
+        return color,palette,style
+
+    def test_addressed_style_item_replacement_reads_whole_frozen_consumers(self):
+        color,palette,style = self.linked_style_and_palette()
+        view = self.resource.source_resource(color,set())
+        path = view.data['objects'][color]['definition']['path']
+        original = (view.frozen/path).read_bytes()
+        self.life.root_source()
+        replacement = str(uuid4())
+        declaration = self.life.working/path
+        declaration.parent.mkdir(parents=True,exist_ok=True)
+        declaration.write_bytes(original.replace(color.encode(),replacement.encode(),1))
+        dto = self.life.prepare()
+        assert_style_replacement(self,dto,self.life.model.image,self.life.oid,palette,style,color,replacement)
+
 
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
 class PartialPaletteColorTests(unittest.TestCase):
@@ -105,7 +150,7 @@ class PartialPaletteColorTests(unittest.TestCase):
         review=original;review.pop('compilation_context');review_path.write_text(json.dumps(review),encoding='utf-8');request['review_sha256']=repository_cache.digest(review_path.read_bytes())
         with self.assertRaisesRegex(ValueError,'Missing or unexpected bootstrap compilation context'):partial_preparation.prepare(request)
         review.pop('submitted_files');review_path.write_text(json.dumps(review),encoding='utf-8');request['review_sha256']=repository_cache.digest(review_path.read_bytes())
-        with self.assertRaisesRegex(ValueError,'Bootstrap requires submitted whole files'):partial_preparation.prepare(request)
+        with self.assertRaisesRegex(ValueError,'Bootstrap or supplied streams require submitted whole files'):partial_preparation.prepare(request)
 
     def test_palette_deletion_promotes_the_root_collection(self):
         oid=self.palette.create();root=next(key for key,docs in self.life.case.objects.items() if native.val(docs[0][3])==native.ZERO)
@@ -115,6 +160,25 @@ class PartialPaletteColorTests(unittest.TestCase):
         path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
         dto,compiled=self.case.prepare(stored=True);self.assertEqual(dto['removed_ids'],[oid]);self.case.advance(dto,compiled)
         self.assertNotIn(oid,self.case.coverage['objects'])
+
+    def test_partial_style_item_replacement_uses_frozen_style_and_palette(self):
+        color,palette,style = self.palette.linked_style_and_palette()
+        root = next(key for key,docs in self.life.case.objects.items() if native.val(docs[0][3])==native.ZERO)
+        self.case.initialize(root)
+        partial_baseline.materialize(dict(cache_directory=str(self.case.cache.directory),
+                                         baseline_id=self.case.basis['baseline_id'],object_ids=[color]))
+        replacement = str(uuid4())
+        declaration = self.case.working/self.case.coverage['objects'][color]['definition']['path']
+        declaration.write_bytes(declaration.read_bytes().replace(color.encode(),replacement.encode(),1))
+        palette_path = self.case.coverage['objects'][palette]['definition']['path']
+        style_path, = self.case.coverage['entries'][style+'.0']['outputs']
+        for path in (palette_path,style_path):
+            self.assertFalse((self.case.working/path).exists())
+        dto,compiled = self.case.prepare(stored=True)
+        assert_style_replacement(self,dto,self.life.model.image,root,palette,style,color,replacement)
+        self.case.advance(dto,compiled)
+        self.assertNotIn(color,self.case.coverage['objects'])
+        self.assertIn(replacement,self.case.coverage['objects'])
 
 
 if __name__=='__main__':unittest.main()

@@ -5,6 +5,7 @@ import native_metadata as s
 NS = 'http://v8.1c.ru/8.3/xcf/logform'
 CORE = 'http://v8.1c.ru/8.1/data/core'
 Q = '{' + NS + '}'
+SECTION_SLOTS = {3:'Attributes',4:'Parameters',5:'Commands'}
 DYNAMIC_LIST_TABLE_TYPE = 'fc01b5df-97fe-449b-83d4-218a090e681e'
 STANDARD_PERIOD_TYPE = '2fdc88ec-7c9b-43cd-8ba5-873f043bdd88'
 VALUE_LIST_TYPE = '4772b3b4-f4a3-49c0-a1a5-8cb5961511a3'
@@ -179,18 +180,77 @@ def attribute_entries(form):
     return entries
 
 
+def counted_rows(values, offset, label):
+    if offset >= len(values) or not isinstance(values[offset], s.Atom) or not s.val(values[offset]).isdecimal():
+        raise ValueError('Unsupported managed form '+label)
+    count = int(s.val(values[offset]))
+    rows = values[offset+1:offset+1+count]
+    if len(rows) != count or any(not isinstance(row, list) for row in rows):
+        raise ValueError('Incomplete managed form '+label)
+    return rows
+
+
+def attribute_identities(entries):
+    identities = []
+    for row in entries:
+        if (not isinstance(row[1],list) or len(row[1])!=1
+                or not isinstance(row[3],s.Atom) or not row[3].quoted):
+            raise ValueError('Unverified managed form attribute identities')
+        number = s.render(row[1][0])
+        if not number.isascii() or not number.isdecimal():
+            raise ValueError('Unverified managed form attribute number')
+        identities.append((number,s.val(row[3])))
+    if (len({number for number,_ in identities})!=len(identities)
+            or len({name.casefold() for _,name in identities})!=len(identities)):
+        raise ValueError('Duplicate managed form attribute identities')
+    return identities
+
+
+def additional_column_groups(form, attribute_count):
+    for group in counted_rows(form[3], 2+attribute_count, 'additional column groups'):
+        if (len(group) < 3 or not isinstance(group[0], s.Atom) or s.val(group[0]) != '0'
+                or not isinstance(binding := group[1], list) or len(binding) < 3
+                or not isinstance(binding[0], s.Atom) or s.val(binding[0]) != str(len(binding)-1)):
+            raise ValueError('Unsupported managed form additional column binding')
+        yield s.render(binding[1]), group
+
+
+def column_entries(form, attribute, attribute_count):
+    """Return column rows of one checked attribute, separated by binding kind."""
+    for row in counted_rows(attribute, 13, 'columns'):
+        yield False, row
+    for identity, group in additional_column_groups(form, attribute_count):
+        if identity == s.render(attribute[1]):
+            for row in counted_rows(group, 2, 'additional columns'):
+                yield True, row
+
+
+def parameter_entries(form):
+    """Read the named parameter table independently of the managed controls."""
+    table = form[4]
+    if not isinstance(table, list) or not table or not isinstance(table[0], s.Atom) or s.val(table[0]) != '0':
+        raise ValueError('Unsupported managed form parameter table')
+    return counted_rows(table, 1, 'parameters')
+
+
 def binding_components(row, offset):
     return tuple(s.render(segment) for segment in row[offset:])
 
 
 def bound_chains(form, main_types):
     """Return the component signatures of paths rooted in a known main type."""
-    entries=[]
-    for entry in attribute_entries(form):
-        if s.val(entry[10])=='1' and single_reference_id(entry[5]) in main_types:
-            entries.append(entry)
-    if not entries:
-        return set()
+    entries = [entry for entry in attribute_entries(form)
+               if s.val(entry[10])=='1' and single_reference_id(entry[5]) in main_types]
+    return set().union(*chains_for_entries(form,entries).values())
+
+
+def chains_for_entries(form, entries):
+    """Read UI and UseAlways chains separately for each chosen attribute ID."""
+    chains = {s.render(entry[1]):set() for entry in entries}
+    if len(chains)!=len(entries):
+        raise ValueError('Duplicate native form attribute ID')
+    if not chains:
+        return chains
 
     def segments(row, offset):
         if (not isinstance(row,list) or len(row)<offset+1 or not isinstance(row[0],s.Atom)
@@ -198,18 +258,19 @@ def bound_chains(form, main_types):
             return ()
         return binding_components(row,offset)
 
-    chains=set()
-    attribute_ids={s.render(entry[1]) for entry in entries}
     for entry in entries:
+        key=s.render(entry[1])
         block=entry[8]
         if (isinstance(block,list) and len(block)>=2 and all(isinstance(item,s.Atom) for item in block[:2])
                 and s.val(block[0])=='0' and s.val(block[1])==str(len(block)-2)):
-            chains.update(chain for row in block[2:] if (chain:=segments(row,1)))
+            chains[key].update(chain for row in block[2:] if (chain:=segments(row,1)))
     pending=[form[1],form[3]]
     while pending:
         row=pending.pop()
-        if len(row)>=3 and isinstance(row[1],list) and len(row[1])==1 and s.render(row[1]) in attribute_ids:
-            if chain:=segments(row,2):chains.add(chain)
+        if len(row)>=3 and isinstance(row[1],list) and len(row[1])==1:
+            key=s.render(row[1])
+            if key in chains and (chain:=segments(row,2)):
+                chains[key].add(chain)
         pending.extend(item for item in row if isinstance(item,list))
     return chains
 

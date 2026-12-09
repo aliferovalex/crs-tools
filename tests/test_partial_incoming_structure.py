@@ -109,7 +109,7 @@ class IncomingNativeRegistrationTests(unittest.TestCase):
         with mock.patch.object(ibcmd_backend,'read_records',side_effect=lambda path,_:image[path]):
             verify=lambda:partial_incoming.verify_root_changes(reference,receipt,state,'old','new')
             self.assertEqual(verify()['native_root_collections'][CLASS]['count'],2)
-            corrupted=native.text_bytes(body(children=(CHILD,OTHER),version='Another configuration version'))
+            corrupted=native.text_bytes(body(children=(CHILD,OTHER),extra='unrelated root field'))
             image['new'][OID]=corrupted;state['entries'][OID]=repository_cache.digest(corrupted)
             with self.assertRaisesRegex(ValueError,'outside changed stored collections'):verify()
             image['new'][OID]=changed;state['entries'][OID]=repository_cache.digest(changed)
@@ -117,7 +117,7 @@ class IncomingNativeRegistrationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'opaque stream changed'):verify()
             state['objects'][OID]['externals'][stream]=stream_version
             state['objects'].pop(OTHER);image['new'][OID]=original;state['entries'][OID]=repository_cache.digest(original)
-            with self.assertRaisesRegex(ValueError,'without a proven collection change'):verify()
+            with self.assertRaisesRegex(ValueError,'without a proven collection'):verify()
 
     def test_nested_native_owner_proves_canonical_path_and_a_deleted_registration(self):
         import metadata_identifiers
@@ -588,8 +588,9 @@ class IncomingStructureTests(unittest.TestCase):
             change=self.current['refresh']['structure']['native_root_streams'][stream]
             self.assertEqual(change['action'],'create')
             self.assertEqual(change['path'],name)
-            self.assertEqual((self.case.working/name).read_bytes(),file.read_bytes())
-            self.assertEqual((Path(result['baseline_directory'])/name).read_bytes(),file.read_bytes())
+            received=(self.case.working/name).read_bytes()
+            self.assertEqual(received.removeprefix(b'\xef\xbb\xbf'),file.read_bytes())
+            self.assertEqual((Path(result['baseline_directory'])/name).read_bytes(),received)
             self.assertIsNone(self.current['objects'][root]['definition'])
 
     def test_incoming_root_module_edits_match_native_text_without_a_new_root_version(self):
@@ -626,6 +627,9 @@ class IncomingStructureTests(unittest.TestCase):
                     (target/path).unlink();row.update(disposition='opaque',outputs=[])
                     exports['files_written']-=1;storage['supported']-=1;storage['opaque']+=1
 
+            working_before={path:file.read_bytes() for path,file in files.items()}
+            self.assertEqual(working_before[name].removeprefix(b'\xef\xbb\xbf'),original)
+            self.assertEqual(working_before[cleared].removeprefix(b'\xef\xbb\xbf'),old_connection)
             for defect,message in (('altered','differs from native text'),('omitted','lacks its complete canonical export')):
                 def damaged(driver,cf,target,platform,**kwargs):
                     report=exporter(driver,cf,target,platform,**kwargs)
@@ -636,8 +640,7 @@ class IncomingStructureTests(unittest.TestCase):
                 with mock.patch.object(ibcmd_backend.Compiler,'export_configuration',damaged):
                     with self.assertRaisesRegex(ValueError,message):self.promote()
                 self.assertEqual(marker.read_bytes(),old_marker)
-                self.assertEqual(files[name].read_bytes(),original)
-                self.assertEqual(files[cleared].read_bytes(),old_connection)
+                self.assertEqual({path:file.read_bytes() for path,file in files.items()},working_before)
 
             def omit_empty(driver,cf,target,platform,**kwargs):
                 report=exporter(driver,cf,target,platform,**kwargs)
@@ -647,8 +650,10 @@ class IncomingStructureTests(unittest.TestCase):
             changes=self.current['refresh']['structure']['native_root_streams']
             self.assertEqual({key:proof['action'] for key,proof in changes.items()},dict.fromkeys(keys.values(),'modify'))
             self.assertIn(keys[cleared],self.current['entries'])
+            received=(self.case.working/name).read_bytes()
+            self.assertEqual(received.removeprefix(b'\xef\xbb\xbf'),modified)
+            self.assertEqual((Path(result['baseline_directory'])/name).read_bytes(),received)
             for directory in (self.case.working,Path(result['baseline_directory'])):
-                self.assertEqual((directory/name).read_bytes(),modified)
                 self.assertEqual((directory/cleared).read_bytes(),b'')
             self.case.basis=result;self.case.coverage=self.current
             self.assertFalse(self.model.fixture.compile(plan=True)['has_changes'])
@@ -1016,6 +1021,116 @@ class IncomingStructureTests(unittest.TestCase):
             self.assertFalse(path.exists())
             self.assertIsNone(self.current['objects'][root]['definition'])
             self.assertEqual(self.current['objects'][form]['parent_id'],oid)
+            self.assertFalse(baseline.run(dict(mode='plan_partial',cache_directory=str(self.case.cache.directory),
+                                               baseline_id=result['baseline_id']))['has_changes'])
+
+    def test_incoming_root_text_advances_opaque_baseline_with_own_catalog_edit(self):
+        import native_configuration_reader
+        import native_metadata as native
+        import partial_incoming
+        import root_registration_edits
+
+        root=self.case.ids['Configuration']
+        original=self.case.image[root]
+        control=self.case.working/root_registration_edits.PLAN_FILE
+        documents=native.Parser(original.decode('utf-8-sig')).documents()
+        fields=native_configuration_reader.text_property_fields(documents,root,self.case.data['platform'])
+        changes={name:dict(before=native.val(fields[name]),after=value)
+                 for name,value in dict(Version='4.5.6',NamePrefix='Incoming',Comment='Report "change"').items()}
+        partial.json_file(control,dict(schema=1,collections={},properties=changes))
+        addressed=self.model.prepare_addressed(root,[control],set())
+        headers,body,streams=fixtures.packet_objects(addressed)[root]
+        self.assertFalse(streams)
+
+        with self.model.hide_from_export({root}):
+            self.adopt_opaque_root()
+            state,_=self.case.cache.load_state()
+            with self.assertRaisesRegex(ValueError,'outside verified registrations and root properties'):
+                partial_incoming.verify_root_body(self.case.coverage,state,original,body.replace(b'{',b'{ ',1))
+            self.own_submission()
+            name,raw=self.own_file
+            (self.case.working/name).write_bytes(raw)
+            image,objects=self.own_confirmed()
+            image[root]=body
+            objects[root]=fixtures.source_docs(headers)
+            self.publish_received(image,objects)
+            result=self.promote()
+            self.assertIsNone(self.current['objects'][root]['definition'])
+            self.assertEqual(self.current['refresh']['structure']['native_root_properties'],changes)
+            self.assertEqual((self.case.working/name).read_bytes(),raw)
+            self.assertFalse(baseline.run(dict(mode='plan_partial',cache_directory=str(self.case.cache.directory),
+                                               baseline_id=result['baseline_id']))['has_changes'])
+
+    def test_incoming_default_language_advances_opaque_root_with_own_catalog_change(self):
+        import native_collections
+        import native_configuration_reader
+        import native_metadata as native
+        import partial_incoming
+        import root_registration_edits
+
+        root=self.case.ids['Configuration']
+        language=self.case.ids['Language']
+        catalog=self.case.ids['Catalog']
+        source=self.case.image[root]
+        control=self.case.working/root_registration_edits.PLAN_FILE
+        partial.json_file(control,dict(schema=1,collections={},default_language=dict(before=language,after=None)))
+        addressed=self.model.prepare_addressed(root,[control],set())
+        headers,body,streams=fixtures.packet_objects(addressed)[root]
+        self.assertFalse(streams)
+
+        with self.model.hide_from_export({root}):
+            self.adopt_opaque_root()
+            state,_=self.case.cache.load_state()
+            platform=state['platform']
+            text=body.decode('utf-8-sig')
+            _,slot=native_configuration_reader.default_language_field(native.Parser(text).documents(),root,platform)
+            foreign=native_collections.splice(body,text,[(slot.start,slot.end,catalog)])
+            with self.assertRaisesRegex(ValueError,'DefaultLanguage is not a registered language'):
+                partial_incoming.verify_root_body(self.case.coverage,state,source,foreign)
+            with self.assertRaisesRegex(ValueError,'outside verified registrations and root properties'):
+                partial_incoming.verify_root_body(self.case.coverage,state,source,body.replace(b'{',b'{ ',1))
+
+            self.own_submission()
+            name,raw=self.own_file
+            (self.case.working/name).write_bytes(raw)
+            image,objects=self.own_confirmed()
+            image[root]=body
+            objects[root]=fixtures.source_docs(headers)
+            self.publish_received(image,objects)
+            result=self.promote()
+            self.assertIsNone(self.current['objects'][root]['definition'])
+            self.assertEqual(self.current['refresh']['structure']['native_root_default_language'],
+                dict(before=language,after=None))
+            self.assertEqual((self.case.working/name).read_bytes(),raw)
+            self.assertFalse(baseline.run(dict(mode='plan_partial',cache_directory=str(self.case.cache.directory),
+                                               baseline_id=result['baseline_id']))['has_changes'])
+
+    def test_incoming_default_roles_advance_opaque_root_with_unchanged_submitted_catalog(self):
+        root=self.case.ids['Configuration']
+        config=self.case.working/'Configuration.xml'
+        names=('ConcurrentFirstDefaultRole','ConcurrentSecondDefaultRole')
+        roles=fixtures.set_default_roles(config,names,create=names)
+        self.model.advance(*self.model.prepare())
+        role_ids=[roles[name][0] for name in names]
+        fixtures.set_default_roles(config,(names[1],))
+        addressed=self.model.prepare_addressed(root,[config],set())
+        headers,body,streams=fixtures.packet_objects(addressed)[root]
+        self.assertFalse(streams)
+
+        with self.model.hide_from_export({root}):
+            self.adopt_opaque_root()
+            self.own_submission()
+            name,raw=self.own_file
+            (self.case.working/name).write_bytes(raw)
+            image,objects=self.own_confirmed()
+            image[root]=body
+            objects[root]=fixtures.source_docs(headers)
+            self.publish_received(image,objects)
+            result=self.promote()
+            self.assertIsNone(self.current['objects'][root]['definition'])
+            self.assertEqual(self.current['refresh']['structure']['native_root_default_roles'],
+                dict(before=role_ids,after=role_ids[1:]))
+            self.assertEqual((self.case.working/name).read_bytes(),raw)
             self.assertFalse(baseline.run(dict(mode='plan_partial',cache_directory=str(self.case.cache.directory),
                                                baseline_id=result['baseline_id']))['has_changes'])
 

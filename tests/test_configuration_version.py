@@ -3,11 +3,18 @@ import base64
 import copy
 import os
 from pathlib import Path
+import struct
 import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 import uuid
+import zlib
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
 import configuration_version as version
+import commit_inspection
+import direct_commit
 import native_metadata as s
 import packet_builder
 from test_configuration_root import OID,OTHER,body,frame
@@ -15,6 +22,21 @@ from test_repository_cache import snapshot
 
 
 def root_body(code):return s.text_bytes(body(version=code))
+
+
+def extension_root_documents(object_id=OID, *, count=9, legacy_envelope=True):
+    documents=body(version='1')
+    root=documents[0]
+    root[1]=[s.atom(object_id)]
+    props=root[3][1][1]
+    if legacy_envelope:
+        props[:]=props[:61]
+        props[0]=s.atom(68)
+    common=props[1][1]
+    common[2]=s.atom('RegisteredExtension',True)
+    registrations=[item for i in range(count) for item in (s.atom(uuid.UUID(int=i+1)),s.atom(2+i%2))]
+    common[5:]=[s.atom(1),s.atom(count),*registrations,s.atom(s.ZERO),s.atom(0)]
+    return documents
 
 
 def root_packet(code):
@@ -54,6 +76,75 @@ class ConfigurationVersionTests(unittest.TestCase):
         request=self.request(mode='packet');request['data']=base64.b64encode(packet).decode()
         self.assertEqual(version.read(request)['version_code'],'large')
 
+    def test_file_backed_reader_reads_only_the_requested_root(self):
+        context,_=frame();docs=context.docs;docs[0][0]=s.atom(6)
+        externals = tuple((OID+'.'+str(i), os.urandom(96*1024)) for i in range(3))
+        with TemporaryDirectory() as work:
+            path = Path(work) / 'packet.bin'
+            for code in ('2.0 & "тест"', ''):
+                packet = packet_builder.assemble([[s.atom(0)] for _ in range(15)], [
+                    packet_builder.ObjectRecord(OID,s.text_bytes(docs),s.compress(root_body(code)),externals),
+                ])
+                path.write_bytes(packet)
+                with mock.patch.object(Path, 'read_bytes', side_effect=AssertionError('whole-file read')), mock.patch.object(version, 'BLOCK_SIZE', 32768):
+                    self.assertEqual(version.from_packet_file(path,OID,'8.5.1.1529',work),code)
+                    with self.assertRaisesRegex(ValueError, 'root is absent'):
+                        version.from_packet_file(path,OTHER,'8.5.1.1529',work)
+                self.assertEqual(list(Path(work).iterdir()),[path])
+
+    def test_file_backed_reader_validates_compression_framing_and_storage(self):
+        packet = root_packet('version')
+        raw = zlib.decompress(packet[len(s.SERIALIZER):], -15)
+        graph_size, = struct.unpack_from('<Q', raw)
+        separator = graph_size + 8
+        storage_size, = struct.unpack_from('<Q', raw, separator + 4)
+        invalid_storage = bytearray(raw)
+        invalid_storage[separator+12+18] ^= 0x01
+        invalid_storage_size = raw[:separator+4] + struct.pack('<Q',storage_size+1) + raw[separator+12:]
+        failures = (
+            (packet[:-1], 'Truncated'),
+            (packet+b'extra', 'Trailing compressed'),
+            (s.SERIALIZER+s.compress(raw+b'extra'), 'Trailing commit packet'),
+            (s.SERIALIZER+s.compress(raw[:separator]+b'fail'+raw[separator+4:]), 'separator'),
+            (s.SERIALIZER+s.compress(invalid_storage), 'checksum mismatch'),
+            (s.SERIALIZER+s.compress(invalid_storage_size), 'Truncated commit packet'),
+        )
+        with TemporaryDirectory() as work:
+            path = Path(work) / 'packet.bin'
+            for malformed, error in failures:
+                path.write_bytes(malformed)
+                with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                    version.from_packet_file(path,OID,'8.5.1.1529',work)
+                self.assertEqual(list(Path(work).iterdir()),[path])
+
+    def test_file_backed_reader_respects_explicit_limits_and_disk_space(self):
+        packet = root_packet('version')
+        with TemporaryDirectory() as work:
+            path = Path(work) / 'packet.bin'
+            path.write_bytes(packet)
+            with version.limits.scope({'packet_bytes':len(packet)}):
+                self.assertEqual(version.from_packet_file(path,OID,'8.5.1.1529',work),'version')
+            for policy, error in (({'packet_bytes':len(packet)-1}, 'Oversized commit packet'),
+                                  ({'storage_bytes':128}, 'Invalid commit storage size')):
+                with self.subTest(policy=policy), version.limits.scope(policy), self.assertRaisesRegex(ValueError,error):
+                    version.from_packet_file(path,OID,'8.5.1.1529',work)
+            with mock.patch.object(version.limits.OutputSpace, 'require', side_effect=ValueError('disk full')):
+                with self.assertRaisesRegex(ValueError, 'disk full'):
+                    version.from_packet_file(path,OID,'8.5.1.1529',work)
+            self.assertEqual(list(Path(work).iterdir()),[path])
+
+    def test_both_commit_paths_resolve_changed_root_from_the_packet_file(self):
+        root = dict(id=OID,class_id=version.metadata_identifiers.class_id('Configuration'))
+        with TemporaryDirectory() as work:
+            path = Path(work) / 'packet.bin'
+            path.write_bytes(root_packet('Target version'))
+            repository = SimpleNamespace(session=SimpleNamespace(platform='8.5.1.1529'),work=work)
+            direct = dict(code_resolved=False,changes=[root])
+            approved = dict(packet=dict(descriptions=[root]))
+            with mock.patch.object(Path, 'read_bytes', side_effect=AssertionError('whole-file read')):
+                self.assertEqual(direct_commit.version_code(repository,direct,path),'Target version')
+                self.assertEqual(commit_inspection._configuration_version(repository,approved,{},None,work),'Target version')
+
     def test_retained_8327_root_uses_verified_prefix_and_leaves_tail_opaque(self):
         documents=body(version='2.5.22.149/3.2.45.12');props=documents[0][3][1][1]
         props[:]=props[:61];props[0]=s.atom(68)
@@ -61,6 +152,51 @@ class ConfigurationVersionTests(unittest.TestCase):
         self.assertEqual(version.from_body(s.text_bytes(documents),OID,'8.3.27.1936'),'2.5.22.149/3.2.45.12')
         props[15]=s.atom(123)
         with self.assertRaisesRegex(ValueError,'not a string'):version.from_body(s.text_bytes(documents),OID,'8.3.27.1936')
+
+    def test_retained_extension_root_supplies_version_from_verified_layout(self):
+        documents=body(version='4.1.0.8')
+        props=documents[0][3][1][1]
+        props[:]=props[:60]
+        props[0]=s.atom(67)
+        common=props[1][1]
+        common.extend(s.atom(0) for _ in range(31-len(common)))
+        self.assertEqual(version.from_body(s.text_bytes(documents),OID,'8.3.27.1936'),'4.1.0.8')
+        common.pop()
+        with self.assertRaisesRegex(ValueError,'Invalid retained Configuration identity'):
+            version.from_body(s.text_bytes(documents),OID,'8.3.27.1936')
+
+    def test_registered_extension_uses_count_and_verified_identity(self):
+        for count, legacy in ((9,True),(5,False),(11,True)):
+            with self.subTest(count=count,legacy=legacy):
+                documents=extension_root_documents(count=count,legacy_envelope=legacy)
+                self.assertEqual(version.from_body(s.text_bytes(documents),OID,'8.3.27.1936'),'1')
+        documents=extension_root_documents()
+        with self.assertRaisesRegex(ValueError,'Configuration root UUID mismatch'):
+            version.from_body(s.text_bytes(documents),OTHER,'8.3.27.1936')
+        with self.assertRaisesRegex(ValueError,'Invalid retained Configuration identity'):
+            version.reader.retained_properties(documents,OID)
+        for index,value in ((0,4),(1,[s.atom(1),s.atom(0),s.atom(s.ZERO)]),(2,0),(6,8),
+                            (7,'not-a-uuid'),(8,'flag'),(-2,OTHER),(-1,1)):
+            with self.subTest(index=index):
+                invalid=copy.deepcopy(documents)
+                invalid[0][3][1][1][1][1][index]=value if isinstance(value,list) else s.atom(value)
+                with self.assertRaisesRegex(ValueError,'Invalid retained Configuration identity'):
+                    version.from_body(s.text_bytes(invalid),OID,'8.3.27.1936')
+        documents[0][3][1][1][15]=s.atom(1)
+        with self.assertRaisesRegex(ValueError,'Configuration Version is not a string'):
+            version.from_body(s.text_bytes(documents),OID,'8.3.27.1936')
+
+    def test_short_registered_extension_checks_the_count_and_terminator(self):
+        for legacy, platform in ((True,'8.3.27.1936'),(False,'8.5.1.1529')):
+            with self.subTest(platform=platform):
+                documents=extension_root_documents(count=0,legacy_envelope=legacy)
+                self.assertEqual(version.from_body(s.text_bytes(documents),OID,platform),'1')
+                for index,value in ((6,9),(-2,OTHER),(-1,1)):
+                    with self.subTest(index=index):
+                        invalid=copy.deepcopy(documents)
+                        invalid[0][3][1][1][1][1][index]=s.atom(value)
+                        with self.assertRaisesRegex(ValueError,'Configuration identity|common properties layout'):
+                            version.from_body(s.text_bytes(invalid),OID,platform)
 
 
 if __name__=='__main__':unittest.main()

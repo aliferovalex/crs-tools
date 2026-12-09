@@ -14,6 +14,7 @@ from test_plan_predefined_references import plan_stage
 import compiled_dependencies
 import compiled_graph
 import external_dependencies as dependencies
+import ibcmd_backend
 import metadata_context
 import native_metadata as s
 
@@ -55,6 +56,31 @@ class CompiledDeletionDependenciesTests(unittest.TestCase):
         oid = self.fixture['form_id']; name = oid+'.0'
         changed = {oid: (objects[oid], source.image[oid], ((name, s.compress(source.image[name])),))}
         dependencies.validate(request, objects, {case['id']}, {case['id']}, changed)
+
+    def test_complete_deletion_checks_retained_body_without_a_graph_edge_or_stream(self):
+        case, source, _, request, objects = self.setup_case()
+        oid = next(key for key, docs in objects.items()
+                   if key != case['id'] and not dependencies.watched(docs[0])
+                   and case['id'] not in s.metadata_relations(docs[0][14]))
+        objects = {oid: objects[oid], case['id']: objects[case['id']]}
+        deleted_type, owner = source.reference('cfg:' + case['kind'] + 'Ref.' + case['name'])
+        self.assertEqual(owner, case['id'])
+        typed = ('{"Pattern",{"#",'+deleted_type.upper()+'}}').encode('ascii')
+        with tempfile.TemporaryDirectory() as area:
+            path = Path(area) / 'final.cf'
+            ibcmd_backend.write_cf(path, {'root': b'', 'version': b'', 'versions': b'', oid: typed})
+            with ibcmd_backend.open_compiler_image(path) as image:
+                with self.assertRaisesRegex(ValueError, 'Final native body type references deleted metadata: '+oid):
+                    dependencies.validate(request, objects, {owner}, {owner}, {}, compiled_image=image)
+                self.assertEqual(set(image.sizes), {oid})
+
+        text_only = ('{"Pattern",{"S"},"'+deleted_type+'",'+deleted_type+'}').encode('ascii')
+        dependencies.validate(request, objects, {owner}, {owner}, {}, compiled_image={oid: text_only})
+        changed = {oid: (objects[oid], text_only, ())}
+        dependencies.validate(request, objects, {owner}, {owner}, changed, compiled_image={oid: typed})
+        with self.assertRaisesRegex(ValueError, deleted_type):
+            changed[oid] = (objects[oid], typed, ())
+            dependencies.validate(request, objects, {owner}, {owner}, changed, compiled_image={})
 
     def test_complete_addressed_snapshot_proves_the_same_references_without_version_storage(self):
         for clear in (False,True):

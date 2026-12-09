@@ -3,8 +3,9 @@ import hashlib
 from pathlib import Path
 import uuid
 import resource_limits as limits
+import repository_metadata
 import native_metadata as s
-from native_metadata import HEADER, MAX_STORAGE_BYTES, Parser, read_record, val
+from native_metadata import HEADER, MAX_STORAGE_BYTES, read_record, val
 
 
 def guid(value):
@@ -49,12 +50,10 @@ def iter_context_objects(encoded):
     pos, seen = 12, set()
     while pos < len(data):
         raw, pos = s.read_record(data, pos)
-        if not raw.startswith(b'\xef\xbb\xbf{5,'):
+        if not raw.startswith(repository_metadata.HEADER_PREFIXES):
             break
-        docs = s.Parser(raw.decode('utf-8-sig')).documents()
+        docs = repository_metadata.documents(raw)
         m = docs[0]
-        if len(docs) != 3 or len(m) != 17 or s.val(m[0]) != '5':
-            raise ValueError('Unsupported context metadata')
         oid = guid(s.val(m[1]))
         if oid in seen:
             raise ValueError('Duplicate context UUID')
@@ -123,13 +122,15 @@ def reconcile_children(metadata,before,after,*,allow_missing=False):
     return children_row(groups)
 
 
-def child_group_proof(metadata,native_groups):
+def child_group_proof(metadata,native_groups,*,addressed=False):
     groups=child_groups(metadata)
     native={cls:list(values) for cls,values in native_groups.items() if values}
-    if {cls:set(values) for cls,values in groups.items()}!={cls:set(values) for cls,values in native.items()}:
+    partial={cls:set(values) for cls,values in groups.items()}!={cls:set(values) for cls,values in native.items()}
+    if partial and (not addressed or any(set(values)-set(native.get(cls,())) for cls,values in groups.items())):
         raise ValueError('Child descriptor differs from native membership')
     proof=dict(children=groups)
     if groups!=native:proof['native_children']=native
+    if partial:proof['partial_children']=True
     return proof
 
 
@@ -158,9 +159,9 @@ def context_metadata(data, object_id):
     pos, found = 12, []
     while pos < len(data):
         raw, pos = read_record(data, pos)
-        if not raw.startswith(b"\xef\xbb\xbf{5,"):
+        if not raw.startswith(repository_metadata.HEADER_PREFIXES):
             break
-        docs = Parser(raw.decode("utf-8-sig")).documents()
+        docs = repository_metadata.documents(raw)
         if val(docs[0][1]).lower() == object_id.lower():
             found.append(docs)
     if len(found) != 1:

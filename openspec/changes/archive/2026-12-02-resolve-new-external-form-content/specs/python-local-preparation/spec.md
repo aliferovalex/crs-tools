@@ -1,0 +1,16 @@
+## ADDED Requirements
+
+### Requirement: Resolve new external managed forms in subsystem content
+
+CRS SHALL prepare a whole subsystem declaration that includes external managed forms created in the same partial configuration package. When a form is replaced at the same qualified path, the submitted target reference SHALL bind to the new UUID and SHALL NOT keep the retired UUID.
+
+#### Scenario: An added cube form and a replaced table form
+
+- **WHEN** a managed form is added to an external cube and a table form is replaced under its previous name, and a submitted subsystem refers to both forms
+- **THEN** the packet contains both newly declared form UUIDs and the native subsystem links match their reference positions
+- **AND** the source table form UUID is retired and the final baseline preserves both registrations and references
+
+#### Scenario: An existing subsystem keeps the same form name on replacement
+
+- **WHEN** a whole existing subsystem declaration keeps a reference to the qualified name of a table form replaced under the same name
+- **THEN** the source reference is verified against the retired UUID and the target reference against the newly declared UUID

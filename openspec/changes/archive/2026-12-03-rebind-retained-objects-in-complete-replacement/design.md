@@ -1,0 +1,7 @@
+Inspect retained native bodies after the stored-removal projection so discarded owner registrations do not make a surviving owner a consumer. Use the existing identity-retargeting detector and compile the selected whole declarations with the new branches using the full target context. Existing child declarations may remain outside the compiler scope. Restore their verified native registrations before installing any new registrations in the same owner. Copy only the recompiled declaration bodies for existing consumers and retain the original affiliated streams. The final complete export and dependency checks remain mandatory.
+
+## Verification
+
+On the archived CF, the business process retained its complete XML while the task was recreated at the same path with fresh object, inline and generated UUIDs. The packet contained the new task, the updated business-process body with the new native task UUID, and the other requested edits. The surviving original form records and the existing calculation links were preserved. Configurator 8.5.1.1529 independently loaded both the target XML and the assembled CF and dumped fourteen equal application files from each.
+
+A separate probe kept a Role rights stream granting access to the original task. With the same task replacement, the target role XML remains unchanged but the structured native stream still needs rebinding. The complete comparison rejected the mismatched Rights.xml before publication.

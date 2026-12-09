@@ -145,16 +145,26 @@ class ResourceOwnershipTests(unittest.TestCase):
             with self.subTest(raw=raw):self.assertFalse(object_resources.empty_file(route,raw))
 
     def test_native_help_proof_preserves_page_text_and_exact_attachment_bytes(self):
+        import xml_compare
+
         oid='11111111-1111-4111-8111-111111111111';page=b'<p>one\r\ntwo</p>'
-        raw=b'{5,1,"ru",{#base64:'+base64.b64encode(page)+b'},1,"data.bin",0,{#base64:YWJj}}'
+        raw=b'{5,1,"ru",{#base64:'+base64.b64encode(page)+b'},1,"data.html",0,{#base64:YWJj}}'
+        path='Catalogs/Test/Ext/Help/ru.html'
+        attachment='Catalogs/Test/Ext/Help/_files/data.html'
         files={'Catalogs/Test/Ext/Help.xml':b'<Help><Page>ru</Page></Help>',
-            'Catalogs/Test/Ext/Help/ru.html':page.replace(b'\r\n',b'\n'),'Catalogs/Test/Ext/Help/_files/data.bin':b'abc'}
+            path:b'\xef\xbb\xbf'+xml_compare.HELP_DOCTYPE+page.replace(b'\r\n',b'\n'),attachment:b'abc'}
         record={oid:dict(kind='Catalog',path='Catalogs/Test.xml')}
         export_coverage.require_complete_export({oid+'.1':raw},record,files,exact_streams={oid+'.1'})
-        for name in ('Catalogs/Test/Ext/Help/ru.html','Catalogs/Test/Ext/Help/_files/data.bin'):
-            changed=dict(files);changed[name]+=b'changed'
-            with self.assertRaisesRegex(ValueError,'changed native help content'):
+        different=({path:files[path]+b'changed'},{path:b'<!DOCTYPE html>'+page},
+                   {attachment:b'\xef\xbb\xbf'+xml_compare.HELP_DOCTYPE+b'abc'})
+        for edit in different:
+            with self.subTest(edit=edit), self.assertRaisesRegex(ValueError,'changed native help content'):
+                changed={**files,**edit}
                 export_coverage.require_complete_export({oid+'.1':raw},record,changed,exact_streams={oid+'.1'})
+        flattened={name:data for name,data in files.items() if name!=attachment}
+        flattened['Catalogs/Test/Ext/Help/data.html']=different[-1][attachment]
+        with self.assertRaisesRegex(ValueError,'changed native help content'):
+            export_coverage.require_complete_export({oid+'.1':raw},record,flattened,exact_streams={oid+'.1'})
 
     def test_picture_and_help_companions_share_their_proven_native_stream(self):
         oid='11111111-1111-4111-8111-111111111111'
@@ -168,6 +178,25 @@ class ResourceOwnershipTests(unittest.TestCase):
         bindings=export_coverage.require_complete_export({oid+'.1':b'{5,1,"ru",{#base64:aHRtbA==},1,"pic.png",0,{#base64:cG5n}}'},
             {oid:dict(kind='Catalog',path='Catalogs/Test.xml')},files)
         self.assertEqual(bindings,{name:oid+'.1' for name in files})
+
+    def test_rebuilt_help_uses_page_comparison_and_preserves_other_native_fields(self):
+        import xml_compare
+
+        route=dict(codec='Help',path='ExchangePlans/Test/Ext/Help.xml')
+        def stream(page,attachment=b'abc'):
+            return (b'{5,1,"ru",{#base64:'+base64.b64encode(page)+b'},1,"data.html",1,{#base64:'
+                    +base64.b64encode(attachment)+b'}}')
+
+        html=b'<p>one\r\ntwo</p>'
+        source=stream(html)
+        prefix=b'\xef\xbb\xbf'+xml_compare.HELP_DOCTYPE
+        rebuilt=stream(prefix+html.replace(b'\r\n',b'\n'))
+        self.assertTrue(object_resources.source_values_equal(route,source,rebuilt))
+        for changed in (stream(prefix+html+b'changed'),stream(b'<!DOCTYPE html>'+html),
+                        stream(prefix+html,prefix+b'abc'),rebuilt.replace(b'"ru"',b'"en"'),
+                        rebuilt.replace(b'"data.html",1,',b'"data.html",2,')):
+            with self.subTest(changed=changed):
+                self.assertFalse(object_resources.source_values_equal(route,source,changed))
 
     def test_template_path_comes_from_its_whole_declaration(self):
         node=E.fromstring('<CommonTemplate><Properties><TemplateType>TextDocument</TemplateType></Properties></CommonTemplate>')
@@ -229,6 +258,78 @@ class ObjectResourceTests(unittest.TestCase):
         page.write_bytes(page.read_bytes().replace(b'</body>',b'<p>Catalog help change</p></body>'))
         dto=self.life.prepare();self.assertEqual(dto['changed_ids'],[oid])
         self.assertEqual([row['name'] for row in dto['externals'] if row['action']==1],[oid+'.1'])
+
+    def test_first_catalog_resources_can_share_one_packet_without_its_declaration(self):
+        import native_predefined_reader
+
+        oid=self.life.oid
+        source=self.source_resource(oid,set())
+        definition=source.data['objects'][oid]['definition']['path']
+        declaration=self.life.working/definition
+        declaration.unlink()
+        folder=declaration.with_suffix('')/'Ext'
+        folder.mkdir(parents=True)
+        keys={oid+'.1',oid+'.1c'}
+        self.assertTrue(keys.isdisjoint(source.rows[oid]['externals']))
+        predefined_id=str(uuid.uuid4())
+        (folder/'Predefined.xml').write_text(
+            '<PredefinedData xmlns="http://v8.1c.ru/8.3/xcf/predef" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"'
+            ' xsi:type="CatalogPredefinedItems" version="2.21"><Item id="'+predefined_id+'"><Name>FirstValue</Name>'
+            '<Code>000000901</Code><Description>First value</Description><IsFolder>false</IsFolder></Item></PredefinedData>',
+            encoding='utf-8')
+        (folder/'Help.xml').write_text(
+            '<Help xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.21"><Page>ru</Page></Help>',encoding='utf-8')
+        page=folder/'Help/ru.html'
+        page.parent.mkdir()
+        page.write_bytes(b'\xef\xbb\xbf<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.0 Transitional//EN"><html><body>First help page</body></html>')
+        attachment=folder/'Help/_files/attachment.bin'
+        attachment.parent.mkdir()
+        attachment.write_bytes(b'\x00\xffattachment data')
+
+        dto=self.life.prepare()
+        sent=packet_objects(dto)
+        self.assertEqual(set(sent),{oid})
+        self.assertEqual(sent[oid][1],self.life.model.image[oid])
+        self.assertEqual(set(sent[oid][2]),keys)
+        self.assertEqual(native_predefined_reader.read(sent[oid][2][oid+'.1c'],'Catalog'),{'FirstValue':predefined_id})
+        bundle={name:raw for name,raw in dto['target_files'].items() if '/Ext/Help' in name}
+        export_coverage.require_complete_export(
+            {oid+'.1':sent[oid][2][oid+'.1']},{oid:dict(kind='Catalog',path=definition)},bundle,exact_streams={oid+'.1'})
+        self.assertFalse(declaration.exists())
+
+    def test_existing_catalog_resources_can_share_one_packet_without_its_declaration(self):
+        oid,_=self.predefined_source()
+        self.assertEqual(self.help_source(with_attachment=True,kind='Catalog'),oid)
+        keys={oid+'.1',oid+'.1c'}
+        source=self.source_resource(oid,keys)
+        declaration=self.life.working/source.data['objects'][oid]['definition']['path']
+        declaration.unlink()
+        page=next(self.life.working.rglob('*.html'))
+        page.write_bytes(page.read_bytes().replace(b'</body>',b'<p>Modified standalone help</p></body>'))
+        predefined=next(self.life.working.rglob('Predefined.xml'))
+        text=predefined.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(text)
+        next(node for node in tree.iter() if node.tag.rsplit('}',1)[-1]=='Description').text='Standalone predefined change'
+        predefined.write_text(xml_namespaces.render(tree,text,scopes),encoding='utf-8')
+        before=self.life.model.image[oid]
+        dto=self.life.prepare()
+        sent=packet_objects(dto)
+        self.assertEqual(set(sent),{oid})
+        self.assertEqual(sent[oid][1],before)
+        self.assertEqual(set(sent[oid][2]),keys)
+        self.assertFalse(declaration.exists())
+        record={oid:dict(kind='Catalog',path=declaration.relative_to(self.life.working).as_posix())}
+        bundle={name:raw for name,raw in dto['target_files'].items() if '/Ext/Help' in name}
+        export_coverage.require_complete_export({oid+'.1':sent[oid][2][oid+'.1']},record,bundle,exact_streams={oid+'.1'})
+
+        binding=next(self.life.working.rglob('Help.xml'))
+        content=binding.read_bytes()
+        binding.unlink()
+        with self.assertRaises(ValueError):self.life.prepare()
+        binding.write_bytes(content)
+        foreign=self.life.working/'Catalogs/Other/Ext/Predefined.xml'
+        foreign.parent.mkdir(parents=True)
+        predefined.rename(foreign)
+        with self.assertRaises(ValueError):self.life.prepare()
 
     def test_known_help_warning_does_not_hide_another_diagnostic_on_the_same_stream(self):
         import subprocess,packet_builder
@@ -293,22 +394,23 @@ class ObjectResourceTests(unittest.TestCase):
         text=path.with_suffix('')/'Ext/Template.txt';text.parent.mkdir(parents=True);text.write_bytes(b'Original addressed template')
         return oid,path,text
 
-    def html_template_source(self,*,with_attachment=False):
+    def html_template_source(self,*,with_attachment=False,attachment_name='a.bin'):
         oid,path=self.add_object('CommonTemplate','AddressedHtml',[('TemplateType','HTMLDocument')])
         primary=path.with_suffix('')/'Ext/Template.xml';primary.parent.mkdir(parents=True)
         primary.write_bytes(b'<Help xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.21"><Page>index</Page></Help>')
         page=primary.with_suffix('')/'index.html';page.parent.mkdir();page.write_bytes(b'<html><body>Original HTML template</body></html>')
         if with_attachment:
-            attachment=page.parent/'_files/a.bin';attachment.parent.mkdir();attachment.write_bytes(b'\x00\xffattachment')
+            attachment=page.parent/'_files'/attachment_name;attachment.parent.mkdir();attachment.write_bytes(b'\x00\xffattachment')
         created=self.life.prepare();self.life.promote_locally(created);self.source_resource(oid,{oid+'.0'})
         return oid,self.life.working/'CommonTemplates/AddressedHtml/Ext/Template.xml'
 
     def test_html_template_whole_page_and_binary_attachment_use_one_stream(self):
-        oid,path=self.html_template_source(with_attachment=True)
+        oid,path=self.html_template_source(with_attachment=True,attachment_name='a.xml')
         page=path.with_suffix('')/'index.html';page.write_bytes(b'<html><body>Changed HTML template</body></html>')
-        attachment=path.with_suffix('')/'_files/a.bin';attachment.write_bytes(b'\x00\xffchanged attachment')
+        attachment=path.with_suffix('')/'_files/a.xml';attachment.write_bytes(b'\x00\xffchanged attachment')
         dto=self.life.prepare();self.assertEqual(dto['changed_ids'],[oid])
         self.assertEqual([row['name'] for row in dto['externals'] if row['action']==1],[oid+'.0'])
+        self.assertIn('Binary file ',dto['review']['diff'])
 
     def test_html_template_whole_index_controls_removed_pages_and_attachments(self):
         oid,path=self.html_template_source(with_attachment=True);folder=path.with_suffix('')
@@ -413,17 +515,55 @@ class ObjectResourceTests(unittest.TestCase):
         self.life.promote_locally(self.life.prepare());self.source_resource(oid,{oid+'.0'})
         return oid,self.life.working/'CommonTemplates/AddressedBinary/Ext/Template.bin'
 
-    def role_source(self):
-        catalog=self.life.oid;name=Path(self.life.model.name).stem
+    def add_role(self,reference,right,value):
         oid,path=self.add_object('Role','AddressedReader',[])
         rights=path.with_suffix('')/'Ext/Rights.xml';rights.parent.mkdir(parents=True)
         rights.write_text('<Rights xmlns="http://v8.1c.ru/8.2/roles" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Rights" version="2.21">'
             '<setForNewObjects>false</setForNewObjects><setForAttributesByDefault>true</setForAttributesByDefault>'
             '<independentRightsOfChildObjects>false</independentRightsOfChildObjects>'
-            '<object><name>Catalog.'+name+'</name><right><name>Read</name><value>true</value></right></object></Rights>',encoding='utf-8')
+            f'<object><name>{reference}</name><right><name>{right}</name><value>{value}</value></right></object></Rights>',encoding='utf-8')
+        return oid,rights
+
+    def role_source(self):
+        catalog=self.life.oid;name=Path(self.life.model.name).stem
+        oid,rights=self.add_role('Catalog.'+name,'Read','true')
+        relative=rights.relative_to(self.life.working)
         created=self.life.prepare();self.assertIn(oid,created['new_ids']);self.life.promote_locally(created)
         self.source_resource(oid,{oid+'.0'})
-        return oid,catalog,self.life.working/'Roles/AddressedReader/Ext/Rights.xml'
+        return oid,catalog,self.life.working/relative
+
+    def test_role_rights_preserve_existing_denial_on_a_calculation_register_dimension(self):
+        import ibcmd_backend,role_rights_native
+        from test_partial_structure_preparation import add_calculation_register
+
+        reference='CalculationRegister.FixtureCalculation.Dimension.Key'
+        role,rights=self.add_role(reference,'View','false')
+        relative=rights.relative_to(self.life.working)
+        register,plan,register_path=add_calculation_register(self.life.working/'Configuration.xml')
+        dimension=E.parse(self.life.working/register_path).getroot().find('.//'+configuration_export.Q+'Dimension').get('uuid')
+        self.life.promote_locally(self.life.prepare())
+        key=role+'.0';saved=self.life.model.image
+        self.assertIn(dimension,role_rights_native.file_references(saved[key]))
+        sources={oid:saved[oid] for oid in (register,plan)}
+        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Addressed preparation needs no complete CF')):
+            self.source_resource(role,{key})
+            path=self.life.working/relative
+            raw=path.read_bytes()
+            self.assertEqual(set(object_resources.partial.scan(self.life.working)),{'Roles/AddressedReader.xml',relative.as_posix()})
+            q='{http://v8.1c.ru/8.2/roles}'
+            node=E.fromstring(raw).find(q+'object')
+            self.assertEqual(node.findtext(q+'name'),reference)
+            self.assertEqual(node.findtext(q+'right/'+q+'value'),'false')
+            path.write_bytes(raw.replace(b'<setForNewObjects>false',b'<setForNewObjects>true'))
+            dto=self.life.prepare()
+        sent=packet_objects(dto)
+        self.assertEqual(set(sent),{role})
+        self.assertEqual([row['name'] for row in dto['externals'] if row['action']==1],[key])
+        changed=sent[role][2][key]
+        self.assertIn(dimension,role_rights_native.file_references(changed))
+        before,after=(native.Parser(raw.decode('utf-8-sig')).documents()[0] for raw in (saved[key],changed))
+        self.assertEqual(after[1],before[1])
+        self.assertEqual({oid:saved[oid] for oid in sources},sources)
 
     def test_role_rights_change_loads_referenced_declarations_and_preserves_other_objects(self):
         oid,catalog,path=self.role_source();before=self.life.model.image[catalog]
@@ -435,6 +575,108 @@ class ObjectResourceTests(unittest.TestCase):
         dto=self.life.prepare();self.assertEqual(dto['changed_ids'],[oid]);self.assertIn(catalog,dto['review']['compilation_context']['object_ids'])
         self.assertEqual([row['name'] for row in dto['externals'] if row['action']==1],[oid+'.0'])
         self.assertEqual(self.life.model.image[catalog],before)
+
+    def addressed_resource_rename_with_rights(self, *, edit=True, explicit=False):
+        import ibcmd_backend
+        import repository_cache
+        import role_rights_native
+        from serialization_context import external_versions
+        from test_partial_structure_preparation import add_calculation_register
+
+        reference = 'CalculationRegister.FixtureCalculation'
+        role, rights = self.add_role(reference, 'Read', 'true')
+        rights_path = rights.relative_to(self.life.working).as_posix()
+        register, _, register_path = add_calculation_register(self.life.working/'Configuration.xml')
+        q = configuration_export.Q
+        node = E.parse(self.life.working/register_path).getroot()[0]
+        resource = node.find(q+'ChildObjects/'+q+'Resource')
+        field_id = resource.get('uuid')
+        old_name = resource.findtext(q+'Properties/'+q+'Name')
+        dimension = node.find(q+'ChildObjects/'+q+'Dimension')
+        dimension_id = dimension.get('uuid')
+        dimension_name = dimension.findtext(q+'Properties/'+q+'Name')
+        raw = rights.read_bytes().replace(b'</right>',
+            f'<restrictionByCondition><field>{old_name}</field><condition>TRUE</condition></restrictionByCondition></right>'.encode(), 1)
+        raw = raw.replace(b'</Rights>',
+            (f'<object><name>{reference}.Resource.{old_name}</name>'
+             '<right><name>View</name><value>false</value></right>'
+             '<right><name>Edit</name><value>false</value></right></object></Rights>').encode())
+        rights.write_bytes(raw)
+        self.life.promote_locally(self.life.prepare())
+        stream = role+'.0'
+        before = self.life.model.image
+        original_stream = before[stream]
+        original_body = before[role]
+        original_version = external_versions(self.life.case.objects[role][0][11])[stream]
+        self.assertEqual(role_rights_native.file_references(original_stream), {register, field_id})
+
+        view = self.source_resource(register, set())
+        owner = self.life.working/register_path
+        rights = self.life.working/rights_path
+        original_owner = owner.read_text(encoding='utf-8-sig')
+        tree, scopes = xml_namespaces.parse(original_owner)
+        new_name = 'AddressedRenamedResource'
+        tree[0].find(q+'ChildObjects/'+q+'Resource/'+q+'Properties/'+q+'Name').text = new_name
+        owner.write_text(xml_namespaces.render(tree, original_owner, scopes), encoding='utf-8')
+        expected_native_ids = {register, field_id}
+        if edit:
+            view.declaration(role)
+            object_resources.read_source(view,role,{stream})
+            original = (view.frozen/rights_path).read_bytes()
+            submitted = original.replace(b'<condition>TRUE<', b'<condition>FALSE<')
+            self.assertNotEqual(submitted,original)
+            if explicit:
+                submitted = submitted.replace(f'<field>{old_name}<'.encode(),f'<field>{dimension_name}<'.encode())
+                expected_native_ids.add(dimension_id)
+            rights.parent.mkdir(parents=True)
+            rights.write_bytes(submitted)
+            effective = submitted.replace(f'.Resource.{old_name}<'.encode(),f'.Resource.{new_name}<'.encode())
+            effective = effective.replace(f'<field>{old_name}<'.encode(),f'<field>{new_name}<'.encode())
+
+        self.life.calls.clear()
+        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Addressed preparation needs no complete CF')):
+            dto = self.life.prepare()
+        sent = packet_objects(dto)
+        self.assertEqual(set(sent), {register, role} if edit else {register})
+        self.assertFalse(dto['new_ids'] or dto['removed_ids'])
+        self.assertIn(field_id.encode(),sent[register][1])
+        self.assertEqual(before[stream],original_stream)
+        if not edit:
+            self.assertFalse(any(row['name']==stream for _,streams in self.life.calls for row in streams))
+            self.assertNotIn(rights_path,dto['target_files'])
+            self.assertNotIn('projected_reference_files',dto['review'])
+            self.life.promote_locally(dto)
+            current = self.life.case.objects[role][0][11]
+            self.assertEqual(external_versions(current)[stream],original_version)
+            return
+        self.assertIn(stream,sent[role][2])
+        self.assertEqual(sent[role][1], original_body)
+        self.assertIn(b'"FALSE"', sent[role][2][stream])
+        self.assertEqual(role_rights_native.file_references(sent[role][2][stream]), expected_native_ids)
+        self.assertEqual(dto['target_files'][rights_path],effective)
+        self.assertEqual(dto['source_files'][rights_path],original)
+        self.assertEqual(rights.read_bytes(),submitted)
+        self.assertEqual(set(object_resources.partial.scan(self.life.working)),{register_path,rights_path})
+        self.assertIn(new_name,dto['review']['diff'])
+        self.assertEqual(dto['review']['projected_reference_files'][rights_path]['sha256'],repository_cache.digest(submitted))
+        return register, role, rights_path
+
+    def test_addressed_field_rename_projects_role_selectors_without_role_declaration(self):
+        from test_agent_addressed_sources import AddressedAgentSourceTests
+
+        register, role, rights_path = self.addressed_resource_rename_with_rights()
+        driver = AddressedAgentSourceTests()
+        driver.life = self.life
+        result, saved, streams = driver.invoke(mcp_call=True)
+        self.assertIn(role+'.0',streams)
+        self.assertEqual(set(saved['packet']['changed_ids']),{register,role})
+        self.assertIn(rights_path,result['plan']['changed_files'])
+
+    def test_addressed_field_rename_preserves_explicit_restriction_field(self):
+        self.addressed_resource_rename_with_rights(explicit=True)
+
+    def test_addressed_field_rename_keeps_unsubmitted_role_stream(self):
+        self.addressed_resource_rename_with_rights(edit=False)
 
     def test_backend_rights_denial_loss_is_rejected_before_packet_creation(self):
         import ibcmd_backend
@@ -492,6 +734,22 @@ class ObjectResourceTests(unittest.TestCase):
         with self.assertRaisesRegex(object_xml_changes.ExportUnavailable,'unsupported properties'):
             object_xml_changes.export(Path(self.life.request['executable']),self.life.request['platform'],
                 self.source_view.sources(),oid,self.life.case.work/'unproved-rights',selected_assets={oid+'.0'})
+        execute=object_xml_changes.subprocess.run;injected=[]
+        def extra_diagnostic(args,**kwargs):
+            result=execute(args,**kwargs)
+            if not result.returncode and args[1]=='mssql-dump-config':
+                report=json.loads(result.stdout.decode('utf-8-sig'))
+                rows=report['tables'][0]['source_assets']['affected_assets']
+                if any(row.get('code')=='source_asset.discovery.role_rights_decoder_failed' for row in rows):
+                    rows.append(dict(source_row_id=oid+'.0',code='source_asset.unknown',classification='source_asset_candidate_missing'))
+                    result.stdout=json.dumps(report).encode('utf-8');injected.append(True)
+            return result
+        with mock.patch.object(object_xml_changes.subprocess,'run',extra_diagnostic), \
+                mock.patch.object(object_resources,'verify_source') as verifier:
+            with self.assertRaisesRegex(object_xml_changes.ExportUnavailable,'unsupported properties'):
+                object_resources.read_source(self.source_view,oid,{oid+'.0'})
+            verifier.assert_not_called()
+        self.assertTrue(injected)
 
     def test_binary_template_can_be_cleared_without_inventing_native_bytes(self):
         oid,path=self.binary_template_source();path.write_bytes(b'')
@@ -561,7 +819,7 @@ class ObjectResourceTests(unittest.TestCase):
                 ('Privileged','false'),('ReturnValuesReuse','DontUse')])
             handler=module.with_suffix('')/'Ext/Module.bsl';handler.parent.mkdir(parents=True)
             # This is a test-only input fixture, not a production task handler.
-            handler.write_text('// +- LME aliferov.av (#TASK-123) (13.11.2026) Тестовый обработчик расписания\nProcedure Run() Export\nEndProcedure\n',encoding='utf-8')
+            handler.write_text('// Тестовый обработчик расписания\nProcedure Run() Export\nEndProcedure\n',encoding='utf-8')
             self.life.promote_locally(self.life.prepare())
         oid,path=self.add_object('ScheduledJob','AddressedJob',[('MethodName','CommonModule.AddressedJobs.Run' if assigned else None),('Description',None),('Key',None),
             ('Use','false'),('Predefined','false'),('RestartCountOnFailure','0'),('RestartIntervalOnFailure','0')])
@@ -572,7 +830,7 @@ class ObjectResourceTests(unittest.TestCase):
         self.life.promote_locally(self.life.prepare());self.source_resource(oid,{oid+'.0'})
         return oid,self.life.working/'ScheduledJobs/AddressedJob/Ext/Schedule.xml'
 
-    def index_source(self,*,inline=False,kind='Document'):
+    def index_source(self,*,inline=False,kind='Document',create_index=True):
         q=self.life.model.inline.q
         if kind=='Document':
             oid=next(key for key,row in self.life.case.objects.items() if native.val(row[0][2])==metadata_identifiers.class_id('Document'))
@@ -608,7 +866,9 @@ class ObjectResourceTests(unittest.TestCase):
             self.life.promote_locally(self.life.prepare());self.source_resource(oid,set())
         definition=self.source_view.data['objects'][oid]['definition'];self.index_definition=definition['path']
         name=definition['name'];suffix={'Catalog':'.1d','Document':'.3','AccumulationRegister':'.4'}[kind]
-        path=self.life.working/(self.index_definition[:-4]+'/Ext/AdditionalIndexes.xml');path.parent.mkdir(parents=True)
+        path=self.life.working/(self.index_definition[:-4]+'/Ext/AdditionalIndexes.xml')
+        if not create_index:return oid,path
+        path.parent.mkdir(parents=True)
         index=str(uuid.uuid4())
         path.write_text('<AdditionalIndexes xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.21">'
             '<AdditionalIndex id="'+index+'"><Name>AddressedIndex</Name><Table>'+kind+'.'+name+'</Table>'
@@ -647,6 +907,30 @@ class ObjectResourceTests(unittest.TestCase):
         _,path=self.index_source(inline=True);path.unlink();self.remove_indexed_attribute()
         with self.assertRaisesRegex(ValueError,'references deleted metadata'):self.life.prepare()
 
+    def test_submitted_index_rebinds_replaced_attribute_with_same_name(self):
+        import native_resource_references
+
+        for kind,suffix in (('Catalog','.1d'),('Document','.3'),('AccumulationRegister','.4')):
+            with self.subTest(kind=kind):
+                fixture=ObjectResourceTests()
+                fixture.setUp()
+                self.addCleanup(fixture.doCleanups)
+                oid,path=fixture.index_source(inline=True,kind=kind)
+                original_index=path.read_bytes()
+                owner=fixture.life.working/fixture.index_definition
+                before=fixture.life.model.inline.feature
+                after=str(uuid.uuid4())
+                raw=owner.read_text(encoding='utf-8-sig')
+                owner.write_text(raw.replace(before,after),encoding='utf-8')
+                dto=fixture.life.prepare()
+                self.assertEqual(dto['changed_ids'],[oid])
+                self.assertEqual(path.read_bytes(),original_index)
+                indexes=set()
+                key=oid+suffix
+                updated=native_resource_references.additional_indexes(packet_objects(dto)[oid][2][key],index_ids=indexes)
+                self.assertEqual(updated,{oid,after})
+                self.assertEqual(len(indexes),1)
+
     def test_clearing_the_whole_index_collection_allows_attribute_deletion(self):
         oid,path=self.index_source(inline=True);self.remove_indexed_attribute()
         raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw);tree[:]=[]
@@ -654,9 +938,17 @@ class ObjectResourceTests(unittest.TestCase):
         dto=self.life.prepare();self.assertEqual(dto['changed_ids'],[oid])
         self.assertNotIn(self.life.model.inline.feature,dto['verification'][0]['features'])
 
-    def test_catalog_index_write_keeps_the_backend_mapping_limit(self):
-        import ibcmd_backend
-        with self.assertRaisesRegex(ibcmd_backend.CompilationRejected,'target suffix is not mapped'):self.index_source(kind='Catalog')
+    def test_catalog_index_write_uses_the_registered_suffix_and_code_field(self):
+        import native_resource_references
+
+        oid,path=self.index_source(kind='Catalog')
+        path.write_bytes(path.read_bytes().replace(b'AddressedIndex',b'RenamedCatalogIndex'))
+        dto=self.life.prepare()
+        key=oid+'.1d'
+        self.assertEqual([row['name'] for row in dto['externals'] if row['action']==1],[key])
+        standard=set()
+        self.assertEqual(native_resource_references.additional_indexes(packet_objects(dto)[oid][2][key],standard_fields=standard),{oid})
+        self.assertTrue(standard)
 
     def tabular_index_source(self):
         oid,path=self.index_source();q=self.life.model.inline.q
@@ -699,12 +991,47 @@ class ObjectResourceTests(unittest.TestCase):
         self.assertEqual(native_resource_references.additional_indexes(packet_objects(dto)[oid][2][oid+'.3']),
             {self.index_section,self.index_fields['Active'],self.index_fields['Text'],self.index_fields['Quantity']})
 
-    def test_tabular_index_rejects_the_nonportable_line_number_encoding(self):
-        _,path=self.tabular_index_source();raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
+    def test_tabular_index_projects_table_and_field_rename(self):
+        import native_resource_references
+
+        oid,path=self.tabular_index_source()
+        key=oid+'.3'
+        original,=native_resource_references.additional_index_rows(self.life.model.image[key])
+        declaration=self.life.working/self.index_definition
+        raw=declaration.read_text(encoding='utf-8-sig')
+        tree,scopes=xml_namespaces.parse(raw)
+        q=self.life.model.inline.q
+        section=tree[0].find(q+'ChildObjects/'+q+'TabularSection')
+        section.find(q+'Properties/'+q+'Name').text='RenamedRows'
+        for node in section.findall('.//'+compiled_graph.XR+'GeneratedType'):
+            node.set('name',node.get('name').removesuffix('.Rows')+'.RenamedRows')
+        field=next(node for node in section.findall(q+'ChildObjects/'+q+'Attribute')
+                   if node.get('uuid')==self.index_fields['Text'])
+        field.find(q+'Properties/'+q+'Name').text='RenamedText'
+        declaration.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
+        relative=path.relative_to(self.life.working).as_posix()
+        before=path.read_bytes()
+        pure=self.life.prepare()
+        self.assertNotIn(key,packet_objects(pure)[oid][2])
+        self.assertIn(b'.RenamedRows<',pure['target_files'][relative])
+        self.assertIn(b'>RenamedText<',pure['target_files'][relative])
+        path.write_bytes(before.replace(b'AddressedIndex',b'EditedIndex').replace(b'.Rows</',b'.RenamedRows</'))
+        edited=self.life.prepare()
+        actual,=native_resource_references.additional_index_rows(packet_objects(edited)[oid][2][key])
+        self.assertEqual(actual,original._replace(name='EditedIndex'))
+        self.assertIn(b'.RenamedRows<',edited['target_files'][relative])
+        self.assertIn(b'>RenamedText<',edited['target_files'][relative])
+
+    def test_tabular_index_preserves_the_native_line_number_encoding(self):
+        import native_resource_references
+
+        oid,path=self.tabular_index_source();raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
         ns='{http://v8.1c.ru/8.3/xcf/extrnprops}'
         indexed=tree[0].find(ns+'IndexedFields');indexed.insert(0,E.Element(ns+'Field'));indexed[0].text='LineNumber'
         path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
-        with self.assertRaisesRegex(ValueError,'AdditionalIndexes LineNumber field'):self.life.prepare()
+        dto=self.life.prepare()
+        row,=native_resource_references.additional_index_rows(packet_objects(dto)[oid][2][oid+'.3'])
+        self.assertEqual(row.indexed_fields,(-10,self.index_fields['Text']))
 
     def remove_indexed_section(self):
         owner=self.life.working/self.index_definition;raw=owner.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)

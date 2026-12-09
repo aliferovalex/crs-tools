@@ -13,6 +13,7 @@ import native_configuration_reader
 import native_metadata as native
 import native_streams
 import repository_cache
+import repository_metadata
 import resource_limits as limits
 
 
@@ -160,10 +161,10 @@ def verify_native(cf, bindings, files, *, list_version=None, opaque_versions=Non
         raise ValueError('Exported vendor support list differs from native record: '+list_key)
     if 'versions' in records:
         versions=repository_cache.versions(records['versions'])
-        if list_version is not None and versions.get(list_key)!=list_version:
+        if list_version is not None and versions.get(list_key)!=repository_metadata.compiler_uuid(list_version):
             raise ValueError('Exported vendor support list version differs from native record: '+list_key)
         for key,version in (opaque_versions or {}).items():
-            if versions.get(key)!=version:
+            if versions.get(key)!=repository_metadata.compiler_uuid(version):
                 raise ValueError('Opaque vendor support version differs from native record: '+key)
     if len(bindings)==1 and not opaque_versions:
         return

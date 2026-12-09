@@ -51,12 +51,12 @@ class ContractTests(unittest.TestCase):
             compiled.validate_graph(frame,OID,graph)
 
     def test_complete_owner_xml_has_no_per_property_admission_policy(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as temporary:
-            directory=Path(temporary);(directory/'Document.xml').write_text(xml(),encoding='utf-8')
-            change=dict(kind='Document',object_xml=xml('AnotherCompilerValue',extra='<ApplicationProperty>Opaque</ApplicationProperty>'))
-            compiled.validate_xml(change,directory,directory,Path('Document.xml'))
-            self.assertIn('_owner_contract',change)
+        change = {
+            'kind': 'Document',
+            'object_xml': xml('AnotherCompilerValue', extra='<ApplicationProperty>Opaque</ApplicationProperty>'),
+        }
+        compiled.validate_xml(change)
+        self.assertIn('_owner_contract', change)
 
     def test_whole_form_accepts_nested_control_kinds_and_events_without_templates(self):
         form='<Form xmlns="'+compiled.FORM[1:-1]+'"><ChildItems><UsualGroup name="Group" id="1"><ChildItems><Button name="Run" id="2"><Events><Event name="Click">Run</Event></Events></Button><Table name="Rows" id="3"><Events><Event name="Click">Rows</Event></Events><ChildItems><InputField name="Cell" id="4"><DataPath>Local.Value</DataPath></InputField></ChildItems></Table></ChildItems></UsualGroup></ChildItems><Attributes><Attribute name="Local" id="1"/></Attributes></Form>'

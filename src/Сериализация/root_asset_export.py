@@ -100,7 +100,7 @@ def decoder_export(compiler,source,platform,output,root,feature,saved):
         raise ValueError('Root decoder context module is not empty')
     verification=work/'verification.cf'
     versions=standalone_exchange.version_record(saved['versions'],module,compiled[module])
-    ibcmd_backend.replace_records(source,verification,{module:raw,'versions':versions})
+    ibcmd_backend.replace_records(source,verification,{module:raw,'versions':versions},file_backed=True)
     return compiler.export_configuration(verification,output,platform,allow_partial=True,recover_configuration_assets=False)
 
 

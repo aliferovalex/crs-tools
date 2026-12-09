@@ -8,6 +8,7 @@ import ibcmd_backend
 import module_commit
 from native_content import BoundChanges
 import native_metadata as native
+import native_streams
 import object_changes
 import object_resources
 import partial_baseline
@@ -52,13 +53,17 @@ def local_review(original,target,updates,routes):
     changed=sorted(name for name in affected&target.keys()
                    if not xml_compare.file_equal(name,target[name],original.get(name)))
     deleted=sorted(affected-target.keys())
+    native_only={routes[key]['path']:key for key,raw in updates.items()
+                 if raw is not None and routes[key]['path'] in target
+                 and not any(object_resources.matches(routes[key],name) for name in changed+deleted)}
     difference=[]
     for name in sorted(set(changed)|set(deleted)):
         left=original.get(name,b'')
         right=target.get(name,b'')
         try:difference.append(object_changes.text_diff(left.decode('utf-8-sig'),right.decode('utf-8-sig'),name))
         except UnicodeDecodeError:difference.append('Binary file '+name+' changed\n')
-    return dict(has_changes=bool(updates),changed_files=changed,deleted_files=deleted,diff=''.join(difference),
+    difference.extend(object_changes.native_file_note(name,key) for name,key in sorted(native_only.items()))
+    return dict(has_changes=bool(updates),changed_files=sorted(set(changed)|native_only.keys()),deleted_files=deleted,diff=''.join(difference),
                 compiler='ibcmd-bootstrap-addressed-root-resources',complete_cf_required=False,captured=False,committed=False,
                 changed_records=sorted(updates))
 
@@ -74,11 +79,8 @@ def prepare(request,context,working,snapshot,slots,work,removal_plan):
     return object_commit.finalize_bound(request,context,bound)
 
 
-def bind(request,context,working,snapshot,slots,work,feature,removed):
-    from object_lifecycle import Selection,bind_root_resources,record_root_resource_removals
-
+def read_inputs(context,working,snapshot,slots,feature,removed):
     root=context.root
-    body=context.image[root]
     versions=context.rows[root]['externals']
     routes={}
     for suffix,rule in slots.items():
@@ -96,55 +98,70 @@ def bind(request,context,working,snapshot,slots,work,feature,removed):
             module_commit.text(raw.decode('utf-8-sig'))
     # One root snapshot must prove the old payload of every stream in the final delta.
     old=context.read((routes.keys()&versions.keys())|removed.keys())
-    native_snapshot=context.encoded[root]
+    return routes,target,old,context.encoded[root]
+
+
+def original_dependencies(context,feature,routes,old):
+    root=context.root
     editable={key:old[key] for key in routes.keys()&old.keys()}
     assets={identity:dict(kind='Configuration',object_id=root) for identity in (root,feature)}
-    refs=external_dependencies.stream_references('Configuration',root,body,editable,assets)
+    refs=external_dependencies.stream_references('Configuration',root,context.image[root],editable,assets)
     features={native.val(value):oid for oid,docs in context.objects.items() for value in docs[0][13][1:]}
-    dependencies={value if value in context.objects else features.get(value) for value in refs}-{None,root}
-    virtual,inputs=bootstrap_context.root_context_inputs(context.data,body,request['platform'],target,with_dependencies=True)
-    selection=Selection(context,dict(data=virtual,plan=dict(new_ids=[],object_ids=[]),files=inputs),
-        context_root=True,project_subsystems=any(row['codec'] in ('StandaloneContent','CommandInterface') for row in routes.values()))
-    for oid in sorted(dependencies):selection.include(oid,'original root resource')
-    exchange=next((key for key,row in routes.items() if row['codec']=='StandaloneContent'),None)
-    if exchange is not None:
-        _,_,selector,_=standalone_exchange.settings(target[standalone_exchange.PATH])
-        if selector is not None and (selector.text or '').strip():
-            selection.include(standalone_exchange.selector_id(context.data,selector.text.strip()),'target standalone exchange plan')
-    selection.closure()
-    planned=selection.files()
+    return {value if value in context.objects else features.get(value) for value in refs}-{None,root}
+
+
+def includes_subsystems(routes):
+    return any(row['codec'] in ('StandaloneContent','CommandInterface') for row in routes.values())
+
+
+def exchange_key(routes):
+    return next((key for key,row in routes.items() if row['codec']=='StandaloneContent'),None)
+
+
+def decode_original(request,context,routes,old,compiler,work,files):
+    root=context.root
+    editable={key:old[key] for key in routes.keys()&old.keys()}
+    if not editable:return {}
+    decoder=compile_members(compiler,request['platform'],work,'root-resource-decoder',files)
+    versions=context.rows[root]['externals']
+    original=scoped_files(request,root,source_members(decoder,editable,versions),editable.keys(),routes)
+    exchange=exchange_key(routes)
+    if exchange in editable:
+        path=standalone_exchange.PATH
+        original[path],_,_=standalone_exchange.incoming_file(context.data,exchange,original[path],old[exchange],
+            context.image[root],request['platform'])
+    return original
+
+
+def target_files(data,source_data,routes,target,old,original):
     clearing=object_resources.clear_intents(dict(routes=routes),target)
     if any(routes[key]['files']!={routes[key]['path']} for key in clearing):
         raise ValueError('Empty root resource has supplied companion files')
-    for key in clearing:planned.pop(routes[key]['path'])
-    options=dict(compiler=dict(backend='ibcmd',executable=request['executable']),
-                 compiler_timeout_seconds=request.get('compiler_timeout_seconds'))
-    with ibcmd_backend.Compiler(options,base_free=True) as compiler:
-        original={}
-        if editable:
-            decoder=compile_members(compiler,request['platform'],work,'root-resource-decoder',
-                                    {name:raw for name,raw in planned.items() if name not in target})
-            original=scoped_files(request,root,source_members(decoder,editable,versions),editable.keys(),routes)
-            if exchange in old:
-                path=standalone_exchange.PATH
-                original[path],_,_=standalone_exchange.incoming_file(context.data,exchange,original[path],old[exchange],
-                                                                     body,request['platform'])
-        expected=dict(target)
-        proof=None
-        if exchange is not None:
-            path=standalone_exchange.PATH
-            proof=standalone_exchange.plan(context.data,exchange,target[path],old.get(exchange),original.get(path))
-            planned[path]=standalone_exchange.project(target[path],proof)
-            expected[path]=planned[path]
-        compiled=compile_members(compiler,request['platform'],work,'root-resource-target',planned)
-        if proof is not None:
-            if exchange not in compiled:raise ValueError('Compiler omitted the submitted standalone content stream')
-            if proof.get('retained'):compiled[exchange]=old[exchange]
-            else:compiled[exchange]=standalone_exchange.install(compiled[exchange],proof)
-            standalone_exchange.verify(compiled[exchange],proof)
-        keys=routes.keys()&compiled.keys()
-        rendered=scoped_files(request,root,compiled,keys,routes)
-    bindings={name:dict(owner_id=root,streams=[key]) for key,row in routes.items() for name in row['files']}
+    cleared_paths={routes[key]['path'] for key in clearing}
+    inputs={name:raw for name,raw in target.items() if name not in cleared_paths}
+    expected=dict(target)
+    proof=None
+    exchange=exchange_key(routes)
+    if exchange is not None:
+        path=standalone_exchange.PATH
+        proof=standalone_exchange.plan(data,exchange,target[path],old.get(exchange),original.get(path),source_data=source_data)
+        if exchange not in clearing:
+            inputs[path]=standalone_exchange.project(target[path],proof)
+            expected[path]=inputs[path]
+    return inputs,expected,clearing,proof
+
+
+def verify_delta(request,context,routes,old,target,original,compiled,clearing,expected,proof,removed):
+    from object_lifecycle import record_root_resource_removals
+
+    exchange=exchange_key(routes)
+    if proof is not None and exchange not in clearing:
+        if exchange not in compiled:raise ValueError('Compiler omitted the submitted standalone content stream')
+        if proof.get('retained'):compiled[exchange]=old[exchange]
+        else:compiled[exchange]=standalone_exchange.install(compiled[exchange],proof)
+        standalone_exchange.verify(compiled[exchange],proof)
+    rendered=scoped_files(request,context.root,compiled,routes.keys()&compiled.keys(),routes)
+    bindings={name:dict(owner_id=context.root,streams=[key]) for key,row in routes.items() for name in row['files']}
     rendered,_=object_resources.normalize_empty_exports(dict(routes=routes,files=bindings),expected,rendered,compiled,{})
     mismatch=sorted(name for name in rendered.keys()|expected.keys()
                     if not xml_compare.file_equal(name,expected.get(name),rendered.get(name)))
@@ -155,8 +172,14 @@ def bind(request,context,working,snapshot,slots,work,feature,removed):
         previous=old.get(key)
         if key not in clearing:
             files=row['files']
-            if files=={name for name in original if object_resources.matches(row,name)} and all(
-                    xml_compare.file_equal(name,target[name],original[name]) for name in files):continue
+            same_files=files=={name for name in original if object_resources.matches(row,name)} and all(
+                xml_compare.file_equal(name,target[name],original[name]) for name in files)
+            if same_files and previous is not None and new is not None:
+                role=native_streams.CODEC_ROLES.get(row['codec'])
+                if role not in native_streams.STRUCTURED_ROLES or (
+                        external_dependencies.direct_resource_references(role,previous)
+                        ==external_dependencies.direct_resource_references(role,new)):
+                    continue
             if (row['codec']=='StandaloneContent' and previous is not None and new is not None
                     and standalone_exchange.contents(previous)==standalone_exchange.contents(new)):continue
             if previous is None and object_resources.empty_file(row,target[row['path']]):continue
@@ -164,10 +187,89 @@ def bind(request,context,working,snapshot,slots,work,feature,removed):
                 raise ValueError('Compiler omitted an existing root resource slot: '+row['path'])
         if new!=previous:updates[key]=new
     review=local_review(original,target,updates,{**routes,**removed})
-    record_root_resource_removals(review,removed,versions)
+    record_root_resource_removals(review,removed,context.rows[context.root]['externals'])
     if exchange in updates:review['standalone_exchange']=proof
+    return updates,review
+
+
+def bind(request,context,working,snapshot,slots,work,feature,removed):
+    from object_lifecycle import Selection,bind_root_resources
+
+    root=context.root
+    body=context.image[root]
+    routes,target,old,native_snapshot=read_inputs(context,working,snapshot,slots,feature,removed)
+    virtual,inputs=bootstrap_context.root_context_inputs(context.data,body,request['platform'],target,with_dependencies=True)
+    selection=Selection(context,dict(data=virtual,plan=dict(new_ids=[],object_ids=[]),files=inputs),
+        context_root=True,project_subsystems=includes_subsystems(routes))
+    for oid in sorted(original_dependencies(context,feature,routes,old)):selection.include(oid,'original root resource')
+    exchange=exchange_key(routes)
+    if exchange is not None:
+        _,_,selector,_=standalone_exchange.settings(target[standalone_exchange.PATH])
+        if selector is not None and (selector.text or '').strip():
+            selection.include(standalone_exchange.selector_id(context.data,selector.text.strip()),'target standalone exchange plan')
+    selection.closure()
+    planned=selection.files()
+    options=dict(compiler=dict(backend='ibcmd',executable=request['executable']),
+                 compiler_timeout_seconds=request.get('compiler_timeout_seconds'))
+    with ibcmd_backend.Compiler(options,base_free=True) as compiler:
+        planned={name:raw for name,raw in planned.items() if name not in target}
+        original=decode_original(request,context,routes,old,compiler,work,planned)
+        inputs,expected,clearing,proof=target_files(context.data,context.data,routes,target,old,original)
+        compiled=compile_members(compiler,request['platform'],work,'root-resource-target',{**planned,**inputs})
+        updates,review=verify_delta(request,context,routes,old,target,original,compiled,clearing,expected,proof,removed)
     return bind_root_resources(request,context,{root:body,**old},updates,original,target,review,
                                native_snapshot=native_snapshot)
+
+
+class CombinedChanges:
+    """Whole root streams that share a projected lifecycle compiler."""
+    def __init__(self,request,context,working,snapshot,*,removal_plan=None):
+        from object_lifecycle import native_root_feature,root_resource_removals
+
+        self.request,self.context=request,context
+        self.slots=root_resource_inputs(snapshot)
+        if not self.slots and snapshot.keys()!={ROOT_RESOURCE_PLAN}:
+            raise ValueError('Submit whole supported root resource bundles')
+        if removal_plan is None:removal_plan=root_resource_requests(snapshot,working)
+        competing={row['path'] for row in self.slots.values()}&removal_plan[2].keys()
+        if competing:raise ValueError('Root resource has competing local changes: '+', '.join(sorted(competing)))
+        self.feature=native_root_feature(context)
+        self.removed=root_resource_removals(context,snapshot,working,
+            native_owner_ids={context.root,self.feature},plan=removal_plan)
+        self.routes,self.submitted,self.old,self.native_snapshot=read_inputs(
+            context,working,snapshot,self.slots,self.feature,self.removed)
+
+    def compiler_inputs(self,data,work):
+        from object_lifecycle import Selection
+
+        request,context=self.request,self.context
+        self.original={}
+        if self.routes.keys()&self.old.keys():
+            body=context.image[context.root]
+            virtual,inputs=bootstrap_context.root_context_inputs(context.data,body,request['platform'],{},with_dependencies=True)
+            selection=Selection(context,dict(data=virtual,plan=dict(new_ids=[],object_ids=[]),files=inputs),
+                context_root=True,project_subsystems=includes_subsystems(self.routes))
+            for oid in sorted(original_dependencies(context,self.feature,self.routes,self.old)):
+                selection.include(oid,'original root resource')
+            selection.closure()
+            options=dict(compiler=dict(backend='ibcmd',executable=request['executable']),
+                         compiler_timeout_seconds=request.get('compiler_timeout_seconds'))
+            with ibcmd_backend.Compiler(options,base_free=True) as compiler:
+                self.original=decode_original(request,context,self.routes,self.old,compiler,work,selection.files())
+        inputs,self.expected,self.clearing,self.proof=target_files(
+            data,context.data,self.routes,self.submitted,self.old,self.original)
+        return inputs
+
+    def include_dependencies(self,selection,data):
+        if exchange_key(self.routes) is None:return
+        _,_,selector,_=standalone_exchange.settings(self.submitted[standalone_exchange.PATH])
+        if selector is not None and (selector.text or '').strip():
+            selection.include(standalone_exchange.selector_id(data,selector.text.strip()),'target standalone exchange plan')
+
+    def verify(self,candidate,names):
+        compiled=ibcmd_backend.read_records(candidate,names) if self.routes else {}
+        return verify_delta(self.request,self.context,self.routes,self.old,self.submitted,self.original,
+            compiled,self.clearing,self.expected,self.proof,self.removed)
 
 
 def prepare_with_objects(request,context,working,snapshot,work):

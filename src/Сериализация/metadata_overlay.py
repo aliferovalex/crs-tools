@@ -1,10 +1,11 @@
 """Whole metadata, BSL and managed forms over a proven addressed context.
 
 ibcmd writes the body. Unsupported overlays fall back to ordinary context
-compilation; no application properties or collections are patched by CRS.
+compilation. The root prefix is checked at the compiler boundary.
 """
 from pathlib import Path
 
+import calculation_register_search
 import compiled_metadata,ibcmd_backend,native_metadata as native,native_streams,external_dependencies
 import common_attribute_references
 import module_commit
@@ -15,11 +16,6 @@ import xml_compare,xml_metadata_references,xml_namespaces
 import resource_limits as limits
 
 
-def prepare(request,context,working,snapshot,work):
-    bound=bind(request,context,working,snapshot,work,required_owner=context.oid)
-    return None if bound is None else object_commit.finalize_bound(request,context,bound)
-
-
 def bind(request,context,working,snapshot,work,*,required_owner=None,working_snapshot=None):
     """Return overlay-verified contents without assembling a packet."""
     if working_snapshot is None:working_snapshot=snapshot
@@ -28,7 +24,11 @@ def bind(request,context,working,snapshot,work,*,required_owner=None,working_sna
     if not metadata_names:return None
     selected={definitions[name] for name in metadata_names}
     if required_owner is not None and required_owner not in selected:return None
+    from owner_declaration_export import needs_whole_owner
+
     original={};files={};options={};bindings={};records={};q='{'+xml_namespaces.MD+'}'
+    bootstrap_paths=set()
+    changed_references=set()
     for name in sorted(metadata_names):
         oid=definitions[name];context.declaration(oid)
         original[name]=partial_compilation.frozen_file(context.frozen,name,context.data['files'][name]).read_bytes()
@@ -39,15 +39,18 @@ def bind(request,context,working,snapshot,work,*,required_owner=None,working_sna
         target,_=xml_namespaces.parse(raw.decode('utf-8-sig'))
         if (target.tag!=source.tag or len(target)!=1 or target[0].tag!=source[0].tag
                 or target[0].get('uuid')!=oid):return None
-        if (partial_compilation.topology(source)!=partial_compilation.topology(target)
-                or xml_metadata_references.read(original[name].decode('utf-8-sig'))!=xml_metadata_references.read(raw.decode('utf-8-sig'))):return None
+        if partial_compilation.topology(source)!=partial_compilation.topology(target):return None
+        if xml_metadata_references.read(original[name].decode('utf-8-sig'))!=xml_metadata_references.read(raw.decode('utf-8-sig')):
+            changed_references.add(name)
         files[name]=raw;bindings[name]=oid
+        if needs_whole_owner(source[0]) or needs_whole_owner(target[0]):
+            bootstrap_paths.add(name)
         records[oid]=dict(id=oid,**context.data['objects'][oid]['definition'],node=source[0])
         if records[oid]['kind'].endswith('Form'):
             if (source[0].findtext(q+'Properties/'+q+'FormType')!='Managed'
                     or name[:-4]+'/Ext/Form.xml' not in snapshot):return None
         options[name]='--common-module-xml' if context.data['objects'][oid]['definition']['kind']=='CommonModule' else '--metadata-xml'
-    resources=object_resources.plan(context,records,snapshot);asset_keys={};module_keys={};optional_modules=set()
+    resources=object_resources.plan(context,records,snapshot);asset_keys={};optional_modules=set()
     for name in sorted(extra):
         info=resources['files'].get(name)
         if info is None or info['owner_id'] not in selected:return None
@@ -66,7 +69,6 @@ def bind(request,context,working,snapshot,work,*,required_owner=None,working_sna
             if len(raw)>limits.get('module_bytes'):raise ValueError('Addressed BSL exceeds module_bytes')
             module_commit.text(raw.decode('utf-8-sig'))
         else:xml_compare.document(raw.decode('utf-8-sig'))
-        if option=='--module':module_keys[key]=owner
         files[name]=raw;bindings[name]=key;options[name]=option;asset_keys[key]=owner
         resources['files'][name]['streams']=[key]
     for owner in sorted(set(asset_keys.values())):
@@ -77,28 +79,60 @@ def bind(request,context,working,snapshot,work,*,required_owner=None,working_sna
         elif name in optional_modules:original[name]=b''
         else:return None
         if name.endswith('.xml') and xml_metadata_references.read(original[name].decode('utf-8-sig'))!=xml_metadata_references.read(files[name].decode('utf-8-sig')):return None
-    # A submitted whole resource authorizes companion removal. In particular,
-    # unchanged Form.xml without its old Module.bsl is not a no-op. Let the
-    # common lifecycle planner handle that deletion before comparing edits.
-    if object_resources.replaced_files(context,resources,records)-files.keys():return None
-    edited=sorted(name for name in files if not xml_compare.file_equal(name,original[name],files[name]))
+    absent_modules=optional_modules-context.data['files'].keys()
+    removed=object_resources.replaced_files(context,resources,records)-files.keys()
+    layout_by_module={name[:-4]+'/Module.bsl':name for name,option in options.items() if option=='--form-xml'}
+    if removed-layout_by_module.keys():return None
+    target_files=dict(files) if removed else files
+    for name in sorted(removed):
+        layout=layout_by_module[name];key=bindings[layout]
+        # A whole existing layout authorizes clearing its embedded BSL slot.
+        original[name]=partial_compilation.frozen_file(context.frozen,name,context.data['files'][name]).read_bytes()
+        files[name]=b'';bindings[name]=key;options[name]='form-module'
+        resources['files'][name]=resources['files'][layout]
+    source_files={name:raw for name,raw in original.items() if name not in absent_modules}
+    aliases=set()
+    for oid,record in records.items():
+        name=record['path']
+        if record['kind']=='CalculationRegister' and calculation_register_search.verified_alias(
+                name,original[name],files[name],context.image[oid],request['platform'],oid,record['name']):
+            aliases.add(name)
+    edited=sorted(name for name in files if name not in aliases and not xml_compare.file_equal(name,original[name],files[name]))
     if not edited:
         if partial_baseline.scan(working)!=working_snapshot:raise ValueError('Addressed target files changed during compilation')
-        return unchanged(original,files)
+        return unchanged(source_files,target_files)
     folder=work/'metadata-overlay';folder.mkdir()
     before={key:context.image[key] for key in selected|asset_keys.keys()};objects={oid:context.objects[oid] for oid in selected}
+    import owner_presentation_changes
+
+    presentation_edits={}
+    for path in edited:
+        if options[path]=='--metadata-xml':
+            oid=bindings[path]
+            edit=owner_presentation_changes.plan(oid,records[oid],original[path],files[path])
+            if edit is not None:presentation_edits[oid]=edit
+    compiler_name='ibcmd-overlay-addressed-metadata'
     try:
-        after=object_commit.overlay(request,request['platform'],context.oid,objects,before,original,files,
-            bindings,options,edited,Path(request['executable']),context.sources(),folder)
-    except ibcmd_backend.CompilationRejected:return None
-    for key in module_keys:
-        if module_commit.module_companions(before[key])!=module_commit.module_companions(after[key]):
-            raise ValueError('Compiler changed non-text module companions')
+        if len(presentation_edits)==len(edited) and all(
+                owner_presentation_changes.supported(before[oid],edit) for oid,edit in presentation_edits.items()):
+            source=context.read(set(presentation_edits)|{context.root})
+            factory=dict(compiler=dict(backend='ibcmd',executable=request['executable']),
+                         compiler_timeout_seconds=request.get('compiler_timeout_seconds'))
+            with ibcmd_backend.Compiler(factory,base_free=True) as compiler:
+                bodies,_=owner_presentation_changes.compile_records(compiler,context.data,request['platform'],source,presentation_edits)
+            after=before|bodies
+            compiler_name=owner_presentation_changes.COMPILER
+        else:
+            if changed_references or bootstrap_paths.intersection(edited):return None
+            after=object_commit.overlay(request,request['platform'],context.oid,objects,before,original,files,
+                bindings,options,edited,Path(request['executable']),context.sources(),folder)
+    except (ibcmd_backend.CompilationRejected,ibcmd_backend.ExportMismatch):return None
     omitted=set()
     for oid in sorted(selected):
         original_body=native.Parser(before[oid].decode('utf-8-sig')).documents()
         compiled_body=native.Parser(after[oid].decode('utf-8-sig')).documents()
-        if compiled_metadata.guid_counts(original_body)!=compiled_metadata.guid_counts(compiled_body):return None
+        if (compiler_name!=owner_presentation_changes.COMPILER
+                and compiled_metadata.guid_counts(original_body)!=compiled_metadata.guid_counts(compiled_body)):return None
         keys={key for key,owner in asset_keys.items() if owner==oid}
         assets=native_streams.asset_owners({oid:records[oid]});kind=records[oid]['kind']
         if kind=='CommonAttribute':
@@ -120,11 +154,13 @@ def bind(request,context,working,snapshot,work,*,required_owner=None,working_sna
                 declaration_only=not keys,selected_assets=keys if keys else None,verify_form_owner=True)
         except object_xml_changes.ExportUnavailable:return None
         rendered,empty=object_resources.normalize_empty_exports(resources,expected,rendered,after,records)
-        if set(rendered)!=set(expected) or any(not xml_compare.file_equal(name,raw,rendered.get(name)) for name,raw in expected.items()):return None
+        if set(rendered)!=set(expected) or any(not object_commit.matches_addressed_export(name,raw,rendered.get(name),
+                records[oid],after[oid],request['platform'],changed=name in edited) for name,raw in expected.items()):return None
         omitted.update(empty)
     if partial_baseline.scan(working)!=working_snapshot:raise ValueError('Addressed target files changed during compilation')
-    review=dict(addressed=True,compiler='ibcmd-overlay-addressed-metadata',has_changes=True,
-        complete_cf_required=False,changed_files=edited,deleted_files=[],
+    review=dict(addressed=True,compiler=compiler_name,has_changes=True,
+        complete_cf_required=False,changed_files=[name for name in edited if name not in removed],
+        deleted_files=sorted(removed),
         diff=''.join(object_changes.text_diff(original[name].decode('utf-8-sig'),files[name].decode('utf-8-sig'),name) for name in edited),
         omitted_empty_files=sorted(omitted),
         compilation_context=dict(object_ids=sorted(context.exported),body_ids=sorted(context.frames),
@@ -137,8 +173,8 @@ def bind(request,context,working,snapshot,work,*,required_owner=None,working_sna
             request['platform'],context.image.get)
         collections=object_view_context.plan(before[oid],oid,context.data['objects'][oid]['definition']['kind'],request['platform'])['collections']
         contents[oid]=object_commit.compiled_content(oid,context.objects[oid],{key:before[key] for key in owned},{key:after[key] for key in owned},collections)
-    if not contents:return unchanged(original,files)
-    return BoundChanges(contents,after,original,files,review)
+    if not contents:return unchanged(source_files,target_files)
+    return BoundChanges(contents,after,source_files,target_files,review)
 
 
 def unchanged(original,files):

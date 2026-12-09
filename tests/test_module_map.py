@@ -26,8 +26,12 @@ class ModuleMapTests(unittest.TestCase):
         dependencies = mapping.extract()['imports']
         for name, allowed in [('resource_limits', set()),
                               ('native_metadata', {'python:resource_limits'}),
-                              ('native_resource_references', {'python:native_metadata', 'python:metadata_identifiers'}),
-                              ('metadata_context', {'python:native_metadata','python:resource_limits'}),
+                              ('native_resource_references', {'python:native_metadata', 'python:metadata_identifiers', 'python:native_form_reader'}),
+                              ('native_form_reader', {'python:native_metadata', 'python:native_form_profiles',
+                                                      'python:native_form_bindings', 'python:native_tabular',
+                                                      'python:metadata_context', 'python:metadata_type_sets'}),
+                              ('metadata_context', {'python:native_metadata', 'python:resource_limits',
+                                                    'python:repository_metadata'}),
                               ('xml_namespaces', set())]:
             actual = {edge['callee'] for edge in dependencies if edge['caller'] == 'python:' + name}
             self.assertLessEqual(actual, allowed)
@@ -40,7 +44,7 @@ class ModuleMapTests(unittest.TestCase):
     def test_onescript_to_python_bridge_is_included(self):
         edges = mapping.extract()['calls']
         targets = {edge['callee'] for edge in edges
-                   if edge['caller'] == 'onescript:СериализаторОбъектаХранилища'
+                   if edge['caller'] == 'onescript:CRSToolsСериализаторОбъектаХранилища'
                    and 'JSON CLI' in edge['functions']}
         self.assertTrue({'python:configuration_export', 'python:configuration_commit', 'python:external_data', 'python:metadata_classes'}.issubset(targets))
         self.assertNotIn('python:native_metadata', targets)

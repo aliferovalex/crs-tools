@@ -4,7 +4,8 @@ Complete-version storage (which can contain duplicate physical records) remains
 the responsibility of external_data, not this single-snapshot reader.
 """
 import metadata_context
-import re,uuid
+import repository_metadata
+import uuid
 from dataclasses import dataclass
 from typing import Optional
 import native_metadata as s
@@ -14,7 +15,7 @@ def decode(encoded,error):
     return s.decode_storage(encoded,error)
 
 
-def has_storage(request):return 'storage' in request or 'storage_file' in request
+def has_storage(request):return any(key in request for key in ('storage','storage_file','_version_index'))
 
 
 def storage(request,error='Invalid version storage'):
@@ -44,26 +45,22 @@ class SnapshotContext:
 
 def external_versions(group):
     """Source stream versions form a map; server record order is not stable."""
-    if (not isinstance(group,list) or not group or not isinstance(group[0],s.Atom)
-            or not s.val(group[0]).isdecimal() or len(group)!=1+int(s.val(group[0]))*2):
-        raise ValueError('Invalid external version map')
-    result={}
-    for index in range(1,len(group),2):
-        name,version=group[index:index+2]
-        if not isinstance(name,s.Atom) or not isinstance(version,s.Atom) or not s.val(name) or s.val(name) in result:
-            raise ValueError('Invalid or duplicate external stream')
-        result[s.val(name)]=str(uuid.UUID(s.val(version)))
-    return result
+    return {name:str(uuid.UUID(s.val(version))) for name,version in repository_metadata.stream_values(group)}
 
 
 def validate_metadata(saved,current,oid,error='Snapshot/context mismatch'):
     """Compare source metadata without exposing object contents in diagnostics."""
-    if (len(saved)!=17 or len(current)!=17
-            or s.val(saved[0])!='5' or s.val(current[0])!='5'):
-        raise ValueError(error+': object='+oid+'; invalid metadata shape')
+    try:
+        saved_revision=repository_metadata.revision(saved)
+        current_revision=repository_metadata.revision(current)
+    except ValueError:
+        raise ValueError(error+': object='+oid+'; invalid metadata shape') from None
+    if saved_revision!=current_revision:
+        raise ValueError(error+': object='+oid+'; metadata revisions differ')
     fields=[str(index) for index in range(11) if s.render(saved[index])!=s.render(current[index])]
     try:
-        if external_versions(saved[11])!=external_versions(current[11]):fields.append('11')
+        if repository_metadata.stream_versions(saved)!=repository_metadata.stream_versions(current):
+            fields.append('11')
     except ValueError:
         raise ValueError(error+': object='+oid+'; invalid external version map') from None
     if fields:raise ValueError(error+': object='+oid+'; fields='+','.join(fields))
@@ -90,7 +87,7 @@ def read(request,oid,size_error='Oversized snapshot input',mismatch_error='Snaps
 def original_version(value,metadata,error='Source version mismatch'):
     if not isinstance(value,str):raise ValueError(error)
     value=value.lower()
-    if not re.fullmatch('[0-9a-f]{40}',value) or uuid.UUID(s.val(metadata[7])).bytes_le.hex()!=value[:32]:raise ValueError(error)
+    if not repository_metadata.matches_version(metadata,7,value):raise ValueError(error)
     return value
 
 

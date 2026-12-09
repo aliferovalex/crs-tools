@@ -1,0 +1,14 @@
+{
+  "common_path": [1, 1],
+  "string_slots": {
+    "ExternalIntegrationServiceAddress": [1, 4]
+  },
+  "structured_collections": {
+    "IntegrationServiceChannel": {
+      "xml_name": "IntegrationServiceChannel",
+      "slot": 3,
+      "collection_id": "acb7e81f-0637-4ebd-88ff-954ba075ae51",
+      "id_path": [0, 1, 1, 2]
+    }
+  }
+}

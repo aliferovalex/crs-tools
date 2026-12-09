@@ -1,7 +1,10 @@
 """Frozen XML baselines, optional working directories and failed-publication isolation."""
 import base64
 import copy
+from contextlib import contextmanager, nullcontext
+import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -13,9 +16,172 @@ from unittest import mock
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
 import configuration_export as export
+from native_content import ObjectContent
 import repository_baseline as baseline
 import repository_cache
 import native_metadata as s
+
+
+@contextmanager
+def cached_image(state,image,cf):
+    state=dict(copy.deepcopy(state),entries={name:repository_cache.digest(raw) for name,raw in image.items()})
+    with mock.patch.object(repository_cache.Cache,'load_state',return_value=(state,cf)), \
+         mock.patch.object(repository_cache.Cache,'load',side_effect=AssertionError('Full CF image loaded')), \
+         mock.patch.object(repository_cache.Cache,'open_image',side_effect=lambda *_:nullcontext(image)) as opened:
+        yield opened
+
+
+@unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
+class PackedBaselinePreparationTests(unittest.TestCase):
+    def setUp(self):
+        import ibcmd_backend
+        import metadata_context
+        import metadata_identifiers
+        import repository_metadata
+        from test_module_commit import native_module
+        from test_partial_structure_preparation import PartialStoredPreparationTests
+        from test_repository_cache import context,joined_snapshots,snapshot
+
+        fixture=PartialStoredPreparationTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        case=fixture.case
+        self.work=case.work
+        self.compiler=case.compiler
+        self.catalog=case.ids['Catalog']
+        state,seed=case.cache.load_state()
+        self.objects=metadata_context.context_objects(case.data['context'])
+        self.document,=(oid for oid,docs in self.objects.items()
+                        if s.val(docs[0][2])==metadata_identifiers.class_id('Document'))
+        self.snapshots={};self.streams={};self.bodies={};self.compressed={}
+        with ibcmd_backend.open_cf_records(seed) as read:
+            for oid,(header,*_) in self.objects.items():
+                original,local=(repository_metadata.version_bytes(header,slot) for slot in (7,8))
+                header[0]=s.atom(6)
+                header[7:9]=[s.atom(base64.b64encode(value[:16]+b'\x11\x22\x33\x44').decode())
+                             for value in (original,local)]
+                self.bodies[oid]=read(oid)[1]
+                streams={s.val(key):read(s.val(key)) for key in header[11][1::2]}
+                if oid==self.catalog:
+                    raw=native_module('Procedure Sample() Export\r\nEndProcedure\r\n')
+                    streams[oid+'.0']=(s.compress(raw),raw)
+                self.compressed[oid]={name:packed for name,(packed,_) in streams.items()}
+                self.streams[oid]={name:raw for name,(_,raw) in streams.items()}
+                header[11]=[s.atom(len(streams))]
+                for name,(packed,_) in streams.items():
+                    header[11].extend((s.atom(name,True),s.atom(base64.b64encode(hashlib.sha1(packed).digest()).decode())))
+                self.snapshots[oid]=snapshot(oid,self.objects[oid],self.bodies[oid],self.streams[oid],packed_streams=self.compressed[oid])
+        archive=self.work/'revision6.bin';archive.write_bytes(base64.b64decode(joined_snapshots(self.snapshots.values())))
+        self.cache=repository_cache.Cache(self.work/'cache6')
+        self.context=dict(context=context(self.objects),platform=state['platform'],repository='fixture',
+                          repository_id=state['repository_id'],repository_version=state['repository_version'],
+                          repository_version_after=state['repository_version'])
+        self.state=self.cache.bootstrap(dict(self.context,storage_file=str(archive)))
+
+    def basis(self,partial):
+        return baseline.initialize(dict(allow_partial=partial,cache_directory=str(self.cache.directory),
+            executable=self.compiler,generation=self.state['generation'],working_directory=str(self.work/('partial6' if partial else 'full6'))))
+
+    def read(self,selection):
+        from test_repository_cache import snapshot
+
+        selected={}
+        for oid in selection['snapshot_ids']:
+            names={row['name'] for row in selection['streams'] if row['owner_id']==oid}
+            selected[oid]=snapshot(oid,self.objects[oid],self.bodies[oid],
+                {name:self.streams[oid][name] for name in names},packed_streams=self.compressed[oid])
+        return dict(self.context,snapshots=selected)
+
+    def check_package(self,folder,packet,oid):
+        from commit_artifacts import validate_packet_metadata
+        import repository_metadata
+        from test_partial_structure_preparation import packet_objects
+
+        self.assertEqual(packet['source_metadata_revision'],6)
+        self.assertEqual(validate_packet_metadata(folder,packet,self.work),{})
+        streams={row['name']:row for row in packet['externals'] if row['object_id']==oid}
+        retained=repository_metadata.stream_versions(self.objects[oid][0]) if oid in self.objects else {}
+        retained.pop(oid+'.0',None)
+        self.assertEqual({name:row['version'] for name,row in streams.items() if row['action']==0},retained)
+        encoded=base64.b64encode((folder/'packet.bin').read_bytes()).decode()
+        raw=packet_objects(dict(data=encoded))[oid][2][oid+'.0']
+        expected=hashlib.sha1(s.compress(raw)).hexdigest()
+        self.assertEqual(streams[oid+'.0']['version'],expected)
+        with self.assertRaisesRegex(ValueError,'Externals version differs'):
+            wrong=copy.deepcopy(packet)
+            row=next(row for row in wrong['externals'] if row['name']==oid+'.0')
+            row['version']=row['version'][:-8]+('ab'*4 if not row['version'].endswith('ab'*4) else 'cd'*4)
+            validate_packet_metadata(folder,wrong,self.work)
+        update=packet['baseline_update']
+        saved=self.cache.directory/'pending'/update['receipt_id']/'receipt.json'
+        receipt=json.loads(saved.read_text(encoding='utf-8'))
+        expected=receipt['expected_objects'][oid]
+        self.assertEqual(expected['externals'],{name:row['version'] for name,row in streams.items()})
+        self.assertEqual(expected['local'],next(row['local'] for row in packet['descriptions'] if row['id']==oid))
+
+    def test_revision6_packets_from_complete_partial_and_structural_xml(self):
+        import agent_partial
+        import commit_artifacts
+        import configuration_commit
+        import metadata_structure
+        import partial_baseline
+        import xml_namespaces
+        from test_module_commit import long_module_text
+
+        full=self.basis(False)
+        working=Path(full['working_directory'])
+        module=next((working/'Catalogs').glob('*/Ext/ObjectModule.bsl'))
+        path=module.relative_to(working)
+        code=long_module_text().encode('utf-8')
+        module.write_bytes(code)
+        binding=dict(cache_directory=str(self.cache.directory),baseline_id=full['baseline_id'],generation=self.state['generation'])
+        output=self.work/'full-packet';output.mkdir()
+        req=dict(self.context,directory=str(working),baseline_directory=full['baseline_directory'],baseline_update=binding)
+        plan=export.plan(req)
+        req.update(target_fingerprint=plan['target_fingerprint'],baseline_fingerprint=plan['baseline_fingerprint'],
+            compiler=dict(backend='ibcmd',executable=self.compiler,base_cf=self.state['base_cf']),packet_output=output/'packet.bin')
+        complete=configuration_commit.serialize(req,cache_source=(self.cache,self.state['generation']))
+        self.check_package(output,complete,self.catalog)
+
+        partial=self.basis(True)
+        coverage=partial_baseline.verify(Path(partial['manifest_file']).parent,partial)
+        partial_baseline.materialize(dict(cache_directory=str(self.cache.directory),baseline_id=partial['baseline_id'],
+                                         object_ids=[self.catalog,self.document,self.state['root_id']]))
+        working=Path(partial['working_directory']);(working/path).write_bytes(code)
+        config=dict(platform=partial['platform'],cache_directory=str(self.cache.directory),ibcmd=self.compiler,
+                    python=sys.executable,url='tcp://127.0.0.1:1542/fixture')
+        for structural in (False,True):
+            oid=self.document if structural else self.catalog
+            if structural:
+                document=coverage['objects'][self.document]['definition']['path']
+                created=working/(document[:-4]+'/Ext/ObjectModule.bsl')
+                created.parent.mkdir(parents=True,exist_ok=True);created.write_bytes(code)
+                new_id=str(uuid.uuid4());name='PackedModule';q=export.Q
+                wrapper=E.Element(q+'MetaDataObject',version='2.21')
+                module=E.SubElement(wrapper,q+'CommonModule',uuid=new_id)
+                properties=E.SubElement(module,q+'Properties')
+                for prop,value in [('Name',name),('Synonym',None),('Comment',None),('Global','false'),
+                        ('ClientManagedApplication','false'),('Server','true'),('ExternalConnection','false'),
+                        ('ClientOrdinaryApplication','false'),('ServerCall','false'),('Privileged','false'),('ReturnValuesReuse','DontUse')]:
+                    E.SubElement(properties,q+prop).text=value
+                module_path=working/'CommonModules'/name
+                source=module_path/'Ext/Module.bsl';source.parent.mkdir(parents=True);source.write_bytes(code)
+                module_path.with_suffix('.xml').write_bytes(E.tostring(wrapper,encoding='utf-8'))
+                root_path=working/'Configuration.xml';raw=root_path.read_text(encoding='utf-8-sig')
+                tree,scopes=xml_namespaces.parse(raw);children=tree[0].find(q+'ChildObjects')
+                E.SubElement(children,q+'CommonModule').text=name
+                order=[row['xml_name'] for row in metadata_structure.profile('Configuration')['collections']]
+                children[:]=sorted(children,key=lambda item:order.index(item.tag.removeprefix(q)))
+                root_path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
+            output=self.work/('structural-packet' if structural else 'partial-packet');output.mkdir()
+            result=agent_partial.prepare(dict(directory=str(working),output_directory=str(output)),config,partial,self.read)
+            self.assertTrue(result['has_changes'])
+            self.assertEqual(result['plan']['kind'],'partial-structure-preparation' if structural else 'partial-preparation')
+            artifact=commit_artifacts.artifact(output)
+            self.check_package(output,dict(artifact['packet'],baseline_update=artifact['baseline_update']),oid)
+            if structural:
+                self.assertEqual(artifact['packet']['new_ids'],[new_id])
+                self.check_package(output,dict(artifact['packet'],baseline_update=artifact['baseline_update']),new_id)
 
 
 class BaselineTests(unittest.TestCase):
@@ -39,7 +205,8 @@ class BaselineTests(unittest.TestCase):
             loaded.assert_not_called()  # The decoded image must not coexist with ibcmd.
             shutil.copytree(self.fixture/'baseline',args[3])
             return dict(ok=True)
-        with mock.patch.object(repository_cache.Cache,'load_state',return_value=(copy.deepcopy(self.state),self.cf)),mock.patch.object(repository_cache.Cache,'load',return_value=(copy.deepcopy(self.state),native_image or {},self.cf)) as loaded,mock.patch.object(baseline.ibcmd_backend.Compiler,'execute',autospec=True,side_effect=execute):
+        with cached_image(self.state,native_image or {},self.cf) as loaded, \
+             mock.patch.object(baseline.ibcmd_backend.Compiler,'execute',autospec=True,side_effect=execute):
             return baseline.initialize(dict(self.request,**extra))
 
     def test_initialize_without_git_and_read_frozen_basis(self):
@@ -122,15 +289,15 @@ class PromotionTests(unittest.TestCase):
                  repository_version=self.state['repository_version'],directory=str(self.working),target_fingerprint=export.fingerprint(self.submitted),
                  compiler=dict(executable=str(self.exe)))
         if source_branch is not None:req['baseline_update']['source_branch']=source_branch
-        with mock.patch.object(repository_cache.Cache,'load',return_value=(copy.deepcopy(self.state),copy.deepcopy(self.images),self.cf)):
-            self.receipt=baseline.register(req,{self.oid:(docs,b'submitted body',[])},self.payload)
+        with cached_image(self.state,self.images,self.cf):
+            self.receipt=baseline.register(req,{self.oid:ObjectContent(docs,b'submitted body',[],[])},self.payload)
         self.after=copy.deepcopy(self.state);self.after.update(generation='e'*32,repository_version='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb')
         self.after['objects'][self.oid]['local']=self.version
         self.after_image=dict(self.images);self.after_image[self.oid]=b'submitted body'
         self.after_cf=self.cache/'generations'/self.after['generation']/'base.cf';self.after_cf.parent.mkdir();self.after_cf.write_bytes(b'new CF')
         self.promote=dict(self.receipt,generation=self.after['generation'],packet=base64.b64encode(self.payload).decode())
 
-    def advance(self,**extra):
+    def advance(self,*,packet_sha256=None,**extra):
         def execute(compiler,*args):
             shutil.copytree(self.fixture/'baseline',args[3])
             path=Path(args[3])/'ConfigDumpInfo.xml';tree=E.parse(path)
@@ -139,8 +306,17 @@ class PromotionTests(unittest.TestCase):
                 if node.get('configVersion') is not None:node.set('configVersion',versions[node.get('id')])
             tree.write(path,encoding='utf-8',xml_declaration=True)
             return dict(ok=True)
-        with mock.patch.object(repository_cache.Cache,'load',return_value=(copy.deepcopy(self.after),copy.deepcopy(self.after_image),self.after_cf)),mock.patch.object(baseline.ibcmd_backend.Compiler,'execute',autospec=True,side_effect=execute):
-            return baseline.advance(dict(self.promote,**extra))
+        with cached_image(self.after,self.after_image,self.after_cf), \
+             mock.patch.object(baseline.ibcmd_backend.Compiler,'execute',autospec=True,side_effect=execute):
+            request=dict(self.promote,**extra)
+            if packet_sha256 is not None:request.pop('packet')
+            return baseline.advance(request,packet_sha256=packet_sha256)
+
+    def test_promotion_with_verified_packet_digest_still_checks_receipt(self):
+        self.prepare_receipt()
+        with self.assertRaisesRegex(ValueError,'Packet differs from commit receipt'):
+            self.advance(packet_sha256='0'*64)
+        self.assertTrue(self.advance(packet_sha256=repository_cache.digest(self.payload))['updated'])
 
     def test_promotion_preserves_submitted_xml_and_later_working_edits(self):
         self.prepare_receipt()
@@ -206,7 +382,7 @@ class PromotionTests(unittest.TestCase):
         self.state['objects'][removed]['externals']={removed+'.0':self.version};self.images[removed+'.0']=b'removed stream'
         req=dict(baseline_update=dict(cache_directory=str(self.cache),baseline_id=self.first['baseline_id'],generation=self.state['generation']),
                  repository_version=self.state['repository_version'],directory=str(self.working),target_fingerprint=export.fingerprint(export.inventory(self.working)[1]),compiler=dict(executable=str(self.exe)))
-        with mock.patch.object(repository_cache.Cache,'load',return_value=(copy.deepcopy(self.state),copy.deepcopy(self.images),self.cf)):
+        with cached_image(self.state,self.images,self.cf):
             result=baseline.register(req,{},b'deletion packet',{removed})
         receipt=json.loads((self.cache/'pending'/result['receipt_id']/'receipt.json').read_text(encoding='utf-8'))
         self.assertNotIn(removed,receipt['expected_objects']);self.assertNotIn(removed,receipt['expected_entries']);self.assertNotIn(removed+'.0',receipt['expected_entries'])
@@ -225,8 +401,10 @@ class PromotionTests(unittest.TestCase):
         name=new+'.0';docs[0][11]=[s.atom(1),s.atom(name,True),s.atom(encoded)]
         req=dict(baseline_update=dict(cache_directory=str(self.cache),baseline_id=self.first['baseline_id'],generation=self.state['generation']),
                  repository_version=self.state['repository_version'],directory=str(self.working),target_fingerprint=export.fingerprint(export.inventory(self.working)[1]),compiler=dict(executable=str(self.exe)))
-        with mock.patch.object(repository_cache.Cache,'load',return_value=(copy.deepcopy(self.state),copy.deepcopy(self.images),self.cf)):
-            result=baseline.register(req,{new:(docs,b'new object',[(name,s.compress(b'new module'))])},b'creation packet')
+        with cached_image(self.state,self.images,self.cf):
+            entry=ObjectContent(docs,b'new object',[(name,s.compress(b'new module'))],[],
+                                ((name,repository_cache.digest(b'new module')),))
+            result=baseline.register(req,{new:entry},b'creation packet')
         receipt=json.loads((self.cache/'pending'/result['receipt_id']/'receipt.json').read_text(encoding='utf-8'))
         self.assertEqual(receipt['expected_objects'][new]['local'],self.version)
         self.assertEqual(receipt['expected_objects'][new]['parent_id'],self.state['root_id'])

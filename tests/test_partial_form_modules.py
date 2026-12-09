@@ -13,6 +13,24 @@ from test_repository_cache import context,snapshot
 import test_partial_dependencies as fixtures
 
 
+def prefixed_form_with_boolean_attribute(raw,*,name='SparseFlag',attribute_id=777):
+    from xml.etree import ElementTree as E
+    import xml_compare
+    import xml_namespaces
+
+    text=raw.decode('utf-8-sig')
+    tree,scopes=xml_namespaces.parse(text)
+    q=xml_compare.FORM
+    if any(tree.find(q+name) is not None for name in ('WindowOpeningMode','Group')):
+        raise AssertionError('The fixture should omit layout properties')
+    attributes=tree.find(q+'Attributes')
+    if attributes is None:attributes=E.SubElement(tree,q+'Attributes')
+    prop=E.SubElement(attributes,q+'Attribute',name=name,id=str(attribute_id))
+    E.SubElement(E.SubElement(prop,q+'Type'),'{'+xml_namespaces.CORE+'}Type').text='xs:boolean'
+    tree.set('xmlns:xs','http://www.w3.org/2001/XMLSchema')
+    return xml_namespaces.render(tree,text,scopes).encode('utf-8')
+
+
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
 class PartialFormModuleTests(unittest.TestCase):
     def setUp(self):
@@ -67,6 +85,132 @@ class PartialFormModuleTests(unittest.TestCase):
         submitted=Path(compiled['review_file']).parent/'submitted'
         for name in (self.form_path,self.module_path):self.assertEqual((submitted/name).read_bytes(),(self.case.working/name).read_bytes())
 
+    def test_supplied_form_cf_preserves_the_baseline_outside_proven_form_streams(self):
+        import agent_partial
+        import commit_artifacts
+
+        self.edit()
+        text=self.form.read_text(encoding='utf-8-sig')
+        self.assertNotIn('<AutoTitle>',text)
+        self.form.write_text(text.replace('<AutoCommandBar','<AutoTitle>false</AutoTitle>\n\t<AutoCommandBar'),encoding='utf-8')
+        _,compiled=self.case.prepare()
+        original=self.case.cache.load_state()[1]
+        donor=self.case.work/'donor.cf'
+        ibcmd_backend.replace_records(compiled['compiled_cf'],donor,{self.case.hidden:b'foreign donor content'})
+        output=self.case.work/'supplied-form'
+        output.mkdir()
+        config=dict(cache_directory=str(self.case.cache.directory),platform=self.case.data['platform'],
+                    ibcmd=self.case.compiler,python=sys.executable,url='tcp://127.0.0.1:1/fixture',repository='fixture')
+        current=dict(repository_id=self.case.data['repository_id'],repository='fixture',platform=self.case.data['platform'],
+            repository_version=self.case.data['repository_version'],repository_version_after=self.case.data['repository_version'],
+            context=self.case.data['context'],snapshots=self.case.data['snapshots'])
+        result=agent_partial.prepare(dict(directory=str(self.case.working),output_directory=str(output),form_cf=str(donor)),
+                                     config,self.case.basis,lambda request:current)
+        self.assertTrue(result['has_changes'])
+        packet=commit_artifacts.artifact(output)['packet']
+        self.assertEqual(packet['changed_ids'],[self.oid])
+        self.assertEqual([row['name'] for row in packet['externals'] if row['action']==1],[self.key])
+        before,_=ibcmd_backend.record_fingerprints(original)
+        after,_=ibcmd_backend.record_fingerprints(output/'compiled'/'compiled.cf')
+        self.assertEqual({key for key in before if before[key]!=after[key]},{self.key,'versions'})
+
+        wrong_owner=self.case.work/'wrong-owner.cf'
+        body=ibcmd_backend.read_records(donor,{self.oid})[self.oid]
+        ibcmd_backend.replace_records(donor,wrong_owner,{self.oid:body+b'\n'})
+        wrong_root=self.case.work/'wrong-root.cf'
+        root=('\ufeff{2,'+str(uuid.uuid4())+',}').encode('utf-8')
+        ibcmd_backend.replace_records(donor,wrong_root,{'root':root})
+        params=dict(mode='compile_partial',cache_directory=str(self.case.cache.directory),
+                    baseline_id=self.case.basis['baseline_id'],executable=self.case.compiler)
+        for supplied,message in ((original,'differs from whole target file'),
+                                 (wrong_owner,'changed the declaration of a selected form'),
+                                 (wrong_root,'belongs to another configuration root')):
+            with self.subTest(supplied=supplied.name),self.assertRaisesRegex(ValueError,message):
+                baseline.run(dict(params,form_cf=str(supplied),output_directory=str(self.case.work/'rejected-form')))
+            self.assertFalse((self.case.work/'rejected-form').exists())
+
+    def test_supplied_form_layout_combines_with_overlay_and_bootstrapped_declarations(self):
+        import partial_compilation
+        import partial_preparation
+        from test_partial_inline import append_catalog_table
+        from test_partial_structure_preparation import packet_objects
+
+        text=self.form.read_text(encoding='utf-8-sig')
+        self.form.write_text(text.replace('<AutoCommandBar','<AutoTitle>false</AutoTitle><AutoCommandBar'),encoding='utf-8')
+        _,donor=self.case.prepare()
+        donor_stream=ibcmd_backend.read_records(donor['compiled_cf'],{self.key})[self.key]
+        catalog=self.case.materialize('Catalog')
+        catalog_id=self.case.ids['Catalog']
+        text=catalog.read_text(encoding='utf-8-sig')
+        self.assertIn('<Comment/>',text)
+        catalog.write_text(text.replace('<Comment/>','<Comment>Combined partial edit</Comment>',1),encoding='utf-8')
+        for oid,docs in metadata_context.context_objects(self.case.data['context']).items():
+            if oid not in self.case.data['snapshots']:
+                self.case.data['snapshots'][oid]=snapshot(oid,docs,self.case.image[oid],{})
+        options=dict(mode='compile_partial',cache_directory=str(self.case.cache.directory),
+                    baseline_id=self.case.basis['baseline_id'],executable=self.case.compiler,form_cf=donor['compiled_cf'])
+        for route in ('ibcmd-overlay','ibcmd-bootstrap-inline'):
+            with self.subTest(route=route):
+                if route=='ibcmd-bootstrap-inline':
+                    append_catalog_table(catalog)
+                output=self.case.work/route
+                compiled=baseline.run(dict(options,output_directory=str(output)))
+                self.assertEqual(compiled['compiler'],route)
+                self.assertEqual(compiled['supplied_form_records'],[self.key])
+                self.assertEqual(set(compiled['changed_records']),{catalog_id,self.key})
+                request=dict(self.case.last_request,compilation_directory=str(output),review_sha256=compiled['review_sha256'])
+                packet=partial_preparation.prepare(request)
+                self.assertEqual(packet['review']['supplied_form_records'],[self.key])
+                self.assertEqual(set(packet['changed_ids']),{catalog_id,self.oid})
+                self.assertEqual(packet_objects(packet)[self.oid][2][self.key],donor_stream)
+                if route=='ibcmd-bootstrap-inline':
+                    context=packet['review']['compilation_context']
+                    self.assertIn(catalog_id,context['object_ids'])
+                    self.assertNotIn(self.oid,context['object_ids'])
+
+        compile_records=partial_compilation.compile_records
+
+        for field in ('stream','version'):
+            def change_form_record(compiler,source,output,*args,**kwargs):
+                context=compile_records(compiler,source,output,*args,**kwargs)
+                if field=='stream':
+                    records={self.key:b'Unexpected ordinary output'}
+                else:
+                    service=ibcmd_backend.read_records(output,{'versions'})['versions']
+                    row,=native.Parser(service.decode('utf-8-sig')).documents()
+                    index=next(i for i in range(2,len(row),2) if native.val(row[i])==self.key)
+                    row[index+1]=native.atom(str(uuid.uuid4()))
+                    records={'versions':native.text_bytes([row])}
+                changed=output.with_name('changed-form.cf')
+                ibcmd_backend.replace_records(output,changed,records)
+                changed.replace(output)
+                return context
+
+            rejected=self.case.work/('ordinary-changed-'+field)
+            with self.subTest(field=field),mock.patch.object(partial_compilation,'compile_records',change_form_record):
+                with self.assertRaisesRegex(ValueError,'Ordinary compilation changed a supplied form record or version'):
+                    baseline.run(dict(options,output_directory=str(rejected)))
+                self.assertFalse(rejected.exists())
+
+    def test_existing_module_can_be_edited_with_only_the_module_materialized(self):
+        definition=self.case.coverage['objects'][self.oid]['definition']['path']
+        frozen=Path(self.case.basis['baseline_directory'])
+        for path in (definition,self.form_path):
+            (self.case.working/path).unlink()
+        self.edit()
+        plan=baseline.run(dict(mode='plan_partial',cache_directory=str(self.case.cache.directory),
+                               baseline_id=self.case.basis['baseline_id'],object_ids=[self.oid]))
+        self.assertEqual(plan['changed_files'],[self.module_path])
+        self.assertEqual(plan['external_snapshot_ids'],[self.oid])
+        dto,compiled=self.case.prepare()
+        self.assertEqual(compiled['changed_records'],[self.key])
+        self.assertEqual(dto['changed_ids'],[self.oid])
+        self.assertTrue(dto['review']['reference_graph_unchanged'])
+        submitted=Path(compiled['review_file']).parent/'submitted'
+        for path in (definition,self.form_path):
+            self.assertEqual((submitted/path).read_bytes(),(frozen/path).read_bytes())
+            self.assertFalse((self.case.working/path).exists())
+
     def test_plan_reads_both_files_and_needs_only_one_current_external_snapshot(self):
         self.edit();result=baseline.run(dict(mode='plan_partial',cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id']))
         self.assertEqual(result['external_snapshot_ids'],[self.oid])
@@ -118,10 +262,53 @@ class PartialFormModuleTests(unittest.TestCase):
         import export_coverage
         self.assertEqual(export_coverage._form_module(raw),'')
 
-    def test_incomplete_form_error_explains_how_to_explicitly_clear_the_module(self):
+    def test_layout_only_with_a_sparse_module_preserves_original_code(self):
+        import export_coverage
+        import xml_compare
+
         self.module.unlink();self.form.write_bytes(self.form.read_bytes().replace(b'<AutoCommandBar',b'<AutoTitle>false</AutoTitle><AutoCommandBar',1))
+        dto,compiled=self.case.prepare()
+        self.assertEqual(dto['changed_ids'],[self.oid])
+        self.assertEqual(compiled['changed_files'],[self.form_path])
+        self.assertEqual(compiled['unmaterialized_form_modules'],[self.module_path])
+        raw=ibcmd_backend.read_records(compiled['compiled_cf'],{self.key})[self.key]
+        self.assertTrue(xml_compare.file_equal(self.module_path,self.original,export_coverage._form_module(raw).encode()))
+        self.assertFalse(self.module.exists())
+
+    def test_prefixed_form_attribute_rebuild_preserves_sparse_module(self):
+        import export_coverage
+        from test_partial_structure_preparation import packet_objects
+
+        authored=prefixed_form_with_boolean_attribute(self.form.read_bytes())
+        self.module.unlink()
+        self.form.write_bytes(authored)
+        _,rows,objects=repository_cache.inventory(self.case.data['context'])
+        snapshots=dict(self.case.data['snapshots'])
+        for kind in ('Configuration','Language'):
+            oid=self.case.ids[kind]
+            if oid not in snapshots:
+                streams={key:self.case.image[key] for key in rows[oid]['externals']}
+                snapshots[oid]=snapshot(oid,objects[oid],self.case.image[oid],streams)
+
+        dto,compiled=self.case.prepare(snapshots=snapshots)
+        self.assertEqual(compiled['compiler'],'ibcmd-bootstrap-form')
+        self.assertEqual(compiled['changed_records'],[self.key])
+        self.assertEqual(compiled['unmaterialized_form_modules'],[self.module_path])
+        _,body,streams=packet_objects(dto)[self.oid]
+        self.assertEqual(body,self.case.image[self.oid])
+        self.assertEqual(set(streams),{self.key})
+        self.assertIn(b'SparseFlag',streams[self.key])
+        self.assertEqual(export_coverage._form_module(streams[self.key]),export_coverage._form_module(self.case.image[self.key]))
+        self.assertEqual(export_coverage._form_module(streams[self.key]),self.original.decode('utf-8-sig'))
+        self.assertEqual(self.form.read_bytes(),authored)
+        self.assertFalse(self.module.exists())
+
+    def test_sparse_form_rejects_a_modified_frozen_companion(self):
+        self.module.unlink();self.form.write_bytes(self.form.read_bytes().replace(b'<AutoCommandBar',b'<AutoTitle>false</AutoTitle><AutoCommandBar',1))
+        frozen=Path(self.case.basis['baseline_directory'])/self.module_path
+        frozen.write_bytes(self.original.replace(b'existing',b'tampered',1))
         with mock.patch.object(ibcmd_backend.Compiler,'execute',side_effect=AssertionError('No compilation with a missing source part')):
-            with self.assertRaisesRegex(ValueError,'empty Module.bsl.*sparse absence'):self.case.prepare()
+            with self.assertRaisesRegex(ValueError,'Frozen source file was modified'):self.case.prepare()
 
     def test_structural_plan_also_reports_an_unmaterialized_unselected_form_module(self):
         import test_partial_structure_compilation as structure_fixture
@@ -169,8 +356,13 @@ class OptionalPartialFormModuleTests(unittest.TestCase):
         update=partial_receipts.register(request,dto,payload)
         state,_=self.case.cache.load_state();state=copy.deepcopy(state)
         image=ibcmd_backend.read_cf(directory/'compiled.cf');state['repository_version']=str(uuid.uuid4())
-        for row in dto['descriptions']:state['objects'][row['id']]['local']=partial_receipts.guid(row['local'])
-        for row in dto['externals']:state['objects'][row['object_id']]['externals'][row['name']]=partial_receipts.guid(row['version'])
+        from repository_metadata import cached_version
+
+        packed=dto.get('source_metadata_revision')==6
+        for row in dto['descriptions']:
+            state['objects'][row['id']]['local']=cached_version(row['local'],packed=packed)
+        for row in dto['externals']:
+            state['objects'][row['object_id']]['externals'][row['name']]=cached_version(row['version'],packed=packed)
         if incoming:
             root=state['root_id'];source=self.case.work/('incoming-'+uuid.uuid4().hex+'.xml')
             raw=(Path(self.case.basis['baseline_directory'])/'Configuration.xml').read_bytes()
@@ -209,6 +401,26 @@ class OptionalPartialFormModuleTests(unittest.TestCase):
     def test_new_module_is_promoted_and_next_plan_has_no_changes(self):
         self.edit();dto,compiled=self.case.prepare();result=self.advance(dto,compiled)
         self.assertEqual((Path(result['baseline_directory'])/self.module_path).read_bytes(),self.module.read_bytes())
+        plan=baseline.run(dict(mode='plan_partial',cache_directory=str(self.case.cache.directory),baseline_id=result['baseline_id']))
+        self.assertFalse(plan['has_changes'])
+
+    def test_new_module_promotion_keeps_the_rest_of_the_form_sparse(self):
+        definition=self.case.coverage['objects'][self.oid]['definition']['path']
+        layout=definition[:-4]+'/Ext/Form.xml'
+        files=(definition,layout)
+        for name in files:
+            (self.case.working/name).unlink()
+        self.edit();dto,compiled=self.case.prepare()
+        self.assertEqual(compiled['changed_records'],[self.key])
+        self.assertEqual(compiled['changed_files'],[self.module_path])
+        result=self.advance(dto,compiled)
+        frozen=Path(result['baseline_directory'])
+        self.assertEqual((frozen/self.module_path).read_bytes(),self.module.read_bytes())
+        for name in files:
+            self.assertTrue((frozen/name).is_file())
+            self.assertFalse((self.case.working/name).exists())
+        self.edit(b'');dto,compiled=self.case.prepare();result=self.advance(dto,compiled)
+        self.assertEqual((Path(result['baseline_directory'])/self.module_path).read_bytes(),b'')
         plan=baseline.run(dict(mode='plan_partial',cache_directory=str(self.case.cache.directory),baseline_id=result['baseline_id']))
         self.assertFalse(plan['has_changes'])
 

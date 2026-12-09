@@ -1,9 +1,38 @@
 """Repository links read from compiled identities, never application writers."""
-from xml.etree import ElementTree as E
+import re
+
 import common_attribute_references
 import compiled_graph
+import configuration_export
+import metadata_identifiers
 import metadata_type_references
+import native_configuration_reader
 import native_metadata as s
+import xml_namespaces
+import xml_qnames
+
+
+UUID_BYTES = re.compile(rb'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', re.IGNORECASE)
+
+
+def matching_types(body, candidates, deleted_types):
+    """Find selected TypeIds in a native metadata body."""
+    if not any(match[0].lower() in candidates for match in UUID_BYTES.finditer(body)):
+        return set()
+    nodes = s.Parser(body.decode('utf-8-sig')).documents()
+    return metadata_type_references.type_ids(nodes) & deleted_types
+
+
+def validate_final_types(bodies, deleted_types):
+    """Check typed links in effective bodies, including bodies outside the packet."""
+    if not deleted_types:
+        return
+    candidates = {value.encode('ascii') for value in deleted_types}
+    for oid, body in bodies:
+        found = matching_types(body, candidates, deleted_types)
+        if found:
+            identities = ','.join(sorted(found))
+            raise ValueError(f'Final native body type references deleted metadata: {oid} ({identities})')
 
 
 def generated_owners(record):
@@ -36,7 +65,7 @@ def identity_owner(index,value):
     return None
 
 
-def validate_reference_changes(source, target, before, after, object_id):
+def validate_reference_changes(source, target, before, after, object_id, *, label='configuration'):
     """Allow changed reference counts only for identities proven on each side.
 
     Callers remove stored collection entries first. The owner's own UUIDs and
@@ -54,7 +83,7 @@ def validate_reference_changes(source, target, before, after, object_id):
             owner = identity_owner(index, value)
             if (owner is None or owner == object_id or owner not in index.inventory
                     or index.feature_owners.get(value) == object_id):
-                raise ValueError('Compiler changed undeclared configuration references: ' + value)
+                raise ValueError('Compiler changed undeclared '+label+' references: '+value)
             index.facts(owner)
 
 
@@ -67,7 +96,78 @@ def without_collections(counts,groups):
     return result
 
 
-def references(index,record,body,image,xml,*,check_common_availability=True):
+def _default_role_names(record):
+    q=configuration_export.Q
+    tag=q+'Properties/'+q+'DefaultRoles'
+    properties=record['node'].findall(tag)
+    if not properties:
+        return ()
+    error='Invalid XML Configuration DefaultRoles'
+    if len(properties)!=1:
+        raise ValueError(error)
+    if not len(properties[0]):
+        if (properties[0].text or '').strip():
+            raise ValueError(error)
+        return ()
+    root,scopes=xml_namespaces.parse(configuration_export.object_xml(record))
+    roles=root[0].find(tag)
+    names=[]
+    for role in roles:
+        value=(role.text or '').strip()
+        kind,_,name=value.partition('.')
+        typ=role.get(xml_qnames.XSI+'type')
+        if (role.tag!=compiled_graph.XR+'Item' or len(role) or kind!='Role' or not name
+                or set(role.attrib)!={xml_qnames.XSI+'type'}
+                or xml_qnames.qname(typ,scopes[role])!=(xml_namespaces.READABLE,'MDObjectRef')):
+            raise ValueError(error)
+        names.append(name)
+    if len(set(names))!=len(names):
+        raise ValueError(error)
+    return tuple(names)
+
+
+def _resolve_default_roles(index, root, names):
+    if not names:
+        return ()
+    role_class=metadata_identifiers.class_id('Role')
+    candidates={name:[] for name in names}
+    for oid in index.facts(root).children.get(role_class,()):
+        record=index.inventory.get(oid)
+        if record is None:
+            name=s.val(index.context[oid][0][9])
+        else:
+            name=record['name']
+        if name in candidates:
+            candidates[name].append(oid)
+    if any(len(values)!=1 for values in candidates.values()):
+        raise ValueError('Missing or ambiguous Configuration default role identity')
+    return tuple(candidates[name][0] for name in names)
+
+
+def default_role_marker_counts(source, target, documents, root):
+    """Prove the two role lists before excluding their wrapper UUID counts."""
+    indices=(source,target)
+    declared=[_default_role_names(index.inventory[root]) for index in indices]
+    if not any(declared):
+        return (0,0)
+    for index,names,body in zip(indices,declared,documents):
+        expected=_resolve_default_roles(index,root,names)
+        if native_configuration_reader.default_roles(body,root,index.platform)!=expected:
+            raise ValueError('Compiled Configuration DefaultRoles differ from declared role identities')
+    return tuple(map(len,declared))
+
+
+def exclude_default_role_markers(source, target, documents, root, counts):
+    marker=metadata_identifiers.value_type_id('MDObjectRef')
+    verified=default_role_marker_counts(source,target,documents,root)
+    for row,number in zip(counts,verified):
+        if number:
+            row[marker]-=number
+    if any(verified) and counts[0][marker]!=counts[1][marker]:
+        raise ValueError('Compiler changed undeclared configuration references: '+marker)
+
+
+def references(index,record,body,image,xml,*,check_common_availability=True,native_feature_owners=None):
     """Known native references plus XML types; opaque links are not guessed."""
     oid=record['id'];facts=index.facts(oid);nodes=s.Parser(body.decode('utf-8-sig')).documents()
     values=compiled_graph.atoms(nodes)-{oid,*facts.features,*facts.generated}
@@ -77,12 +177,10 @@ def references(index,record,body,image,xml,*,check_common_availability=True):
     if streams:
         import external_dependencies
         values.update(external_dependencies.stream_references(kind,oid,body,streams,owners))
-    if kind=='ChartOfCalculationTypes' and oid+'.2' in streams:
-        import native_predefined_reader
-        values.update(native_predefined_reader.calculation_references(streams[oid+'.2']))
     result={}
     for value in values:
         owner=identity_owner(index,value)
+        if owner is None and native_feature_owners:owner=native_feature_owners.get(value)
         if owner is not None and owner!=oid:result[owner]=0
     if kind=='CommonAttribute':
         for target,flag in common_attribute_references.roles(nodes).items():
@@ -126,15 +224,16 @@ def references(index,record,body,image,xml,*,check_common_availability=True):
 
 def reconcile(request,change,body,image,previous=None,source_body=None,source_image=None):
     index=request['_compiled_types'];oid=change['object_id'];record=index.inventory[oid]
-    final=references(index,record,body,image,change['object_xml'])
+    final=references(index,record,body,image,change['object_xml'],
+                     native_feature_owners=request.get('_compiled_native_feature_owners'))
     exact=(common_attribute_references.roles(s.Parser(body.decode('utf-8-sig')).documents())
            if record['kind']=='CommonAttribute' else {})
     result=dict(previous or {})
     if source_body is not None:
         source=request['_source_types'];old=source.inventory[oid]
         validate_surviving_types(old,record)
-        managed=references(source,old,source_body,source_image,old.get('xml',E.tostring(old['node'],encoding='unicode')),
-                           check_common_availability=False)
+        managed=references(source,old,source_body,source_image,configuration_export.object_xml(old),
+                           check_common_availability=False,native_feature_owners=request.get('_source_native_feature_owners'))
         for owner in managed:
             if owner not in final and result.get(owner) in (0,1):result.pop(owner)
     for owner,flag in final.items():
@@ -144,3 +243,11 @@ def reconcile(request,change,body,image,previous=None,source_body=None,source_im
     for children in index.facts(oid).children.values():
         for child in children:result[child]=1
     return [s.atom(len(result))]+[s.atom(owner) for owner in result]+[s.atom(flag) for flag in result.values()]
+
+
+def verify_appearance_graph(oid,previous,final,replaced):
+    """A retained template may change exactly its proven named style links."""
+    expected={target:flag for target,flag in previous.items() if target not in replaced}
+    expected.update(dict.fromkeys(replaced.values(),0))
+    if any(previous.get(target)!=0 for target in replaced) or s.metadata_relations(final)!=expected:
+        raise ValueError('Compiled appearance graph differs outside the verified style links: '+oid)

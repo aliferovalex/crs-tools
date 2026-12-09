@@ -55,12 +55,41 @@ class JournalTests(unittest.TestCase):
   for extra in (dict(user_id=ROOT),dict(repository_info=info(ROOT)),dict(platform='8.5.4.1878')):
    with self.subTest(extra=extra),self.assertRaisesRegex(ValueError,'another'):self.claim(result,**extra)
    self.assertEqual(path.read_bytes(),before)
+ def test_claim_accepts_a_verified_repository_id_without_an_xml_envelope(self):
+  result=self.create()
+  request=dict(mode='claim',directory=result['directory'],user_id=USER,repository_id=ROOT,platform='8.5.1.1529')
+  with self.assertRaisesRegex(ValueError,'another'):self.call(request,TWO)
+  claimed=self.call(dict(request,repository_id=REPO),TWO)
+  self.assertEqual(claimed['snapshot']['state'],'Восстановлено')
  def test_packet_is_immutable_and_corruption_is_rejected(self):
   result=self.save(self.create(),'Готово',b'packet')
   with self.assertRaisesRegex(ValueError,'immutable'):self.save(result,'Готово',b'other')
   result=self.save(result,'Готово',b'packet')
   (Path(result['directory'])/'packet.bin').write_bytes(b'corrupt')
   with self.assertRaisesRegex(ValueError,'checksum'):self.claim(result)
+ def test_file_backed_save_and_claim_return_a_path(self):
+  initial=self.create();source=self.cache/'input.bin'
+  with source.open('wb') as stream:
+   stream.write(b'first block');stream.seek(2*1024*1024);stream.write(b'last block')
+  request=dict(mode='save',directory=initial['directory'],revision=initial['revision'],
+               snapshot=dict(initial['snapshot'],state='Готово'),packet_file=str(source))
+  with journal.limits.scope({'packet_bytes':4}),self.assertRaisesRegex(ValueError,'oversized'):
+   self.call(request)
+  folder=Path(initial['directory'])
+  self.assertFalse((folder/'packet.bin').exists())
+  self.assertEqual(journal.read(folder)['revision'],initial['revision'])
+
+  # A packet left by an interrupted state write has no recorded checksum.
+  (folder/'packet.bin').write_bytes(b'orphan')
+  saved=self.call(request)
+  with mock.patch.object(journal,'MAX_PACKET',1024),self.assertRaisesRegex(ValueError,'file-backed recovery'):
+   self.claim(saved)
+  with mock.patch.object(Path,'read_bytes',side_effect=AssertionError('packet loaded into memory')):
+   claimed=self.claim(saved,file_backed=True)
+  self.assertNotIn('packet',claimed)
+  self.assertEqual(journal.limits.file_digest(Path(claimed['packet_file'])),journal.limits.file_digest(source))
+  self.assertEqual(claimed['packet_sha256'],journal.limits.file_digest(source))
+  self.assertEqual(claimed['snapshot']['state'],'Восстановлено')
  def test_state_checksum_and_dead_writer_lock(self):
   result=self.create();folder=Path(result['directory'])
   (folder/'write.lock').write_text(json.dumps(ONE))

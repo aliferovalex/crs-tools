@@ -8,6 +8,24 @@
     "Picture": "",
     "Content": ""
   },
+  "scalar_properties": {
+    "IncludeHelpInContents": {
+      "path": [1, 2],
+      "values": {"false": 0, "true": 1}
+    },
+    "IncludeInCommandInterface": {
+      "path": [1, 4],
+      "values": {"false": 0, "true": 1}
+    },
+    "UseOneCommand": {
+      "path": [1, 8],
+      "values": {"false": 0, "true": 1}
+    }
+  },
+  "localized_properties": {
+    "Explanation": [1, 6]
+  },
+  "adopted_default_properties": ["IncludeHelpInContents", "IncludeInCommandInterface"],
   "generated_slots": [],
   "generated_categories": [],
   "input_fields": [],

@@ -64,6 +64,41 @@ class Parser:
         while self.pos < len(self.text) and self.text[self.pos].isspace():
             self.pos += 1
 
+    def group_fields(self):
+        """Visit the fields of a group without building the group in memory."""
+        self.whitespace()
+        if self.text[self.pos:self.pos + 1] != "{":
+            raise ValueError("Expected serialization group")
+        self.pos += 1
+        while True:
+            self.whitespace()
+            token = self.text[self.pos:self.pos + 1]
+            if not token:
+                raise ValueError("Unclosed serialization group")
+            if token == "}":
+                self.pos += 1
+                return
+            start = self.pos
+            yield
+            self.whitespace()
+            if self.pos <= start:
+                raise ValueError("Serialization field was not consumed")
+            separator = self.text[self.pos:self.pos + 1]
+            if separator == ",":
+                self.pos += 1
+            elif separator != "}":
+                raise ValueError("Expected serialization separator")
+
+    def skip_value(self, depth=0):
+        if depth > 128:
+            raise ValueError("Serialization nesting limit exceeded")
+        self.whitespace()
+        if self.text[self.pos:self.pos + 1] == "{":
+            for _ in self.group_fields():
+                self.skip_value(depth + 1)
+        else:
+            self.value(depth)
+
     def value(self, depth=0):
         if depth > 128:
             raise ValueError("Serialization nesting limit exceeded")
@@ -183,11 +218,17 @@ def storage(records, manifest):
     return bytes(data)
 
 
+class OversizedNativeRecord(ValueError):
+    """Valid deflate data exceeds the maximum decoded record size."""
+
+
 def inflate(data):
     decoder = zlib.decompressobj(-15)
     budget=limits.get('record_bytes',MAX_BYTES)
     raw = decoder.decompress(data, budget + 1)
-    if len(raw) > budget or not decoder.eof or decoder.unused_data:
+    if len(raw) > budget:
+        raise OversizedNativeRecord("Invalid or oversized raw DEFLATE")
+    if not decoder.eof or decoder.unused_data:
         raise ValueError("Invalid or oversized raw DEFLATE")
     return raw
 
@@ -230,8 +271,8 @@ def validate_storage(data):
         raise ValueError("Native index does not match storage records")
 
 
-def compress(data):
-    encoder = zlib.compressobj(wbits=-15)
+def compress(data, *, mem_level=zlib.DEF_MEM_LEVEL):
+    encoder = zlib.compressobj(wbits=-15, memLevel=mem_level)
     return encoder.compress(data) + encoder.flush()
 
 

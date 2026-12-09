@@ -79,16 +79,30 @@ def selector_id(data,qualified):
 
 
 def retained_selector(data,source_data,oid,previous,target):
-    """Bind a selector represented by an ibcmd priority after its UUID is retired."""
-    if oid==native.ZERO or oid in data['objects'] or source_data is None or previous is None:return oid
+    """Resolve the same projected selector name across source and target."""
+    if oid==native.ZERO or source_data is None or previous is None:return oid
     original=source_data['objects'].get(oid,{}).get('definition')
     if not original or original['kind']!='ExchangePlan':return oid
+    current=data['objects'].get(oid)
+    if current is not None and (current['definition'] is None or current['definition']['name']==original['name']):
+        return oid
     qualified='ExchangePlan.'+original['name']
     if not all(any(item.findtext(Q+'Metadata')==qualified and item.findtext(Q+'Priority')=='LocalServer'
                    for item in tree.findall(Q+'PriorityItem')) for tree in (previous,target)):
         return oid
     if selector_id(source_data,qualified)!=oid:raise ValueError('Standalone selector name differs from its native source')
     return selector_id(data,qualified)
+
+
+def retain_unaffected(key,target,source,previous,source_data,affected,*,decoder):
+    """Keep a whole saved stream whose native references survive unchanged."""
+    if source is None or previous is None or not xml_compare.file_equal(PATH,target,previous):return None
+    refs=native_resource_references.unaffected_references('standalone-content',source,source_data['objects'].keys(),affected)
+    if refs is None:return None
+    result=dict(key=key,retained=True,source_sha256=hashlib.sha256(source).hexdigest(),
+                retained_reference_ids=sorted(refs),retained_version=source_data['entries'][key]['version'])
+    if not decoder:result['without_export']=True
+    return result
 
 
 def plan(data,key,target,source,previous=None,*,retain_without_export=False,source_data=None):
@@ -160,10 +174,13 @@ def install(compiled,proof):
     return raw
 
 
-def verify(raw,proof):
+def verify(raw,proof,*,version=None):
     if proof.get('retained'):
         if hashlib.sha256(raw).hexdigest()!=proof['source_sha256']:
             raise ValueError('Retained standalone native bytes changed')
+        if 'retained_reference_ids' in proof and (version!=proof['retained_version']
+                or sorted(native_resource_references.standalone_content(raw))!=proof['retained_reference_ids']):
+            raise ValueError('Retained standalone native version or references changed')
         return
     actual=native_settings(native_resource_references.standalone_layout(raw))
     if actual!=([proof['selector'],*proof['options']] if proof['extended'] else None):
@@ -180,6 +197,89 @@ def contents(raw):
     unused=sorted(native.val(value) for value in fields[used_end+1:layout.priority_index])
     priorities=sorted(native.val(value) for value in fields[layout.priority_index+1:layout.settings_index:2])
     return used,unused,priorities,native_settings(layout)
+
+
+def reference_slots(tree, selector):
+    """Keep the independent native lists and settings selector distinct."""
+    slots = {}
+    for kind in ('UsedItem', 'UnusedItem', 'PriorityItem'):
+        values = {}
+        for item in tree.findall(Q+kind):
+            node = item.find(Q+'Metadata')
+            if node is None or not node.text or (kind == 'PriorityItem' and item.findtext(Q+'Priority') != 'LocalServer'):
+                continue
+            values.setdefault(node.text.strip(), []).append(node)
+        slots[kind] = values
+    slots['Selector'] = {selector.text.strip(): [selector]} if selector is not None and selector.text else {}
+    return slots
+
+
+def project_names(names, old_raw, new_raw, read):
+    """Refresh old readable names only in their verified native positions."""
+    old_root, _, old_selector, _ = settings(old_raw)
+    old_slots = reference_slots(old_root, old_selector)
+    if not any(names.renamed.keys() & values.keys() for values in old_slots.values()):
+        return old_raw, new_raw
+    used, unused, priorities, values = contents(read())
+    selector = values[0] if values else native.ZERO
+    scopes = {'UsedItem': set(used), 'UnusedItem': set(unused), 'PriorityItem': set(priorities),
+              'Selector': {selector}}
+    if old_selector is None and selector != native.ZERO:
+        # An ibcmd export can represent the exchange plan as a LocalServer priority.
+        scopes['PriorityItem'].add(selector)
+    new_root, _, new_selector, _ = settings(new_raw)
+    new_slots = reference_slots(new_root, new_selector)
+    before, proven, renames = {}, {}, {}
+    for slot, old in old_slots.items():
+        for label in old.keys() & names.renamed.keys():
+            if names.old[label][2] or not (final := names.change(label, scopes[slot])):
+                continue
+            proven[slot, label] = final
+            renames[label] = final
+            if label in new_slots[slot] and final in new_slots[slot]:
+                continue
+            before.update((node, final) for node in old[label])
+    after = {}
+    for slot, new in new_slots.items():
+        for label in new.keys() & renames.keys():
+            if label in old_slots[slot] and (slot, label) not in proven:
+                continue
+            final = renames[label]
+            if final not in new and (slot != 'Selector' or final.startswith('ExchangePlan.')):
+                after.update((node, final) for node in new[label])
+    return (xml_metadata_references.replace_values(old_raw, old_root, before),
+            xml_metadata_references.replace_values(new_raw, new_root, after))
+
+
+def project_complete_names(names, before, bindings, baseline_files, target_files):
+    key = bindings.get(PATH)
+    if key is None or key not in before or PATH not in target_files:
+        return {}, {}
+    old, new = baseline_files[PATH], target_files[PATH]
+    original, effective = project_names(names, old, new, lambda: before[key])
+    return ({PATH: original} if original != old else {}, {PATH: effective} if effective != new else {})
+
+
+def project_covered_names(names, data, target, frozen, originals, read):
+    from partial_compilation import frozen_file
+    from partial_resource_files import root_resource_routes
+
+    if PATH not in originals:
+        return {}
+    file = data['files'].get(PATH)
+    if file is None or file['owner_ids'] != [data['root_id']]:
+        return {}
+    for key, route in root_resource_routes(data).items():
+        if route['codec'] != 'StandaloneContent' or route['path'] != PATH:
+            continue
+        current = target['entries'].get(key, {})
+        if current.get('owner_id') != data['root_id'] or current.get('outputs') != [PATH]:
+            return {}
+        original = frozen_file(frozen, PATH, file).read_bytes()
+        raw = originals[PATH]
+        _, effective = project_names(names, original, raw, lambda: read(key))
+        return {PATH: effective} if effective != raw else {}
+    return {}
 
 
 def restore_settings(raw,source,oid,collections,descriptions):
@@ -281,7 +381,7 @@ def restore_complete_source(compiler_request,cf,directory,state,files,records,ke
     files[PATH]=(directory/PATH).read_bytes()
 
 
-def prepare_configuration(compiler,before,source_files,files,records,bindings,root,directory,platform,*,retired=(),source_records=None):
+def prepare_configuration(compiler,before,source_files,files,records,bindings,root,directory,platform,*,rebind=(),source_records=None):
     """Compile only the resource in its target declaration context."""
     if PATH not in source_files and PATH not in files:return None
     import bootstrap_context
@@ -298,12 +398,12 @@ def prepare_configuration(compiler,before,source_files,files,records,bindings,ro
         raise ValueError('Standalone source file and native record have different ownership')
     if PATH not in files:return ConfigurationResource(key,None,None,dict(key=key,removed=True),None)
     changed=(not xml_compare.file_equal(PATH,files[PATH],source_files.get(PATH))
-             or bool(old is not None and retired and native_resource_references.standalone_content(old)&retired))
+             or bool(old is not None and rebind and native_resource_references.standalone_content(old)&rebind))
     data=configuration_scope(records,files,root,include_context=changed)
     modules={name for name,route in routes.items() if route['codec']=='Module' and (
         route['path'] in files or str(PurePosixPath(route['path']).with_suffix('.bin')) in files)}
     decoder=native_streams.decoder_context('Configuration',{key},modules,required=False)
-    source_data=configuration_scope(source_records,source_files,root,include_context=False) if changed and retired and source_records else None
+    source_data=configuration_scope(source_records,source_files,root,include_context=False) if changed and rebind and source_records else None
     proof=plan(data,key,files[PATH],old,source_files.get(PATH),retain_without_export=not decoder and not changed,source_data=source_data)
     projected=project(files[PATH],proof)
     if not changed:
@@ -322,13 +422,15 @@ def prepare_configuration(compiler,before,source_files,files,records,bindings,ro
 
 def configure_image(image,resource,*,include):
     """Keep the service version inventory coherent when replacing this row."""
+    from compiled_image import ImageEdits
+
     key=resource.key
     raw=resource.raw if include else None
     if raw is None and key not in image:return image
     version=resource.version if include else None
-    result=dict(image)
+    result=ImageEdits(image)
     if raw is None:
-        result.pop(key,None)
+        result.discard(key)
     else:
         result[key]=raw
     result['versions']=version_record(image['versions'],key,version)

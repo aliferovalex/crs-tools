@@ -1,0 +1,212 @@
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import unittest
+from unittest import mock
+from xml.etree import ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT/'src'), str(ROOT/'src'/'Сериализация')]
+
+import agent_cli as cli
+import agent_users as users
+from repository_user_rpc import FIND_USER
+from test_version_labels import OSCRIPT
+from file_exchange import NS
+from repository_connection import DEPOT_INFO, password_digest
+
+
+Q = '{'+NS+'}'
+ACCOUNT = '11111111-1111-4111-8111-111111111111'
+OLD_DIGEST = password_digest('existing user password')
+
+
+class FixtureServer:
+    def __init__(self):
+        self.accounts = {ACCOUNT: dict(name='Original', rights='65535', deleted=False, password=OLD_DIGEST)}
+        self.calls = []
+        self.fail_method = None
+        self.change_readback = False
+
+    def receive(self, url, method, body, write, **_):
+        query = ET.fromstring(body)
+        assert query.attrib['name'] == method
+        assert query.find(Q+'auth').attrib['password'] == password_digest('synthetic admin password')
+        params = query.find(Q+'params')
+        self.calls.append(method)
+        if self.fail_method == method:
+            raise TimeoutError('PRIVATE server details')
+        reply = ET.Element(Q+'call_return')
+        if method == DEPOT_INFO:
+            ET.SubElement(reply, Q+'ok', value='true')
+        elif method == users.STATISTICS:
+            assert params.find(Q+'removed').get('value') == 'true'
+            ET.SubElement(reply, Q+'statMap')  # The user path ignores object statistics.
+            user_map = ET.SubElement(reply, Q+'users')
+            for identifier, row in self.accounts.items():
+                item = ET.SubElement(user_map, Q+'value')
+                ET.SubElement(item, Q+'first', value=identifier)
+                self.user_record(ET.SubElement(item, Q+'second'), identifier, row)
+        elif method == FIND_USER:
+            name = params.find(Q+'name').get('value')
+            for identifier, row in self.accounts.items():
+                if row['name'] == name:
+                    self.user_record(ET.SubElement(reply, Q+'user'), identifier, row)
+                    break
+        else:
+            user = params.find(Q+'user')
+            if user is not None:
+                fields = {child.tag[len(Q):]: child.get('value') for child in user}
+                identifier = fields.pop('id')
+                self.accounts[identifier] = dict(fields, deleted=False)
+                if self.change_readback:
+                    self.accounts[identifier]['rights'] = '0'
+            else:
+                identifier = params.find(Q+'id').get('value')
+                self.accounts[identifier]['deleted'] = method == users.MUTATIONS['delete']
+        data = ET.tostring(reply)
+        for start in range(0, len(data), 31):
+            write(data[start:start+31])
+
+
+    @staticmethod
+    def user_record(node, identifier, row):
+        info = ET.SubElement(node, Q+'info')
+        for field in ('name', 'rights', 'password'):
+            ET.SubElement(info, Q+field, value=row[field])
+        ET.SubElement(info, Q+'id', value=identifier)
+        ET.SubElement(node, Q+'removed', value=str(row['deleted']).lower())
+        ET.SubElement(node, Q+'online', value='true')
+
+
+@unittest.skipUnless(OSCRIPT and Path(OSCRIPT).is_file(), 'OneScript is not installed')
+class OneScriptUsersTests(unittest.TestCase):
+    def test_existing_typed_api_uses_shared_user_rpcs(self):
+        fixture = FixtureServer()
+        errors = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                try:
+                    query = self.rfile.read(int(self.headers['Content-Length']))
+                    payload = bytearray()
+                    fixture.receive('', ET.fromstring(query).get('name'), query, payload.extend)
+                    self.send_response(200)
+                    self.send_header('Content-Length', str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                except (AssertionError, KeyError, ValueError) as error:
+                    errors.append(str(error))
+                    self.send_error(500)
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+            worker = threading.Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                result = subprocess.run(
+                    [OSCRIPT, str(ROOT / 'tests' / 'check-repository-users.os'),
+                     f'http://127.0.0.1:{server.server_port}/repo.1ccr'],
+                    env=dict(os.environ, CRS_IO_PYTHON=sys.executable), cwd=ROOT, capture_output=True, timeout=60)
+            finally:
+                server.shutdown()
+                worker.join()
+
+        self.assertEqual(errors, [])
+        self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode('utf-8', errors='replace'))
+        self.assertEqual(fixture.calls, [DEPOT_INFO, users.STATISTICS, FIND_USER, FIND_USER] +
+                         [users.MUTATIONS[name] for name in ('update', 'delete', 'restore', 'create')])
+        self.assertEqual(fixture.accounts[ACCOUNT],
+                         dict(name='Переименованный', rights='65535', deleted=False, password=OLD_DIGEST))
+        new, = [account for identifier, account in fixture.accounts.items() if identifier != ACCOUNT]
+        self.assertEqual(new, dict(name='Новый', rights='0', deleted=False, password=password_digest('')))
+
+
+class AgentUsersTests(unittest.TestCase):
+    def setUp(self):
+        self.server = FixtureServer()
+        self.config = dict(url='tcp://localhost:1542/Fixture', platform='8.5.1.1529',
+                           username='admin', password_env='CRS_USER_ADMIN')
+        self.password = 'Пароль ! $ < > «test»'
+        environment = mock.patch.dict(os.environ, CRS_USER_ADMIN='synthetic admin password',
+                                      CRS_USER_NEW=self.password)
+        transport = mock.patch('repository_connection.receive_rpc', side_effect=self.server.receive)
+        child = mock.patch.object(subprocess, 'run', side_effect=AssertionError('No OneScript subprocess'))
+        for patch in (environment, transport, child):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def call(self, action, **params):
+        request = cli.validate(dict(schema=1, action='users.'+action, profile='lab', params=params))
+        return cli.backend(request, self.config)
+
+    def test_reads_raw_rights_without_secrets_and_plans_without_a_password(self):
+        self.server.accounts[ACCOUNT]['rights'] = '123'
+        user, = self.call('list')['users']
+        self.assertEqual(user, dict(id=ACCOUNT, name='Original', role='unknown', rights='123', deleted=False))
+        plan = self.call('plan', operation='update', user_id=ACCOUNT, name='New',
+                         password_env='CRS_MISSING_PASSWORD')
+        self.assertEqual(plan, dict(operation='update', before=user, after=dict(user, name='New'),
+                                    password_change=True, executed=False))
+        self.assertNotIn(OLD_DIGEST, json.dumps(plan))
+        self.assertEqual(self.server.calls, [DEPOT_INFO, users.STATISTICS]*2)
+
+    def test_applies_create_update_delete_and_restore_once_with_readback(self):
+        name = 'Bot <&> "quoted"'
+        created = self.call('apply', operation='create', name=name, password_env='CRS_USER_NEW', execute=True)
+        account = created['user']
+        identifier = account['id']
+        self.assertEqual(self.server.accounts[identifier]['password'], password_digest(self.password))
+        self.assertTrue(created['password_changed'])
+        self.server.accounts[ACCOUNT]['rights'] = '123'
+        initial = self.call('plan', operation='update', user_id=ACCOUNT, name=name+'2')['before']
+        updated = self.call('apply', operation='update', user_id=ACCOUNT, name=name+'2',
+                            execute=True, expected=initial)
+        self.assertEqual(updated['user']['rights'], '123')
+        self.assertEqual(self.server.accounts[ACCOUNT]['password'], OLD_DIGEST)
+        self.assertFalse(updated['password_changed'])
+        deleted = self.call('apply', operation='delete', user_id=identifier, execute=True, expected=account)
+        self.assertTrue(deleted['user']['deleted'])
+        restored = self.call('apply', operation='restore', user_id=identifier, execute=True, expected=deleted['user'])
+        self.assertEqual(restored['user'], account)
+        for method in users.MUTATIONS.values():
+            index = self.server.calls.index(method)
+            self.assertEqual(self.server.calls.count(method), 1)
+            self.assertEqual(self.server.calls[index-1:index+2], [users.STATISTICS, method, users.STATISTICS])
+
+    def test_expected_state_and_duplicate_name_fail_before_writing(self):
+        current, = self.call('list')['users']
+        self.assertEqual(current['role'], 'admin')
+        for code, arguments in (
+            ('user_conflict', dict(operation='update', user_id=ACCOUNT, name='New',
+                                   expected=dict(current, rights='32773'))),
+            ('user_exists', dict(operation='create', name='oRIGINAL', password_env='CRS_USER_NEW')),
+        ):
+            with self.subTest(code=code), self.assertRaises(cli.CLIError) as failed:
+                self.call('apply', execute=True, **arguments)
+            self.assertEqual(failed.exception.code, code)
+        self.assertFalse(set(self.server.calls) & set(users.MUTATIONS.values()))
+
+    def test_timeout_and_wrong_readback_never_retry_or_leak_data(self):
+        method = users.MUTATIONS['create']
+        for transport_failure in (False, True):
+            self.server.calls.clear()
+            self.server.change_readback = not transport_failure
+            self.server.fail_method = method if transport_failure else None
+            with self.subTest(transport_failure=transport_failure), self.assertRaises(cli.CLIError) as failed:
+                self.call('apply', operation='create', name=str(transport_failure), role='developer',
+                          password_env='CRS_USER_NEW', execute=True)
+            self.assertEqual(failed.exception.code, 'outcome_unknown')
+            self.assertEqual(self.server.calls.count(method), 1)
+            for secret in ('PRIVATE', self.password, password_digest(self.password)):
+                self.assertNotIn(secret, str(failed.exception))
+
+
+if __name__ == '__main__':
+    unittest.main()

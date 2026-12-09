@@ -8,6 +8,7 @@
     "6e6dc072-b7ac-41e7-8f88-278d25b6da2a": "Bot",
     "fcd3404e-1523-48ce-9bc0-ecdb822684a1": "BusinessProcess",
     "f2de87a8-64e5-45eb-a22d-b3aedab050e7": "CalculationRegister",
+    "274bf899-db0e-4df6-8ab5-67bf6371ec0b": "Recalculation",
     "cf4abea6-37b2-11d4-940f-008048da11f9": "Catalog",
     "238e7e88-3c5f-48b2-8a3b-81ebbecb20ed": "ChartOfAccounts",
     "30b100d6-b29f-47ac-aec7-cb8ca8a54767": "ChartOfCalculationTypes",
@@ -78,6 +79,11 @@
     "2367cec0-5648-49d7-95f0-76d387653517": "DimensionTableForm"
   },
   "additional_sources": {
+    "274bf899-db0e-4df6-8ab5-67bf6371ec0b": {
+      "name": "Recalculation",
+      "url": "https://github.com/Untru/ibcmd-rs/blob/c88c3760c60dccc1637fc36c52579fbd2ebfb150/crates/ibcmd-metadata-model/src/metadata_model/registers.rs",
+      "evidence": "Matching class in a saved repository snapshot and the native CalculationRegister collection from Designer 8.5.1.1529 and ibcmd-rs CFs"
+    },
     "102f6202-43fa-40b0-8898-acd3876daacb": {
       "name": "PaletteColor",
       "url": "https://github.com/Untru/ibcmd-rs/blob/1a5d40a24624898efcc2ff35c106e5f23305d47c/src/metadata_model/root.rs",
@@ -86,6 +92,7 @@
   },
   "groups": {
     "ManagedFormUI": "02023637-7868-4a5f-8576-835a76e0c9ba",
+    "ManagedFormCommand": "409b9a53-7f7e-4178-86c1-33176c7c7a7a",
     "General": "9cd510cd-abfc-11d4-9434-004095e12fc7",
     "Main": "9fcd25a0-4822-11d4-9414-008048da11f9",
     "Accounting": "e3687481-0a87-462c-a166-9f34594f9bba",
@@ -102,8 +109,11 @@
   },
   "value_types": {
     "DesignTimeRef": "5c14e26f-099b-4d37-84a6-b433d87400da",
+    "MDObjectRef": "157fa490-4ce9-11d4-9415-008048da11f9",
     "FormChoiceValue": "0e704aa2-07bd-48b9-8223-a0212c4d5fc2",
     "PredefinedIdentity": "ae135932-4f94-44df-92c1-c91f15a92848",
-    "PredefinedCalculationTable": "acf6192e-81ca-46ef-93a6-5a6968b78663"
+    "AccountType": "872f7198-7083-4e3e-b57e-a2a9802c769e",
+    "PredefinedCalculationTable": "acf6192e-81ca-46ef-93a6-5a6968b78663",
+    "ValueTable": "acf6192e-81ca-46ef-93a6-5a6968b78663"
   }
 }

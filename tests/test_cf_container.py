@@ -29,8 +29,10 @@ class ContainerTests(unittest.TestCase):
                     if raw==packed:raise AssertionError('Unchanged opaque record decoded')
                     return decode(raw)
                 with mock.patch.object(backend,'FORMAT15_OFFSET_LIMIT',1 if wide else 2**31-1),\
-                     mock.patch.object(s,'inflate',side_effect=inflate),resource_limits.scope(dict(record_bytes=1024)):
-                    result=backend.replace_records(source,target,updates,{'removed'},expected_source=fingerprints)
+                     mock.patch.object(s,'inflate',side_effect=inflate),resource_limits.scope(dict(record_bytes=1024)),\
+                     mock.patch.object(tempfile,'TemporaryFile',wraps=tempfile.TemporaryFile) as temporary:
+                    result=backend.replace_records(source,target,updates,{'removed'},expected_source=fingerprints,file_backed=True)
+                self.assertEqual(temporary.call_count,len(updates)+1)
                 self.assertEqual(result['opaque'],fingerprints['opaque']);self.assertEqual(source.read_bytes(),original)
                 expected=dict(image,**updates);expected.pop('removed');self.assertEqual(backend.read_cf(target),expected)
                 with target.open('rb') as stream:self.assertEqual(backend.primary_container_offset(stream),backend.FORMAT16_BASE_OFFSET if wide else 0)

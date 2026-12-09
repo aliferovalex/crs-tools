@@ -23,14 +23,16 @@ import native_object_reader
 import native_streams
 import partial_baseline
 import partial_compilation
+import partial_form_files
 import partial_resource_files
 import partial_vendor_support
-import bootstrap_context
+import bootstrap_ancestors
 import common_attribute_context
 import common_attribute_references
 import native_collections
 import repository_baseline
 import repository_cache
+import repository_metadata
 import resource_limits as limits
 import serialization_context as contexts
 
@@ -52,10 +54,9 @@ class BoundOverlay:
 def verified_artifact(request,kind):
     """Hold the cache fence while authenticating a reviewed CF and its basis."""
     directory=Path(request['compilation_directory']).resolve()
-    raw=commit_artifacts.read_raw(directory/'review.json')
-    if repository_cache.digest(raw)!=commit_artifacts.checksum(request['review_sha256']):
+    review,actual=commit_artifacts.read_document(directory/'review.json')
+    if actual!=commit_artifacts.checksum(request['review_sha256']):
         raise ValueError('Partial compilation review changed')
-    review=commit_artifacts.decode(raw)
     if (review.get('schema')!=1 or review.get('kind')!=kind
             or review.get('compilation_only') is not True or review.get('has_changes') is not True):
         raise ValueError('Expected a changed local partial compilation artifact')
@@ -92,28 +93,78 @@ def bind(request):
         review,basis,data,state,source,rows,objects,directory,version=verified
         folder=Path(basis['manifest_file']).parent
         compilation_context=review.get('compilation_context')
-        submitted={};resources=bool(partial_compilation.resource_records(data,folder/'xml',review['changed_records']))
+        import calculation_link_retention
+        import external_native_donor
+        import projected_index_export
+        import owner_presentation_changes
+
+        supplied_resources=review.get('supplied_resource_records',[])
+        supplied_bodies=external_native_donor.reviewed_bodies(review)
+        compiled_records=review.get('compiled_information_index_records',[])
+        checked_indexes={}
+        if not isinstance(supplied_resources,list) or any(not isinstance(key,str) for key in supplied_resources):
+            raise ValueError('Invalid supplied resource record list')
+        if not isinstance(compiled_records,list) or any(not isinstance(key,str) for key in compiled_records):
+            raise ValueError('Invalid compiled additional index list')
+        regular_records=set(review['changed_records'])-set(supplied_resources)-set(compiled_records)
+        submitted={};resources=bool(partial_compilation.resource_records(data,folder/'xml',regular_records))
         metadata=review.get('compiler')=='ibcmd-bootstrap-metadata'
         form=review.get('compiler')=='ibcmd-bootstrap-form'
+        presentation_mode=review.get('compiler')==owner_presentation_changes.COMPILER
         arguments={}
+        supplied=review.get('supplied_form_records',[])
+        if not isinstance(supplied,list):raise ValueError('Invalid supplied form record list')
+        ordinary_ids=review['object_ids']
+        ordinary_files=submitted
         if 'submitted_files' in review:
             submitted={name:partial_compilation.frozen_file(directory/'submitted',name,proof).read_bytes() for name,proof in review['submitted_files'].items()}
-            _,arguments,_,_=partial_compilation.sources(data,folder/'xml',directory/'submitted',review['object_ids'],snapshot=review['submitted_files'])
-            resources=resources or partial_compilation.resource_bootstrap(arguments)
-            if metadata and not partial_compilation.metadata_bootstrap(arguments):raise ValueError('Metadata bootstrap has no submitted declaration changes')
-            if form and not any(row[0]=='--form-xml' for routes in arguments.values() for row in routes):
+            originals=partial_compilation.unprojected_files(directory,review)
+            if originals:
+                import reference_name_projection
+
+                projected=reference_name_projection.project_partial(data,data,folder/'xml',source,submitted,originals,
+                                                                     review['platform'])
+                if projected!={name:submitted[name] for name in originals}:
+                    raise ValueError('Projected partial XML differs from its original submission')
+            _,arguments,_,changed_files=partial_compilation.sources(
+                data,folder/'xml',directory/'submitted',review['object_ids'],snapshot=review['submitted_files'],originals=originals)
+            ordinary,ordinary_files=arguments,submitted
+            checked_indexes=projected_index_export.workspace_routes(data,review['object_ids'],changed_files)
+            if compiled_records!=sorted(checked_indexes.keys()-set(supplied_resources)):
+                raise ValueError('Compiled additional index records differ from submitted whole files')
+            if supplied:
+                if supplied!=sorted(partial_form_files.supplied_form_records(arguments)):
+                    raise ValueError('Supplied form records differ from submitted whole files')
+            if supplied_resources:
+                routes=calculation_link_retention.workspace_routes(data,review['object_ids'],changed_files)
+                routes.update(checked_indexes)
+                if supplied_resources!=sorted(routes) or not routes.keys()<=arguments.keys():
+                    raise ValueError('Supplied resource records differ from submitted whole files')
+            if supplied_bodies:
+                body_paths=external_native_donor.workspace_bodies(data,review['object_ids'],changed_files)
+                if supplied_bodies!=sorted(body_paths) or not body_paths.keys()<=arguments.keys():
+                    raise ValueError('Supplied external bodies differ from submitted whole files')
+                external_native_donor.verify_workspace_paths(body_paths,objects)
+            if supplied or supplied_resources or compiled_records or supplied_bodies:
+                ordinary,ordinary_ids,ordinary_files=partial_compilation.ordinary_cf_inputs(
+                    data,folder/'xml',arguments,submitted,set(supplied)|set(supplied_resources)|set(compiled_records)|set(supplied_bodies))
+            resources=resources or partial_compilation.resource_bootstrap(ordinary)
+            if metadata and not partial_compilation.metadata_bootstrap(ordinary):raise ValueError('Metadata bootstrap has no submitted declaration changes')
+            if form and not any(row[0]=='--form-xml' for routes in ordinary.values() for row in routes):
                 raise ValueError('Form bootstrap has no submitted form changes')
-        elif resources or metadata or form:raise ValueError('Bootstrap requires submitted whole files')
-        if bool(compilation_context)!=bool(review.get('inline_changes') or resources or metadata or form):
+        elif resources or metadata or form or supplied or supplied_resources or compiled_records or supplied_bodies:
+            raise ValueError('Bootstrap or supplied streams require submitted whole files')
+        ordinary_edits=review.get('inline_changes',{}).keys()-set(supplied_bodies)
+        if bool(compilation_context)!=bool(ordinary_edits or resources or metadata or form):
             raise ValueError('Missing or unexpected bootstrap compilation context')
         if compilation_context:
-            bodies=partial_compilation.bootstrap_bodies(data,folder/'xml',review['object_ids'],submitted)
-            _,expected_context=bootstrap_context.build_for_cf(data,folder/'xml',bodies,submitted,source,review['platform'],
-                owners=review['object_ids'],preserve_children=bodies)
+            bodies,_,expected_context=partial_compilation.bootstrap_inputs(
+                data,folder/'xml',ordinary_ids,ordinary_files,source,review['platform'])
             declarations={key:value for key,value in compilation_context.items() if key!='native_collections'}
             if expected_context!=declarations:raise ValueError('Bootstrap compilation context differs from verified declarations')
             common_attribute_context.verify_current(expected_context,objects,data['root_id'])
-            for oid in compilation_context['object_ids']:
+            bootstrap_ancestors.verify_current(expected_context,objects)
+            for oid in set(compilation_context['object_ids'])|set(compilation_context.get('external_type_owners',())):
                 if rows.get(oid)!=state['objects'].get(oid):raise ValueError('Bootstrap context changed; refresh partial basis: '+oid)
         selected=set(review['object_ids']);changed={oid:set() for oid in selected}
         for name in review['changed_records']:
@@ -129,6 +180,15 @@ def bind(request):
         if old_entries.keys()!=new_entries.keys():raise ValueError('Bound partial CF record inventory changed')
         actual={name for name in old_entries if old_entries[name]!=new_entries[name]}-{'versions'}
         if actual!=set(review['changed_records']):raise ValueError('Bound partial CF differs outside reviewed records')
+        native_home_forms={};home_old={};home_new={}
+        home_keys={key for key,route in partial_resource_files.root_resource_routes(data).items()
+                   if route['codec']=='HomePageWorkArea' and key in actual}
+        if home_keys:
+            import partial_home_page
+
+            home_old,home_new=partial_home_page.transition(data,data,folder/'xml',submitted,source,review['platform'])
+            native_home_forms=home_old|home_new
+            partial_home_page.verify_current(native_home_forms,state,rows,objects)
         for oid in changed:
             if oid not in rows or rows[oid]!=review['source_objects'][oid] or rows[oid]!=state['objects'][oid]:
                 raise ValueError('Partial compilation source object version changed: '+oid)
@@ -136,7 +196,9 @@ def bind(request):
             if (rows[oid]['local'],rows[oid]['class_id'],rows[oid]['parent_id'])!=(declared['local_version'],declared['class_id'],declared['parent_id']):
                 raise ValueError('Current object differs from frozen partial coverage: '+oid)
         required=set(changed)
-        if compilation_context:required.update(compilation_context['object_ids'])
+        if compilation_context:
+            required.update(compilation_context['object_ids'])
+            required.update(compilation_context.get('external_type_owners',()))
         for oid in changed:
             definition=data['objects'][oid]['definition']
             if definition is not None and definition['kind'].endswith('Form'):required.add(rows[oid]['parent_id'])
@@ -150,12 +212,31 @@ def bind(request):
         before=ibcmd_backend.read_records(source,required|{name for names in changed.values() for name in names})
         bound_ids={oid for oid in changed if s.val(frames[oid].metadata[4])!=s.ZERO}
         bound_parents={s.val(frames[oid].metadata[3]) for oid in bound_ids}
-        if any(rows[parent]!=state['objects'].get(parent) for parent in bound_parents):
+        if presentation_mode:
+            identity=('class_id','parent_id','original','local')
+            parent_changed=any(rows[parent][key]!=state['objects'].get(parent,{}).get(key)
+                               for parent in bound_parents for key in identity)
+        else:
+            parent_changed=any(rows[parent]!=state['objects'].get(parent) for parent in bound_parents)
+        if parent_changed:
             raise ValueError('Root-owned update parent changed; refresh partial basis')
         missing_parents=bound_parents-before.keys()
         parent_bodies=ibcmd_backend.read_records(source,missing_parents) if missing_parents else {}
         target=directory/'compiled.cf'
         after=ibcmd_backend.read_records(target,set(before))
+        if supplied_bodies:
+            external_native_donor.verify_collections(before,after,review['platform'],set(supplied_bodies),rows)
+        if presentation_mode:
+            presentations=owner_presentation_changes.workspace_plan(data,folder/'xml',changed,submitted)
+            if not presentations or actual!=presentations.keys() or arguments.keys()!=presentations.keys():
+                raise ValueError('Presentation compilation differs from the submitted declarations')
+            for oid,edit in presentations.items():
+                owner_presentation_changes.verify(before[oid],after[oid],edit)
+        for key,route in checked_indexes.items():
+            projected_index_export.verify_target(route,after[route['owner_id']],after[key],submitted[route['path']],label='Partial compiled')
+        for key in home_keys:
+            partial_home_page.verify_links(home_old,before[key])
+            partial_home_page.verify_links(home_new,after[key])
         replacement=partial_vendor_support.submitted_replacement(data,directory/'submitted',review.get('submitted_files',{}))
         partial_vendor_support.verify_replacement(data,replacement,actual,after)
         if compilation_context:
@@ -166,6 +247,17 @@ def bind(request):
                     data['objects'][oid]['definition']['kind'],review['platform'],children)
             if preserved!=compilation_context.get('native_collections',{}):
                 raise ValueError('Bootstrap preserved collection proof differs from native bodies')
+            external_functions=expected_context.get('external_source_functions',{})
+        elif submitted:
+            import bootstrap_context
+
+            external_functions=bootstrap_context.plan_external_functions(data,folder/'xml',selected&actual,submitted,source,
+                reference_owners=partial_compilation.declaration_context_owners(data,selected))
+        else:
+            external_functions={}
+        for oid,row in external_functions.items():
+            native_collections.verify_external_descriptor(oid,row,frames[oid].metadata)
+            native_collections.verify_external_functions(after[oid],oid,row['members'],native_collections.external_function_signature(row))
         for oid,frame in frames.items():
             if s.inflate(frame.data)!=before[oid]:raise ValueError('Current snapshot body differs from partial source CF: '+oid)
             if oid not in changed and before[oid]!=after[oid]:raise ValueError('Partial compiler changed a binding owner')
@@ -182,7 +274,20 @@ def bind(request):
                 raise ValueError('Current source features differ from partial definition')
         assets={**native_streams.named_style_owners(data['objects'],state['root_id']),**native_streams.asset_owners(owners)}
         root_routes=partial_resource_files.opaque_root_routes(data)
-        sources=[];graph_changes=set();feature_updates={};inline_edits={};root_links={}
+        help_routes={key:route for key,route in partial_resource_files.opaque_help_routes(data,changed).items() if key in actual}
+        form_routes={key:route for key,route in partial_form_files.opaque_routes(data,changed).items()
+                     if key in actual}
+        if help_routes:
+            import opaque_help
+
+            opaque_help.verify_current_ancestors(data,help_routes,rows,state,objects)
+            opaque_help.source_owners(data,review['platform'],source,help_routes)
+        if form_routes:
+            import native_owner_paths
+
+            native_owner_paths.verify_current_ancestors(data,form_routes,rows,state,objects,label='Form module')
+            partial_form_files.verify_opaque_paths(data,source,review['platform'],form_routes)
+        sources=[];graph_changes=set();feature_updates={};inline_edits={};root_links={};opaque_form_graph={}
         for oid,names in changed.items():
             frame=frames[oid];definition=data['objects'][oid]['definition']
             owner_assets=assets
@@ -196,7 +301,32 @@ def bind(request):
                         inline_edits[oid]=edits;feature_updates[oid]=compiled_graph.features(dict(id=oid,node=node));graph_changes.add(oid)
             left=s.Parser(before[oid].decode('utf-8-sig')).documents();right=s.Parser(after[oid].decode('utf-8-sig')).documents()
             common=oid
-            kind=definition['kind'] if definition is not None else 'Configuration'
+            opaque_root=definition is None and oid==state['root_id']
+            if definition is None and not opaque_root:
+                if oid in names or before[oid]!=after[oid]:
+                    raise ValueError('Resource preparation must preserve the native owner body')
+                for key in names:
+                    routed=arguments.get(key,())
+                    route=form_routes.get(key)
+                    if route:
+                        allowed={(partial_form_files.OPAQUE_MODULE_OPTION,route['module']),
+                                 (partial_form_files.OPAQUE_LAYOUT_OPTION,route['path'])}
+                        if route['owner_id']!=oid or not routed or any(row[:2] not in allowed for row in routed):
+                            raise ValueError('Invalid resource route for opaque form: '+key)
+                        if partial_form_files.verify_opaque_edit(data,folder/'xml',{path:raw for _,path,raw in routed},
+                                route,before[key],after[key]):
+                            graph_changes.add(oid);opaque_form_graph[oid]=route
+                        continue
+                    route=help_routes.get(key)
+                    if (route is None or route['owner_id']!=oid or not routed
+                            or any(option!=partial_compilation.opaque_resource_option(help_routes,key,path)
+                                   for option,path,_ in routed)):
+                        raise ValueError('Invalid Help route for opaque metadata owner: '+key)
+                    opaque_help.verify_owner(route,before[oid])
+                kind=route['kind']
+                owner_assets={**assets,oid:dict(kind=kind,object_id=oid)}
+            else:
+                kind=definition['kind'] if definition is not None else 'Configuration'
             if oid in bound_ids:
                 compiled_metadata.verify_update_owner(frame,oid,objects,state['root_id'],review['platform'],
                     lambda parent: before.get(parent,parent_bodies.get(parent)))
@@ -207,22 +337,22 @@ def bind(request):
             if kind=='Configuration':
                 groups=native_configuration_reader.contained_objects(left,oid,review['platform'])
                 common=groups[native_configuration_reader.ROOT_FEATURE_CLASS]
-            if definition is None:
-                if (oid!=state['root_id'] or s.val(frame.metadata[2])!=native_configuration_reader.ROOT_CLASS
+            if opaque_root:
+                if (s.val(frame.metadata[2])!=native_configuration_reader.ROOT_CLASS
                         or oid in names or before[oid]!=after[oid]
                         or common not in native_streams.identities(frame.metadata)):
                     raise ValueError('Partial resource requires the unchanged native configuration root')
                 for key in names:
                     routed=arguments.get(key,())
                     if (not routed or key.partition('.')[0] not in (oid,common)
-                            or any(option!=partial_compilation.opaque_root_option(root_routes,key,path)
+                            or any(option!=partial_compilation.opaque_resource_option(root_routes,key,path)
                                    for option,path,_ in routed)):
                         raise ValueError('Invalid resource route for opaque configuration root: '+key)
                 owner=dict(kind=kind,object_id=oid)
                 owner_assets={**assets,oid:owner,common:owner}
             expected_name=definition['name'] if definition is not None else s.val(frame.metadata[9])
             for tree in (left,right):compiled_graph.common_identity(tree,common,expected_name)
-            if compiled_metadata.guid_counts(left)!=compiled_metadata.guid_counts(right):
+            if not presentation_mode and compiled_metadata.guid_counts(left)!=compiled_metadata.guid_counts(right):
                 graph_changes.add(oid)
             if kind=='CommonAttribute':
                 import common_form_attributes
@@ -240,11 +370,12 @@ def bind(request):
                 roles=native_streams.roles(kind,oid,streams,owner_assets)
                 for name in streams:
                     if saved[name]!=before[name]:raise ValueError('Current snapshot stream differs from partial source CF: '+name)
+                    if name in form_routes:continue
                     role=roles[name]
                     if role in native_streams.STRUCTURED_ROLES:
                         old=external_dependencies.stream_references(kind,oid,before[oid],{name:before[name]},owner_assets)
                         new=external_dependencies.stream_references(kind,oid,after[oid],{name:after[name]},owner_assets)
-                        if definition is None:root_links[name]=(old,new)
+                        if opaque_root:root_links[name]=(old,new)
                         elif old!=new or (role=='managed-form' and any(
                                 option=='--form-xml' for option,_,_ in arguments.get(name,()))):
                             graph_changes.add(oid)
@@ -261,7 +392,7 @@ def bind(request):
         relations={};dependency_ids=set()
         if graph_changes:
             import partial_dependencies
-            with ibcmd_backend.open_cf_records(source,expected_names=old_entries) as source_record, \
+            with ibcmd_backend.open_cf_records(source,expected_names=old_entries,file_backed=True) as source_record, \
                     ibcmd_backend.open_cf_records(target,expected_names=new_entries) as target_record:
                 source_cache=before|parent_bodies;target_cache=dict(after)
 
@@ -273,13 +404,15 @@ def bind(request):
                 relations,dependency_ids=partial_dependencies.reconcile(request,review,data,state,objects,rows,frames,
                     {oid:changed[oid] for oid in graph_changes},source,folder,feature_updates=feature_updates,
                     read_source=lambda names:selected_records(source_record,source_cache,names),
-                    read_target=lambda names:selected_records(target_record,target_cache,names))
+                    read_target=lambda names:selected_records(target_record,target_cache,names),
+                    iter_source_bodies=lambda ids:((oid,source_record(oid)[1]) for oid in ids),opaque_forms=opaque_form_graph,
+                    native_home_forms=native_home_forms)
             dependency_ids=set(dependency_ids)
         if any(old!=new for old,new in root_links.values()):
             import partial_dependencies
             root=state['root_id']
-            relation,dependencies=partial_dependencies.reconcile_opaque_root_links(data,state,objects,rows,root,
-                before[root],root_links,source,folder/'xml')
+            relation,dependencies=partial_dependencies.reconcile_opaque_resource_links(data,state,objects,rows,root,
+                before[root],root_links,source,folder/'xml',native_home_forms=native_home_forms)
             if s.metadata_relations(relation)!=s.metadata_relations(frames[root].metadata[14]):relations[root]=relation
             dependency_ids.update(dependencies)
         if limits.file_digest(source)!=basis['cf_sha256'] or limits.file_digest(target)!=review['compiled_cf_sha256']:
@@ -295,6 +428,10 @@ def bind(request):
             captured=False,committed=False,packet_ready=False)
         if inline_edits:receipt['inline_changes']=inline_edits
         if compilation_context:receipt['compilation_context']=compilation_context
+        if supplied:receipt['supplied_form_records']=supplied
+        if supplied_resources:receipt['supplied_resource_records']=supplied_resources
+        external_native_donor.copy_body_report(review,receipt)
+        if compiled_records:receipt['compiled_information_index_records']=compiled_records
         return BoundOverlay(review,objects,frames,before,after,changed,receipt,relations,feature_updates)
 
 
@@ -319,7 +456,7 @@ def prepare(request):
     bound=bind(request)
     repository=request['repository']
     if not isinstance(repository,str) or not repository:raise ValueError('Missing repository identity')
-    changed={};descriptions=[];source_descriptions=[];externals=[];verification=[];version_code='';version_resolved=False
+    changed={};source_descriptions=[];externals=[];verification=[];version_code='';version_resolved=False
     kept=dict(bound.objects)
     for oid,names in sorted(bound.changed.items()):
         frame=bound.frames[oid];body=bound.after[oid];streams=names-{oid}
@@ -327,39 +464,33 @@ def prepare(request):
             version_code=native_configuration_reader.configuration_version(s.Parser(body.decode('utf-8-sig')).documents(),oid,request['platform'])
             version_resolved=True
         entry=native_content.compiled_stream_updates(copy.deepcopy(frame.docs),frame.saved,body,oid,
-                                                     {name:bound.after[name] for name in streams})
+                                                     {name:bound.after[name] for name in streams},platform=request['platform'])
         if oid in bound.relations:entry.docs[0][14]=copy.deepcopy(bound.relations[oid])
         if oid in bound.features:entry.docs[0][13]=[s.atom(len(bound.features[oid]))]+[s.atom(value) for value in bound.features[oid]]
-        original=uuid.UUID(s.val(frame.metadata[7])).bytes_le+bytes(4)
-        source=packets.description(frame.metadata,original,uuid.UUID(s.val(frame.metadata[8])).bytes_le+bytes(4))
+        original=packets.descriptor_version(frame.metadata,7)
+        source=packets.description(frame.metadata,original,packets.descriptor_version(frame.metadata,8))
         source.update(version=int(s.val(frame.metadata[5])),own_version=int(s.val(frame.metadata[6])),deleted=False)
         source_descriptions.append(source)
         local=packets.content_version(body)
         packets.commit_metadata(entry.docs[0],original,local)
         changed[oid]=entry;kept[oid]=entry.docs
-        descriptions.append(packets.description(entry.docs[0],original,local))
         externals.extend(dict(object_id=oid,**row) for row in entry.externals)
-        verification.append(dict(id=oid,body_sha256=repository_cache.digest(body),
-            streams=native_content.stream_proof(entry.externals,bound.after)))
+        verification.append(entry.verification())
         if oid in bound.relations:verification[-1]['relations']=s.metadata_relations(entry.docs[0][14])
         if oid in bound.features:verification[-1]['features']=list(bound.features[oid])
         if s.val(frame.metadata[4])!=s.ZERO:
             verification[-1].update(parent_id=s.val(frame.metadata[3]),owner_id=s.val(frame.metadata[4]))
-    requested=[];changed_descriptions={row['id']:row for row in descriptions}
-    for oid,docs in kept.items():
-        if oid in changed_descriptions:requested.append(changed_descriptions[oid]);continue
-        header,original,local=packets.retained_header(docs[0])
-        kept[oid]=[header,*docs[1:]]
-        requested.append(packets.description(header,original,local))
-    payload=packets.assemble(configuration_commit.final_graph(bound.objects,kept,list(changed),set()),[
-        packets.ObjectRecord(oid,s.text_bytes(entry.docs),s.compress(entry.body),entry.streams) for oid,entry in changed.items()])
-    if len(payload)>limits.get('packet_bytes'):raise ValueError('Partial packet exceeds packet_bytes')
+    descriptions,requested=packets.project_request(kept,changed)
     directory=Path(request['compilation_directory'])
     for name,expected in [('review.json',request['review_sha256']),('compiled.cf',bound.review['compiled_cf_sha256']),('changes.diff',bound.review['diff_sha256'])]:
         if limits.file_digest(directory/name)!=expected:raise ValueError('Partial artifacts changed during packet assembly')
-    receipt=dict(bound.receipt,kind='partial-preparation',has_changes=True,packet_ready=True,packet_sha256=repository_cache.digest(payload),
+    records=(entry.packet_record() for entry in changed.values())
+    fields,payload=packets.preparation_payload(configuration_commit.final_graph(bound.objects,kept,list(changed),set()),
+                                                records,request.get('packet_output'))
+    fields.update(repository_metadata.source_revision_fields(bound.frames[oid].metadata for oid in changed))
+    receipt=dict(bound.receipt,kind='partial-preparation',has_changes=True,packet_ready=True,packet_sha256=packets.payload_digest(payload),
                  diff_file=str((directory/'changes.diff').resolve()),diff_sha256=bound.review['diff_sha256'])
-    return dict(data=base64.b64encode(payload).decode(),has_changes=True,review=receipt,descriptions=descriptions,
+    return dict(**fields,has_changes=True,review=receipt,descriptions=descriptions,
                 requested=requested,source_descriptions=source_descriptions,changed_ids=list(changed),new_ids=[],removed_ids=[],externals=externals,verification=verification,
                 version_code=version_code,version_code_resolved=version_resolved,repository=repository,platform=request['platform'],
                 repository_version=request['repository_version'])

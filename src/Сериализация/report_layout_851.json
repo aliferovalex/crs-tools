@@ -37,6 +37,14 @@
     }
   },
   "reference_values": {
+    "VariantsStorage": {
+      "path": [1, 8],
+      "target": "SettingsStorage"
+    },
+    "SettingsStorage": {
+      "path": [1, 9],
+      "target": "SettingsStorage"
+    },
     "MainDataCompositionSchema": {
       "path": [
         1,

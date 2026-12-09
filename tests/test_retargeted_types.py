@@ -139,11 +139,19 @@ class ReplacedTypeTests(unittest.TestCase):
         finally:review.write_bytes(saved)
         self.case.advance(result,compiled)
 
-    def test_partial_replacement_does_not_retarget_an_unsubmitted_subsystem(self):
-        import packet_builder
-        catalog,_=self.subsystem_source();self.replacement(catalog);self.partial_working(omit='/TypeSubsystem.xml')
-        with mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('Unsubmitted metadata reached a packet')):
-            with self.assertRaisesRegex(ValueError,'references deleted metadata'):self.case.prepare(stored=True)
+    def test_partial_replacement_retargets_subsystem_from_frozen_basis(self):
+        catalog,owner=self.subsystem_source();new,_,_=self.replacement(catalog)
+        self.partial_working(omit='/TypeSubsystem.xml')
+        name=self.case.coverage['objects'][owner]['definition']['path']
+        self.assertTrue((Path(self.case.basis['baseline_directory'])/name).is_file())
+        self.assertFalse((self.case.working/name).exists())
+        result,compiled=self.case.prepare(stored=True)
+        self.assertIn(owner,result['changed_ids']);self.assertIn(owner,compiled['changed_records'])
+        self.assertEqual(compiled['retargeted_bodies'][owner],[catalog])
+        proof=next(row for row in result['verification'] if row['id']==owner)
+        self.assertIn(new,proof['relations']);self.assertNotIn(catalog,proof['relations'])
+        self.case.advance(result,compiled)
+        self.assertFalse((self.case.working/name).exists())
 
 
 if __name__=='__main__':unittest.main()

@@ -75,7 +75,10 @@ class ObjectBootstrapTests(unittest.TestCase):
         self.model.request['expected_version']=source['description']['version']
         self.model.original=object_xml_changes.export(Path(self.model.request['executable']),self.model.fixture['platform'],source,self.oid,
             self.model.work/('promoted-'+uuid.uuid4().hex),verify_form_owner=True)
-        for name,raw in self.model.original.items():(self.model.directory/name).write_bytes(raw)
+        for name,raw in self.model.original.items():
+            path=self.model.directory/name
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes(raw)
         return saved
 
     def test_add_attribute_compiles_without_base_cf_and_builds_one_packet(self):
@@ -119,7 +122,8 @@ class ObjectBootstrapTests(unittest.TestCase):
         targets=set(sorted(reader.objects.keys()-{self.oid,reader.root})[:3])
         self.assertEqual(len(targets),3)
 
-        def plan(body,key,kind,platform):
+        def plan(body,key,kind,platform,*,relations):
+            self.assertEqual(relations,native.metadata_relations(reader.objects[key][0][14]))
             return dict(references=targets if key==self.oid else {self.oid})
 
         with resource_limits.scope(dict(read_context_bodies=2)),mock.patch.object(object_bootstrap.object_view_context,'plan',plan):
@@ -162,6 +166,31 @@ class ObjectBootstrapTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'snapshot body belongs to another object'):
             self.reading_context(swapped).read(targets)
         self.assertEqual(self.calls,[(targets,[])])
+
+    def test_deletion_body_scan_uses_pinned_batches_without_retaining_snapshots(self):
+        targets=sorted(self.model.objects)[:5]
+        attempts=[]
+        def bounded(ids,streams):
+            attempts.append((list(ids),streams))
+            if len(ids)>2:raise object_bootstrap.SnapshotBatchLimit('Fixture bridge response too large')
+            return self.fetch(ids,streams)
+
+        reader=self.reading_context(bounded)
+        reader.read(targets[:1])
+        self.assertEqual(dict(reader.iter_bodies(targets)),{key:self.image[key] for key in targets})
+        self.assertEqual(attempts,[(targets[:1],[]),(targets[1:],[]),(targets[1:3],[]),(targets[3:],[])])
+        self.assertEqual(set(reader.image),set(reader.frames))
+        self.assertEqual(set(reader.frames),set(reader.encoded))
+        self.assertEqual(set(reader.encoded),set(targets[:1]))
+        self.assertEqual(reader.native_bytes,len(self.image[targets[0]]))
+
+        def stale(ids,streams):
+            return dict(self.fetch(ids,streams),repository_version_after=str(uuid.uuid4()))
+
+        reader=self.reading_context(stale)
+        with self.assertRaisesRegex(ValueError,'Repository changed'):
+            dict(reader.iter_bodies(targets))
+        self.assertFalse(reader.image or reader.frames or reader.encoded)
 
     def test_concurrent_context_read_is_rejected(self):
         self.inline.add_attribute()

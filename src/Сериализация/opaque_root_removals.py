@@ -56,6 +56,11 @@ def prove(data,image,ids,platform):
         if form:
             managed_form(data,row,body,common,kind,oid,platform)
             generated=[]
+        elif kind=='Language':
+            if row['parent_id']!=data['root_id']:
+                raise ValueError('Opaque language is not registered at the configuration root: '+oid)
+            native_object_reader.language_code(docs,common)
+            generated=[]
         elif kind=='FilterCriterion':
             # Native FilterCriterion header has Manager and List TypeId/ValueId
             # pairs before its typed common block. Its Pattern is an outgoing

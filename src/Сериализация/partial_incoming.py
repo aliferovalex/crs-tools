@@ -39,8 +39,8 @@ def root_stream_scope(previous,updated,expected,current,*,codecs=ROOT_STREAM_COD
     return added_or_removed|changed_content
 
 
-def verify_root_collections(reference,state,source,received):
-    """Prove that the native registration groups account for every changed body byte."""
+def verify_root_body(reference,state,source,received):
+    """Account for every changed byte of a verified incoming opaque root."""
     root=state['root_id']
     before={oid:row['class_id'] for oid,row in reference['objects'].items() if row['parent_id']==root}
     after={oid:row['class_id'] for oid,row in state['objects'].items() if row['parent_id']==root}
@@ -50,8 +50,68 @@ def verify_root_collections(reference,state,source,received):
     if {oid:cls for cls,ids in right.items() for oid in ids}!=after:
         raise ValueError('Incoming native root registrations differ from repository state')
     changes={cls:ids for cls,ids in right.items() if ids!=left.get(cls)}
-    if not changes:raise ValueError('Opaque root version or properties changed without a proven collection change')
-    return native_collections.verify_root_transplant(source,received,root,platform,before,changes)
+    reconstructed, groups = native_collections.edit_collections(
+        source, received, root, 'Configuration', platform, before, changes, {},
+        keep_source_body=True, reviewing=True)
+    proof={'native_root_collections':groups} if groups else {}
+    changed_fields=reconstructed!=received
+    role_class=metadata_identifiers.class_id('Role')
+    language_class=metadata_identifiers.class_id('Language')
+    removed_roles=set(left.get(role_class,()))-set(right.get(role_class,()))
+    removed_languages=set(left.get(language_class,()))-set(right.get(language_class,()))
+    if not (changed_fields or removed_roles or removed_languages):
+        return proof
+
+    original=reconstructed.decode('utf-8-sig')
+    target=received.decode('utf-8-sig')
+    source_docs=native.Parser(original).documents()
+    target_docs=native.Parser(target).documents()
+    edits=[]
+    if changed_fields or removed_roles:
+        fields=native_configuration_reader.default_role_fields
+        prior_roles,prior_scalar,prior_group=fields(source_docs,root,platform)
+        next_roles,next_scalar,next_group=fields(target_docs,root,platform)
+        if (any(before.get(oid)!=role_class for oid in prior_roles)
+                or any(after.get(oid)!=role_class for oid in next_roles)):
+            raise ValueError('Incoming Configuration DefaultRoles includes an unregistered role')
+        if prior_roles!=next_roles:
+            edits.append((prior_group.start,prior_group.end,target[next_group.start:next_group.end]))
+            if prior_roles[:1]!=next_roles[:1]:
+                edits.append(native_collections.scalar_edit(prior_scalar,next_scalar,target))
+            proof['native_root_default_roles']=dict(before=list(prior_roles),after=list(next_roles))
+    if changed_fields or removed_languages:
+        field=native_configuration_reader.default_language_field
+        prior_language,prior_node=field(source_docs,root,platform)
+        next_language,next_node=field(target_docs,root,platform)
+        if (prior_language is not None and before.get(prior_language)!=language_class
+                or next_language is not None and after.get(next_language)!=language_class):
+            raise ValueError('Incoming Configuration DefaultLanguage is not a registered language')
+        if prior_language!=next_language:
+            edits.append(native_collections.scalar_edit(prior_node,next_node,target))
+            proof['native_root_default_language']=dict(before=prior_language,after=next_language)
+    if changed_fields:
+        fields=native_configuration_reader.text_property_fields
+        prior_text=fields(source_docs,root,platform)
+        next_text=fields(target_docs,root,platform)
+        changes_text={}
+        normalize=native_configuration_reader.normalize_text_property
+        for name,left in prior_text.items():
+            right=next_text.get(name)
+            if right is None:continue
+            before_value=normalize(native.val(left))
+            after_value=normalize(native.val(right))
+            if before_value!=after_value:
+                edits.append(native_collections.scalar_edit(left,right,target))
+                changes_text[name]=dict(before=before_value,after=after_value)
+        if changes_text:
+            proof['native_root_properties']=changes_text
+    if changed_fields and not edits:
+        if changes:
+            raise ValueError('Incoming root bytes differ outside changed stored collections')
+        raise ValueError('Opaque root properties changed without a proven collection or property change')
+    if edits and native_collections.splice(reconstructed,original,edits)!=received:
+        raise ValueError('Incoming root bytes differ outside verified registrations and root properties')
+    return proof
 
 
 def homepage_names(state,cf,identities):
@@ -123,7 +183,7 @@ def verify_root_changes(reference,receipt,state,source_cf,received_cf,*,stream_s
         raise ValueError('Root body or stream differs from its verified generation')
     proof={}
     if opaque_root and before[root]!=after[root]:
-        proof['native_root_collections']=verify_root_collections(reference,state,before[root],after[root])
+        proof.update(verify_root_body(reference,state,before[root],after[root]))
     if not proof and not (added or removed) and all(before[key]==after[key] for key in changed):
         raise ValueError('Opaque root version or properties changed without a proven collection change or resource edit')
     if not changed:return proof
@@ -260,7 +320,7 @@ def verify_compiled_root_exports(current,received,cf,streams,compiler,platform):
         work=Path(directory);inputs=work/'xml';candidate=work/'resources.cf'
         bootstrap_context.write_root_resource_context(inputs,current,received,native_rows[root],platform,files,
             with_dependencies=bool(codecs-{'ClientApplicationInterface'}),
-            project_subsystems=bool(codecs&{'CommandInterface','StandaloneContent'}))
+            project_subsystems=bool(codecs&{'CommandInterface','StandaloneContent'}),source=cf)
         compiler.execute('cf','bootstrap',inputs,candidate,'--platform',platform,'--base-free')
         compiled=ibcmd_backend.read_records(candidate,rebuild)
         for key,(proof,label) in rebuild.items():

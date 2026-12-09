@@ -54,15 +54,20 @@ def composition(value):
     return result
 
 
-def roles(documents):
-    """Read direct stored relations with separation taking precedence over membership."""
-    value=descriptor(documents)
-    members=composition(value)
-    separation={conditional for _,conditional in members.values()}
+def separation_values(value):
+    result={}
     for name,slot in SEPARATION_SLOTS.items():
         reference=value[slot]
         if (not isinstance(reference,list) or len(reference)!=2
                 or not all(isinstance(node,native.Atom) for node in reference) or native.val(reference[0])!='1'):
             raise ValueError('Invalid native common attribute separation reference: '+name)
-        separation.add(str(uuid.UUID(native.val(reference[1]))))
+        result[name]=str(uuid.UUID(native.val(reference[1])))
+    return result
+
+
+def roles(documents):
+    """Read direct stored relations with separation taking precedence over membership."""
+    value=descriptor(documents)
+    members=composition(value)
+    separation={conditional for _,conditional in members.values()}|set(separation_values(value).values())
     return {**dict.fromkeys(members,1),**dict.fromkeys(separation-{native.ZERO},0)}

@@ -15,6 +15,40 @@ DCS_SETTINGS='http://v8.1c.ru/8.1/data-composition-system/settings'
 SETTINGS_COMPOSER_UUID='cab0d12b-3c88-4993-8edc-8c3827cadc7d'
 
 
+def renamed_type_aliases(source_record,target_record):
+    """Match the old and new names of one retained generated type."""
+    from compiled_graph import XR,identifier
+
+    def bindings(record):
+        result={}
+        for row in record['node'].iter(XR+'GeneratedType'):
+            name=row.get('name');type_id=row.findtext(XR+'TypeId');value_id=row.findtext(XR+'ValueId')
+            if not name or not type_id:raise ValueError('Incomplete generated type declaration')
+            type_id=identifier(type_id)
+            if type_id in result:raise ValueError('Duplicate declared generated type identity')
+            result[type_id]=(name,identifier(value_id) if value_id else None)
+        return result
+
+    old=bindings(source_record);new=bindings(target_record)
+    return {old[key][0]:new[key][0] for key in old.keys()&new.keys()
+            if old[key][1]==new[key][1] and old[key][0]!=new[key][0]}
+
+
+def project_type_names(raw,renamed):
+    """Mirror display-name changes in XML while the native type IDs stay fixed."""
+    if not renamed:return raw
+    text=raw.decode('utf-8-sig')
+    root,scopes=xml_namespaces.parse(text)
+    changed=False
+    for node in root.iter():
+        if node.tag not in (CORE+'Type',CORE+'TypeSet') or not node.text:continue
+        prefix,separator,name=node.text.rpartition(':')
+        if name not in renamed or scopes[node].get(prefix)!=xml_type_text.CONFIG_NAMESPACE:continue
+        node.text=prefix+separator+renamed[name]
+        changed=True
+    return xml_namespaces.render(root,text,scopes).encode('utf-8') if changed else raw
+
+
 def required(xml,index=None):
     if xml is None:return set()
     if not isinstance(xml,str) or len(xml.encode('utf-8'))>s.MAX_BYTES or '<!DOCTYPE' in xml.upper() or '<!ENTITY' in xml.upper():raise ValueError('Invalid reference type XML')

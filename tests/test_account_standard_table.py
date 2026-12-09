@@ -9,6 +9,8 @@ import compiled_metadata as compiled
 import native_form_bindings as bindings
 import native_form_reader as forms
 import native_metadata as s
+import xml_compare
+import xml_namespaces
 
 
 def lists(value):
@@ -48,6 +50,22 @@ class AccountStandardTableTests(unittest.TestCase):
             self.assertFalse(any(key.startswith('Object.ExtDimensionTypes') for key in paths))
             with self.assertRaisesRegex(ValueError,'unavailable final DataPath'):
                 compiled.validate_form_paths(self.cases['enabled']['form_xml'],body,'ChartOfAccounts')
+
+    def test_exact_nil_filter_on_the_standard_subkonto_table_can_be_omitted(self):
+        source=self.cases['three-linked']['form_xml']
+        path='ChartsOfAccounts/Chart/Forms/Item/Ext/Form.xml'
+        root,scopes=xml_namespaces.parse(source)
+        q=forms.Q
+        table=next(table for table in root.iter(q+'Table') if table.findtext(q+'DataPath')=='Object.ExtDimensionTypes')
+        row_filter=table.find(q+'RowFilter')
+        self.assertIsNotNone(row_filter)
+        table.remove(row_filter)
+        without=xml_namespaces.render(root,source,scopes).encode()
+        self.assertTrue(xml_compare.file_equal(path,source.encode(),without))
+        table.append(row_filter)
+        row_filter.attrib.clear()
+        row_filter.text='explicit filter'
+        self.assertFalse(xml_compare.file_equal(path,without,xml_namespaces.render(root,source,scopes).encode()))
 
     def test_missing_characteristic_plan_cannot_enable_columns(self):
         body=copy.deepcopy(self.body(self.cases['enabled']));body[1][19]=s.atom(s.ZERO)

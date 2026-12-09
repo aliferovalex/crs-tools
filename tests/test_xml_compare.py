@@ -3,6 +3,33 @@ import sys,unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
 import xml_compare as xml
+import xml_namespaces
+
+
+class OpaqueCompanionTests(unittest.TestCase):
+    def test_resource_paths_preserve_bytes_and_real_xml_remains_structured(self):
+        for name in ('CommonTemplates/Print/Ext/Template/_files/a.xml',
+                     'Catalogs/Items/Ext/Help/legacy.xml',
+                     'Ext/Logo/logo.xml',
+                     'Ext/Help/_files/page.html',
+                     'BusinessProcesses/P/Ext/Flowchart/Items/Node/a.txt',
+                     r'CommonTemplates\Print\Ext\Template\_files\module.bsl'):
+            with self.subTest(name=name):
+                self.assertTrue(xml.opaque_companion(name))
+                self.assertFalse(xml.xml_file(name))
+                self.assertTrue(xml.file_equal(name,b'opaque',b'opaque'))
+                self.assertFalse(xml.file_equal(name,b'<a/>\r\n',b'<a/>\n'))
+
+        for name in ('Catalogs/Ext/Forms/Details.xml','Catalogs/Items/Ext/Help.xml',
+                     'CommonTemplates/Print/Ext/Template.xml','Ext/Flowchart.xml'):
+            with self.subTest(name=name):
+                self.assertTrue(xml.xml_source_file(name))
+                self.assertTrue(xml.file_equal(name,b'<a/>\r\n',b'<a/>\n'))
+                with self.assertRaisesRegex(ValueError,'DOCTYPE'):
+                    xml.file_equal(name,b'<!DOCTYPE a><a/>',b'<a/>')
+
+        self.assertTrue(xml.file_equal('Ext/Help/en.html',b'<p>page</p>\r\n',b'<p>page</p>\n'))
+        self.assertTrue(xml.file_equal('Catalogs/C/Forms/F/Ext/Form/Module.bsl',b'line\r\n',b'line\n'))
 
 
 class ManagedDefaultTests(unittest.TestCase):
@@ -33,6 +60,13 @@ class ManagedDefaultTests(unittest.TestCase):
                 self.assertFalse(xml.file_equal(path, self.form(content), self.form(''), document_form_defaults=False))
         for path in (self.document_path.replace('Documents/', 'Catalogs/'), 'Form.xml'):
             self.assertFalse(xml.file_equal(path, self.form(content), self.form('')))
+
+    def test_common_form_window_mode_and_grouping_remain_strict(self):
+        path='CommonForms/ReferenceForm/Ext/Form.xml'
+        # Configurator 8.5.1.1529 preserves the omission and writes different native values.
+        for content in ('<WindowOpeningMode>DontBlock</WindowOpeningMode>','<Group>Vertical</Group>'):
+            with self.subTest(content=content):
+                self.assertFalse(xml.file_equal(path,self.form(content),self.form('')))
 
     def test_document_form_alternate_values_and_ambiguous_defaults_remain_strict(self):
         alternate = ('<AutoTime>DontUse</AutoTime>', '<UsePostingMode>Regular</UsePostingMode>',
@@ -79,6 +113,41 @@ class ManagedRootOrderTests(unittest.TestCase):
         self.assertEqual(xml.stage_form_order(source), expected)
         self.assertEqual(xml.stage_form_order(expected), expected)
 
+    def test_compact_staging_only_adds_insignificant_line_breaks(self):
+        markup='<Title><![CDATA[<Sample/><Other/>]]></Title><!--keep--><Attributes><Attribute id="1"/></Attributes>'
+        source=self.form(markup).encode()
+        staged=xml.stage_form_source(self.path,source)
+        self.assertIn(b'<!--keep-->\n<Attributes>\n<Attribute id="1"/>\n</Attributes>',staged)
+        self.assertEqual(staged.replace(b'\n',b''),source)
+        self.assertTrue(xml.file_equal(self.path,source,staged,document_form_defaults=False))
+        preserved=self.form('<Attributes xml:space="preserve"><Attribute id="1"/></Attributes>').encode()
+        self.assertEqual(xml.stage_form_source(self.path,preserved),preserved)
+
+    def test_prefixed_form_root_uses_equivalent_default_namespace(self):
+        source=(f'<lf:Form xmlns:lf="{xml.FORM[1:-1]}" xmlns:v8="{xml_namespaces.CORE}" version="2.21">'
+                '<lf:Attributes><lf:Attribute id="1"><lf:Type><v8:Type xmlns:cfg="urn:cfg">cfg:Item'
+                '</v8:Type></lf:Type></lf:Attribute></lf:Attributes></lf:Form>').encode()
+        for variant in (source,source.replace(b'version=',b'xmlns="" version=')):
+            with self.subTest(source=variant):
+                staged=xml.stage_form_source(self.path,variant)
+                self.assertTrue(staged.startswith(b'<Form '))
+                self.assertTrue(staged.endswith(b'</Form>'))
+                self.assertIn(b'<lf:Attributes xmlns="">',staged)
+                self.assertIn(b'<v8:Type xmlns:cfg="urn:cfg">cfg:Item',staged)
+                self.assertTrue(xml.file_equal(self.path,variant,staged,document_form_defaults=False))
+
+        foreign=source.replace(b'version=',b'xmlns="urn:other" version=').replace(
+            b'<lf:Attributes>',b'<lf:Attributes><Other/>')
+        staged=xml.stage_form_source(self.path,foreign)
+        self.assertIn(b'<lf:Attributes xmlns="urn:other">',staged)
+        self.assertTrue(xml.file_equal(self.path,foreign,staged,document_form_defaults=False))
+
+        explicit=source.replace(b'<lf:Attributes>',b'<lf:WindowOpeningMode>DontBlock</lf:WindowOpeningMode>'
+            b'<lf:Group>Vertical</lf:Group><lf:Attributes>')
+        staged=xml.stage_form_source(self.path,explicit)
+        self.assertTrue(staged.startswith(b'<lf:Form '))
+        self.assertTrue(xml.file_equal(self.path,explicit,staged,document_form_defaults=False))
+
     def test_unknown_duplicate_and_mixed_root_layouts_remain_strict(self):
         title = '<AutoTitle>false</AutoTitle>'
         attributes = '<Attributes/>'
@@ -90,6 +159,28 @@ class ManagedRootOrderTests(unittest.TestCase):
                 other = self.form(title + middle + attributes, options)
                 self.assertEqual(xml.stage_form_order(source), source)
                 self.assertFalse(xml.file_equal(self.path, source.encode(), other.encode()))
+
+
+class ManagedGroupOrderTests(unittest.TestCase):
+    def test_only_the_witnessed_adjacent_properties_can_exchange_order(self):
+        prefix = (f'<Form xmlns="{xml.FORM[1:-1]}" version="2.21"><ChildItems>'
+                  '<UsualGroup name="Options" id="1">').encode()
+        suffix = b'</UsualGroup></ChildItems></Form>'
+        margin = b'<ShowLeftMargin>false</ShowLeftMargin>'
+        formatting = b'<Format>Configured</Format>'
+        before = prefix+margin+formatting+suffix
+        after = prefix+formatting+margin+suffix
+        path = 'CommonForms/Options/Ext/Form.xml'
+        self.assertTrue(xml.file_equal(path,before,after))
+        for changed in (
+            after.replace(b'false',b'true'),
+            after.replace(b'Configured',b'Changed'),
+            after.replace(margin,b'<Other/>'+margin),
+            after.replace(margin,margin+margin),
+            after.replace(b'id="1"',b'id="1" xml:space="preserve"'),
+        ):
+            self.assertFalse(xml.file_equal(path,before,changed))
+        self.assertFalse(xml.file_equal(path,before.replace(b'UsualGroup',b'Page'),after.replace(b'UsualGroup',b'Page')))
 
 
 class ManagedTypeOrderTests(unittest.TestCase):
@@ -172,6 +263,40 @@ class ManagedTypeOrderTests(unittest.TestCase):
                 self.assertEqual(xml.stage_form_order(text),text)
 
 
+class MetadataLayoutStagingTests(unittest.TestCase):
+    def test_internal_property_states_compare_by_unique_name(self):
+        prefix=(f'<MetaDataObject xmlns="{xml_namespaces.MD}" xmlns:xr="{xml_namespaces.READABLE}">'
+                '<Catalog><InternalInfo>').encode()
+        suffix=b'</InternalInfo></Catalog></MetaDataObject>'
+        form=(b'<xr:PropertyState><xr:Property>DefaultObjectForm</xr:Property>'
+              b'<xr:State>Extended</xr:State></xr:PropertyState>')
+        module=form.replace(b'DefaultObjectForm',b'ManagerModule')
+        changed=form.replace(b'Extended',b'Checked')
+        path='Catalogs/Items.xml'
+        self.assertTrue(xml.file_equal(path,prefix+form+module+suffix,prefix+module+form+suffix))
+        self.assertFalse(xml.file_equal(path,prefix+form+module+suffix,prefix+module+changed+suffix))
+        self.assertFalse(xml.file_equal(path,prefix+form+changed+suffix,prefix+changed+form+suffix))
+
+    def test_metadata_staging_preserves_values_namespaces_and_significant_spaces(self):
+        prefix = f'<MetaDataObject xmlns="{xml_namespaces.MD}" version="2.21">'.encode()
+        mixed = b'<Mixed>before <b/> after</Mixed>'
+        space = b'<Keep xml:space="preserve"><a/> <b><c/></b></Keep>'
+        value = b'<Type xmlns:cfg="urn:cfg" note=">"> cfg:Item </Type>'
+        marked = b'<Marked><a/><!-- preserved --><b/></Marked>'
+        source = prefix+b'<Item><Properties>'+mixed+space+value+marked+b'</Properties></Item></MetaDataObject>'
+        staged = xml.stage_metadata_layout('Item.xml', source)
+        expected = (prefix+b'\r\n\t<Item>\r\n\t\t<Properties>\r\n\t\t\t'+mixed
+                    +b'\r\n\t\t\t'+space+b'\r\n\t\t\t'+value+b'\r\n\t\t\t'+marked
+                    +b'\r\n\t\t</Properties>\r\n\t</Item>\r\n</MetaDataObject>')
+        self.assertEqual(staged, expected)
+        self.assertTrue(xml.file_equal('Item.xml', source, staged))
+        self.assertEqual(xml.stage_metadata_layout('Item.xml', staged), staged)
+
+    def test_metadata_staging_preserves_other_xml_roots(self):
+        other = b'<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.21"><Items><A/></Items></Form>'
+        self.assertEqual(xml.stage_metadata_layout('Form.xml', other), other)
+
+
 class EmptyPredefinedTests(unittest.TestCase):
     def data(self,text='',attributes='version="2.21"'):
         return ('<PredefinedData xmlns="http://v8.1c.ru/8.3/xcf/predef" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
@@ -183,6 +308,43 @@ class EmptyPredefinedTests(unittest.TestCase):
             self.assertFalse(xml.file_equal('Predefined.xml',self.data('\n\t',attrs),self.data('',attrs)))
         self.assertFalse(xml.file_equal('Predefined.xml',self.data('text'),self.data()))
         self.assertFalse(xml.file_equal('Predefined.xml',self.data().replace(b'CatalogPredefinedItems',b'UnknownItems'),self.data()))
+
+    def account(self, contents, *, identity='11111111-1111-4111-8111-111111111111', attributes=''):
+        return f'<Item id="{identity}" {attributes}><Name>Account</Name>{contents}</Item>'
+
+    def accounts(self, *items, attributes='version="2.21"'):
+        return self.data(''.join(items), attributes).replace(b'CatalogPredefinedItems', b'ChartOfAccountsPredefinedItems')
+
+    def test_account_empty_sections_match_omission_in_each_item(self):
+        child = '22222222-2222-4222-8222-222222222222'
+        designer_child = self.account('<AccountingFlags/>', identity=child)
+        compiled_child = self.account('<ExtDimensionTypes/>', identity=child)
+        designer = self.accounts(self.account(f'<AccountingFlags/><ChildItems>{designer_child}</ChildItems>'))
+        compiled = self.accounts(self.account(f'<ExtDimensionTypes/><ChildItems>{compiled_child}</ChildItems>'))
+        self.assertTrue(xml.file_equal('Predefined.xml', designer, compiled))
+
+    def test_account_populated_sections_and_unverified_empty_xml_are_strict(self):
+        filename = 'Predefined.xml'
+        empty = self.accounts(self.account(''))
+        flags = '<AccountingFlags><Flag ref="ChartOfAccounts.Account.AccountingFlag.Flag">true</Flag></AccountingFlags>'
+        dimensions = ('<ExtDimensionTypes><ExtDimensionType name="ChartOfCharacteristicTypes.Types.First">'
+                      '<Turnover>true</Turnover></ExtDimensionType></ExtDimensionTypes>')
+        for contents in (flags, dimensions, '<ExtDimensionTypes future="true"/>',
+                         '<AccountingFlags>unexpected</AccountingFlags>', '<AccountingFlags/><AccountingFlags/>',
+                         '<AccountingFlags xml:space="preserve"/>', '<Unknown><AccountingFlags/></Unknown>'):
+            with self.subTest(contents=contents):
+                self.assertFalse(xml.file_equal(filename, empty, self.accounts(self.account(contents))))
+        full = self.accounts(self.account(flags+dimensions))
+        nested_flags = full.replace(b'</ExtDimensionType>', b'<AccountingFlags/></ExtDimensionType>')
+        self.assertTrue(xml.file_equal(filename, full, nested_flags))
+        self.assertFalse(xml.file_equal(filename, nested_flags, nested_flags.replace(b'<AccountingFlags/>', flags.encode())))
+        for old, new in ((b'First', b'Second'), (b'true</Turnover>', b'false</Turnover>'),
+                         (b'true</Flag>', b'false</Flag>')):
+            with self.subTest(old=old):
+                self.assertFalse(xml.file_equal(filename, full, full.replace(old,new)))
+        for attributes in ('version="99"', 'version="2.21" xml:space="preserve"'):
+            self.assertFalse(xml.file_equal(filename, self.accounts(self.account(''), attributes=attributes),
+                self.accounts(self.account('<AccountingFlags/>'), attributes=attributes)))
 
 
 class HelpPageTests(unittest.TestCase):
@@ -383,6 +545,41 @@ class ExchangeContentTests(unittest.TestCase):
         b=a.replace('Catalog.A','Catalog.B')
         for attributes in ('version="9.99"','version="2.21" xml:space="preserve"','version="2.21" future="true"'):
             self.assertFalse(xml.file_equal('Content.xml',self.content(a+b,attributes),self.content(b+a,attributes)))
+
+
+class RoleRightsOrderTests(unittest.TestCase):
+    path='Roles/Test/Ext/Rights.xml'
+
+    def rights(self,objects,*,attributes='',templates=''):
+        return ('<Rights xmlns="http://v8.1c.ru/8.2/roles" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"'
+            f' xsi:type="Rights" version="2.21"{attributes}>'
+            '<setForNewObjects>false</setForNewObjects><setForAttributesByDefault>true</setForAttributesByDefault>'
+            '<independentRightsOfChildObjects>false</independentRightsOfChildObjects>'
+            +objects+templates+'</Rights>').encode()
+
+    def test_only_complete_distinct_object_blocks_are_reordered(self):
+        a='<object><name>Catalog.A</name><right><name>Read</name><value>true</value></right></object>'
+        b='<object><name>Catalog.B</name><right><name>Read</name><value>true</value>'
+        b+='<restrictionByCondition><condition>TRUE</condition></restrictionByCondition></right></object>'
+        self.assertTrue(xml.file_equal(self.path,self.rights(a+b),self.rights(b+a)))
+        self.assertFalse(xml.file_equal('CommonTemplates/Test/Ext/Rights.xml',self.rights(a+b),self.rights(b+a)))
+        self.assertFalse(xml.file_equal(self.path,self.rights(a+b),self.rights(b.replace('TRUE','FALSE')+a)))
+        self.assertFalse(xml.file_equal(self.path,self.rights(a+b),self.rights(b.replace('<value>true','<value>false')+a)))
+        self.assertFalse(xml.file_equal(self.path,self.rights(a+b),self.rights(a)))
+
+    def test_unknown_and_duplicate_object_shapes_stay_strict(self):
+        a='<object><name>Catalog.A</name><right><name>Read</name><value>true</value></right></object>'
+        b=a.replace('Catalog.A','Catalog.B')
+        for ambiguous in (b.replace('Catalog.B','Catalog.A').replace('Read','View'),
+                          b.replace('Catalog.B','Catalog.a').replace('Read','View'),
+                          b.replace('</object>','<future/></object>'),b.replace('<object>','<object future="1">')):
+            with self.subTest(ambiguous=ambiguous):
+                self.assertFalse(xml.file_equal(self.path,self.rights(a+ambiguous),self.rights(ambiguous+a)))
+        template='<restrictionTemplate><name>One</name><condition>TRUE</condition></restrictionTemplate>'
+        self.assertFalse(xml.file_equal(self.path,self.rights(a+b,templates=template),
+                                        self.rights(b+a,templates=template.replace('TRUE','FALSE'))))
+        preserve=' xml:space="preserve"'
+        self.assertFalse(xml.file_equal(self.path,self.rights(a+b,attributes=preserve),self.rights(b+a,attributes=preserve)))
 
 
 if __name__=='__main__':unittest.main()

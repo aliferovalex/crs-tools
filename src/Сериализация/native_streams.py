@@ -10,6 +10,7 @@ import re
 from pathlib import PurePosixPath, PureWindowsPath
 
 SCHEME='{http://v8.1c.ru/8.3/xcf/scheme}'
+FORM_MODULE_SUFFIX = '/Ext/Form/Module.bsl'
 
 _ROUTES = json.loads(Path(__file__).with_name('native_asset_routes.json').read_text(encoding='utf-8'))['routes']
 CODEC_ROLES={'Module':'module','Help':'help','Predefined':'predefined','ManagedForm':'managed-form',
@@ -17,9 +18,69 @@ CODEC_ROLES={'Module':'module','Help':'help','Predefined':'predefined','ManagedF
              'Rights':'rights','Template':'template-content','CommandInterface':'command-interface',
              'HomePageWorkArea':'home-page','ExchangePlanContent':'exchange-plan-content','StandaloneContent':'standalone-content','Style':'style',
              'ClientApplicationInterface':'client-application-interface',
-             'AdditionalIndexes':'additional-indexes','Aggregates':'aggregates'}
-STRUCTURED_ROLES=frozenset(('managed-form','rights','template-content'))|frozenset(native_resource_references.READERS)
+             'AdditionalIndexes':'additional-indexes','Aggregates':'aggregates','WSDefinition':'web-service-definition'}
+STRUCTURED_ROLES=frozenset(('managed-form','rights','template-content','calculation-predefined'))|frozenset(native_resource_references.READERS)
 STRUCTURED_CODECS=frozenset(codec for codec,role in CODEC_ROLES.items() if role in STRUCTURED_ROLES)
+TEMPLATE_TYPES={
+    '0':'SpreadsheetDocument','1':'BinaryData','3':'HTMLDocument','4':'TextDocument',
+    '6':'DataCompositionSchema','7':'DataCompositionAppearanceTemplate','8':'GraphicalSchema','9':'AddIn',
+}
+
+
+def compiler_resource(rule):
+    codec=rule['codec']
+    return codec in CODEC_ROLES or codec in ('Picture','RawBinary') or codec=='Deferred' and rule['role']=='Schedule'
+
+
+def standalone_resource(rule):
+    return compiler_resource(rule) and rule['codec']!='Module'
+
+
+_STANDALONE_PATHS={rule['path'] for rule in _ROUTES if standalone_resource(rule)}
+
+
+def standalone_input(path):
+    """Recognize candidate primary files; ownership is checked after reading."""
+    parts=PurePosixPath(path).parts
+    return any(parts[index]=='Ext' and (
+        '/'.join(parts[index:]) in _STANDALONE_PATHS
+        or index==len(parts)-2 and PurePosixPath(parts[-1]).stem=='Template')
+        for index in range(2,len(parts)-1,2))
+
+
+_MODULE_PATHS = {row['path'] for row in _ROUTES if row['codec']=='Module'} | {FORM_MODULE_SUFFIX.lstrip('/')}
+
+
+def module_source_path(path):
+    """Split an export candidate into its declaration, module path and inline name."""
+    if path.startswith('Ext/'):
+        return ('Configuration.xml', path, None) if path in _MODULE_PATHS else None
+    before, separator, after = path.rpartition('/Ext/')
+    relative = 'Ext/'+after
+    if not separator or relative not in _MODULE_PATHS:
+        return None
+    if relative == 'Ext/CommandModule.bsl':
+        owner, marker, command = before.rpartition('/Commands/')
+        if marker and owner and command and '/' not in command:
+            return owner+'.xml', relative, command
+    return before+'.xml', relative, None
+
+
+def standalone_module_group(paths):
+    """Recognize BSL-only input, leaving root-only resources to their existing route."""
+    return any(not path.startswith('Ext/') for path in paths) and all(module_source_path(path) for path in paths)
+
+
+def managed_form_files(paths, *, allow_module_only=False):
+    """Recognize the whole managed layout and its optional embedded module."""
+    if allow_module_only and len(paths)==1 and next(iter(paths)).endswith(FORM_MODULE_SUFFIX):
+        return True
+    layouts=[path for path in paths if path.endswith('/Ext/Form.xml')]
+    if len(layouts)!=1:
+        return False
+    layout,=layouts
+    module=str(PurePosixPath(layout).with_suffix('')/'Module.bsl')
+    return set(paths)<={layout,module}
 
 
 def named_style_owners(objects,root):
@@ -108,7 +169,7 @@ def owned_records(index,image,oid,owners):
         return row.get('object_id') if row is not None else None
 
     if image is not getattr(index,'image',None):
-        return {name:raw for name,raw in image.items() if owner(name)==oid}
+        return {name:image[name] for name in image if owner(name)==oid}
 
     if not hasattr(index,'_owned_asset_names'):
         by_owner=defaultdict(list)
@@ -125,6 +186,13 @@ def routes(kind):
     return {row['suffix']:row for row in _ROUTES if row['family']==kind}
 
 
+def route_role(route):
+    """Only calculation predefined data contains native links to other plans."""
+    if route['codec']=='Predefined' and route['family']=='ChartOfCalculationTypes':
+        return 'calculation-predefined'
+    return CODEC_ROLES.get(route['codec'],'opaque')
+
+
 def inline_unstructured_kind(kind,suffixes):
     """Return a unique inline family only for proven non-structured routes."""
     pending=[kind];seen=set();matches=set()
@@ -138,7 +206,7 @@ def inline_unstructured_kind(kind,suffixes):
             if suffixes<=rules.keys():matches.add(child)
     if len(matches)!=1:return None
     child=next(iter(matches));rules=routes(child)
-    if any(CODEC_ROLES.get(rules[suffix]['codec'],'opaque') in STRUCTURED_ROLES|{'opaque'} for suffix in suffixes):return None
+    if any(route_role(rules[suffix]) in STRUCTURED_ROLES|{'opaque'} for suffix in suffixes):return None
     return child
 
 
@@ -170,7 +238,7 @@ def bootstrap_route(owners,name):
     if not separator or owner is None:return None
     rule=routes(owner['kind']).get('.'+suffix)
     if rule is None:return None
-    if rule['codec'] in CODEC_ROLES or rule['codec'] in ('Picture','RawBinary') or rule['codec']=='Deferred' and rule['role']=='Schedule':return rule
+    if compiler_resource(rule):return rule
     return None
 
 
@@ -192,16 +260,17 @@ def validate_writes(metadata,updates,*,body=None):
             # Designer 8.5.1 clears addressing in graphical templates on load/dump.
             native_resource_references.graphical_template_links(raw,allow_addressing=False)
         return
-    if kind not in ('Document','AccumulationRegister'):return
+    if kind not in ('Catalog','Document','AccumulationRegister'):return
     rules=routes(kind)
     for name,raw in updates.items():
         prefix,_,suffix=name.partition('.')
         if raw is None or prefix!=owner or rules.get('.'+suffix,{}).get('codec')!='AdditionalIndexes':continue
         if not isinstance(raw,bytes):raise ValueError('Expected compiled stream bytes')
-        fields=set();native_resource_references.additional_indexes(raw,standard_fields=fields)
-        # ibcmd's -4 round-trips internally but Designer 8.5.1 drops the
-        # LineNumber selector on independent load/dump. Do not rewrite it.
-        if -4 in fields:raise ValueError('Unsupported ibcmd AdditionalIndexes LineNumber field: '+name)
+        rows=native_resource_references.additional_index_rows(raw)
+        # -4 is valid on the main tables, but not in catalog or document sections.
+        if kind in ('Catalog','Document') and any(
+                row.table != owner and -4 in row.indexed_fields+row.additional_fields for row in rows):
+            raise ValueError('Unsupported ibcmd AdditionalIndexes LineNumber field: '+name)
 
 
 def export_path(record,route):
@@ -264,5 +333,5 @@ def roles(kind, object_id, names, owners=None):
             raise ValueError('External stream belongs to another object: '+name)
         family_kind=row['kind'] if row is not None else kind
         route=routes(family_kind).get('.'+suffix)
-        result[name]=CODEC_ROLES.get(route['codec'],'opaque') if route else 'opaque'
+        result[name]=route_role(route) if route else 'opaque'
     return result

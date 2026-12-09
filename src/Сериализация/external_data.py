@@ -2,6 +2,7 @@
 import base64,hashlib,struct,uuid
 from collections.abc import Mapping
 import native_metadata as s
+import repository_metadata
 import resource_limits as limits
 from native_storage_file import FileStorage
 
@@ -104,14 +105,11 @@ def iter_native(data,object_ids=None,*,partial_externals=False,stream_filter=Non
     found=set()
     for object_id,meta_hash,body_hash,streams in rows:
         if wanted is not None and object_id not in wanted:continue
-        docs=s.Parser(payloads[meta_hash].decode('utf-8-sig')).documents();m=docs[0]
-        if len(m)!=17 or s.val(m[0])!='5' or s.val(m[1])!=object_id:raise ValueError('Unsupported external object metadata')
-        refs=m[11]
-        expected={s.val(v) for v in refs[1::2]}
-        matching=set(streams)<=expected if partial_externals else set(streams)==expected
-        if len(refs)!=1+2*int(s.val(refs[0])) or len(expected)!=int(s.val(refs[0])) or not matching:
+        docs=repository_metadata.documents(payloads[meta_hash],object_id)
+        versions=repository_metadata.stream_versions(docs[0])
+        matching=streams.keys()<=versions.keys() if partial_externals else streams.keys()==versions.keys()
+        if not matching:
             raise ValueError('External versions/manifest mismatch')
-        for value in refs[2::2]:uuid.UUID(s.val(value))
         found.add(object_id)
         yield object_id,docs,payloads[body_hash],{name:payloads[digest] for name,digest in streams.items()
                                                if stream_filter is None or stream_filter(object_id,name)}
@@ -121,10 +119,10 @@ def iter_native(data,object_ids=None,*,partial_externals=False,stream_filter=Non
 def extract_many(data,object_ids=None,*,partial_externals=False):
     found={}
     for oid,docs,body,streams in iter_native(data,object_ids,partial_externals=partial_externals):
-        m=docs[0];refs=m[11]
-        versions={s.val(refs[i]):uuid.UUID(s.val(refs[i+1])).bytes_le.hex()+'00000000' for i in range(1,len(refs),2)}
+        m=docs[0]
+        versions=repository_metadata.stream_versions(m)
         found[oid]=dict(data=base64.b64encode(body).decode(),object_id=oid,class_id=s.val(m[2]),parent_id=s.val(m[3]),version_number=int(s.val(m[5])),
-                       original=uuid.UUID(s.val(m[7])).bytes_le.hex(),local=uuid.UUID(s.val(m[8])).bytes_le.hex(),
+                        original=repository_metadata.exposed_version(m,7),local=repository_metadata.exposed_version(m,8),
                        externals=[dict(name=name,version=versions[name],data=base64.b64encode(blob).decode()) for name,blob in streams.items()])
     return found
 

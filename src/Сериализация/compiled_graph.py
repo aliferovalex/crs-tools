@@ -53,6 +53,60 @@ def generated(record):
     return frozenset(result)
 
 
+def generated_type_aliases(record):
+    """Canonical XML names of the native TypeIds a declaration owns."""
+    aliases = {}
+    for node in record['node'].iter(XR+'GeneratedType'):
+        name = node.get('name')
+        value = node.findtext(XR+'TypeId')
+        if not name or not value:
+            raise ValueError('Incomplete generated type declaration')
+        alias = 'cfg:'+name
+        if alias in aliases:
+            raise ValueError('Ambiguous generated type name: '+alias)
+        aliases[alias] = identifier(value)
+    return aliases
+
+
+def named_features(record):
+    """Index inline metadata by its typed name chain inside the stored owner."""
+    result={}
+
+    def visit(owner,path):
+        children=owner.find(export.Q+'ChildObjects')
+        if children is None:return
+        for node in children:
+            oid=node.get('uuid')
+            name=node.findtext(export.Q+'Properties/'+export.Q+'Name')
+            if oid is None or not name:continue
+            child_path=path+((node.tag,name),)
+            if child_path in result:raise ValueError('Duplicate named inline metadata path: '+name)
+            result[child_path]=identifier(oid)
+            visit(node,child_path)
+
+    visit(record['node'],())
+    return result
+
+
+def named_inline_replacements(old,new,scope):
+    """Match changed UUIDs by the full class and name of an inline element."""
+    before,after = named_features(old),named_features(new)
+    shared = before.keys() & after.keys()
+    if not any(before[path] != after[path] for path in shared):
+        return {}
+    source_ids,target_ids = set(features(old)),set(features(new))
+    result = {}
+    for path in shared:
+        retired,created = before[path],after[path]
+        if retired in target_ids or created in source_ids:
+            continue
+        parts = [scope]
+        for tag,name in path:
+            parts.extend((tag.removeprefix(export.Q),name))
+        result[retired] = (created,'.'.join(parts))
+    return result
+
+
 def common_identity(body,oid,name=None):
     matches=[]
     def visit(node):
@@ -115,17 +169,27 @@ class Facts:
     children: dict
 
 
-def read(record,inventory,image,platform='8.5.1.1529',*,context=None,class_inventory=None):
+def read(record,inventory,image,platform='8.5.1.1529',*,context=None,class_inventory=None,include_extension=False):
     oid=record['id'];body=s.Parser(image[oid].decode('utf-8-sig')).documents()
     native_form_bindings.validate_owner_properties(record['node'],body[0],record['kind'])
     declared_features=features(record);declared_generated=generated(record);native=atoms(body)
     owned=[oid,*declared_features,*declared_generated]
     if len(owned)!=len(set(owned)):raise ValueError('Object, feature and generated identities overlap')
-    if not {oid,*declared_features,*declared_generated}<=native:raise ValueError('Declared metadata identities are absent from compiled CF: '+oid)
+    implicit = set()
+    if record['kind'] == 'Constant' and len(body) == 1:
+        import legacy_constant_export
+
+        legacy = legacy_constant_export.legacy_parts(body[0], oid)
+        if legacy is not None:
+            name, generated_ids = legacy[-2:]
+            legacy_constant_export.verify_generated(record['node'], name, generated_ids)
+            implicit.update(generated_ids[-2:])
+    if not {oid,*declared_features} <= native or not declared_generated <= native | implicit:
+        raise ValueError('Declared metadata identities are absent from compiled CF: '+oid)
     common=oid
     if record['kind']=='Configuration':
         expected={node.findtext(XR+'ClassId'):node.findtext(XR+'ObjectId') for node in record['node'].iter(XR+'ContainedObject')}
-        if expected!=native_configuration_reader.contained_objects(body,oid,platform):raise ValueError('Compiled configuration features differ from XML')
+        if expected!=native_configuration_reader.contained_objects(body,oid,platform,include_extension=include_extension):raise ValueError('Compiled configuration features differ from XML')
         rows=[node.findtext(XR+'ObjectId') for node in record['node'].iter(XR+'ContainedObject') if node.findtext(XR+'ClassId')==native_configuration_reader.ROOT_FEATURE_CLASS]
         if len(rows)!=1:raise ValueError('Configuration lacks one common feature identity')
         common=rows[0]
@@ -143,7 +207,7 @@ def read(record,inventory,image,platform='8.5.1.1529',*,context=None,class_inven
 
 class TypeIndex:
     """Generated type names are declarations, not a list of supported classes."""
-    def __init__(self,inventory,image,platform='8.5.1.1529',*,context=None,native_group_root=None):
+    def __init__(self,inventory,image,platform='8.5.1.1529',*,context=None,native_group_root=None,include_extension=False):
         self.context=context;self.class_inventory=None
         if context is None:bind_class_ids(inventory,image)
         else:
@@ -163,6 +227,7 @@ class TypeIndex:
                 if (export.class_id(record,self.class_inventory),record['parent_id'],record['name'])!=(s.val(m[2]),s.val(m[3]),s.val(m[9])):
                     raise ValueError('Partial declaration differs from current context: '+oid)
         self.inventory=inventory;self.image=image;self.platform=platform
+        self.include_extension=include_extension
         self.native_group_root=native_group_root;self._native_type_groups=None
         self.aliases={};self.owners={};self.feature_owners={};self._facts={}
         for oid,record in inventory.items():
@@ -172,16 +237,14 @@ class TypeIndex:
             for value in generated(record):
                 if value in self.owners:raise ValueError('Generated identity belongs to multiple objects')
                 self.owners[value]=oid
-            for node in record['node'].iter(XR+'GeneratedType'):
-                name=node.get('name');value=node.findtext(XR+'TypeId')
-                if not name or not value:raise ValueError('Incomplete generated type declaration')
-                alias='cfg:'+name
+            for alias,value in generated_type_aliases(record).items():
                 if alias in self.aliases:raise ValueError('Ambiguous generated type name: '+alias)
-                self.aliases[alias]=(identifier(value),oid)
+                self.aliases[alias]=(value,oid)
 
     def facts(self,oid):
         if oid not in self._facts:
-            facts=read(self.inventory[oid],self.inventory,self.image,self.platform,context=self.context,class_inventory=self.class_inventory)
+            facts=read(self.inventory[oid],self.inventory,self.image,self.platform,context=self.context,
+                       class_inventory=self.class_inventory,include_extension=self.include_extension)
             if self.context is not None and set(facts.features)!={s.val(value) for value in self.context[oid][0][13][1:]}:
                 raise ValueError('Partial native features differ from current context: '+oid)
             self._facts[oid]=facts

@@ -3,13 +3,27 @@
     "generated_shape": {"body_marker": "1", "body_length": 8, "header_marker": "30", "header_length": 49},
     "common_path": [1, 1],
     "generated_slots": [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
-    "generated_categories": ["Object", "Ref", "Selection", "List", "Manager", "RoutePointRef"]
+    "generated_categories": ["Object", "Ref", "Selection", "List", "Manager", "RoutePointRef"],
+    "inline_collections": {
+      "Attribute": {"slot": 6, "class_id": "87c988de-ecbf-413b-87b0-b9516df05e28"}
+    }
   },
   "Task": {
     "generated_shape": {"body_marker": "1", "body_length": 9, "header_marker": "33", "header_length": 52},
     "common_path": [1, 1],
     "generated_slots": [3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
-    "generated_categories": ["Object", "Ref", "Selection", "List", "Manager"]
+    "generated_categories": ["Object", "Ref", "Selection", "List", "Manager"],
+    "inline_collections": {
+      "Attribute": {"slot": 5, "class_id": "8ddfb495-c5fc-46b9-bdc5-bcf58341bff0"}
+    },
+    "structured_collections": {
+      "AddressingAttribute": {
+        "xml_name": "AddressingAttribute",
+        "slot": 6,
+        "collection_id": "e97c0570-251c-4566-b0f1-10686820f143",
+        "id_path": [0, 1, 1, 1, 1, 2]
+      }
+    }
   },
   "ExchangePlan": {
     "generated_shape": {"body_marker": "1", "body_length": 8, "header_marker": "37", "header_length": 51},
@@ -17,15 +31,101 @@
       {"body_marker": "1", "body_length": 8, "header_marker": "35", "header_length": 49}
     ],
     "common_path": [1, 12],
+    "this_node_slot": 11,
     "generated_slots": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-    "generated_categories": ["Object", "Ref", "Selection", "List", "Manager"]
+    "generated_categories": ["Object", "Ref", "Selection", "List", "Manager"],
+    "inline_collections": {
+      "Attribute": {"slot": 3, "class_id": "1a1b4fea-e093-470d-94ff-1d2f16cda2ab"}
+    },
+    "resource_context_defaults": {
+      "UseStandardCommands": "true",
+      "CodeLength": "9",
+      "DescriptionLength": "100",
+      "IncludeHelpInContents": "false",
+      "QuickChoice": "false",
+      "DistributedInfoBase": "false",
+      "DataLockControlMode": "Automatic",
+      "FullTextSearch": "Use",
+      "CodeAllowedLength": "Variable",
+      "DefaultPresentation": "AsDescription",
+      "EditType": "InDialog",
+      "ChoiceMode": "BothWays",
+      "CreateOnInput": "DontUse",
+      "DataHistory": "DontUse",
+      "UpdateDataHistoryImmediatelyAfterWrite": "false",
+      "ExecuteAfterWriteDataHistoryVersionProcessing": "false",
+      "SearchStringModeOnInputByString": "Begin",
+      "FullTextSearchOnInputByString": "DontUse",
+      "ChoiceDataGetModeOnInputByString": "Directly",
+      "ChoiceHistoryOnInput": "Auto",
+      "IncludeConfigurationExtensions": "false"
+    }
   },
   "CalculationRegister": {
     "generated_shape": {"body_marker": "1", "body_length": 10, "header_marker": "21", "header_length": 33},
     "common_path": [1, 15, 1],
     "generated_slots": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
     "generated_categories": ["Record", "Manager", "Selection", "List", "RecordSet", "RecordKey", "Recalcs"],
-    "generated_prefixes": {"Recalcs": "RecalculationsManager"}
+    "generated_prefixes": {"Recalcs": "RecalculationsManager"},
+    "defaults": {
+      "UseStandardCommands": "true",
+      "DefaultListForm": "",
+      "AuxiliaryListForm": "",
+      "Periodicity": "Month",
+      "ActionPeriod": "false",
+      "BasePeriod": "false",
+      "Schedule": "",
+      "ScheduleValue": "",
+      "ScheduleDate": "",
+      "ChartOfCalculationTypes": "",
+      "IncludeHelpInContents": "false",
+      "DataLockControlMode": "Automatic",
+      "FullTextSearch": "Use",
+      "ListPresentation": "",
+      "ExtendedListPresentation": "",
+      "Explanation": ""
+    },
+    "reference_values": {
+      "ChartOfCalculationTypes": {"path": [1, 22], "target": "ChartOfCalculationTypes", "required": true}
+    },
+    "scalar_properties": {
+      "FullTextSearch": {"path": [1, 27], "values": {"DontUse": 0, "Use": 1}}
+    },
+    "inline_collections": {
+      "Attribute": {
+        "slot": 3,
+        "class_id": "1b304502-2216-440b-960f-60decd04bb5d",
+        "defaults": {"ScheduleLink": ["{http://v8.1c.ru/8.3/MDClasses}ScheduleLink", {}, "", []]}
+      },
+      "Resource": {
+        "slot": 6,
+        "class_id": "702b33ad-843e-41aa-8064-112cd38cc92c",
+        "allowed_type_codes": ["N"],
+        "properties": [
+          "PasswordMode", "MarkNegatives", "Mask", "MultiLine", "ExtendedEdit", "FillChecking",
+          "ChoiceFoldersAndItems", "QuickChoice", "CreateOnInput", "ChoiceHistoryOnInput", "ChoiceForm", "FullTextSearch"
+        ]
+      },
+      "Dimension": {
+        "slot": 9,
+        "class_id": "b12fc850-8210-43c8-ae05-89567e698fbb",
+        "defaults": {
+          "DenyIncompleteValues": ["{http://v8.1c.ru/8.3/MDClasses}DenyIncompleteValues", {}, "false", []],
+          "BaseDimension": ["{http://v8.1c.ru/8.3/MDClasses}BaseDimension", {}, "false", []],
+          "ScheduleLink": ["{http://v8.1c.ru/8.3/MDClasses}ScheduleLink", {}, "", []]
+        }
+      }
+    }
+  },
+  "Template": {
+    "generated_shape": {"body_marker": "1", "body_length": 3, "body_count_slot": 2, "header_marker": "2", "header_length": 3},
+    "common_path": [1, 2],
+    "generated_slots": []
+  },
+  "CommonTemplate": {
+    "generated_shape": {"body_marker": "1", "body_length": 3, "body_count_slot": 2, "header_marker": "4", "header_length": 3},
+    "common_path": [1, 1],
+    "generated_slots": []
   },
   "FilterCriterion": {
     "generated_shape": {"body_marker": "1", "body_count_slot": 2, "header_marker": "14", "header_length": 13},
@@ -46,7 +146,10 @@
   },
   "Report": {
     "alternate_generated_shapes": [
-      {"body_marker": "1", "body_length": 8, "header_marker": "19", "header_length": 18}
+      {
+        "body_marker": "1", "body_length": 8, "header_marker": "19", "header_length": 18,
+        "omitted_form_roles": ["AuxiliaryVariantForm"]
+      }
     ]
   }
 }

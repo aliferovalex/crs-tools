@@ -1,0 +1,18 @@
+## MODIFIED Requirements
+
+### Requirement: Prepare changes of verified external default form assignments from XML
+
+CRS SHALL prepare edits of verified external default form fields, including supported header changes, from complete or partial XML without an additional CF.
+
+#### Scenario: An existing form is selected or cleared
+
+- **WHEN** a whole external owner declaration changes only a verified default form field and the owner and its registrations are retained
+- **THEN** CRS SHALL prove the source assignment and resolve the target to a verified child UUID or the native zero UUID
+- **AND** the packet SHALL update the owner body while preserving unrelated properties, records and streams
+- **AND** CRS SHALL verify the final whole XML
+
+#### Scenario: An assignment and a supported header property change together
+
+- **WHEN** a whole external owner declaration changes a verified default form field and a supported header property while retaining the stored registrations
+- **THEN** CRS SHALL compile the supported header property against the verified native body with the changed assignment
+- **AND** the final packet SHALL contain both changes in one owner record and pass verification of the full target XML

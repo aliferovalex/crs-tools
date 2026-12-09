@@ -29,7 +29,7 @@ class WorkspaceConflict(ValueError):
     def __init__(self,paths,updates=None):
         self.paths=sorted(paths)
         self.updates=updates or []
-        super().__init__('Incoming partial changes conflict with local files: '+', '.join(self.paths))
+        super().__init__('Workspace update conflicts with local files: '+', '.join(self.paths))
 
 
 def restore_standalone(current,old,received,state,receipt,source):
@@ -55,6 +55,35 @@ def restore_standalone(current,old,received,state,receipt,source):
     entry.update(status='supported',outputs=[name],reason='Retained standalone export with unchanged native bytes')
 
 
+def restore_retained_root_resources(current,old,received,cf,receipt,source,platform):
+    proofs=receipt.get('structure',{}).get('retained_root_resources',{})
+    if not proofs:return
+    partial_resource_files.verify_retained_root_resources(proofs,lambda keys:ibcmd_backend.read_records(cf,keys),
+        {key:current['entries'].get(key,{}).get('version') for key in proofs},platform)
+    total=sum(row['bytes'] for row in current['files'].values())
+    for key,proof in proofs.items():
+        name=proof['path'];entry=current['entries'][key];prior=old['entries'][key]
+        row=old['files'][name]
+        if (receipt['expected_entries'].get(key)!=proof['sha256'] or entry['owner_id']!=prior['owner_id']
+                or prior['version']!=proof['version'] or prior['outputs']!=[name]):
+            raise ValueError('Cannot retain verified root resource ownership: '+key)
+        if name in current['files']:
+            found=current['files'][name]
+            if entry['outputs']!=[name] or found['owner_ids']!=row['owner_ids']:
+                raise ValueError('Incoming root resource output changed ownership: '+name)
+            original=compilation.frozen_file(source,name,row).read_bytes()
+            exported=compilation.frozen_file(received,name,found).read_bytes()
+            if not xml_compare.file_equal(name,original,exported):
+                raise ValueError('Incoming retained root resource differs from its verified XML: '+name)
+            continue
+        if (entry['outputs'] or (received/name).exists() or len(current['files'])>=limits.get('export_files')
+                or total+row['bytes']>limits.get('export_total_bytes')):
+            raise ValueError('Cannot restore retained root resource output: '+name)
+        partial.copy_files(source,received,{name:row})
+        current['files'][name]=dict(row);total+=row['bytes']
+        entry.update(status='supported',outputs=[name],reason='Verified retained root resource')
+
+
 def freeze(request,receipt,state,cf,folder,old,source_folder,pending,*,native_root_changes=None):
     """Export once, verify coverage, retain proven representations file by file."""
     received=folder/'received'
@@ -74,8 +103,10 @@ def freeze(request,receipt,state,cf,folder,old,source_folder,pending,*,native_ro
             reference=copy.deepcopy(old)
             partial_resource_files.apply_submission(reference,receipt['submitted_files'],source_folder/'xml')
         partial_form_files.restore_empty_files(cf,current,reference,received,receipt['submitted_files'],pending,source_folder)
-        partial_resource_files.restore_empty_files(cf,current,reference,received,receipt['submitted_files'],pending,source_folder)
+        partial_resource_files.restore_empty_files(cf,current,reference,received,receipt['submitted_files'],pending,source_folder,
+            platform=state['platform'])
         restore_standalone(current,old,received,state,receipt,source_folder/'xml')
+        restore_retained_root_resources(current,old,received,cf,receipt,source_folder/'xml',state['platform'])
         streams=(native_root_changes or {}).get('native_root_streams',{})
         verified_empty=partial_incoming.verify_root_exports(current,received,streams,cf=cf,compiler=compiler,platform=state['platform'])
         partial_resource_files.restore_incoming_empty_modules(current,received,streams,verified_empty)
@@ -84,13 +115,13 @@ def freeze(request,receipt,state,cf,folder,old,source_folder,pending,*,native_ro
         delta.update(structural=True,**native_root_changes)
     if exchange:
         key=exchange['key']
-        standalone_exchange.verify(ibcmd_backend.read_records(cf,{key})[key],exchange)
+        standalone_exchange.verify(ibcmd_backend.read_records(cf,{key})[key],exchange,version=current['entries'][key]['version'])
     for name,row in receipt['submitted_files'].items():
         found=current['files'].get(name)
         if found is None or found['owner_ids']!=row['owner_ids']:
             raise ValueError('Incoming structure changed submitted file ownership: '+name)
         projected=exchange and name==standalone_exchange.PATH
-        if delta['structural'] or projected:
+        if delta['structural'] or projected or name in receipt.get('projected_reference_files',{}):
             before=compilation.frozen_file(pending/'submitted',name,row).read_bytes()
             if projected:before=standalone_exchange.project(before,exchange)
             after=compilation.frozen_file(received,name,found).read_bytes()
@@ -138,7 +169,7 @@ def working_file(working,name):
     return path
 
 
-def plan(working,old,current,selected):
+def plan(working,old,current,selected,*,obsolete_files=None,projected=None):
     """Sparse absence stays sparse. Divergent local files are never overwritten."""
     result=[];conflicts=[]
     # Inspect the sparse folder once rather than resolving every path in a
@@ -152,10 +183,11 @@ def plan(working,old,current,selected):
     for name in local.keys()-{'ConfigDumpInfo.xml'}:
         materialized.update(old['files'].get(name,{}).get('owner_ids',[]))
         materialized.update(current['files'].get(name,{}).get('owner_ids',[]))
+    projected=projected or {}
     for name,row in current['files'].items():
-        if name=='ConfigDumpInfo.xml' or name in selected:continue
+        if name=='ConfigDumpInfo.xml' or name in selected and name not in projected:continue
         if name in current.get('vendor_support',{}) and os.path.normcase(name) not in local_aliases:continue
-        prior=old['files'].get(aliases.get(os.path.normcase(name),name))
+        prior=projected.get(name) or old['files'].get(aliases.get(os.path.normcase(name),name))
         if prior is not None and row['sha256']==prior['sha256']:continue
         if prior is None and not materialized.intersection(row['owner_ids']):continue
         path=working_file(working,name)
@@ -165,7 +197,9 @@ def plan(working,old,current,selected):
         before=prior['sha256'] if prior else None
         if checksum!=before:conflicts.append(name)
         result.append(dict(path=name,before_sha256=before,after_sha256=row['sha256'],bytes=row['bytes']))
-    for name in old['files'].keys()-current['files'].keys():
+    retired={name:old['files'][name]['sha256'] for name in old['files'].keys()-current['files'].keys()}
+    retired.update(obsolete_files or {})
+    for name,before in sorted(retired.items()):
         if name in selected or name=='ConfigDumpInfo.xml':continue
         # A case-only rename on Windows updates one physical file. Never
         # schedule a subsequent unlink through the obsolete spelling.
@@ -173,8 +207,8 @@ def plan(working,old,current,selected):
         path=working_file(working,name)
         if not path.is_file():continue
         checksum=limits.file_digest(path)
-        if checksum!=old['files'][name]['sha256']:conflicts.append(name)
-        result.append(dict(path=name,before_sha256=old['files'][name]['sha256'],after_sha256=None,bytes=0))
+        if checksum!=before:conflicts.append(name)
+        result.append(dict(path=name,before_sha256=before,after_sha256=None,bytes=0))
     if conflicts:raise WorkspaceConflict(conflicts,result)
     return result
 

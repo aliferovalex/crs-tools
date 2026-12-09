@@ -19,6 +19,18 @@ File = collections.namedtuple('File', 'name size created modified data')
 READ_CHUNK_SIZE = 1024 * 1024
 
 
+class MemberData:
+    """Restart a bounded member read without storing its compressed blocks."""
+
+    def __init__(self, container, file, offset):
+        self.container = container
+        self.file = file
+        self.offset = offset
+
+    def __iter__(self):
+        return Document(self.container).read_chunk(self.file, self.offset, self.container.default_block_size)
+
+
 def file_size(file):
     position = file.tell()
     file.seek(0, os.SEEK_END)
@@ -115,7 +127,12 @@ class Container:
             doc = Document(self)
             if file_data_offset==self.end_marker and not self.allow_absent:
                 raise ValueError('CF member has no payload: '+name)
-            file_data = iter(()) if file_data_offset==self.end_marker else doc.read_chunk(file, file_data_offset, self.default_block_size)
+            if file_data_offset==self.end_marker:
+                file_data=()
+            else:
+                # The first iterator step reads the header and records the member size.
+                doc.read_chunk(file,file_data_offset,self.default_block_size)
+                file_data=MemberData(self,file,file_data_offset)
             self.size += doc.full_size
             inner_file = File(name, doc.data_size, self.parse_datetime(file_description[0]), self.parse_datetime(file_description[1]), file_data)
             files[inner_file.name] = inner_file
@@ -156,6 +173,11 @@ class Container:
         else:
             data_doc_offset = doc.write(fd, min_block_size=self.default_block_size)
         self.toc.append((attribute_doc_offset, data_doc_offset))
+
+    def add_packed_file(self, source, name, size, chunks):
+        attribute_offset = Document(self).write_header(source, name)
+        data_offset = Document(self).write_chunks(chunks, size, doc_size=size, min_block_size=self.default_block_size)
+        self.toc.append((attribute_offset, data_offset))
 
     @staticmethod
     def int2hex(value):
@@ -263,26 +285,29 @@ class Document:
         return self.write_block(data, doc_size=file_size(data), min_block_size=min_block_size)
 
     def write_block(self, data, *, doc_size=0, min_block_size=0, offset=None, next_block_offset=None):
+        block_size = file_size(data)
+        data.seek(0)
+        return self.write_chunks(iter(lambda: data.read(READ_CHUNK_SIZE), b''), block_size, doc_size=doc_size,
+                                 min_block_size=min_block_size, offset=offset, next_block_offset=next_block_offset)
+
+    def write_chunks(self, chunks, block_size, *, doc_size=0, min_block_size=0, offset=None, next_block_offset=None):
         if offset is not None:
             self.container.file.seek(offset)
         else:
             offset = file_size(self.container.file)
-        block_size = file_size(data)
         min_block_size = max(min_block_size, block_size)
         if not next_block_offset:
             next_block_offset = self.container.end_marker
         header_data = ('\r\n', self.container.int2hex(doc_size), ' ', self.container.int2hex(min_block_size), ' ', self.container.int2hex(next_block_offset), ' ', '\r\n')
         header = pack(self.container.block_header_fmt, *[x.encode() for x in header_data])
         self.container.file.write(header)
-        self.write_block_data(data, self.container.file)
-        self.container.file.write(b'\x00' * (min_block_size - data.tell()))
+        remaining = block_size
+        for chunk in chunks:
+            remaining -= len(chunk)
+            if remaining < 0:
+                raise ValueError('CF block exceeded its declared size')
+            self.container.file.write(chunk)
+        if remaining:
+            raise ValueError('CF block is shorter than its declared size')
+        self.container.file.write(b'\x00' * (min_block_size - block_size))
         return offset
-
-    @staticmethod
-    def write_block_data(data, dest_file):
-        data.seek(0)
-        while True:
-            buffer = data.read(READ_CHUNK_SIZE)
-            if not buffer:
-                break
-            dest_file.write(buffer)

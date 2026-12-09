@@ -1,0 +1,9 @@
+Reuse the scoped compilation of existing calculation resources and measured root properties. Use its result as input for the remaining creation work. Preserve the native source inventory for existing objects and carry only proven target registrations. Use the complete XML and graph checks to validate that every new object has its expected UUID and owner and that both existing edits and unchanged forms are intact.
+
+Indexed load can still reject the changed root registration after the other changes are staged. In this case build the complete declarations of the new branches and their dependencies with the existing bootstrap closure. Transfer only verified new bodies and affiliated native streams. Compare the compiler's new membership against the projected owner, then update the original owner's checked collection of UUIDs. The configured source CF remains the authority for unrelated records. A fresh complete export checks which paths are already compiled, and normal compilation can handle residual changes.
+
+## Verification
+
+On the archived CF with the `LineNumber` form, the packet creates one constant and changes only the root body and calculation stream among existing application records. Configurator 8.5.1.1529 loaded the candidate and dumped the expected 18 application files, including the new constant and unchanged calculation form and links. A second packet adds a catalog and a managed form owned by that catalog in the same complete change. Its independent Configurator dump matched all 21 expected application files. The regression test rejects a compiler candidate with the new body removed and verifies that the source baseline generation stays active.
+
+A local complete input that also removes the original business process, its task and their forms still fails preparation. This input reaches the whole-tree compiler again and encounters the existing LineNumber refusal. Combining creation with removals is a separate composition case.

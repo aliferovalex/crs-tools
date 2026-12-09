@@ -8,7 +8,7 @@ import xml_compare
 
 
 def selected(executable,platform,image,oid,keys,plan,descriptions,*,kind,definition,expected_name=None,
-             project_root=False,exact_streams=(),inverse_streams=(),declarations=None):
+             project_root=False,exact_streams=(),inverse_streams=(),declarations=None,native_owner_xml=None):
     """Use full CF discovery on just the addressed records and their context."""
     required={oid}|set(keys);members=dict(image)
     aggregate=oid+'.3' if kind=='AccumulationRegister' and oid+'.3' in keys else None
@@ -30,15 +30,22 @@ def selected(executable,platform,image,oid,keys,plan,descriptions,*,kind,definit
             if key in rows or key not in members:raise ValueError('Scoped CF export changed its input inventory')
             rows[key]=row
         if not required<=rows.keys():raise ValueError('Scoped CF export did not report every selected record')
+        opaque_owner=(native_owner_xml is not None and bool(keys) and rows[oid]['disposition']=='opaque' and not rows[oid]['outputs'])
         routes=native_streams.routes(kind)
         for key in required:
             row=rows[key]
             if row['disposition']=='supported':continue
+            if opaque_owner and key==oid:continue
             if row['disposition']=='opaque' and not row['outputs']:
                 codec=routes.get('.'+key.partition('.')[2],{}).get('codec')
                 if key==aggregate and native_resource_references.empty_aggregates(image[key]):continue
                 if (kind=='Configuration' and codec=='CommandInterface'
                         and export_coverage.empty_command_interface(image[key])):continue
+                if (kind=='ChartOfCalculationTypes' and codec=='Predefined'
+                        and key==oid+native_predefined_reader.FAMILIES[kind][1]):
+                    # The verified declaration and common coverage check below
+                    # distinguish an empty stream from an omitted nonempty source.
+                    continue
                 if (codec=='Predefined' and key in inverse_streams
                         and not native_predefined_reader.read(image[key],kind)):continue
             raise ValueError('Scoped CF export did not support every selected record')
@@ -68,12 +75,20 @@ def selected(executable,platform,image,oid,keys,plan,descriptions,*,kind,definit
             for name in outputs[key]:
                 if name in owners:raise ValueError('Scoped CF export has an ambiguous selected output')
                 owners[name]=key;files[name]=read_output(name)
-                if name.endswith('.xml'):xml_compare.document(files[name].decode('utf-8-sig'))
-        if rows[oid]['outputs']!=[definition]:raise ValueError('Scoped CF declaration path differs')
-        node=export_coverage.declaration_node(E.fromstring(files[definition]),oid,kind,expected_name)
-        files[definition]=object_view_context.bind_children(files[definition],oid,plan['collections'],descriptions)
+                if xml_compare.xml_source_file(name):xml_compare.document(files[name].decode('utf-8-sig'))
+        if native_owner_xml is not None and any(set(outputs[key]) & files.keys() for key in outputs.keys()-required):
+            raise ValueError('Scoped CF resource has a competing output owner')
+        if opaque_owner:
+            xml_compare.document(native_owner_xml.decode('utf-8-sig'))
+            node=export_coverage.declaration_node(E.fromstring(native_owner_xml),oid,kind,expected_name)
+            declared={}
+        else:
+            if rows[oid]['outputs']!=[definition]:raise ValueError('Scoped CF declaration path differs')
+            node=export_coverage.declaration_node(E.fromstring(files[definition]),oid,kind,expected_name)
+            files[definition]=object_view_context.bind_children(files[definition],oid,plan['collections'],descriptions)
+            declared={definition:oid}
         record=dict(id=oid,kind=kind,path=definition,node=node)
         bindings=export_coverage.require_complete_export({key:image[key] for key in required},{oid:record},files,
                                                         exact_streams=exact_streams)
-        if owners!={definition:oid,**bindings}:raise ValueError('Scoped CF export changed native file ownership')
+        if owners!={**declared,**bindings}:raise ValueError('Scoped CF export changed native file ownership')
         return files

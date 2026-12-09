@@ -7,7 +7,6 @@ No repository write occurs during promotion.
 import copy
 import os
 from pathlib import Path
-import re
 import uuid
 from xml.etree import ElementTree as ET
 
@@ -15,6 +14,7 @@ import commit_artifacts
 import configuration_export as export
 from export_snapshot import expected_versions,version_map
 import ibcmd_backend
+from packet_builder import payload_digest
 import partial_baseline as partial
 import partial_compilation
 import partial_refresh
@@ -24,6 +24,7 @@ import partial_resource_files
 import partial_vendor_support
 import repository_baseline as baseline
 import repository_cache
+import repository_metadata
 import resource_limits as limits
 
 
@@ -39,25 +40,16 @@ def submitted(directory,review):
     return rows
 
 
-def guid(value):
-    # The trailing four bytes are a client CRC, not part of the GUID stored in
-    # the server cache (preserved version references often contain zeros).
-    if not isinstance(value,str) or not re.fullmatch('[0-9a-f]{40}',value):
-        raise ValueError('Invalid partial receipt object version')
-    return str(uuid.UUID(bytes_le=bytes.fromhex(value[:32])))
-
-
 def register(request,dto,payload):
     """Bind the exact whole-file submission to one reviewed native packet."""
     directory=Path(request['compilation_directory']).resolve()
-    raw=commit_artifacts.read_raw(directory/'review.json')
-    if repository_cache.digest(raw)!=request['review_sha256']:raise ValueError('Partial compilation review changed')
-    review=commit_artifacts.decode(raw)
+    review,actual=commit_artifacts.read_document(directory/'review.json')
+    if actual!=request['review_sha256']:raise ValueError('Partial compilation review changed')
     if review.get('kind')=='partial-structure-compilation':
         import partial_structure_receipts
         return partial_structure_receipts.register(request,dto,payload,review)
     if (review.get('kind')!='partial-compilation' or review.get('has_changes') is not True
-            or dto['review']['packet_sha256']!=repository_cache.digest(payload)
+            or dto['review']['packet_sha256']!=payload_digest(payload)
             or dto['review']['compilation_sha256']!=request['review_sha256']):
         raise ValueError('Partial packet differs from reviewed compilation')
     rows=submitted(directory/'submitted',review)
@@ -96,8 +88,9 @@ def register(request,dto,payload):
         expected.update({name:repository_cache.digest(raw) for name,raw in targets.items()})
         objects={oid:copy.deepcopy(state['objects'][oid]) for oid in wanted}
         proofs={row['id']:row for row in dto['verification']}
+        packed=dto.get('source_metadata_revision')==6
         for row in dto['descriptions']:
-            oid=row['id'];objects[oid]['local']=guid(row['local'])
+            oid=row['id'];objects[oid]['local']=repository_metadata.cached_version(row['local'],packed=packed)
             if (row['class_id'],row['parent_id'])!=(objects[oid]['class_id'],objects[oid]['parent_id']):
                 raise ValueError('Partial receipt changed object identity')
             if proofs[oid]['body_sha256']!=expected[oid]:raise ValueError('Partial receipt body proof changed')
@@ -106,7 +99,7 @@ def register(request,dto,payload):
         for row in dto['externals']:
             oid=row['object_id'];name=row['name'];original=objects[oid]['externals']
             if name not in original or row['action'] not in (0,1):raise ValueError('Partial receipt changed stream topology')
-            version=guid(row['version'])
+            version=repository_metadata.cached_version(row['version'],packed=packed)
             if name in protected and (row['action']!=0 or version!=original[name]):
                 raise ValueError('Partial receipt changed vendor support version: '+name)
             if name in replacement and version==original[name]:
@@ -129,17 +122,24 @@ def store(request,dto,payload,review,rows,state,basis,cache,expected,objects,*,s
     if rows!=promoted_rows:raise ValueError('Partial receipt file scope changed')
     if (working/partial.MARKER).is_symlink() or (working/partial.MARKER).read_bytes()!=old_marker:
         raise ValueError('Partial working marker changed')
+    originals=partial_compilation.unprojected_files(directory,review)
+    if not originals.keys()<=rows.keys():raise ValueError('Partial projected file escapes receipt scope')
     key=uuid.uuid4().hex;folder=cache.directory/'pending'/key;folder.mkdir(parents=True)
     (folder/'submitted').mkdir()
     partial.copy_files(directory/'submitted',folder/'submitted',rows)
     submitted(folder/'submitted',dict(review,submitted_files=rows))
+    if originals:
+        from export_snapshot import write_files
+
+        write_files(folder/'unprojected',originals,exclusive=True)
     receipt=dict(schema=1,kind=KIND,receipt_id=key,baseline_id=basis['baseline_id'],repository_id=state['repository_id'],
         root_id=state['root_id'],platform=state['platform'],source_version=dto['repository_version'],
         working_directory=str(working),old_marker_sha256=repository_cache.digest(old_marker),
-        packet_sha256=repository_cache.digest(payload),submitted_files=rows,expected_entries=expected,
+        packet_sha256=payload_digest(payload),submitted_files=rows,expected_entries=expected,
         expected_objects=baseline.object_versions(objects),source_objects=baseline.object_versions(state['objects']),
         workspace_policy=partial_refresh.POLICY)
-    if review.get('inline_changes') or structure:receipt['refresh_representations']=True
+    if review.get('inline_changes') or structure or originals:receipt['refresh_representations']=True
+    if originals:receipt['projected_reference_files']=review['projected_reference_files']
     if structure:receipt['structure']=structure
     partial.json_file(folder/'receipt.json',receipt)
     # Recheck immutable inputs after copying; publication never reads later
@@ -290,7 +290,9 @@ def advance(request,cache,pending,receipt,basis):
     if incoming:
         data=partial_refresh.freeze(request,receipt,state,cf,folder,original,source_folder,pending,
             native_root_changes=native_root_changes)
-        try:updates=partial_refresh.plan(Path(basis['working_directory']),original,data,receipt['submitted_files'])
+        try:updates=partial_refresh.plan(Path(basis['working_directory']),original,data,receipt['submitted_files'],
+            obsolete_files=receipt.get('structure',{}).get('obsolete_workspace_files'),
+            projected=receipt.get('projected_reference_files'))
         except partial_refresh.WorkspaceConflict as error:conflict=error;updates=error.updates
     else:
         freeze_unchanged(data,state,source_folder,pending,receipt,xml)

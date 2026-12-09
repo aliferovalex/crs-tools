@@ -1,5 +1,6 @@
 """Selected-object XML export through ibcmd-rs; no native property decoder."""
 import base64
+from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -10,17 +11,21 @@ from xml.etree import ElementTree as E
 
 import external_data
 import external_dependencies
-from export_coverage import declaration_node
+from export_coverage import OmittedPredefinedExport, declaration_node
 import history_xml_cache
+import ibcmd_runtime
 import metadata_context
 import metadata_identifiers
+import metadata_structure
 import native_configuration_reader
+import native_form_roles
 import native_metadata as s
 import object_changes
 import repository_cache
 import object_view_context
 import platform_profiles
 import native_streams
+import repository_metadata
 import serialization_context
 import standalone_exchange
 import xml_compare
@@ -30,25 +35,47 @@ class ExportUnavailable(ValueError):
     pass
 
 
-def rows(encoded_snapshots, oid, *, declaration_only=False):
-    image, records, metadata = {}, {}, {}
+class UnexportableAssets(ExportUnavailable):
+    def __init__(self, names):
+        super().__init__('Compiler reports unsupported properties in requested native assets')
+        self.names = frozenset(names)
+
+
+def compiler_record_versions(metadata):
+    """Provide UUIDs for the temporary CF service table, never for a repository request."""
+    if repository_metadata.revision(metadata) == '5':
+        return dict(local=s.val(metadata[8]), externals=serialization_context.external_versions(metadata[11]))
+
+    return dict(local=repository_metadata.compiler_uuid(repository_metadata.version_bytes(metadata, 8).hex()),
+                externals={name:repository_metadata.compiler_uuid(value)
+                           for name, value in repository_metadata.stream_versions(metadata).items()})
+
+
+def snapshot_rows(encoded_snapshots, oid, *, declaration_only=False):
+    image, records, objects = {}, {}, {}
     for encoded in encoded_snapshots:
         packed = s.decode_storage(encoded)
         raw, _ = s.read_record(packed, 12)
-        m = s.Parser(raw.decode('utf-8-sig')).documents()[0]
+        docs = s.Parser(raw.decode('utf-8-sig')).documents()
+        m = docs[0]
         key = str(uuid.UUID(s.val(m[1])))
         row = external_data.extract_many(packed, {key}, partial_externals=declaration_only or key!=oid)[key]
-        if key in metadata:
+        if key in objects:
             raise ValueError('Duplicate context object')
-        metadata[key] = m
+        objects[key] = docs
         image[key] = s.inflate(base64.b64decode(row['data'], validate=True))
-        refs = {s.val(m[11][i]): s.val(m[11][i+1]) for i in range(1, len(m[11]), 2)}
-        records[key] = dict(local=s.val(m[8]), externals=refs)
+        records[key] = compiler_record_versions(m)
         for stream in row['externals']:
             if stream['name'] in image:
                 raise ValueError('Duplicate context stream')
             image[stream['name']] = s.inflate(base64.b64decode(stream['data'], validate=True))
-    return native_rows(image,metadata,records,oid)
+    return dict(image=image, objects=objects, versions=records)
+
+
+def rows(encoded_snapshots, oid, *, declaration_only=False):
+    data = snapshot_rows(encoded_snapshots, oid, declaration_only=declaration_only)
+    frames = {key: docs[0] for key, docs in data['objects'].items()}
+    return native_rows(data['image'], frames, data['versions'], oid)
 
 
 def metadata_name(metadata,oid):
@@ -64,6 +91,7 @@ def metadata_name(metadata,oid):
         m = metadata[key]; kind = labels.get(s.val(m[2])); name = s.val(m[9]); parent = s.val(m[3])
         if kind is None:
             raise ExportUnavailable('Unknown metadata class: '+s.val(m[2]))
+        kind = metadata_structure.xml_name(kind)
         if parent == s.ZERO:
             if kind != 'Configuration': raise ValueError('Root snapshot is not Configuration')
             return 'Configuration'
@@ -93,7 +121,7 @@ def stored_parent(image,frames,oid,platform):
     parent_kind=labels.get(s.val(frames[parent][2]),'')
     rules=[row for row in metadata_structure.profile(parent_kind)['collections']
         if row['storage']=='stored_name' and row.get('item_class_id')==s.val(m[2])]
-    plan=object_view_context.plan(image[parent],parent,parent_kind,platform)
+    plan=object_view_context.plan(image[parent],parent,parent_kind,platform,include_extension=True)
     if len(rules)!=1 or not any(row['class_id']==s.val(m[2]) and oid in row['ids'] for row in plan['collections']):
         raise ExportUnavailable('Stored object is absent from its native parent collection')
     compiled_graph.common_identity(s.Parser(image[oid].decode('utf-8-sig')).documents(),oid,s.val(m[9]))
@@ -146,39 +174,115 @@ def root_standalone(body, metadata, platform):
     return key
 
 
-def export(executable, platform, snapshots, oid, work, *, overrides=None, verify_form_owner=False,declaration_only=False,selected_assets=None,diagnostic_verifier=None,current_read=False):
+def qualify_subsystem_forms(raw, oid, image, frames, platform):
+    import partial_subsystem_content
+
+    def resolve(target):
+        label = metadata_identifiers.class_labels().get(s.val(frames[target][2]),'') if target in frames else ''
+        if not label.endswith('Form') or label=='CommonForm':
+            return None
+        selector = metadata_name(frames,target)
+        current = target
+        while s.val(frames[current][3])!=s.ZERO:
+            current = stored_parent(image,frames,current,platform)
+        return selector
+
+    return partial_subsystem_content.qualify_form_references(raw,lambda:image[oid],resolve)
+
+
+def external_source_proof_image(image, frames, oid, platform):
+    """Keep the selected branch and its dependencies in a temporary export image."""
+    import native_collections
+
+    root = s.val(frames[oid][3])
+    cls = metadata_identifiers.class_id('ExternalDataSource')
+    if s.val(frames[oid][2]) != cls or root not in image or root not in frames or s.val(frames[root][3]) != s.ZERO:
+        raise ValueError('Scoped external data source has no verified configuration owner')
+    _, groups, _ = native_collections.groups(image[root],root,'Configuration',platform,{cls})
+    peers = set(groups.get(cls,()))
+    if oid not in peers:
+        raise ValueError('External data source is absent from the native root registration')
+
+    def closure(seeds, *, references=False):
+        visiting = list(seeds)
+        visited = set()
+        while visiting:
+            key = visiting.pop()
+            if key in visited or key == root:
+                continue
+            visited.add(key)
+            if key not in frames:
+                continue
+            frame = frames[key]
+            visiting.extend(child for child,_ in metadata_context.children(frame))
+            if references:
+                visiting.extend(s.metadata_relations(frame[14]))
+                visiting.append(s.val(frame[3]))
+        return visited
+
+    required = closure({oid},references=True)
+    omitted = set()
+    for peer in peers-{oid}:
+        branch = closure({peer})
+        if peer in image:
+            _, members, _ = native_collections.groups(image[peer],peer,'ExternalDataSource',platform)
+            branch.update(closure(child for children in members.values() for child in children))
+        if branch.difference(image) and required.isdisjoint(branch):
+            omitted.update(branch)
+    if not omitted:
+        return image
+    owners = set(omitted)
+    for key in omitted&frames.keys():
+        owners.update(native_streams.identities(frames[key]))
+    projected = {name:raw for name,raw in image.items() if name.partition('.')[0] not in owners}
+    projected[root] = native_collections.project_root_members(image[root],root,platform,projected)
+    return projected
+
+
+def export(executable, platform, snapshots, oid, work, *, overrides=None, verify_form_owner=False,declaration_only=False,selected_assets=None,diagnostic_verifier=None,current_read=False,owned_assets_only=False,exclude_owned_assets=(),allow_external_source_projection=False):
+    ibcmd_runtime.require(executable)
     compiler_platform=platform_profiles.compiler_version(platform)
     supplied = snapshots.get('descriptions', {}) if isinstance(snapshots, dict) else {}
     native_input=snapshots.get('_native_input') if isinstance(snapshots,dict) else None
     snapshots = snapshots['snapshots'] if isinstance(snapshots, dict) else snapshots
     scoped_assets=None if selected_assets is None else set(selected_assets)
     if native_input is None:
-        image, selected = rows(snapshots, oid,declaration_only=declaration_only or scoped_assets is not None)
-        frames={}
-        for encoded in snapshots:
-            raw,_=s.read_record(s.decode_storage(encoded),12);m=s.Parser(raw.decode('utf-8-sig')).documents()[0]
-            frames[s.val(m[1])]=m
-    else:
-        frames={key:docs[0] for key,docs in native_input['objects'].items()}
-        records={key:row for key,row in native_input['versions'].items() if key in native_input['image']}
-        image,selected=native_rows(dict(native_input['image']),frames,records,oid)
+        native_input=snapshot_rows(snapshots,oid,declaration_only=declaration_only or scoped_assets is not None)
+    frames={key:docs[0] for key,docs in native_input['objects'].items()}
+    records={key:row for key,row in native_input['versions'].items() if key in native_input['image']}
+    image,selected=native_rows(dict(native_input['image']),frames,records,oid)
+    # A compiled projection can mix retained and newly generated version encodings.
+    owned_streams = {name for name, _ in repository_metadata.stream_values(frames[oid][11])}
     read_root=current_read and selected=='Configuration' and not declaration_only
     standalone=None
     if read_root and scoped_assets is None:
         standalone=root_standalone(image[oid],frames[oid],platform)
-        scoped_assets=set(serialization_context.external_versions(frames[oid][11]))
+        scoped_assets=owned_streams
     if declaration_only:
         # A previously read typed resource may need dependencies whose
         # declarations are not loaded yet. Do not ask the compiler to decode
         # that unrelated payload while discovering those declarations.
         support=lookup_assets(image,frames)
+        if selected.startswith('ExternalDataSource.') and '.Form.' in selected:
+            support.add(oid+'.0')
         image={name:raw for name,raw in image.items() if '.' not in name or name in support}
+    excluded=set(exclude_owned_assets)
+    if excluded and not owned_assets_only:
+        raise ValueError('Excluded native assets require a whole owned export')
+    if owned_assets_only:
+        # The verified native descriptor, rather than compiler discovery, defines
+        # the complete set of assets expected from the selected owner.
+        scoped_assets=owned_streams
+        if not excluded <= scoped_assets:
+            raise ValueError('Excluded native assets are absent from selected owner')
+        scoped_assets=scoped_assets-excluded
     if scoped_assets is not None:
         if declaration_only or not scoped_assets<=image.keys():raise ValueError('Missing selected native assets')
         form=metadata_identifiers.class_labels().get(s.val(frames[oid][2]),'').endswith('Form')
         support={oid+'.0'} if form and oid+'.0' in image else set()
         support.update(lookup_assets(image,frames))
-        image={name:raw for name,raw in image.items() if '.' not in name or name in scoped_assets|support}
+        readable=(scoped_assets|support)-excluded
+        image={name:raw for name,raw in image.items() if '.' not in name or name in readable}
     if overrides:
         if not overrides.keys()<=image.keys() or any(not isinstance(raw,bytes) for raw in overrides.values()):
             raise ValueError('Invalid selected export record overrides')
@@ -189,12 +293,188 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
         descriptions[key] = value
     kind = selected.split('.')[-2] if '.' in selected else selected
     context_plan = object_view_context.plan(image[oid], oid, kind, platform)
+    external_family = 'metadata_source.externaldatasource.malformed.canonical_empty_family'
 
-    def cf_fragment(keys,*,project_root=False,exact_streams=(),inverse_streams=(),declarations=None):
+    def qualify_references(files):
+        if kind=='Subsystem':
+            path=metadata_path(frames,oid)
+            files[path]=qualify_subsystem_forms(files[path],oid,image,frames,platform)
+        if kind=='ExternalDataSource':
+            import external_function_types
+
+            path=metadata_path(frames,oid)
+            files[path]=external_function_types.recover(files[path],oid,lambda:image[oid],
+                lambda wanted:external_function_types.record_aliases(wanted,frames,image,platform,lambda key:metadata_name(frames,key)))
+        if kind in ('Form','CommonForm'):
+            path=metadata_path(frames,oid).removesuffix('.xml')+'/Ext/Form.xml'
+            if path in files and oid+'.0' in image:
+                import external_form_types
+                from ibcmd_backend import root_identity
+
+                root=str(root_identity(image['root']))
+                files[path]=external_form_types.recover_addressed(files[path],image[oid+'.0'],image,root,platform)
+        return files
+
+    def cf_fragment(keys,*,project_root=False,exact_streams=(),inverse_streams=(),declarations=None,temporary_rows=None):
         import scoped_cf_export
-        return scoped_cf_export.selected(executable,platform,image,oid,keys,context_plan,descriptions,
+        export_image=image if temporary_rows is None else {**image,**temporary_rows}
+        if allow_external_source_projection and kind=='ExternalDataSource':
+            export_image=external_source_proof_image(export_image,frames,oid,platform)
+        files=scoped_cf_export.selected(executable,platform,export_image,oid,keys,context_plan,descriptions,
             kind=kind,definition=metadata_path(frames,oid),expected_name=s.val(frames[oid][9]) if kind!='Configuration' else None,
             project_root=project_root,exact_streams=exact_streams,inverse_streams=inverse_streams,declarations=declarations)
+        return qualify_references(files)
+
+    layout_key=oid+'.0'
+    if kind=='Task' or selected.startswith('Task.') and kind=='Template':
+        from task_template_export import project
+
+        try:
+            owner=oid if kind=='Task' else owned_template_parent(image,frames,oid,platform)
+            projected=project(image[owner],owner)
+            if projected is not None:
+                stored_parent(image,frames,owner,platform)
+                keys=set() if declaration_only else (scoped_assets if scoped_assets is not None else
+                    owned_streams)
+                temporary={oid:projected[0]} if kind=='Task' else None
+                return cf_fragment(keys,temporary_rows=temporary)
+        except ValueError as error:
+            raise ExportUnavailable('Compiler cannot verify the Task template fragment: '+str(error)) from error
+
+    if kind in ('Constant', 'ExchangePlan', 'DataProcessor', 'ChartOfCharacteristicTypes', 'Catalog', 'Document'):
+        import native_export_recovery
+
+        try:
+            projected = native_export_recovery.declaration_projection(image[oid], oid, kind)
+        except ValueError:
+            projected = None
+        if projected is not None:
+            try:
+                stored_parent(image, frames, oid, platform)
+                keys = set() if declaration_only else (owned_streams
+                                                      if scoped_assets is None else scoped_assets)
+                return cf_fragment(keys)
+            except ValueError as error:
+                raise ExportUnavailable('Compiler cannot verify the scoped declaration: ' + str(error)) from error
+
+    if (not declaration_only and kind in ('Template','CommonTemplate') and layout_key in image
+            and (scoped_assets is None or layout_key in scoped_assets)):
+        import native_export_recovery
+
+        try:
+            recoverable = native_export_recovery.can_recover(
+                native_streams.template_content_code(kind,image[oid]),image[layout_key])
+        except ValueError:
+            recoverable = False
+        if recoverable:
+            try:
+                stored_parent(image,frames,oid,platform)
+                keys=owned_streams if scoped_assets is None else scoped_assets
+                return cf_fragment(keys)
+            except ValueError as error:
+                raise ExportUnavailable('Compiler cannot verify the scoped template: '+str(error)) from error
+
+    if (not declaration_only and kind in ('Form','CommonForm') and layout_key in image
+            and (scoped_assets is None or layout_key in scoped_assets)):
+        from form_conditional_appearance import has_verified_rules
+        from form_layout_properties import UnknownNativeValue, has_explicit_native
+        from legacy_form_visual_export import UnverifiedLegacyLayout, project, project_column_groups
+
+        try:
+            legacy_layout=project(image[layout_key],strict=True)
+            scoped_layout=(legacy_layout is None and platform_profiles.legacy(platform)
+                           and (has_explicit_native(image[layout_key]) or has_verified_rules(image[layout_key])
+                                or bool(project_column_groups(image[layout_key])[1])))
+        except (UnverifiedLegacyLayout,UnknownNativeValue) as error:
+            raise ExportUnavailable('Compiler cannot verify the managed form layout: '+str(error)) from error
+        if legacy_layout is not None or scoped_layout:
+            import native_collections
+
+            keys=owned_streams if scoped_assets is None else scoped_assets
+            owner=stored_parent(image,frames,oid,platform)
+            root,=(key for key,frame in frames.items() if s.val(frame[3])==s.ZERO)
+            labels=metadata_identifiers.class_labels()
+            temporary={key:native_collections.project_members(
+                image[key],key,labels[s.val(frames[key][2])],platform,image) for key in {owner,root}}
+            try:
+                return cf_fragment(keys,temporary_rows=temporary)
+            except ValueError as error:
+                raise ExportUnavailable('Compiler cannot verify the managed form layout: '+str(error)) from error
+
+    if selected.startswith('ExternalDataSource.') and (kind in ('Table','Cube','DimensionTable','Form')
+            or kind=='ExternalDataSource' and declaration_only):
+        import native_collections
+
+        parent=oid
+        while s.val(frames[parent][3])!=s.ZERO:
+            parent=stored_parent(image,frames,parent,platform)
+        labels=metadata_identifiers.class_labels()
+        temporary={}
+        for key in frames.keys() & image.keys():
+            cls=labels.get(s.val(frames[key][2]))
+            if cls in ('Configuration','ExternalDataSource','Table','Cube','DimensionTable'):
+                temporary[key]=native_collections.project_members(image[key],key,cls,platform,image)
+        keys=set() if declaration_only else (scoped_assets if scoped_assets is not None
+            else owned_streams)
+        try:
+            return cf_fragment(keys,temporary_rows=temporary)
+        except ValueError as error:
+            raise ExportUnavailable('Compiler cannot verify the external data source fragment: '+str(error)) from error
+
+    if owned_assets_only and kind=='Form':
+        stored_parent(image,frames,oid,platform)
+        try:
+            return cf_fragment(scoped_assets)
+        except ValueError as error:
+            raise ExportUnavailable('Compiler cannot verify the owned form fragment: '+str(error)) from error
+
+    def external_source_projection():
+        from native_collections import project_members
+
+        return {oid: project_members(image[oid], oid, kind, platform, set())}
+
+    if kind in ('FunctionalOption','FunctionalOptionsParameter'):
+        # The selected row exporter can omit named references in options
+        # and references to embedded register dimensions in parameters.
+        if s.metadata_relations(frames[oid][14]).keys()-image.keys():
+            raise ExportUnavailable('Functional option or parameter reference bodies are missing')
+        return cf_fragment(scoped_assets or ())
+
+    if kind=='ChartOfAccounts':
+        import chart_flag_export
+        import zero_subkonto_predefined
+
+        keys=scoped_assets
+        if keys is None:
+            keys=set() if declaration_only else owned_streams
+        accounts=oid+zero_subkonto_predefined.SUFFIX
+        projected_accounts=(accounts in keys and accounts in image and
+            zero_subkonto_predefined.needs_projection(image[oid],image[accounts],oid,platform))
+        if projected_accounts or chart_flag_export.try_project(image[oid],oid,platform) is not None:
+            if not keys<=image.keys():
+                raise ExportUnavailable('Missing native assets for scoped chart export')
+            try:
+                return cf_fragment(keys)
+            except ValueError as error:
+                raise ExportUnavailable('Compiler cannot verify the scoped chart: '+str(error)) from error
+
+    if kind=='ChartOfCalculationTypes' and not declaration_only:
+        import native_predefined_reader
+
+        key=oid+native_predefined_reader.FAMILIES[kind][1]
+        keys=owned_streams if scoped_assets is None else scoped_assets
+        if key in keys and key in image and native_predefined_reader.calculation_references(image[key]):
+            if not keys<=image.keys():raise ExportUnavailable('Missing native assets for scoped calculation export')
+            return cf_fragment(keys)
+
+    if not declaration_only:
+        import projected_index_export
+
+        route=projected_index_export.ROUTES.get(kind)
+        keys=owned_streams if scoped_assets is None else scoped_assets
+        if route is not None and oid+route[0] in keys:
+            if not keys<=image.keys():raise ExportUnavailable('Missing native assets for scoped additional index export')
+            return cf_fragment(keys)
 
     if scoped_assets is not None and (
             kind=='Configuration' and (read_root or any(native_streams.routes(kind).get('.'+key.partition('.')[2],{}).get('codec')
@@ -207,6 +487,15 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
             path=standalone_exchange.PATH
             files[path]=standalone_exchange.restore_settings(files[path],image[standalone],oid,context_plan['collections'],descriptions)
         return files
+    if kind=='Subsystem' and selected.count('.')>=3 and (declaration_only or scoped_assets is not None):
+        # A selected subsystem can be exported relative to its own subtree.
+        # The scoped CF instead verifies the declaration under its real ancestors.
+        try:
+            stored_parent(image,frames,oid,platform)
+            return cf_fragment(scoped_assets or ())
+        except ValueError:
+            pass
+
     parent=owned_template_parent(image,frames,oid,platform)
     converter_oid=parent if parent is not None else oid
     converter_selected=metadata_name(frames,converter_oid)
@@ -234,73 +523,103 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
     tables = validation.get('tables', [])
     if len(tables) != 1: raise ExportUnavailable('Missing scoped compiler coverage')
     coverage = tables[0].get('source_assets', {})
+    inventory = tables[0].get('metadata_root_inventory', {})
     template_misses=set()
     affected_rows=coverage.get('affected_assets',[])
     family_code='source_asset.discovery.metadata_decode_miss.family'
+    if (converter_oid==oid and len(affected_rows)==1 and coverage.get('status')=='unknown'
+            and coverage.get('reasons')=={family_code:1} and coverage.get('missing')==1
+            and type(coverage.get('emitted')) is int and coverage.get('expected')==coverage['emitted']+1
+            and not any(coverage.get(key,0) for key in ('opaque','opaque_property_count'))
+            and inventory.get('expected')==inventory.get('emitted')==inventory.get('missing')==0
+            and not inventory.get('entries')):
+        missing=affected_rows[0]
+        if (missing.get('source_row_id'),missing.get('code'),missing.get('classification'))==(
+                oid,family_code,'source_asset_candidate_missing'):
+            keys=scoped_assets if scoped_assets is not None else set()
+            if scoped_assets is None and not declaration_only:
+                keys=owned_streams
+            if not keys<=image.keys():raise ExportUnavailable('Missing native assets for scoped CF export')
+            if kind == 'ExternalDataSource':
+                try:
+                    return cf_fragment(keys, temporary_rows=external_source_projection())
+                except ValueError as error:
+                    raise ExportUnavailable('Compiler cannot verify the external data source fragment: ' + str(error)) from error
+            return cf_fragment(keys,project_root=kind=='Configuration')
+    # A selected Help stream can produce a discovery warning without
+    # increasing the number of missing declarations in the same report.
+    # Its index and exact page/attachment bytes are checked below.
+    help_rows=[row for row in affected_rows if scoped_assets is not None
+        and row.get('source_row_id') in scoped_assets
+        and row.get('code') in ('source_asset.discovery.form_help_decoder_failed','source_asset.discovery.help_decoder_failed')
+        and row.get('classification')=='source_asset_candidate_missing'
+        and row['source_row_id'].partition('.')[0]==oid
+        and native_streams.routes(kind).get('.'+row['source_row_id'].partition('.')[2],{}).get('codec')=='Help']
+    help_proofs={row['source_row_id'] for row in help_rows}
     for row in affected_rows:
         key=row.get('source_row_id')
         if row.get('code')==family_code and row.get('classification')=='source_asset_candidate_missing' and key in image and key in frames:
             if owned_template_parent(image,frames,key,platform) is not None:template_misses.add(key)
-    template_discovery_complete=(bool(template_misses) and len(affected_rows)==len(template_misses)
-        and coverage.get('reasons')=={family_code:len(template_misses)} and coverage.get('missing')==len(template_misses)
+    expected_reasons=Counter(row['code'] for row in help_rows)
+    expected_reasons[family_code]=len(template_misses)
+    template_discovery_complete=(bool(template_misses) and len(affected_rows)==len(template_misses)+len(help_rows)
+        and coverage.get('reasons')==expected_reasons and coverage.get('missing')==len(template_misses)
         and coverage.get('expected')==coverage.get('emitted',0)+len(template_misses)
         and not any(coverage.get(key,0) for key in ('opaque','opaque_property_count')))
     owner_verified=False
+    owner_code='source_asset.form_owner_resolution.uncertain'
+    owner_rows=[row for row in affected_rows if row.get('code')==owner_code]
+    # Scoped diagnostics can also report an unrequested sibling form.
+    scoped_owner_rows=([row for row in owner_rows if row.get('source_row_id') in scoped_assets|{oid+'.0'}]
+                       if scoped_assets is not None else owner_rows)
     if (verify_form_owner and coverage.get('status')=='unknown'
-            and coverage.get('reasons')=={'source_asset.form_owner_resolution.uncertain':1}):
+            and len(scoped_owner_rows)==1 and len(owner_rows)==len(affected_rows)
+            and coverage.get('reasons')=={owner_code:len(owner_rows)}):
         import compiled_graph,metadata_context
         selected_meta=frames[oid];parent=s.val(selected_meta[3])
         selected_kind=metadata_identifiers.class_labels().get(s.val(selected_meta[2]),'')
         declared=[]
         if parent in frames:
             parent_kind=metadata_identifiers.class_labels().get(s.val(frames[parent][2]),'')
-            parent_plan=object_view_context.plan(image[parent],parent,parent_kind,platform)
+            parent_plan=object_view_context.plan(image[parent],parent,parent_kind,platform,include_extension=True)
             declared=[(key,row['class_id']) for row in parent_plan['collections'] for key in row['ids']]
         if (selected_kind.endswith('Form') and parent in frames
                 and (oid,s.val(selected_meta[2])) in declared):
             compiled_graph.common_identity(s.Parser(image[oid].decode('utf-8-sig')).documents(),oid,s.val(selected_meta[9]))
-            affected=coverage.get('affected_assets',[])
-            owner_verified=(len(affected)==1 and affected[0].get('source_row_id')==oid+'.0')
+            owner_verified=scoped_owner_rows[0].get('source_row_id')==oid+'.0'
     if not declaration_only and scoped_assets is None and not template_discovery_complete and ((not owner_verified and (coverage.get('status') != 'complete' or coverage.get('candidate_set_complete') is not True))
             or not isinstance(coverage.get('expected'), int) or coverage.get('expected') != coverage.get('emitted')
             or any(coverage.get(key, 0) for key in ('opaque', 'missing', 'opaque_property_count'))):
         raise ExportUnavailable('Compiler reports incomplete selected source assets')
-    help_proofs=set();roundtrip_proofs=set()
+    roundtrip_proofs=set()
     if scoped_assets is not None:
         affected=[row for row in coverage.get('affected_assets',[]) if row.get('source_row_id') in scoped_assets
-            and not (owner_verified and row.get('code')=='source_asset.form_owner_resolution.uncertain')]
-        # Some scoped reports mark a Help row as a discovery miss even
-        # after emitting it. Accept it only if the independent native reader
-        # below proves every index entry and exact page/attachment byte.
-        help_rows=[row for row in affected if row.get('code') in ('source_asset.discovery.form_help_decoder_failed','source_asset.discovery.help_decoder_failed')
-            and row.get('classification')=='source_asset_candidate_missing'
-            and row.get('source_row_id','').partition('.')[0]==oid
-            and native_streams.routes(kind).get('.'+row['source_row_id'].partition('.')[2],{}).get('codec')=='Help']
-        help_proofs={row['source_row_id'] for row in help_rows}
-        affected=[row for row in affected if row not in help_rows]
+            and row not in help_rows and not (owner_verified and row.get('code')=='source_asset.form_owner_resolution.uncertain')]
         if diagnostic_verifier is not None:
             reversible={'source_asset.discovery.predefined_data_decoder_failed':'Predefined',
                 'source_asset.discovery.role_rights_decoder_failed':'Rights',
                 'source_asset.discovery.command_interface_decoder_failed':'CommandInterface'}
-            roundtrip_proofs={row['source_row_id'] for row in affected
+            reversible_rows=[row for row in affected
                 if row.get('code') in reversible
                 and row.get('classification')=='source_asset_candidate_missing'
                 and row.get('source_row_id','').partition('.')[0]==oid
-                and native_streams.routes(kind).get('.'+row['source_row_id'].partition('.')[2],{}).get('codec')==reversible[row['code']]}
-            affected=[row for row in affected if row.get('source_row_id') not in roundtrip_proofs]
-        if affected or coverage.get('opaque_property_count',0):
+                and native_streams.routes(kind).get('.'+row['source_row_id'].partition('.')[2],{}).get('codec')==reversible[row['code']]]
+            roundtrip_proofs={row['source_row_id'] for row in reversible_rows}
+            affected=[row for row in affected if row not in reversible_rows]
+        if coverage.get('opaque_property_count',0):
             raise ExportUnavailable('Compiler reports unsupported properties in requested native assets')
+        if affected:
+            raise UnexportableAssets(row['source_row_id'] for row in affected)
 
     inventory_children=set()
-    def verified_fragment(*,project_root=False):
+    def verified_fragment(*,project_root=False,temporary_rows=None):
         declarations={key:(metadata_path(frames,key),metadata_name(frames,key).split('.')[-2],s.val(frames[key][9]))
                       for key in (template_misses|inventory_children)-{oid}}
         files=cf_fragment(scoped_assets or (),project_root=project_root,exact_streams=help_proofs,
-                          inverse_streams=roundtrip_proofs,declarations=declarations)
+                          inverse_streams=roundtrip_proofs,declarations=declarations,temporary_rows=temporary_rows)
         if roundtrip_proofs:diagnostic_verifier(files,roundtrip_proofs)
         return files
 
-    inventory=tables[0].get('metadata_root_inventory', {})
     if declaration_only or scoped_assets is not None:
         root_complete=(inventory.get('expected')==1 and inventory.get('emitted')==1)
         entries=inventory.get('entries',[])
@@ -330,18 +649,55 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
             diagnostic=next((row.get('diagnostic') or {} for row in inventory.get('entries',[])
                 if row.get('uuid')==converter_oid and not row.get('emitted_path')), {})
             code=diagnostic.get('code')
-            if (kind=='Configuration' and code=='metadata_source.unknown.malformed.legacy_option_none'
-                    and inventory.get('candidate_set_complete') is True
-                    and inventory.get('expected')==inventory.get('missing')==1 and inventory.get('emitted')==0):
+            single_missing = (inventory.get('candidate_set_complete') is True
+                              and inventory.get('expected') == inventory.get('missing') == 1 and inventory.get('emitted') == 0)
+            filter_content_context=(code=='metadata_source.filtercriterion.unresolved.filter_criterion_resolver'
+                    and diagnostic.get('collection_role')=='content' and diagnostic.get('structural_signature')=='missing_reference'
+                    and diagnostic.get('reference_uuid') in context_plan.get('feature_references',()))
+            filter_type_context=(code in ('metadata_source.filtercriterion.invariant.filter_criterion_resolver',
+                                          'metadata_source.filtercriterion.unresolved.filter_criterion_resolver')
+                    and diagnostic.get('collection_role')=='pattern'
+                    and diagnostic.get('structural_signature') in ('invalid_reference','missing_reference'))
+            if single_missing and kind=='FilterCriterion' and (filter_content_context or filter_type_context):
                 try:
-                    return verified_fragment(project_root=True)
+                    return verified_fragment()
                 except ValueError as error:
-                    raise ExportUnavailable('Compiler cannot render the scoped configuration fragment: '+str(error)) from error
+                    raise ExportUnavailable('Compiler cannot verify the filter criterion fragment: '+str(error)) from error
+            if single_missing and kind == 'ExternalDataSource' and code == external_family:
+                children = {child for group in context_plan['collections'] for child in group['ids']}
+                if children or allow_external_source_projection:
+                    try:
+                        return verified_fragment(temporary_rows=external_source_projection())
+                    except ValueError as error:
+                        raise ExportUnavailable('Compiler cannot verify the external data source fragment: ' + str(error)) from error
+            empty_option_diagnostic = {
+                'Configuration': 'metadata_source.unknown.malformed.legacy_option_none',
+                'SettingsStorage': 'metadata_source.settingsstorage.unknown.legacy_option_none',
+            }.get(kind)
+            if single_missing and empty_option_diagnostic is not None and code==empty_option_diagnostic:
+                try:
+                    if kind=='Configuration':
+                        return verified_fragment(project_root=True)
+                    form_names={child:metadata_name(frames,child)
+                        for row in context_plan['collections'] if row['tag']=='Form'
+                        for child in row['ids'] if child in frames
+                        and (s.val(frames[child][2]),s.val(frames[child][3]))==(row['class_id'],oid)}
+                    projected,roles=native_form_roles.project_settings_storage_for_export(image[oid],form_names)
+                    files=verified_fragment(temporary_rows={oid:projected})
+                    path=metadata_path(frames,oid)
+                    files[path]=native_form_roles.restore_settings_storage_export(files[path],roles)
+                    return files
+                except ValueError as error:
+                    raise ExportUnavailable('Compiler cannot render the scoped metadata fragment: '+str(error)) from error
             raise ExportUnavailable('Compiler cannot render the complete scoped metadata declaration'+(': '+str(code) if code else ''))
     for row in inventory.get('entries', []):
         if row.get('uuid') == converter_oid and not row.get('emitted_path'):
             diagnostic = row.get('diagnostic') or {}
             raise ExportUnavailable('Compiler cannot render selected XML: '+diagnostic.get('code', 'unknown'))
+    if kind=='Role' and roundtrip_proofs:
+        # The selected exporter can return a Rights.xml without entries for
+        # inline fields. CF discovery resolves them from the addressed bodies.
+        return verified_fragment()
     try:
         result = subprocess.run([str(executable), 'objects', 'export', '--rows-dir', str(source),
                                  '--target-dir', str(target), '--object', converter_selected, '--platform', compiler_platform],
@@ -349,10 +705,18 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
     except subprocess.TimeoutExpired:
         raise ExportUnavailable('ibcmd selected-object export timed out') from None
     if result.returncode:
+        if (allow_external_source_projection and kind=='ExternalDataSource' and scoped_assets is not None
+                and external_family.encode('ascii') in result.stderr):
+            try:
+                return verified_fragment(temporary_rows=external_source_projection())
+            except ValueError as error:
+                raise ExportUnavailable('Compiler cannot verify the external data source fragment: ' + str(error)) from error
         if ((declaration_only or scoped_assets is not None)
                 and b'selected source asset conversion is incomplete:' in result.stderr):
             try:
                 return verified_fragment()
+            except OmittedPredefinedExport:
+                raise
             except ValueError as error:
                 raise ExportUnavailable('Compiler cannot verify the scoped resource fragment: '+str(error)) from error
         message = (result.stderr or result.stdout).decode('utf-8', errors='replace')[:2000]
@@ -372,7 +736,7 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
         raw = path.read_bytes(); total += len(raw)
         if total > s.MAX_STORAGE_BYTES: raise ValueError('Oversized selected export')
         if not declaration_only:files[name.replace('\\', '/')] = raw
-        if path.suffix.lower() == '.xml':
+        if xml_compare.xml_source_file(name):
             if b'<!DOCTYPE' in raw.upper(): raise ValueError('DOCTYPE is unsupported')
             node = E.fromstring(raw)
             for child in node if node.tag=='{http://v8.1c.ru/8.3/MDClasses}MetaDataObject' else ():
@@ -391,12 +755,12 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
     if required_declarations-proven_declarations:raise ExportUnavailable('Compiler omitted a proven owned template declaration or stored child')
     if not found: raise ExportUnavailable('Selected UUID missing from compiler XML')
     if parent is not None and not declaration_only:
-        definition=next(name for name,raw in files.items() if name.endswith('.xml') and E.fromstring(raw).tag.endswith('}MetaDataObject')
+        definition=next(name for name,raw in files.items() if xml_compare.xml_source_file(name) and E.fromstring(raw).tag.endswith('}MetaDataObject')
             and any(child.get('uuid')==oid for child in E.fromstring(raw)))
         files={name:raw for name,raw in files.items() if name==definition or name.startswith(definition[:-4]+'/')}
     if (owner_verified and not declaration_only) or scoped_assets is not None:
         import export_coverage
-        definition=next(name for name,raw in files.items() if name.endswith('.xml') and E.fromstring(raw).tag.endswith('}MetaDataObject')
+        definition=next(name for name,raw in files.items() if xml_compare.xml_source_file(name) and E.fromstring(raw).tag.endswith('}MetaDataObject')
                         and any(child.get('uuid')==oid for child in E.fromstring(raw)))
         node=next(child for child in E.fromstring(files[definition]) if child.get('uuid')==oid)
         selected_kind=node.tag.rsplit('}',1)[-1]
@@ -423,20 +787,42 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
         bindings=export_coverage.require_complete_export(owned,{oid:dict(id=oid,kind=selected_kind,path=definition,node=node)},files,exact_streams=help_proofs)
         if scoped_assets is not None:files={name:raw for name,raw in files.items() if name==definition or name in bindings}
     if roundtrip_proofs:diagnostic_verifier(files,roundtrip_proofs)
-    return files
+    if kind=='Form' and selected.startswith('ChartOfCalculationTypes.'):
+        import calculation_form_export
+
+        layout=metadata_path(frames,oid).removesuffix('.xml')+'/Ext/Form.xml'
+        if layout in files:
+            def load_native():
+                owner=stored_parent(image,frames,oid,platform)
+                stream=image.get(oid+'.0')
+                if stream is None:
+                    raise ExportUnavailable('Calculation form native layout is missing')
+                body=calculation_form_export.native_owner(image[owner],owner,oid,s.val(frames[owner][9]),platform)
+                return body,stream
+
+            try:files[layout]=calculation_form_export.recover(files[layout],load_native)
+            except ValueError as error:
+                raise ExportUnavailable('Cannot verify calculation form paths: '+str(error)) from error
+    return qualify_references(files)
+
+
+def metadata_declaration(files, oid):
+    import partial_structure
+    declarations=[]
+    for name,raw in files.items():
+        if not xml_compare.xml_source_file(name):continue
+        node=E.fromstring(raw)
+        if node.tag==partial_structure.export.Q+'MetaDataObject' and len(node)==1 and node[0].get('uuid')==oid:
+            declarations.append((name,node[0]))
+    if len(declarations)!=1:raise ValueError('Selected file ownership requires one metadata declaration')
+    return declarations[0]
 
 
 def owned_files(files,oid):
     """A stored child's emitted declaration is context, not an owner's file."""
     import partial_structure
-    declarations=[]
-    for name,raw in files.items():
-        if not name.endswith('.xml'):continue
-        node=E.fromstring(raw)
-        if node.tag==partial_structure.export.Q+'MetaDataObject' and len(node)==1 and node[0].get('uuid')==oid:
-            declarations.append((name,node[0]))
-    if len(declarations)!=1:raise ValueError('Selected file ownership requires one metadata declaration')
-    name,node=declarations[0]
+
+    name,node=metadata_declaration(files,oid)
     children={path for path,_ in partial_structure.child_paths(node,name).values()}
     return {path:raw for path,raw in files.items() if not any(path==child or path.startswith(child[:-4]+'/') for child in children)}
 
@@ -478,16 +864,12 @@ def compare(request):
             except ExportUnavailable as error:
                 return dict(status='unavailable', side=side, reason=str(error), representation='xml')
     files = []
+    include_payloads = request.get('include_payloads', True)
     for name in sorted(set(sides['before']) | set(sides['after'])):
         before, after = sides['before'].get(name), sides['after'].get(name)
         if before == after: continue
-        a, b = object_changes.value(before), object_changes.value(after)
-        row = dict(path=name, before=a, after=b, action='create' if before is None else 'delete' if after is None else 'modify')
-        if all(v['format'] == 'text' for v in (a, b) if v is not None):
-            if sum(len(v) for v in (before, after) if v is not None) <= object_changes.MAX_DIFF_TEXT:
-                row['diff'] = object_changes.text_diff(a['text'] if a else '', b['text'] if b else '', name)
-            else: row['diff_omitted'] = 'text_size_limit'
-        if name.lower().endswith('.xml'):
+        row = dict(path=name, **object_changes.comparison_record(before, after, name, include_payloads=include_payloads))
+        if xml_compare.xml_source_file(name):
             left, right = properties(before), properties(after)
             row['properties'] = [dict(path=key, before=left.get(key), after=right.get(key))
                                  for key in sorted(set(left) | set(right)) if left.get(key) != right.get(key)]
@@ -495,14 +877,36 @@ def compare(request):
     return dict(status='available', representation='xml', files=files)
 
 
-def read_context(request):
-    oid=str(uuid.UUID(request['object_id']))
-    storage=s.decode_storage(request['snapshot'])
-    (_,docs,compressed,streams),=external_data.iter_native(storage,{oid},partial_externals=True)
-    metadata=docs[0];body=s.inflate(compressed);platform=request['platform']
+def snapshot_context(oid, platform, body, metadata, streams):
     kind=metadata_identifiers.class_labels()[s.val(metadata[2])]
-    result=object_view_context.plan(body,oid,kind,platform)
+    relations=s.metadata_relations(metadata[14])
+    result=object_view_context.plan(body,oid,kind,platform,relations=relations)
     resource_refs=set()
+    if kind=='ChartOfAccounts' and streams:
+        import native_predefined_reader
+
+        if oid+native_predefined_reader.FAMILIES[kind][1] in streams:
+            provider=native_predefined_reader.account_dimension_owner(body,oid,platform)
+            if provider is not None:result['predefined_resource_dependencies']=[provider]
+    if kind=='ChartOfCalculationTypes' and streams:
+        import native_predefined_reader
+
+        key=oid+native_predefined_reader.FAMILIES[kind][1]
+        if key in streams:
+            providers=native_predefined_reader.calculation_references(s.inflate(streams[key]))-{oid}
+            if providers:result['predefined_resource_dependencies']=sorted(providers)
+    if streams and relations:
+        import metadata_references
+
+        for suffix,route in native_streams.routes(kind).items():
+            key=oid+suffix;codec=route['codec']
+            if codec not in ('ManagedForm','Flowchart') or key not in streams:continue
+            try:
+                if any(metadata_references.resource_value_pairs(codec,s.inflate(streams[key]))):
+                    result['predefined_resource_dependencies']=sorted(relations.keys()-{oid,s.ZERO})
+            except (ValueError,TypeError,IndexError,UnicodeError):
+                # The exporter still handles resource layouts outside the known native readers.
+                continue
     if kind=='Configuration' and streams:
         try:
             owners={identity:dict(kind=kind,object_id=oid) for identity in native_streams.identities(metadata)}
@@ -519,7 +923,16 @@ def read_context(request):
                 # Keep the native result available. XML export checks every selected record.
                 continue
     result['references']=sorted((set(result['references'])|resource_refs)-{oid,s.ZERO})
-    result['dependencies']=sorted((set(s.metadata_relations(metadata[14]))|resource_refs)-{oid,s.ZERO})
+    result['dependencies']=sorted((relations.keys()|resource_refs)-{oid,s.ZERO})
+    return result
+
+
+def read_context(request):
+    oid=str(uuid.UUID(request['object_id']))
+    storage=s.decode_storage(request['snapshot'])
+    (_,docs,compressed,streams),=external_data.iter_native(storage,{oid},partial_externals=True)
+    metadata=docs[0]
+    result=snapshot_context(oid,request['platform'],s.inflate(compressed),metadata,streams)
     context=request.get('context')
     if 'context_file' in request:
         if context is not None:raise ValueError('Multiple sources for addressed graph')
@@ -531,11 +944,12 @@ def read_context(request):
 
 def addressed_context(context, oid, metadata, plan, context_names):
     """Resolve names via one graph and select only the bodies required by ibcmd."""
-    rows={}
+    rows={};native_rows={};feature_references=plan.get('feature_references')
     for key,docs in metadata_context.iter_context_objects(context):
         row=docs[0]
         if key==oid:serialization_context.validate_metadata(metadata,row,oid)
         rows[key]=dict(id=key,class_id=s.val(row[2]),parent_id=s.val(row[3]),name=s.val(row[9]))
+        if feature_references:native_rows[key]=row
     if oid not in rows:raise ValueError('Selected object is absent from addressed context')
     registered=set()
     for collection in plan['collections']:
@@ -547,8 +961,10 @@ def addressed_context(context, oid, metadata, plan, context_names):
     names=set(context_names)
     parents={rows[oid]['parent_id']}-{s.ZERO}
     if not parents<=rows.keys():raise ValueError('Selected parent is absent from addressed context')
-    candidates=(registered|set(plan['dependencies'])|set(plan['references'])|parents)&rows.keys()
-    pending=list((set(plan['references'])|parents)&rows.keys())
+    references=set(plan['references'])
+    if feature_references:references.update(object_view_context.reference_owners(native_rows.items(),feature_references))
+    candidates=(registered|set(plan['dependencies'])|references|parents)&rows.keys()
+    pending=list((references|parents)&rows.keys())
     pending.extend(key for key in candidates if rows[key]['name'] in names)
     bodies=set()
     while pending:

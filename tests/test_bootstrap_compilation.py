@@ -31,7 +31,14 @@ class BootstrapCompilationTests(unittest.TestCase):
         def monitor(driver,*args):
             if args[:2]==('cf','export') and Path(args[2])==source:raise AssertionError('Do not export the complete source')
             if args[:2]==('cf','bootstrap'):
-                scopes.append(sorted(path.relative_to(args[2]).as_posix() for path in Path(args[2]).rglob('*.xml')))
+                files=sorted(path.relative_to(args[2]).as_posix() for path in Path(args[2]).rglob('*.xml'))
+                from root_asset_export import DECODER_MODULE
+
+                if (Path(args[2])/DECODER_MODULE).is_file():
+                    # The inverse root-asset exporter has a separate temporary declaration.
+                    self.assertEqual(files,['Configuration.xml'])
+                else:
+                    scopes.append(files)
             return execute(driver,*args)
         with mock.patch.object(ibcmd_backend.Compiler,'execute',monitor):dto,compiled=self.case.prepare()
         proof=compiled['compilation_context'];self.assertEqual(len(proof['object_ids']),3)

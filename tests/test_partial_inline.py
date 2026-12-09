@@ -95,6 +95,11 @@ class PartialInlineTests(unittest.TestCase):
         return result
 
     def test_add_rename_delete_promote_and_reprepare_through_the_same_entry(self):
+        definition=self.path.relative_to(self.case.working).as_posix()
+        sparse={name for name,row in self.case.coverage['files'].items() if row['owner_ids']==[self.oid] and name!=definition}
+        self.assertTrue(sparse)
+        for name in sparse:
+            (self.case.working/name).unlink(missing_ok=True)
         self.add_attribute();dto,compiled=self.case.prepare()
         self.assertEqual(set(self.packet_features(dto)),self.original_features|{self.feature});self.assertEqual(set(dto['verification'][0]['features']),self.original_features|{self.feature})
         self.assertEqual(compiled['inline_changes'][self.oid]['added'],[self.feature])
@@ -108,6 +113,7 @@ class PartialInlineTests(unittest.TestCase):
         dto,compiled=self.case.prepare();self.assertEqual(set(self.packet_features(dto)),self.original_features)
         self.assertEqual(compiled['inline_changes'][self.oid]['removed'],[self.feature])
         self.model.advance(dto,compiled);self.assertFalse(self.plan()['has_changes'])
+        self.assertFalse(any((self.case.working/name).exists() for name in sparse))
 
     def test_partial_cf_preserves_root_owner_when_adding_inline_attribute(self):
         objects=metadata_context.context_objects(self.case.data['context'])
@@ -141,10 +147,28 @@ class PartialInlineTests(unittest.TestCase):
         self.path.write_text(text.replace('<Name>'+self.owner_name+'</Name>','<Name>RenamedCatalog</Name>'),encoding='utf-8')
         with self.assertRaisesRegex(ValueError,'whole partial parent|whole parent registration'):self.plan()
 
-    def test_new_tabular_section_uses_generated_types_and_inline_features(self):
+    def test_tabular_section_addition_and_deletion_use_compiled_generated_types(self):
+        import compiled_dependencies,xml_namespaces
+
         added=self.add_tabular();dto,compiled=self.case.prepare()
         self.assertEqual(set(self.packet_features(dto)),self.original_features|added)
         self.assertEqual(set(compiled['inline_changes'][self.oid]['added']),added)
+        self.model.advance(dto,compiled);self.assertFalse(self.plan()['has_changes'])
+
+        raw=self.path.read_text(encoding='utf-8-sig')
+        tree,scopes=xml_namespaces.parse(raw)
+        children=tree[0].find(self.q+'ChildObjects')
+        section,=(node for node in children.findall(self.q+'TabularSection') if node.get('uuid') in added)
+        types=compiled_dependencies.generated_owners(dict(id=self.oid,node=tree[0]))
+        retired=set().union(*(types.get(oid,set()) for oid in added))
+        self.assertTrue(retired)
+        children.remove(section)
+        self.path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
+        with mock.patch.object(partial_dependencies,'check_inline_deletions',wraps=partial_dependencies.check_inline_deletions) as check:
+            dto,compiled=self.case.prepare()
+            self.assertEqual(check.call_args.kwargs['deleted_types'],retired)
+        self.assertEqual(set(self.packet_features(dto)),self.original_features)
+        self.assertEqual(set(compiled['inline_changes'][self.oid]['removed']),added)
         self.model.advance(dto,compiled);self.assertFalse(self.plan()['has_changes'])
 
     def test_feature_readback_must_match_even_when_native_body_is_correct(self):
@@ -192,9 +216,8 @@ class RetainedInlineReferenceTests(unittest.TestCase):
 
     def check(self,raw):
         image={self.oid:self.body,self.key:raw}
-        with mock.patch.object(ibcmd_backend,'read_records',return_value=image) as read:
-            partial_dependencies.check_inline_deletions(Path('unused.cf'),self.data,self.state,self.rows,self.objects,{}, {},{},self.removed,Path('.'))
-        return read
+        partial_dependencies.check_inline_deletions(None,self.data,self.state,self.rows,self.objects,{}, {},{},self.removed,Path('.'),
+            read_source=lambda names:{name:image[name] for name in names})
 
     def test_retained_native_form_reference_rejects_deletion_and_clearing_allows_it(self):
         with self.assertRaisesRegex(ValueError,'references deleted metadata'):self.check(self.target)
@@ -202,7 +225,7 @@ class RetainedInlineReferenceTests(unittest.TestCase):
 
     def test_changed_retained_form_requires_refresh_before_reading_old_native_data(self):
         self.rows[self.oid]['local']=str(uuid.uuid4())
-        with mock.patch.object(ibcmd_backend,'read_records',side_effect=AssertionError('Stale CF must not be read')):
+        with mock.patch.object(ibcmd_backend,'open_cf_records',side_effect=AssertionError('Stale CF must not be read')):
             with self.assertRaisesRegex(ValueError,'refresh partial basis'):
                 partial_dependencies.check_inline_deletions(Path('unused.cf'),self.data,self.state,self.rows,self.objects,{}, {},{},self.removed,Path('.'))
 

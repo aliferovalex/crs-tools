@@ -1,21 +1,190 @@
 """Historical reads preserve requested stream versions and reject incomplete replies."""
 import base64
+from hashlib import sha256
 import os
 import socket
 import socketserver
 import subprocess
 import sys
 import threading
+from tempfile import TemporaryDirectory
 import unittest
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 from xml.etree import ElementTree as E
 from test_version_labels import ROOT, OSCRIPT, Q, END
 from test_object_changes_api import objects
 from test_repository_cache import docs, snapshot, CHILD, ROOT as OWNER, OLD, NEW
 import native_metadata as s
+sys.path.insert(0, str(ROOT/'src'))
 import agent_cli as cli
+
+
+class HistoricalSelectionTests(unittest.TestCase):
+    def test_descriptors_resolve_tombstones_in_one_pass(self):
+        from repository_history import History
+
+        present = dict(id=CHILD, deleted=False)
+        history = History(SimpleNamespace(platform='8.5.1.1529'), Path('.'))
+        with mock.patch.object(history, 'objects', side_effect=[
+                [dict(id=OWNER, deleted=True)], [present]]) as read:
+            self.assertEqual(history.descriptions_at({OWNER, CHILD}, 3, [4, 3, 2, 1], cache=False),
+                             {CHILD: present})
+        self.assertEqual(read.call_args_list, [mock.call(3, cache=False), mock.call(2, cache=False)])
+        tombstone = dict(id=OWNER, deleted=True)
+        with mock.patch.object(history, 'objects', return_value=[tombstone]):
+            self.assertEqual(history.descriptions_at({OWNER}, 3, [3, 2], include_deleted=True),
+                             {OWNER: tombstone})
+
+    def test_restore_rejects_changes_outside_exact_historical_selection(self):
+        import agent_object
+        from agent_preparation import HistoricalRestoreError
+
+        body = b'Historical text'
+        digest = sha256(body).hexdigest()
+        source = dict(objects=[dict(object_id=oid, files={oid+'.bsl': digest}) for oid in (OWNER, CHILD)])
+        files = {oid+'.bsl': body for oid in (OWNER, CHILD)}
+        compiled = dict(has_changes=True, changed_ids=[CHILD], target_files=files,
+                        review=dict(changed_files=[CHILD+'.bsl']))
+        with TemporaryDirectory() as work:
+            directory = Path(work)
+            for name in files:
+                (directory/name).write_bytes(body)
+            agent_object.verify_restore(compiled, directory, source, {OWNER, CHILD})
+            for extra in (dict(changed_ids=[CHILD, NEW]), dict(new_ids=[NEW]), dict(removed_ids=[OWNER]),
+                          dict(target_files={CHILD+'.bsl': body}),
+                          dict(target_files=dict(files, **{OWNER+'.bsl': b'Different'})),
+                          dict(review=dict(changed_files=[NEW+'.bsl']))):
+                with self.subTest(extra=extra), self.assertRaises(HistoricalRestoreError):
+                    agent_object.verify_restore(dict(compiled, **extra), directory, source, {OWNER, CHILD})
+
+    def test_restore_fails_if_a_historical_inventory_change_was_not_applied(self):
+        import agent_object
+        from agent_preparation import HistoricalRestoreError
+
+        raw = b'Historical file'
+        source = dict(files={'Added.bsl': sha256(raw).hexdigest()},
+                      file_inventory=dict(added=['Added.bsl'],removed=['Later.bsl']))
+        compiled = dict(has_changes=True, changed_ids=[CHILD], target_files={'Added.bsl': raw},
+                        source_files={'Later.bsl': b'Source content'},
+                        review=dict(changed_files=['Added.bsl'],deleted_files=['Later.bsl']))
+        with TemporaryDirectory() as work:
+            directory = Path(work)
+            (directory/'Added.bsl').write_bytes(raw)
+            agent_object.verify_restore(compiled, directory, source, {CHILD})
+            for invalid in (
+                dict(review=dict(changed_files=['Added.bsl'])),
+                dict(review=dict(deleted_files=['Later.bsl'])),
+                dict(source_files={}),
+                dict(source_files=dict(compiled['source_files'], **{'Added.bsl': b'Already present'})),
+                dict(target_files=dict(compiled['target_files'], **{'Later.bsl': b'Still present'})),
+            ):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(HistoricalRestoreError, 'did not apply'):
+                    agent_object.verify_restore(dict(compiled, **invalid), directory, source, {CHILD})
+
+    def test_restore_checks_retained_stream_in_the_prepared_packet(self):
+        import agent_object
+        from agent_preparation import HistoricalRestoreError
+
+        raw = b'Historical file'
+        digest = sha256(raw).hexdigest()
+        key = CHILD+'.1c'
+        version = str(uuid.uuid4())
+        owner_body = sha256(b'owner body').hexdigest()
+        retained = dict(name=key,version=(uuid.UUID(version).bytes_le+bytes(4)).hex())
+        source = dict(files={'Changed.bsl': digest},retained_streams={
+            key:dict(owner_id=CHILD,version=version,sha256=digest,owner_body_sha256=owner_body)})
+        proof = dict(id=CHILD,body_sha256=owner_body,streams=[retained])
+        compiled = dict(has_changes=True,changed_ids=[CHILD],target_files={'Changed.bsl': raw},
+                        review=dict(changed_files=['Changed.bsl']),verification=[proof])
+        with TemporaryDirectory() as work:
+            directory = Path(work)
+            (directory/'Changed.bsl').write_bytes(raw)
+            agent_object.verify_restore(compiled,directory,source,{CHILD})
+            for invalid in (
+                dict(proof,body_sha256=digest),
+                dict(proof,streams=[]),
+                dict(proof,streams=[dict(name=key,sha256=digest)]),
+                dict(proof,streams=[dict(retained,version='ff'*20)]),
+            ):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(HistoricalRestoreError,'did not retain'):
+                    agent_object.verify_restore(dict(compiled,verification=[invalid]),directory,source,{CHILD})
+
+    def test_subtree_restore_checks_exact_removals_and_native_collection_order(self):
+        import agent_object
+        from agent_preparation import HistoricalRestoreError
+
+        raw = b'Historical file'
+        cls, remaining = str(uuid.uuid4()), str(uuid.uuid4())
+        removed_path = 'Catalogs/Items/Forms/Later.xml'
+        groups = {cls:[CHILD,remaining]}
+        source = dict(objects=[dict(object_id=OWNER,files={'Owner.xml':sha256(raw).hexdigest()})],
+                      subtree=dict(recreated_ids=[CHILD],removed_objects={NEW:dict(path=removed_path)},
+                                   child_collections={OWNER:dict(before={cls:[remaining,NEW]},after=groups)}))
+        proof = dict(id=OWNER,children={cls:[remaining,CHILD]},native_children=groups)
+        compiled = dict(has_changes=True,changed_ids=[OWNER],new_ids=[CHILD],removed_ids=[NEW],
+                        target_files={'Owner.xml':raw},source_files={removed_path:raw},verification=[proof],
+                        review=dict(changed_files=['Owner.xml'],deleted_files=[removed_path]))
+        with TemporaryDirectory() as work:
+            directory = Path(work)
+            (directory/'Owner.xml').write_bytes(raw)
+            selected = {OWNER,CHILD,remaining}
+            agent_object.verify_restore(compiled,directory,source,selected)
+            for invalid in (
+                dict(removed_ids=[NEW,remaining]),
+                dict(verification=[dict(proof,native_children={cls:[remaining,CHILD]})]),
+                dict(source_files={}),
+                dict(review=dict(changed_files=['Owner.xml'],deleted_files=['Catalogs/Unrelated.xml'])),
+            ):
+                with self.subTest(invalid=invalid), self.assertRaises(HistoricalRestoreError):
+                    agent_object.verify_restore(dict(compiled,**invalid),directory,source,selected)
+
+    def test_recreation_requires_exact_new_uuids_and_registration_owners(self):
+        import agent_object
+        from agent_preparation import HistoricalRestoreError
+
+        raw = b'Verified file'
+        digest = sha256(raw).hexdigest()
+        source = dict(objects=[dict(object_id=CHILD, files={'Child.bsl': digest})],
+                      registration_owners=[dict(object_id=OWNER, file='Owner.bsl', after_sha256=digest)])
+        files = {'Child.bsl': raw, 'Owner.bsl': raw}
+        compiled = dict(has_changes=True, changed_ids=[OWNER], new_ids=[CHILD], target_files=files,
+                        review=dict(changed_files=list(files)))
+        with TemporaryDirectory() as work:
+            directory = Path(work)
+            for name in files:
+                (directory/name).write_bytes(raw)
+            agent_object.verify_restore(compiled, directory, source, {CHILD})
+            for extra in (dict(new_ids=[]), dict(new_ids=[CHILD, NEW]), dict(changed_ids=[]),
+                          dict(changed_ids=[OWNER, NEW]), dict(removed_ids=[NEW])):
+                with self.subTest(extra=extra), self.assertRaises(HistoricalRestoreError):
+                    agent_object.verify_restore(dict(compiled, **extra), directory, source, {CHILD})
+            (directory/'Child.bsl').write_bytes(b'Replaced')
+            with self.assertRaisesRegex(HistoricalRestoreError, 'Child.bsl'):
+                agent_object.verify_restore(compiled, directory, source, {CHILD})
+
+    def test_recreate_adds_only_canonical_named_children(self):
+        from agent_history_recreate import register_children
+        from agent_preparation import HistoricalRestoreError
+        import metadata_identifiers
+        import partial_structure
+
+        q = partial_structure.export.Q
+        catalog = 'Catalogs/Items.xml'
+        raw = (f'<MetaDataObject xmlns="{q[1:-1]}"><Catalog uuid="{OWNER}"><Properties><Name>Items</Name>'
+               '</Properties><ChildObjects><Form>ExistingA</Form><Form>ExistingB</Form></ChildObjects>'
+               '</Catalog></MetaDataObject>').encode()
+        form_class = metadata_identifiers.class_id('CatalogForm')
+        addition = ('Form', 'Restored', form_class, 'Catalogs/Items/Forms/Restored.xml')
+        updated = E.fromstring(register_children(catalog, raw, OWNER, [addition]))[0]
+        self.assertEqual(updated.findtext(q+'Properties/'+q+'Name'), 'Items')
+        self.assertEqual([node.text for node in updated.find(q+'ChildObjects')], ['ExistingA', 'ExistingB', 'Restored'])
+        for conflict in (('Form', 'existinga', form_class, 'Catalogs/Items/Forms/existinga.xml'),
+                         (*addition[:3], 'Catalogs/Renamed/Forms/Restored.xml')):
+            with self.subTest(conflict=conflict), self.assertRaises(HistoricalRestoreError):
+                register_children(catalog, raw, OWNER, [conflict])
 
 
 @unittest.skipUnless(OSCRIPT and Path(OSCRIPT).is_file(), 'OneScript unavailable')
@@ -87,13 +256,16 @@ class HistoricalObjectTests(unittest.TestCase):
     def test_missing_historical_stream_is_rejected(self): self.run_case('missing')
     def test_hash_mismatch_is_rejected_before_external_read(self): self.run_case('hash')
 
+
+class PythonPreparationSourceTests(unittest.TestCase):
     def test_addressed_batch_pins_bodies_and_stream_and_checks_both_ends(self):
         another=str(uuid.uuid4());repository_id=str(uuid.uuid4());name=CHILD+'.0'
-        descriptions={CHILD:docs(CHILD,OWNER,streams={name:OLD}),another:docs(another,OWNER)}
+        descriptions={CHILD:docs(CHILD,OWNER,streams={name:OLD,CHILD+'.1':NEW}),another:docs(another,OWNER)}
         objects_xml=E.fromstring(objects([(oid,'Object',42,False) for oid in descriptions]))
         for row,description in zip(objects_xml.findall('.//'+Q+'info'),descriptions.values()):
             description[0][5]=description[0][6]=s.atom(42)
             row.find(Q+'classID').set('value',s.val(description[0][2]))
+            row.find(Q+'parentID').set('value',s.val(description[0][3]))
             row.find(Q+'ownerID').set('value',s.ZERO)
             for key in ('original','local'):
                 row.find(Q+key).set('value',uuid.UUID(OLD).bytes_le.hex()+'00000000')
@@ -157,7 +329,7 @@ class HistoricalObjectTests(unittest.TestCase):
         with socketserver.ThreadingTCPServer(('127.0.0.1',0),Handler) as server:
             worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
             port=server.server_address[1]
-            config=dict(oscript=OSCRIPT,python=sys.executable,module_path=str(ROOT/'oscript_modules'),platform='8.5.1.1529',
+            config=dict(platform='8.5.1.1529',
                         url=f'tcp://127.0.0.1:{port}/Repo',repository='Repo',username='test',
                         password_env='CRS_HISTORICAL_BATCH_SYNTHETIC',operation_timeout_seconds=40)
             request=dict(schema=1,action='partial.sources',profile='fixture',params=dict(snapshot_ids=list(descriptions),
@@ -183,7 +355,7 @@ class HistoricalObjectTests(unittest.TestCase):
         if mode=='before':
             self.assertEqual(calls,['DevDepot_depotInfo','DevDepot_latestVerID'])
         else:
-            self.assertEqual(calls.count('DevDepot_latestVerID'),4)
+            self.assertEqual(calls.count('DevDepot_latestVerID'),2)
             self.assertEqual(calls.count('DevDepot_devObjectsStatistic'),2)
             self.assertEqual(calls.count('DevDepot_versionObjects'),1)
             self.assertEqual(len(reads),3)

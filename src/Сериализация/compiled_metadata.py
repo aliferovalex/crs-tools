@@ -4,6 +4,7 @@ The compiler owns application contents. Native readers prove identities,
 features and dependencies for repository packet metadata.
 """
 import copy
+import hashlib
 import re
 from collections import Counter
 from xml.etree import ElementTree as E
@@ -12,6 +13,7 @@ import metadata_context
 import metadata_identifiers
 import native_content
 import native_metadata as s
+import repository_metadata
 import export_xml
 import serialization_context
 import native_streams
@@ -55,13 +57,12 @@ def validate_form_xml(text):
     return root
 
 
-def validate_xml(change, baseline, directory, relative):
+def validate_xml(change):
     kind = change['kind']
     if kind in OWNERS:
         change['_owner_contract']=True
     if kind.endswith('Form'):
-        interface = relative.with_suffix('') / 'Ext/Form.xml'
-        target = export_xml.read(directory / interface)
+        target = change['form_xml']
         validate_form_xml(target)
         change['_form_interface'] = target
 
@@ -188,6 +189,62 @@ def project_renames(objects, records, source_descriptors):
     return result,changed
 
 
+def implicit_owner_forms(candidates, objects, projected, changed, source_descriptors):
+    """Select unchanged forms whose native path follows their renamed owner."""
+    classes = metadata_identifiers.class_labels()
+    supported_owners = {'DocumentForm': 'Document', 'CatalogForm': 'Catalog'}
+    retained = {}
+    for oid in candidates:
+        old, new = objects[oid][0], projected[oid][0]
+        cls, parent, name = (s.val(old[key]) for key in (2, 3, 9))
+        expected_owner = supported_owners.get(classes.get(cls))
+        if expected_owner is None or parent not in changed:
+            continue
+        old_owner, new_owner = objects[parent][0], projected[parent][0]
+        owner_cls, old_name, new_name = s.val(old_owner[2]), s.val(old_owner[9]), s.val(new_owner[9])
+        if classes.get(owner_cls) != expected_owner or old_name == new_name:
+            continue
+        if [s.val(node) for node in old_owner[1:5]] != [s.val(node) for node in new_owner[1:5]]:
+            continue
+        old_prefix, new_prefix = f'{owner_cls}.{old_name}', f'{owner_cls}.{new_name}'
+        suffix = f'.{cls}.{name}'
+        if (source_descriptors.get(parent,s.val(old_owner[15])) != old_prefix or s.val(new_owner[15]) != new_prefix
+                or source_descriptors.get(oid,s.val(old[15])) != old_prefix+suffix or s.val(new[15]) != new_prefix+suffix):
+            continue
+        old_members = metadata_context.child_groups(old_owner).get(cls, ())
+        new_members = metadata_context.child_groups(new_owner).get(cls, ())
+        if oid not in old_members or old_members != new_members:
+            continue
+        streams = repository_metadata.stream_versions(old)
+        if native_streams.roles('Form', oid, streams).get(oid+'.0') != 'managed-form':
+            continue
+        if (any(s.val(old[key]) != s.val(new[key]) for key in (1, 2, 3, 4, 9, 10))
+                or metadata_context.child_groups(old) != metadata_context.child_groups(new)
+                or {s.val(node) for node in old[13][1:]} != {s.val(node) for node in new[13][1:]}
+                or s.metadata_relations(old[14]) != s.metadata_relations(new[14])):
+            continue
+        retained[oid] = expected_owner
+    return retained
+
+
+def implicit_form_report(forms):
+    groups = {}
+    for oid, owner in sorted(forms.items()):
+        groups.setdefault('implicit_'+owner.lower()+'_form_ids', []).append(oid)
+    return groups
+
+
+def implicit_form_proof(header, descriptor, body):
+    """Prove the new service path and the retained native record."""
+    versions = repository_metadata.stream_versions(header)
+    return dict(id=s.val(header[1]), class_id=s.val(header[2]), parent_id=s.val(header[3]),
+                owner_id=s.val(header[4]), metadata_name=s.val(header[9]), descriptor=descriptor,
+                position=int(s.val(header[10])), own_version=int(s.val(header[6])),
+                body_sha256=hashlib.sha256(body).hexdigest(),
+                streams=[dict(name=name, version=version)
+                         for name, version in sorted(versions.items())])
+
+
 def reconcile_owner(request, change, objects, source, target, docs):
     """Read native feature/type identities; no XML-to-native writer is used."""
     kind = change['kind']; oid = change['object_id']
@@ -213,13 +270,20 @@ def reconcile_owner(request, change, objects, source, target, docs):
     for row in objects.values():taken.update(s.val(v) for v in row[0][13][1:])
     taken.update(guid_counts(source))
     if (set(target_features)-current)&taken:raise ValueError('New feature UUID collides with an existing identity')
-    for slot in layout.get('generated_slots',[]):
-        if s.render(source[0][1][slot])!=s.render(target[0][1][slot]):raise ValueError('Compiler changed generated type identity')
+    slots = layout.get('generated_slots', [])
+    legacy = None
+    if kind == 'Constant':
+        from legacy_constant_export import legacy_parts
+
+        legacy = legacy_parts(source[0], oid)
+    expected_generated = legacy[-1] if legacy is not None else tuple(s.render(source[0][1][slot]) for slot in slots)
+    if tuple(s.render(target[0][1][slot]) for slot in slots) != expected_generated:
+        raise ValueError('Compiler changed generated type identity')
     expected_types = set(metadata_type_references.resolve(change['object_xml'], request).values())
     if metadata_type_references.type_ids(target) != expected_types:
         raise ValueError('Compiled reference type IDs differ from current definitions')
     relations = metadata_type_references.reconcile(request, source[0], target[0], layout,
-                s.metadata_relations(docs[0][14]), oid, change['object_xml'])
+                s.metadata_relations(docs[0][14]), oid, change['object_xml'], expected_generated)
     identities=guid_counts(target)
     for child in change.get('_removed_children',{}):
         if child not in identities:relations.pop(child,None)
@@ -372,8 +436,28 @@ def validate_form_interface(xml,owner,kind,raw,request,*,parent=None):
         raise ValueError('Compiled form is missing declared native reference identities')
 
 
-def content(request, change, objects, before, after):
+def retained_form_context(request,kind,stream,relations,parent,before,after):
+    """Prove that a retained native layout still sees the same declarations."""
+    import external_dependencies
+
+    source,target=request['_source_types'],request['_compiled_types']
+    identities=external_dependencies.stream_ids(kind,b'',before[stream])|relations.keys()
+
+    def owner(index,identity):
+        if identity in index.inventory:return identity
+        return index.owners.get(identity) or index.feature_owners.get(identity)
+
+    owners={parent}
+    for identity in identities:
+        original=owner(source,identity)
+        if owner(target,identity)!=original:return False
+        if original is not None:owners.add(original)
+    return all(before.get(key) is not None and before[key]==after.get(key) for key in owners)
+
+
+def content(request, change, objects, before, after, *, form_module_edit=None):
     oid = change['object_id']
+    platform = request['platform']
     frame = serialization_context.complete_frame(request, oid, objects)
     serialization_context.complete_original(request, oid, frame.metadata)
     m=frame.metadata
@@ -408,7 +492,7 @@ def content(request, change, objects, before, after):
         names=native_streams.select(m,before.keys()|after.keys())
         if before[oid]!=after[oid] or any(before.get(name)!=after.get(name) for name in names):
             raise ValueError('Position-only stored object has content changes')
-        return native_content.compiled_stream_changes(copy.deepcopy(frame.docs),frame.saved,after[oid],oid,before,after,names)
+        return native_content.compiled_stream_changes(copy.deepcopy(frame.docs),frame.saved,after[oid],oid,before,after,names,platform=platform)
     source = s.Parser(before[oid].decode('utf-8-sig')).documents()
     target = s.Parser(after[oid].decode('utf-8-sig')).documents()
     if '_compiled_types' in request and change['kind']!='Configuration' and not change['kind'].endswith('Form'):
@@ -422,7 +506,7 @@ def content(request, change, objects, before, after):
         docs[0][13]=[s.atom(len(new.features))]+[s.atom(value) for value in new.features]
         docs[0][14]=compiled_dependencies.reconcile(request,change,after[oid],after,s.metadata_relations(frame.metadata[14]),before[oid],before)
         names=native_streams.select(docs[0],before.keys()|after.keys())|native_streams.select(frame.metadata,before.keys()|after.keys())
-        return native_content.compiled_stream_changes(docs,frame.saved,after[oid],oid,before,after,names)
+        return native_content.compiled_stream_changes(docs,frame.saved,after[oid],oid,before,after,names,platform=platform)
     if change['kind']=='Configuration':
         old=native_configuration_reader.contained_objects(source,oid,request['platform'])
         new=native_configuration_reader.contained_objects(target,oid,request['platform'])
@@ -448,25 +532,25 @@ def content(request, change, objects, before, after):
             if actual!=wanted:raise ValueError('Compiled configuration collections differ from repository identities')
         counts=[guid_counts(body) for body in (source,target)]
         counts=[compiled_dependencies.without_collections(row,groups) for row,groups in zip(counts,collections)]
-        for row in counts:
-            if '_compiled_types' not in request:
-                for child in change.get('_removed_children',{}):row.pop(child,None)
-        counts=[+row for row in counts]
         if '_compiled_types' in request:
-            compiled_dependencies.validate_reference_changes(request['_source_types'], request['_compiled_types'], counts[0], counts[1], oid)
+            compiled_dependencies.exclude_default_role_markers(
+                request['_source_types'],request['_compiled_types'],(source,target),oid,counts)
+            compiled_dependencies.validate_reference_changes(request['_source_types'], request['_compiled_types'], +counts[0], +counts[1], oid)
             docs=copy.deepcopy(frame.docs)
             docs[0][14]=compiled_dependencies.reconcile(request,change,after[oid],after,
                 s.metadata_relations(frame.metadata[14]),before[oid],before)
             return native_content.compiled_stream_changes(docs,frame.saved,after[oid],oid,before,after,
-                native_streams.select(docs[0],before.keys()|after.keys()))
-        if counts[0]!=counts[1]:raise ValueError('Compiler changed undeclared configuration references')
+                native_streams.select(docs[0],before.keys()|after.keys()),platform=platform)
+        for row in counts:
+            for child in change.get('_removed_children',{}):row.pop(child,None)
+        if +counts[0]!=+counts[1]:raise ValueError('Compiler changed undeclared configuration references')
         docs=copy.deepcopy(frame.docs);relations=s.metadata_relations(docs[0][14]);identities=guid_counts(target)
         for child in change.get('_removed_children',{}):
             if child not in identities:relations.pop(child,None)
         for child in change.get('_new_children',{}):relations[child]=1
         docs[0][14]=[s.atom(len(relations))]+[s.atom(key) for key in relations]+[s.atom(value) for value in relations.values()]
         return native_content.compiled_stream_changes(docs,frame.saved,after[oid],oid,before,after,
-                native_streams.select(docs[0],before.keys()|after.keys()))
+                native_streams.select(docs[0],before.keys()|after.keys()),platform=platform)
     if '_owner_contract' not in change and guid_counts(source) != guid_counts(target):
         raise ValueError('Compiler changed definition UUIDs or native references: ' + oid)
     features = {s.val(v) for v in frame.metadata[13][1:]}
@@ -476,17 +560,26 @@ def content(request, change, objects, before, after):
     if change['kind'] in OWNERS:
         if '_owner_contract' in change:reconcile_owner(request, change, objects, source, target, docs)
         names=native_streams.select(docs[0],before.keys()|after.keys())|native_streams.select(frame.metadata,before.keys()|after.keys())
-        return native_content.compiled_stream_changes(docs,frame.saved,after[oid],oid,before,after,names)
+        return native_content.compiled_stream_changes(docs,frame.saved,after[oid],oid,before,after,names,platform=platform)
     name = oid + '.0'
-    expected = serialization_context.external_versions(frame.metadata[11])
+    expected = repository_metadata.stream_versions(frame.metadata)
     if name not in expected or name not in before or name not in after:
         raise ValueError('Compiled form is missing its source or target interface stream')
     parent = s.val(frame.metadata[3]); kind = 'CommonForm' if change['kind']=='CommonForm' else change['kind'][:-4]
-    owner = s.Parser(after[parent].decode('utf-8-sig')).documents()[0]
-    xml = change.get('_form_interface', change.get('form_xml'))
-    validate_form_interface(xml,owner,kind,after[name],request,parent=parent)
-    storage = serialization_context.storage(request,'Oversized form storage')
-    docs[0][14] = metadata_references.form_relations(xml, request, parent, s.metadata_relations(docs[0][14]), before[name], storage,
-                                                     target_raw=after[name])
+    relations=s.metadata_relations(docs[0][14])
+    preserve_relations=False
+    if form_module_edit is not None:
+        from partial_form_files import verify_module_only
+
+        path,module=form_module_edit
+        verify_module_only(before[name],after[name],path,module)
+        preserve_relations=(before[oid]==after[oid]
+                            and retained_form_context(request,change['kind'],name,relations,parent,before,after))
+    if not preserve_relations:
+        owner = s.Parser(after[parent].decode('utf-8-sig')).documents()[0]
+        xml = change.get('_form_interface', change.get('form_xml'))
+        validate_form_interface(xml,owner,kind,after[name],request,parent=parent)
+        storage = serialization_context.storage(request,'Oversized form storage')
+        docs[0][14] = metadata_references.form_relations(xml,request,parent,relations,before[name],storage,target_raw=after[name])
     names={key for key in before.keys()|after.keys() if key.startswith(oid+'.')}
-    return native_content.compiled_stream_changes(docs,frame.saved,after[oid],oid,before,after,names)
+    return native_content.compiled_stream_changes(docs,frame.saved,after[oid],oid,before,after,names,platform=platform)

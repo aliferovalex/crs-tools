@@ -76,7 +76,8 @@ class PartialResourceTests(unittest.TestCase):
         self.change_home_page();compiled=self.compile();path=Path(compiled['review_file'])
         review=json.loads(path.read_text(encoding='utf-8'));review.pop('compilation_context');review.pop('submitted_files');review['compiler']='ibcmd-overlay'
         path.write_text(json.dumps(review),encoding='utf-8');request=self.request(compiled);request['review_sha256']=repository_cache.digest(path.read_bytes())
-        with self.assertRaisesRegex(ValueError,'requires submitted whole files'):partial_preparation.prepare(request)
+        with self.assertRaisesRegex(ValueError,'Bootstrap or supplied streams require submitted whole files'):
+            partial_preparation.prepare(request)
 
 
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
@@ -85,14 +86,14 @@ class PartialResourceFamilyTests(unittest.TestCase):
         self.resource=resource_fixtures.ObjectResourceTests();self.resource.setUp();self.addCleanup(self.resource.doCleanups)
         self.life=self.resource.life
 
-    def initialize(self,oid,*,legacy=False):
+    def initialize(self,oid,*,legacy=False,working_name='partial-resource-working'):
         self.oid=oid;self.ctx=self.life.case.fixture['context'];root,rows,_=repository_cache.inventory(self.ctx)
         image=dict(self.life.model.image);image['versions']=repository_cache.service_versions(image,rows)
         self.state=dict(repository_id=self.life.case.sources['repository_id'],repository_version=self.life.case.sources['repository_version'],
             platform=self.life.request['platform'],root_id=root,objects=rows)
         self.cache=repository_cache.Cache(self.life.case.work/'partial-resource-cache');generation=self.cache.publish(image,self.state)['generation']
         self.basis=baseline.run(dict(mode='initialize',allow_partial=True,cache_directory=str(self.cache.directory),generation=generation,
-            working_directory=str(self.life.case.work/'partial-resource-working'),executable=self.life.request['executable']))
+            working_directory=str(self.life.case.work/working_name),executable=self.life.request['executable']))
         if legacy:
             folder=Path(self.basis['manifest_file']).parent;coverage=json.loads((folder/'coverage.json').read_text(encoding='utf-8'))
             for name,row in coverage['files'].items():
@@ -110,14 +111,15 @@ class PartialResourceFamilyTests(unittest.TestCase):
         self.snapshots={key:snapshot(key,docs,image[key],{native.val(name):image[native.val(name)] for name in docs[0][11][1::2]})
             for key,docs in metadata_context.context_objects(self.ctx).items()}
 
-    def prepare(self,*,stored=False,compiler=None):
+    def prepare(self,*,stored=False,compiler=None,**options):
         compiled=baseline.run(dict(mode='compile_partial',cache_directory=str(self.cache.directory),baseline_id=self.basis['baseline_id'],
-            executable=self.life.request['executable'],output_directory=str(self.life.case.work/('partial-resource-'+uuid.uuid4().hex))))
+            executable=self.life.request['executable'],output_directory=str(self.life.case.work/('partial-resource-'+uuid.uuid4().hex)),
+            **options))
         dto=partial_preparation.prepare(dict(cache_directory=str(self.cache.directory),compilation_directory=str(Path(compiled['review_file']).parent),
             review_sha256=compiled['review_sha256'],repository_id=self.state['repository_id'],repository='fixture',platform=self.state['platform'],
             repository_version=self.state['repository_version'],repository_version_after=self.state['repository_version'],context=self.ctx,snapshots=self.snapshots))
         if stored:
-            self.assertIn(self.oid,dto['changed_ids']);self.assertEqual(compiled['compiler'],'ibcmd-bootstrap-stored-lifecycle')
+            self.assertIn(self.oid,dto['changed_ids']);self.assertEqual(compiled['compiler'],compiler or 'ibcmd-bootstrap-stored-lifecycle')
         else:
             self.assertEqual(dto['changed_ids'],[self.oid]);self.assertEqual(compiled['compiler'],compiler or 'ibcmd-bootstrap-resources')
         before,_=ibcmd_backend.record_fingerprints(self.cache.load_state()[1]);after,_=ibcmd_backend.record_fingerprints(compiled['compiled_cf'])
@@ -142,20 +144,99 @@ class PartialResourceFamilyTests(unittest.TestCase):
         primary.write_bytes(b'<Help xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.21"/>')
         return oid,primary
 
+    def unmaterialize_outside_resource(self,oid,primary):
+        frozen=Path(self.basis['baseline_directory'])
+        resource=primary.relative_to(self.working)
+        folder=resource.with_suffix('')
+        originals={name:(frozen/name).read_bytes() for name,row in self.coverage['files'].items()
+                   if row['owner_ids']==[oid] and Path(name)!=resource and folder not in Path(name).parents}
+        for name in originals:
+            (self.working/name).unlink(missing_ok=True)
+        return originals
+
+    def verify_sparse_unchanged_files(self,originals):
+        frozen=Path(self.basis['baseline_directory'])
+        self.assertEqual({name:(frozen/name).read_bytes() for name in originals},originals)
+        self.assertFalse(any((self.working/name).exists() for name in originals))
+
     def test_new_help_creates_a_stream_on_an_existing_owner_and_promotes(self):
-        oid,primary=self.add_help();dto,compiled=self.prepare(stored=True)
+        oid,primary=self.add_help();originals=self.unmaterialize_outside_resource(oid,primary)
+        dto,compiled=self.prepare(stored=True)
         self.assertEqual(compiled['added_records'],[oid+'.1']);self.assertEqual(compiled['changed_records'],[])
         self.assertEqual(compiled['preserved_body_ids'],[oid]);self.assertEqual(dto['new_ids'],[])
         self.assertEqual([row['name'] for row in dto['externals'] if row['action']==1],[oid+'.1'])
         self.advance(dto,compiled);self.assertIn(oid+'.1',self.coverage['entries'])
         self.assertIn(primary.relative_to(self.working).as_posix(),self.coverage['files'])
+        self.verify_sparse_unchanged_files(originals)
+
+    def test_partial_module_preserves_info_with_and_without_stored_creation(self):
+        from export_coverage import _module
+        from module_commit import module_companions
+        from test_module_commit import native_module
+        from test_partial_structure_preparation import packet_objects
+
+        owner,key,name=self.life.metadata_module_group(root_edit=False,owner_edit=False)
+        info=b'\xef\xbb\xbf{3,1,0,"source-info",0}'
+        self.life.model.image[key]=native_module(_module(self.life.model.image[key]),info=info)
+        self.initialize(owner)
+        target=(self.life.working/name).read_bytes()
+        frozen=Path(self.basis['baseline_directory'])
+        sparse={path:(frozen/path).read_bytes() for path,row in self.coverage['files'].items()
+                if row['owner_ids']==[owner] and path!=name}
+        for path in sparse:
+            (self.working/path).unlink()
+        (self.working/name).write_bytes(target)
+        dto,compiled=self.prepare(compiler='ibcmd-overlay')
+        self.assertEqual(compiled['changed_records'],[key])
+        self.assertEqual(compiled['changed_files'],[name])
+        raw=packet_objects(dto)[owner][2][key]
+        self.assertEqual(module_companions(raw),{'info':info})
+        self.assertEqual(_module(raw),target.decode('utf-8-sig'))
+
+        created=self.clone_catalog()
+        plan=baseline.run(dict(mode='plan_partial',cache_directory=str(self.cache.directory),baseline_id=self.basis['baseline_id']))
+        self.assertIn(owner,plan['external_snapshot_ids'])
+        self.assertIn(dict(name=key,owner_id=owner,path=name,option='bootstrap-resource'),plan['routed_records'])
+        dto,compiled=self.prepare(stored=True)
+        self.assertEqual(dto['new_ids'],[created])
+        self.assertNotIn(owner,compiled['changed_records'])
+        self.assertFalse(set(sparse)&set(compiled['changed_files']))
+        raw=packet_objects(dto)[owner][2][key]
+        self.assertEqual(module_companions(raw),{'info':info})
+        self.assertTrue(xml_compare.file_equal(name,_module(raw).encode(),target))
+        self.advance(dto,compiled)
+        frozen=Path(self.basis['baseline_directory'])
+        self.assertEqual({path:(frozen/path).read_bytes() for path in sparse},sparse)
+        self.assertFalse(any((self.working/path).exists() for path in sparse))
+
+    def test_partial_inline_command_module_can_be_edited_without_the_owner_declaration(self):
+        from export_coverage import _module
+        from test_partial_structure_preparation import packet_objects
+
+        owner,_,_=self.life.metadata_module_group(root_edit=False,owner_edit=False)
+        self.initialize(owner)
+        key,name=next((key,path) for key,row in self.coverage['entries'].items() if row['owner_id']==owner
+                      for path in row['outputs'] if path.endswith('/Ext/CommandModule.bsl'))
+        source=(self.working/name).read_bytes()+b'\r\n// Changed command module\r\n'
+        for path,row in self.coverage['files'].items():
+            if row['owner_ids']==[owner] and path!=name:
+                (self.working/path).unlink()
+        (self.working/name).write_bytes(source)
+        dto,compiled=self.prepare(compiler='ibcmd-overlay')
+        self.assertEqual(compiled['changed_files'],[name])
+        self.assertEqual(compiled['changed_records'],[key])
+        self.assertTrue(dto['review']['reference_graph_unchanged'])
+        raw=packet_objects(dto)[owner][2][key]
+        self.assertTrue(xml_compare.file_equal(name,source,_module(raw).encode()))
 
     def test_explicit_empty_help_removes_its_native_stream_and_retains_the_empty_xml(self):
-        oid,primary=self.clear_help();dto,compiled=self.prepare(stored=True)
+        oid,primary=self.clear_help();originals=self.unmaterialize_outside_resource(oid,primary)
+        dto,compiled=self.prepare(stored=True)
         self.assertEqual(compiled['removed_records'],[oid+'.1']);self.assertEqual(compiled['changed_records'],[])
         self.assertNotIn(oid+'.1',[row['name'] for row in dto['externals']]);self.assertEqual(dto['removed_ids'],[])
         self.advance(dto,compiled);self.assertNotIn(oid+'.1',self.coverage['entries'])
         self.assertEqual((Path(self.basis['baseline_directory'])/primary.relative_to(self.working)).read_bytes(),primary.read_bytes())
+        self.verify_sparse_unchanged_files(originals)
 
     def test_removed_stream_requires_its_actual_current_source_payload(self):
         oid,_=self.clear_help();self.snapshots[oid]=snapshot(oid,metadata_context.context_objects(self.ctx)[oid],self.life.model.image[oid],{})
@@ -172,7 +253,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
             repository_version_after=self.state['repository_version'],context=self.ctx,snapshots=self.snapshots)
         with self.assertRaisesRegex(ValueError,'review differs from whole source/target'):partial_preparation.prepare(request)
 
-    def agent_prepare(self):
+    def agent_prepare(self,**params):
         import sys
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
         import agent_partial,commit_artifacts
@@ -186,7 +267,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
         reader=mock.Mock(side_effect=read);output=self.life.case.work/'agent-resource';output.mkdir()
         config=dict(cache_directory=str(self.cache.directory),platform=self.state['platform'],ibcmd=self.life.request['executable'],python=sys.executable,
                     url='tcp://127.0.0.1:1/fixture',repository='fixture')
-        result=agent_partial.prepare(dict(directory=str(self.working),output_directory=str(output)),config,self.basis,reader)
+        result=agent_partial.prepare(dict(directory=str(self.working),output_directory=str(output),**params),config,self.basis,reader)
         self.assertFalse(result['captured'] or result['committed'])
         return result,(reader.call_args.args[0] if reader.call_args else None),(commit_artifacts.artifact(output) if result['has_changes'] else None)
 
@@ -284,7 +365,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
         key=next(key for key,row in object_resources.routes(records).items() if row['path']=='Ext/ExternalConnectionModule.bsl')
         self.assertNotIn(key,self.coverage['entries'])
         module=self.working/'Ext/ExternalConnectionModule.bsl';module.parent.mkdir(exist_ok=True)
-        module.write_text('// + LME aliferov.av (#TASK-123) (19.11.2026) Test fixture: new resource stream\n// - LME aliferov.av (#TASK-123) (19.11.2026)\n',encoding='utf-8')
+        module.write_text('// Test fixture: new resource stream\n',encoding='utf-8')
         dto,compiled=self.prepare(stored=True);self.assertEqual(compiled['added_records'],[key]);self.assertEqual(compiled['preserved_body_ids'],[oid])
         self.assertIn(oid,compiled['compilation_context']['owner_ids']);self.assertEqual(compiled['compilation_context']['selected_ids'],[])
         self.advance(dto,compiled)
@@ -339,15 +420,33 @@ class PartialResourceFamilyTests(unittest.TestCase):
         self.assertEqual([row['name'] for row in dto['externals'] if row['action']==1],[key]);self.advance(dto,compiled)
 
     def test_inline_rename_rejects_competing_edits_in_the_obsolete_module_copy(self):
-        _,_,old,_=self.rename_embedded_command(keep_old=True);path=self.working/old
+        _,_,old,new=self.rename_embedded_command(keep_old=True);path=self.working/old
+        (self.working/new).unlink()
         path.write_bytes(path.read_bytes()+b'\n')
         with self.assertRaisesRegex(ValueError,'relocated partial object has competing local edits'):self.prepare(stored=True)
 
-    def test_inline_rename_requires_the_whole_module_at_its_new_path(self):
-        _,_,_,new=self.rename_embedded_command();(self.working/new).unlink()
-        with self.assertRaisesRegex(ValueError,'Materialize every selected owner file'):self.prepare(stored=True)
+    def test_inline_rename_uses_the_frozen_module_at_its_new_path(self):
+        oid,key,old,new=self.rename_embedded_command(keep_old=True)
+        (self.working/new).unlink()
+        frozen=Path(self.basis['baseline_directory'])
+        original=(frozen/old).read_bytes()
+        _,source=self.cache.load_state()
+        before,service=ibcmd_backend.record_fingerprints(source)
+        plan=baseline.run(dict(mode='plan_partial',cache_directory=str(self.cache.directory),baseline_id=self.basis['baseline_id']))
+        self.assertNotIn(oid,plan['external_snapshot_ids'])
+        self.assertIn(dict(name=key,owner_id=oid,path=new,option='preserve-resource'),plan['routed_records'])
+        dto,compiled=self.prepare(stored=True)
+        self.assertEqual(compiled['changed_records'],[oid])
+        self.assertEqual(compiled['renamed_paths'],{old:new})
+        after,compiled_service=ibcmd_backend.record_fingerprints(compiled['compiled_cf'])
+        self.assertEqual(after[key],before[key])
+        self.assertEqual(repository_cache.versions(compiled_service['versions'])[key],repository_cache.versions(service['versions'])[key])
+        result=self.advance(dto,compiled)
+        self.assertEqual(self.coverage['entries'][key]['outputs'],[new])
+        self.assertEqual((Path(result['baseline_directory'])/new).read_bytes(),original)
+        self.assertFalse((self.working/old).exists() or (self.working/new).exists())
 
-    def swap_inline_commands(self,*,edit=False):
+    def swap_inline_commands(self,*,edit=False,sparse=False):
         oid=next(key for key,row in self.life.case.objects.items() if native.val(row[0][2])==metadata_identifiers.class_id('Catalog'))
         self.initialize(oid);path=self.working/self.coverage['objects'][oid]['definition']['path']
         raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw);q=partial.export.Q
@@ -357,16 +456,25 @@ class PartialResourceFamilyTests(unittest.TestCase):
         contents=[(self.working/name).read_bytes() for name in files]
         names[0].text,names[1].text=names[1].text,names[0].text
         path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
-        for name,content in zip(files,reversed(contents)):(self.working/name).write_bytes(content)
+        for name,content in zip(files,reversed(contents)):
+            if sparse:(self.working/name).unlink()
+            else:(self.working/name).write_bytes(content)
         if edit:(self.working/files[1]).write_bytes(contents[0]+b'\n')
         dto,compiled=self.prepare(stored=True);self.assertEqual(compiled['changed_records'],sorted([oid,*([keys[0]] if edit else [])]))
         self.assertEqual(compiled['renamed_paths'],dict(zip(files,reversed(files))))
         self.assertEqual([row['name'] for row in dto['externals'] if row['action']==1],[keys[0]] if edit else [])
         self.advance(dto,compiled)
         for key,name in zip(keys,reversed(files)):self.assertEqual(self.coverage['entries'][key]['outputs'],[name])
+        if sparse:
+            frozen=Path(self.basis['baseline_directory'])
+            self.assertEqual([(frozen/name).read_bytes() for name in reversed(files)],contents)
+            self.assertFalse(any((self.working/name).exists() for name in files))
 
     def test_two_inline_command_names_can_swap_without_changing_their_module_versions(self):
         self.swap_inline_commands()
+
+    def test_two_inline_command_names_can_swap_with_both_modules_sparse(self):
+        self.swap_inline_commands(sparse=True)
 
     def test_swapping_inline_command_names_with_one_edited_module_resends_only_its_uuid(self):
         self.swap_inline_commands(edit=True)
@@ -493,9 +601,11 @@ class PartialResourceFamilyTests(unittest.TestCase):
 
     def test_attachment_removal_can_accompany_creation_of_a_stored_object(self):
         oid=self.resource.help_source(with_attachment=True);self.initialize(oid)
+        originals=self.unmaterialize_outside_resource(oid,next(self.working.rglob('Help.xml')))
         attachment=next(self.working.rglob('attachment.bin'));name=attachment.relative_to(self.working).as_posix();attachment.unlink();self.clone_catalog()
         dto,compiled=self.prepare(stored=True);self.assertEqual(compiled['deleted_files'],[name]);self.advance(dto,compiled)
         self.assertNotIn(name,self.coverage['files'])
+        self.verify_sparse_unchanged_files(originals)
 
     def rename_help_owner(self,*,with_attachment=False):
         from types import SimpleNamespace
@@ -591,10 +701,12 @@ class PartialResourceFamilyTests(unittest.TestCase):
     def test_help_adds_a_binary_attachment_and_promotes_the_new_file(self):
         oid=self.resource.help_source();self.initialize(oid)
         primary=next(self.working.rglob('Help.xml'));attachment=primary.with_suffix('')/'_files/new.bin'
+        originals=self.unmaterialize_outside_resource(oid,primary)
         attachment.parent.mkdir(parents=True);attachment.write_bytes(b'\x00\xffnew attachment')
         dto,compiled=self.prepare();name=attachment.relative_to(self.working).as_posix()
         self.assertIn(name,compiled['changed_files']);result=self.advance(dto,compiled)
         self.assertEqual((Path(result['baseline_directory'])/name).read_bytes(),attachment.read_bytes())
+        self.verify_sparse_unchanged_files(originals)
 
     def test_multiple_new_attachments_have_stable_ownership_and_share_one_native_record(self):
         oid=self.resource.help_source();self.initialize(oid)
@@ -607,9 +719,11 @@ class PartialResourceFamilyTests(unittest.TestCase):
 
     def test_help_whole_primary_can_remove_one_attachment_without_erasing_the_page(self):
         oid=self.resource.help_source(with_attachment=True);self.initialize(oid)
+        originals=self.unmaterialize_outside_resource(oid,next(self.working.rglob('Help.xml')))
         attachment=next(self.working.rglob('attachment.bin'));name=attachment.relative_to(self.working).as_posix();attachment.unlink()
         dto,compiled=self.prepare();self.assertEqual(compiled['deleted_files'],[name])
         self.advance(dto,compiled);self.assertNotIn(name,self.coverage['files']);self.assertTrue(list(self.working.rglob('*.html')))
+        self.verify_sparse_unchanged_files(originals)
 
     def test_help_removing_a_companion_is_also_checked_during_incoming_refresh(self):
         oid=self.resource.help_source(with_attachment=True);self.initialize(oid)
@@ -619,14 +733,72 @@ class PartialResourceFamilyTests(unittest.TestCase):
     def test_companion_addition_without_its_whole_primary_is_rejected(self):
         oid=self.resource.help_source();self.initialize(oid)
         primary=next(self.working.rglob('Help.xml'));attachment=primary.with_suffix('')/'_files/new.bin'
+        self.unmaterialize_outside_resource(oid,primary)
         attachment.parent.mkdir(parents=True);attachment.write_bytes(b'new attachment');primary.unlink()
+        page=next(self.working.rglob('*.html'))
+        page.write_bytes(page.read_bytes().replace(b'</body>',b'<p>Also changed the known page</p></body>'))
         with self.assertRaisesRegex(ValueError,'New partial files require explicit creation support'):self.prepare()
 
-    def test_missing_whole_resource_is_incomplete_instead_of_an_implicit_delete(self):
+    def test_known_attachment_builds_the_frozen_help_bundle_in_both_paths(self):
         oid=self.resource.help_source(with_attachment=True);self.initialize(oid)
-        primary=next(self.working.rglob('Help.xml'));primary.unlink()
-        page=next(self.working.rglob('*.html'));page.write_bytes(page.read_bytes()+b'\n')
-        with self.assertRaisesRegex(ValueError,'Materialize every selected owner file'):self.prepare()
+        attachment=next(self.working.rglob('attachment.bin'))
+        name=attachment.relative_to(self.working).as_posix()
+        frozen=Path(self.basis['baseline_directory'])
+        originals={path:(frozen/path).read_bytes() for path,row in self.coverage['files'].items()
+                   if row['owner_ids']==[oid] and path!=name}
+        self.assertTrue(any(path.endswith('/Help.xml') for path in originals))
+        self.assertTrue(any(path.endswith('.html') for path in originals))
+        for path in originals:
+            (self.working/path).unlink()
+        for stored in (False,True):
+            with self.subTest(stored=stored):
+                payload=b'\x00\xffsecond edit' if stored else b'\x00\xfffirst edit'
+                attachment.write_bytes(payload)
+                if stored:
+                    created=self.clone_catalog()
+                plan=baseline.run(dict(mode='plan_partial',cache_directory=str(self.cache.directory),baseline_id=self.basis['baseline_id']))
+                self.assertIn(oid,plan['external_snapshot_ids'])
+                dto,compiled=self.prepare(stored=stored)
+                self.assertEqual(dto['new_ids'],[created] if stored else [])
+                self.assertIn(name,compiled['changed_files'])
+                self.assertFalse(set(originals)&set(compiled['changed_files']))
+                self.assertTrue(oid+'.1' in compiled['changed_records'] and oid not in compiled['changed_records'])
+                self.assertEqual([row['name'] for row in dto['externals'] if row['object_id']==oid and row['action']==1],[oid+'.1'])
+                result=self.advance(dto,compiled)
+                self.assertEqual((Path(result['baseline_directory'])/name).read_bytes(),payload)
+                self.verify_sparse_unchanged_files(originals)
+
+    def test_known_help_page_and_metadata_edit_preserve_absent_files(self):
+        oid=self.resource.help_source(with_attachment=True);self.initialize(oid)
+        page=next(self.working.rglob('*.html'));page_name=page.relative_to(self.working).as_posix()
+        declaration=self.working/self.coverage['objects'][oid]['definition']['path']
+        metadata_name=declaration.relative_to(self.working).as_posix()
+        frozen=Path(self.basis['baseline_directory'])
+        originals={path:(frozen/path).read_bytes() for path,row in self.coverage['files'].items()
+                   if row['owner_ids']==[oid] and path not in (page_name,metadata_name)}
+        for path in originals:
+            (self.working/path).unlink()
+        page.write_bytes(page.read_bytes().replace(b'</body>',b'<p>Partial edit</p></body>'))
+        text=declaration.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(text)
+        tree[0].find(partial.export.Q+'Properties/'+partial.export.Q+'Comment').text='Edited with a help page'
+        declaration.write_text(xml_namespaces.render(tree,text,scopes),encoding='utf-8')
+        dto,compiled=self.prepare()
+        self.assertEqual(set(compiled['changed_records']),{oid,oid+'.1'})
+        self.assertEqual(set(compiled['changed_files']),{page_name,metadata_name})
+        self.advance(dto,compiled);self.verify_sparse_unchanged_files(originals)
+
+    def test_sparse_attachment_rejects_an_unverified_primary_file(self):
+        oid=self.resource.help_source(with_attachment=True);self.initialize(oid)
+        primary=next(self.working.rglob('Help.xml'))
+        name=primary.relative_to(self.working)
+        primary.unlink()
+        next(self.working.rglob('attachment.bin')).write_bytes(b'changed attachment')
+        frozen=Path(self.basis['baseline_directory'])/name
+        raw=frozen.read_bytes()
+        changed=raw.replace(b'<Page>ru</Page>',b'<Page>en</Page>')
+        self.assertNotEqual(changed,raw)
+        frozen.write_bytes(changed)
+        with self.assertRaisesRegex(ValueError,'Frozen source file was modified'):self.prepare()
 
     def test_unknown_new_file_under_a_materialized_owner_is_rejected(self):
         oid=self.resource.help_source();self.initialize(oid)
@@ -657,9 +829,15 @@ class PartialResourceFamilyTests(unittest.TestCase):
 
     def test_picture_binary_uses_whole_file_bootstrap_and_binary_diff(self):
         oid,source=self.resource.picture_source();name=source.relative_to(self.life.working).as_posix();self.initialize(oid)
+        frozen=Path(self.basis['baseline_directory'])
+        originals={path:(frozen/path).read_bytes() for path,row in self.coverage['files'].items()
+                   if row['owner_ids']==[oid] and path!=name}
+        for path in originals:
+            (self.working/path).unlink()
         (self.working/name).write_bytes(self.resource.png((0,255,0)));dto,compiled=self.prepare()
         self.assertEqual([row['name'] for row in dto['externals'] if row['action']==1],[oid+'.0'])
         self.assertIn('Binary file '+name,Path(compiled['diff_file']).read_text(encoding='utf-8'))
+        self.advance(dto,compiled);self.verify_sparse_unchanged_files(originals)
 
     def test_existing_basis_recovers_companion_ownership_without_rewriting_its_frozen_map(self):
         oid,source=self.resource.picture_source();name=source.relative_to(self.life.working).as_posix();self.initialize(oid,legacy=True)
@@ -686,6 +864,53 @@ class PartialResourceFamilyTests(unittest.TestCase):
         self.assertNotIn(oid+'.0',self.coverage['entries']);(self.working/name).write_bytes(b'new binary payload')
         dto,compiled=self.prepare(stored=True);self.assertEqual(compiled['added_records'],[oid+'.0']);self.advance(dto,compiled)
         self.assertEqual((self.working/name).read_bytes(),b'new binary payload')
+
+    def test_binary_template_without_declaration_can_be_cleared_and_refilled(self):
+        from test_partial_structure_preparation import PartialStoredPreparationTests, packet_objects
+
+        oid,source=self.resource.binary_template_source()
+        name=source.relative_to(self.life.working).as_posix()
+        root,_,_=repository_cache.inventory(self.life.case.fixture['context'])
+        body=self.life.model.image[oid]
+        key=oid+'.0'
+        with PartialStoredPreparationTests.hide_from_export(self,{oid,root}):
+            self.initialize(oid)
+            self.assertIsNone(self.coverage['objects'][oid]['definition'])
+            (self.working/name).write_bytes(b'')
+            dto,compiled=self.prepare(stored=True)
+            self.assertEqual(compiled['removed_records'],[key])
+            self.assertEqual(dto['changed_ids'],[oid])
+            self.assertEqual(packet_objects(dto)[oid][1],body)
+            self.assertFalse(any(row['name']==key for row in dto['externals']))
+            self.advance(dto,compiled)
+            self.assertNotIn(key,self.coverage['entries'])
+            self.assertEqual((Path(self.basis['baseline_directory'])/name).read_bytes(),b'')
+            no_op=baseline.run(dict(mode='plan_partial',cache_directory=str(self.cache.directory),
+                baseline_id=self.basis['baseline_id'],executable=self.life.request['executable']))
+            self.assertFalse(no_op['has_changes'])
+
+            # A fresh export of the cleared template omits even the empty file.
+            self.basis=baseline.run(dict(mode='initialize',allow_partial=True,cache_directory=str(self.cache.directory),
+                generation=self.state['generation'],working_directory=str(self.life.case.work/'cleared-template-fresh'),
+                executable=self.life.request['executable']))
+            self.working=Path(self.basis['working_directory'])
+            self.coverage=partial.verify(Path(self.basis['manifest_file']).parent,self.basis)
+            self.assertNotIn(name,self.coverage['files'])
+            (self.working/name).parent.mkdir(parents=True,exist_ok=True)
+            (self.working/name).write_bytes(b'')
+            no_op=baseline.run(dict(mode='plan_partial',cache_directory=str(self.cache.directory),
+                baseline_id=self.basis['baseline_id'],executable=self.life.request['executable']))
+            self.assertFalse(no_op['has_changes'])
+
+            refill=b'\x00\xffopaque binary refill'
+            (self.working/name).write_bytes(refill)
+            dto,compiled=self.prepare(stored=True)
+            self.assertEqual(compiled['added_records'],[key])
+            self.assertEqual(dto['changed_ids'],[oid])
+            self.assertEqual(packet_objects(dto)[oid][1],body)
+            self.assertEqual([row['name'] for row in dto['externals'] if row['action']==1],[key])
+            self.advance(dto,compiled)
+            self.assertEqual((Path(self.basis['baseline_directory'])/name).read_bytes(),refill)
 
     def change_template_type(self,oid,new_type,new_contents,*,definition=None):
         path=self.working/(definition or self.coverage['objects'][oid]['definition']['path']);raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
@@ -747,16 +972,80 @@ class PartialResourceFamilyTests(unittest.TestCase):
         return oid,next(self.life.working.rglob('Template.txt'))
 
     def test_html_template_whole_bundle_changes_and_promotes_without_owner_body(self):
-        oid,path=self.resource.html_template_source(with_attachment=True);name=path.relative_to(self.life.working)
+        oid,path=self.resource.html_template_source(with_attachment=True,attachment_name='a.xml');name=path.relative_to(self.life.working)
         self.initialize(oid);path=self.working/name;folder=path.with_suffix('')
+        originals=self.unmaterialize_outside_resource(oid,path)
         (folder/'index.html').write_bytes(b'<html><body>Partial HTML change</body></html>')
-        (folder/'_files/a.bin').unlink();(folder/'_files/b.bin').write_bytes(b'\xffnew partial attachment')
+        (folder/'_files/a.xml').unlink();(folder/'_files/b.xml').write_bytes(b'\xffnew partial attachment')
         path.write_bytes(path.read_bytes().replace(b'</Help>',b'<Page>details</Page></Help>'))
         (folder/'details.html').write_bytes(b'<html><body>Second page</body></html>')
         dto,compiled=self.prepare();self.assertEqual(compiled['changed_records'],[oid+'.0'])
         self.assertEqual(compiled['compilation_context']['selected_ids'],[])
-        self.assertIn((folder/'_files/a.bin').relative_to(self.working).as_posix(),compiled['deleted_files'])
+        self.assertIn((folder/'_files/a.xml').relative_to(self.working).as_posix(),compiled['deleted_files'])
         self.advance(dto,compiled)
+        self.assertEqual((folder/'_files/b.xml').read_bytes(),b'\xffnew partial attachment')
+        self.verify_sparse_unchanged_files(originals)
+
+    def test_known_html_template_page_builds_with_the_other_files_only_in_the_basis(self):
+        oid,path=self.resource.html_template_source(with_attachment=True,attachment_name='a.xml')
+        name=path.relative_to(self.life.working)
+        self.initialize(oid)
+        page=(self.working/name).with_suffix('')/'index.html'
+        relative=page.relative_to(self.working).as_posix()
+        frozen=Path(self.basis['baseline_directory'])
+        originals={path:(frozen/path).read_bytes() for path,row in self.coverage['files'].items()
+                   if row['owner_ids']==[oid] and path!=relative}
+        for path in originals:
+            (self.working/path).unlink()
+        page.write_bytes(b'<html><body>Only the known page changed</body></html>')
+        dto,compiled=self.prepare()
+        self.assertEqual(compiled['changed_records'],[oid+'.0'])
+        self.assertEqual(compiled['changed_files'],[relative])
+        self.advance(dto,compiled);self.verify_sparse_unchanged_files(originals)
+
+    def test_existing_html_template_page_without_metadata_declaration(self):
+        from test_partial_structure_preparation import PartialStoredPreparationTests, packet_objects
+
+        oid,path=self.resource.html_template_source(with_attachment=True,attachment_name='a.xml')
+        primary=path.relative_to(self.life.working)
+        root,_,_=repository_cache.inventory(self.life.case.fixture['context'])
+        with PartialStoredPreparationTests.hide_from_export(self,{oid,root}):
+            self.initialize(oid)
+            self.assertIsNone(self.coverage['objects'][oid]['definition'])
+            self.assertIsNone(self.coverage['objects'][root]['definition'])
+            page=primary.with_suffix('')/'index.html'
+            frozen=Path(self.basis['baseline_directory'])
+            companions={name:(frozen/name).read_bytes() for name,row in self.coverage['files'].items()
+                        if oid in row['owner_ids'] and name!=page.as_posix()}
+            for name in companions:(self.working/name).unlink()
+            edited=b'<html><body>Edited without a declaration</body></html>'
+            (self.working/page).write_bytes(edited)
+            plan=baseline.run(dict(mode='plan_partial',cache_directory=str(self.cache.directory),
+                baseline_id=self.basis['baseline_id'],executable=self.life.request['executable']))
+            self.assertEqual(plan['external_snapshot_ids'],[oid])
+            self.assertEqual(plan['routed_records'],[dict(name=oid+'.0',owner_id=oid,
+                path=page.as_posix(),option='bootstrap-opaque-template')])
+            dto,compiled=self.prepare(stored=True)
+            self.assertEqual(dto['changed_ids'],[oid])
+            self.assertEqual(compiled['changed_records'],[oid+'.0'])
+            self.assertEqual(compiled['changed_files'],[page.as_posix()])
+            self.assertEqual(packet_objects(dto)[oid][1],self.life.model.image[oid])
+            self.advance(dto,compiled)
+            self.assertEqual((Path(self.basis['baseline_directory'])/page).read_bytes(),edited)
+            self.verify_sparse_unchanged_files(companions)
+
+            partial.materialize(dict(cache_directory=str(self.cache.directory),
+                baseline_id=self.basis['baseline_id'],object_ids=[oid]))
+            files=(self.working/primary).with_suffix('')/'_files'
+            (files/'a.xml').unlink()
+            (files/'b.xml').write_bytes(b'\x00\xffreplacement')
+            dto,compiled=self.prepare(stored=True)
+            self.assertEqual(compiled['deleted_files'],[(primary.with_suffix('')/'_files/a.xml').as_posix()])
+            self.assertEqual(compiled['changed_records'],[oid+'.0'])
+            self.advance(dto,compiled)
+            stored=Path(self.basis['baseline_directory'])/primary.with_suffix('')/'_files'
+            self.assertFalse((stored/'a.xml').exists())
+            self.assertEqual((stored/'b.xml').read_bytes(),b'\x00\xffreplacement')
 
     def test_html_template_page_reordering_does_not_create_a_packet(self):
         oid,path=self.resource.html_template_source();name=path.relative_to(self.life.working)
@@ -829,6 +1118,177 @@ class PartialResourceFamilyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Native resource is nonempty'):
             partial_resource_files.restore_empty_files(self.cache.load_state()[1],current,self.coverage,received,{name:row},pending,Path(self.basis['baseline_directory']).parent)
         self.assertFalse((received/name).exists());self.assertNotIn(name,current['files'])
+
+    def test_first_additional_indexes_without_owner_declaration(self):
+        from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
+        import native_resource_references
+
+        empty=b'<AdditionalIndexes xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.21"/>'
+        for kind,suffix in (('Catalog','.1d'),('Document','.3'),('AccumulationRegister','.4')):
+            with self.subTest(kind=kind):
+                fixture=PartialResourceFamilyTests()
+                fixture.setUp()
+                self.addCleanup(fixture.doCleanups)
+                oid,path=fixture.resource.index_source(kind=kind,inline=True,create_index=False)
+                relative=path.relative_to(fixture.life.working)
+                metadata=fixture.resource.source_view.data['objects'][oid]['definition']
+                key=oid+suffix
+                root,_,_=repository_cache.inventory(fixture.life.case.fixture['context'])
+                with PartialStoredPreparationTests.hide_from_export(fixture,{oid,root}):
+                    fixture.initialize(oid)
+                    self.assertIsNone(fixture.coverage['objects'][oid]['definition'])
+                    self.assertNotIn(key,fixture.coverage['entries'])
+                    target=fixture.working/relative
+                    target.parent.mkdir(parents=True,exist_ok=True)
+                    target.write_bytes(empty)
+                    plan=baseline.run(dict(mode='plan_partial',cache_directory=str(fixture.cache.directory),
+                        baseline_id=fixture.basis['baseline_id'],executable=fixture.life.request['executable']))
+                    self.assertFalse(plan['has_changes'])
+
+                    local_id=str(uuid.uuid4())
+                    table=kind+'.'+metadata['name']
+                    changed=empty[:-2]+('><AdditionalIndex id="'+local_id+'"><Name>FirstOpaqueIndex</Name>'
+                        '<Table>'+table+'</Table><IndexedFields><Field>InlineA</Field></IndexedFields>'
+                        '<AdditionalFields/></AdditionalIndex></AdditionalIndexes>').encode('utf-8')
+                    target.write_bytes(changed)
+                    dto,compiled=fixture.prepare(stored=True)
+                    self.assertEqual(compiled['added_records'],[key])
+                    self.assertFalse(compiled['changed_records'] or compiled['removed_records'] or dto['new_ids'])
+                    _,body,streams=packet_objects(dto)[oid]
+                    self.assertEqual(body,fixture.life.model.image[oid])
+                    ids=set()
+                    self.assertEqual(native_resource_references.additional_indexes(streams[key],index_ids=ids),
+                        {oid,fixture.life.model.inline.feature})
+                    self.assertEqual(ids,{local_id})
+                    fixture.advance(dto,compiled)
+                    saved=(Path(fixture.basis['baseline_directory'])/relative).read_bytes()
+                    self.assertTrue(xml_compare.file_equal(relative.as_posix(),changed,saved))
+
+    def test_unrepresented_additional_indexes_require_an_empty_native_source(self):
+        from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
+        import native_resource_references
+
+        oid,path=self.resource.index_source(inline=True)
+        relative=path.relative_to(self.life.working)
+        contents=path.read_bytes()
+        key=oid+'.3'
+        with PartialStoredPreparationTests.hide_from_export(self,{oid,key}):
+            self.initialize(oid)
+            target=self.working/relative
+            target.parent.mkdir(parents=True,exist_ok=True)
+            target.write_bytes(contents.replace(b'AddressedIndex',b'RefuseUnrepresentedIndex'))
+            with self.assertRaisesRegex(ValueError,'unrepresented AdditionalIndexes source is not empty'):
+                self.prepare(stored=True)
+
+        empty=b'<AdditionalIndexes xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.21"/>'
+        path.write_bytes(empty)
+        self.life.promote_locally(self.life.prepare())
+        # Reuse the current cache fixture with a fresh export that omits the empty index file.
+        with PartialStoredPreparationTests.hide_from_export(self,{oid,key}):
+            self.initialize(oid,working_name='unrepresented-empty-index')
+            self.assertIn(key,self.coverage['entries'])
+            self.assertNotIn(relative.as_posix(),self.coverage['files'])
+            target=self.working/relative
+            target.parent.mkdir(parents=True,exist_ok=True)
+            target.write_bytes(empty)
+            plan=baseline.run(dict(mode='plan_partial',cache_directory=str(self.cache.directory),
+                baseline_id=self.basis['baseline_id'],executable=self.life.request['executable']))
+            self.assertFalse(plan['has_changes'])
+        target.write_bytes(contents)
+        dto,compiled=self.prepare(stored=True)
+        self.assertEqual(compiled['changed_records'],[key])
+        self.assertFalse(compiled['added_records'])
+        self.assertEqual(native_resource_references.additional_indexes(packet_objects(dto)[oid][2][key]),
+            {oid,self.life.model.inline.feature})
+        self.advance(dto,compiled)
+
+    def test_tabular_additional_indexes_use_native_fields_without_owner_declaration(self):
+        from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
+        import native_resource_references
+
+        oid,path=self.resource.tabular_index_source()
+        relative=path.relative_to(self.life.working)
+        with PartialStoredPreparationTests.hide_from_export(self,{oid}):
+            self.initialize(oid)
+            self.assertIsNone(self.coverage['objects'][oid]['definition'])
+            source=(self.working/relative).read_text(encoding='utf-8-sig')
+            target=source.replace('<Field>Text</Field>','<Field>Active</Field><Field>Text</Field>')
+            self.assertNotEqual(source,target)
+            foreign=target.replace('<Table>Document.','<Table>Document.Foreign')
+            (self.working/relative).write_text(foreign,encoding='utf-8')
+            with self.assertRaisesRegex(ValueError,'table does not belong to the native owner'):
+                self.prepare(stored=True)
+            (self.working/relative).write_text(target,encoding='utf-8')
+            dto,compiled=self.prepare(stored=True)
+            self.assertEqual(compiled['changed_records'],[oid+'.3'])
+            _,body,streams=packet_objects(dto)[oid]
+            self.assertEqual(body,self.life.model.image[oid])
+            self.assertEqual(set(streams),{oid+'.3'})
+            expected={self.resource.index_section,self.resource.index_fields['Active'],self.resource.index_fields['Text']}
+            self.assertEqual(native_resource_references.additional_indexes(streams[oid+'.3']),expected)
+            self.advance(dto,compiled)
+            saved=(Path(self.basis['baseline_directory'])/relative).read_bytes()
+            self.assertTrue(xml_compare.file_equal(relative.as_posix(),target.encode(),saved))
+
+            empty=b'<AdditionalIndexes xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.21"/>'
+            (self.working/relative).write_bytes(empty)
+            with PartialStoredPreparationTests.hide_from_export(self,{oid+'.3'}):
+                dto,compiled=self.prepare(stored=True)
+                self.assertIn(relative.as_posix(),compiled['omitted_empty_files'])
+                self.advance(dto,compiled)
+            self.assertEqual(compiled['changed_records'],[oid+'.3'])
+            ids=set()
+            _,body,streams=packet_objects(dto)[oid]
+            self.assertEqual(body,self.life.model.image[oid])
+            self.assertFalse(native_resource_references.additional_indexes(streams[oid+'.3'],index_ids=ids) or ids)
+            self.assertTrue(xml_compare.file_equal(relative.as_posix(),empty,
+                (Path(self.basis['baseline_directory'])/relative).read_bytes()))
+
+    def test_accumulation_additional_indexes_use_native_fields_without_owner_declaration(self):
+        from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
+        import native_resource_references
+
+        oid,path=self.resource.index_source(kind='AccumulationRegister')
+        relative=path.relative_to(self.life.working)
+        with PartialStoredPreparationTests.hide_from_export(self,{oid}):
+            self.initialize(oid)
+            source=(self.working/relative).read_text(encoding='utf-8-sig')
+            target=source.replace('<Field>InlineA</Field>','<Field>Period</Field><Field>InlineA</Field>')
+            self.assertNotEqual(source,target)
+            (self.working/relative).write_text(target,encoding='utf-8')
+            dto,compiled=self.prepare(stored=True)
+            self.assertEqual(compiled['changed_records'],[oid+'.4'])
+            _,body,streams=packet_objects(dto)[oid]
+            self.assertEqual(body,self.life.model.image[oid])
+            standards=set()
+            self.assertEqual(native_resource_references.additional_indexes(streams[oid+'.4'],standard_fields=standards),
+                {oid,self.life.model.inline.feature})
+            self.assertTrue(standards)
+            self.advance(dto,compiled)
+
+    def test_catalog_additional_indexes_use_native_fields_without_owner_declaration(self):
+        from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
+        import native_resource_references
+
+        oid,path=self.resource.index_source(kind='Catalog',inline=True)
+        relative=path.relative_to(self.life.working)
+        root,_,_=repository_cache.inventory(self.life.case.fixture['context'])
+        with PartialStoredPreparationTests.hide_from_export(self,{oid,root}):
+            self.initialize(oid)
+            self.assertIsNone(self.coverage['objects'][root]['definition'])
+            source=(self.working/relative).read_text(encoding='utf-8-sig')
+            target=source.replace('<Field>InlineA</Field>','<Field>Code</Field><Field>InlineA</Field>')
+            self.assertNotEqual(source,target)
+            (self.working/relative).write_text(target,encoding='utf-8')
+            dto,compiled=self.prepare(stored=True)
+            self.assertEqual(compiled['changed_records'],[oid+'.1d'])
+            _,body,streams=packet_objects(dto)[oid]
+            self.assertEqual(body,self.life.model.image[oid])
+            standards=set()
+            self.assertEqual(native_resource_references.additional_indexes(streams[oid+'.1d'],standard_fields=standards),
+                {oid,self.life.model.inline.feature})
+            self.assertTrue(standards)
+            self.advance(dto,compiled)
 
     def test_empty_additional_indexes_promote_then_allow_an_owner_metadata_edit(self):
         oid,name=self.clear_xml_collection(self.resource.index_source);dto,compiled=self.prepare();self.advance(dto,compiled)
@@ -921,14 +1381,17 @@ class PartialResourceFamilyTests(unittest.TestCase):
             ('Privileged','false'),('ReturnValuesReuse','DontUse')])
         module=path.with_suffix('')/'Ext/Module.bsl';module.parent.mkdir(parents=True)
         # Explicit task placeholder in an isolated BSL fixture.
-        module.write_text('// +- LME aliferov.av (#TASK-123) (20.11.2026) Тест восстановления представления модуля\n',encoding='utf-8')
+        module.write_text('// Тест восстановления представления модуля\n',encoding='utf-8')
         self.life.promote_locally(self.life.prepare())
         self.resource.source_resource(oid,{oid+'.0'});source=next(self.life.working.rglob('Module.bsl'));text=source.read_bytes()
         name=source.relative_to(self.life.working).as_posix();source.write_bytes(b'');self.life.promote_locally(self.life.prepare());self.initialize(oid)
         if self.coverage['entries'][oid+'.0']['outputs']:self.omit_legacy_representation(oid+'.0')
+        definition=self.working/self.coverage['objects'][oid]['definition']['path']
+        definition.unlink()
         target=self.working/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(text)
         dto,compiled=self.prepare(stored=True);self.assertEqual(compiled['changed_records'],[oid+'.0'])
         self.advance(dto,compiled);self.assertEqual((self.working/name).read_bytes(),text)
+        self.assertFalse(definition.exists())
 
 
 if __name__=='__main__':unittest.main()

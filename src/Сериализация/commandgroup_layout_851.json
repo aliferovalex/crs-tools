@@ -6,6 +6,19 @@
     "Picture": "",
     "Category": "NavigationPanel"
   },
+  "scalar_properties": {
+    "Representation": {
+      "path": [1, 3],
+      "values": {"Text": 0, "Picture": 1, "PictureAndText": 2, "Auto": 3}
+    },
+    "Category": {
+      "path": [1, 2],
+      "values": {"NavigationPanel": 1, "FormNavigationPanel": 2, "ActionsPanel": 4, "FormCommandBar": 8}
+    }
+  },
+  "localized_properties": {
+    "ToolTip": [1, 4]
+  },
   "generated_slots": [],
   "generated_categories": [],
   "input_fields": [],

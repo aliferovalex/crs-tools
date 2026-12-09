@@ -23,6 +23,11 @@ def frame(oid, parent, kind=None, name='Object'):
 
 
 class ObjectXMLChangesTests(unittest.TestCase):
+    def setUp(self):
+        version_check = patch.object(view.ibcmd_runtime, 'require', return_value=(0, 7, 0))
+        version_check.start()
+        self.addCleanup(version_check.stop)
+
     def context(self): return [frame(ROOT, s.ZERO), frame(CHILD, ROOT)]
 
     def test_minimal_context_names_and_missing_ancestor(self):
@@ -36,6 +41,15 @@ class ObjectXMLChangesTests(unittest.TestCase):
         form_id = '66666666-6666-4666-8666-666666666666'
         _, name = view.rows(self.context()+[frame(form_id, CHILD, 'CatalogForm', 'ItemForm')], form_id)
         self.assertEqual(name, 'Catalog.Object.Form.ItemForm')
+
+    def test_native_class_names_use_xml_compiler_selectors(self):
+        for storage_name, expected in (
+                ('Sequences', 'Sequence.Object'),
+                ('DocumentNumerators', 'DocumentNumerator.Object'),
+                ('ChartOfCharacteristicType', 'ChartOfCharacteristicTypes.Object')):
+            with self.subTest(kind=storage_name):
+                _, name = view.rows([frame(ROOT, s.ZERO), frame(CHILD, ROOT, storage_name)], CHILD)
+                self.assertEqual(name, expected)
 
     def test_compact_standalone_read_preserves_the_file_and_requires_every_item(self):
         from standalone_exchange import restore_settings
@@ -61,6 +75,20 @@ class ObjectXMLChangesTests(unittest.TestCase):
         owner[0][9]=s.atom('NewName',True)
         with self.assertRaisesRegex(ValueError,'Snapshot/context mismatch'):
             view.addressed_context(graph,CHILD,owner[0],dict(collections=[],dependencies=[],references=[]),[])
+
+    def test_addressed_filter_feature_selects_its_unique_descriptor_owner(self):
+        from test_repository_cache import context,OTHER
+
+        feature='77777777-7777-4777-8777-777777777777'
+        root=docs(ROOT,s.ZERO);owner=docs(CHILD,ROOT);criterion=docs(OTHER,ROOT)
+        owner[0][13]=[s.atom(1),s.atom(feature)]
+        rows={ROOT:root,CHILD:owner,OTHER:criterion}
+        plan=dict(collections=[],dependencies=[],references=[feature],feature_references=[feature])
+        result=view.addressed_context(context(rows),OTHER,criterion[0],plan,[])
+        self.assertEqual(result['body_ids'],[ROOT,CHILD])
+        root[0][13]=[s.atom(1),s.atom(feature)]
+        with self.assertRaisesRegex(ValueError,'multiple native owners'):
+            view.addressed_context(context(rows),OTHER,criterion[0],plan,[])
 
     def test_retained_configuration_envelope_is_available_for_structural_checks(self):
         import native_configuration_reader as reader

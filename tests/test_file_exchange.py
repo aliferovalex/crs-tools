@@ -204,8 +204,8 @@ class FileExchangeTests(unittest.TestCase):
         version=s.storage([*payloads.values(),extra],s.text_bytes([manifest]))
         self.xml.write_bytes(self.xml_bytes(version))
         space=mock.Mock(side_effect=[mock.Mock(free=100000),mock.Mock(free=0)])
-        with mock.patch.object(exchange.shutil,'disk_usage',space), \
-                mock.patch.object(exchange,'DISK_CHECK_INTERVAL',64000), \
+        with mock.patch.object(limits.shutil,'disk_usage',space), \
+                mock.patch.object(limits,'DISK_CHECK_INTERVAL',64000), \
                 self.assertRaisesRegex(ValueError,'Insufficient disk space for decoded storage'):
             exchange.extract_version(self.xml,self.output)
         self.assertEqual(space.call_args_list,[mock.call(self.work),mock.call(self.work)])
@@ -270,8 +270,7 @@ class FileExchangeTests(unittest.TestCase):
             done=subprocess.run([exe,str(entry),mode],env=dict(os.environ,CRS_LIMITS_JSON=json.dumps(policy)),capture_output=True,timeout=30)
             self.assertEqual(done.returncode,0,(done.stdout+done.stderr).decode('utf-8',errors='replace'))
 
-    @unittest.skipUnless(shutil.which('oscript') or Path('C:/Program Files/OneScript/bin/oscript.exe').is_file(),'OneScript unavailable')
-    def test_real_bridge_transfers_graph_once_and_rejects_a_changed_version(self):
+    def test_python_sources_transfer_graph_once_and_reject_a_changed_version(self):
         from xml.etree import ElementTree as E
         from test_repository_cache import REPO,NEW,context
 
@@ -299,12 +298,10 @@ class FileExchangeTests(unittest.TestCase):
                 handler.send_response(200);handler.send_header('Content-Length',str(len(body)))
                 handler.end_headers();handler.wfile.write(body)
             def log_message(*args):pass
-        exe=shutil.which('oscript') or 'C:/Program Files/OneScript/bin/oscript.exe'
         with http.server.HTTPServer(('127.0.0.1',0),Handler) as server:
             thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
             try:
-                config=dict(oscript=exe,module_path=str(root/'oscript_modules'),python=sys.executable,
-                    url='http://127.0.0.1:'+str(server.server_port),platform='8.5.1.1529',
+                config=dict(url='http://127.0.0.1:'+str(server.server_port),platform='8.5.1.1529',
                     username='reader',password_env='CRS_TEST_FILE_CONTEXT_PASSWORD')
                 req=dict(schema=1,action='partial.sources',profile='lab',params=dict(snapshot_ids=[],streams=[]))
                 with mock.patch.dict(os.environ,CRS_TEST_FILE_CONTEXT_PASSWORD=''):
@@ -321,7 +318,7 @@ class FileExchangeTests(unittest.TestCase):
             finally:server.shutdown();thread.join(5)
 
     @unittest.skipUnless(shutil.which('oscript') or Path('C:/Program Files/OneScript/bin/oscript.exe').is_file(),'OneScript unavailable')
-    def test_legacy_onescript_http_checks_received_bytes_and_retains_readable_response(self):
+    def test_onescript_http_checks_received_bytes_and_retains_readable_response(self):
         root=Path(__file__).resolve().parents[1];body='<answer>Ответ сервера</answer>'.encode('utf-8')
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(handler):

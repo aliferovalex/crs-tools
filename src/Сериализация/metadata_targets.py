@@ -85,13 +85,14 @@ def creation(kind,oid,name,forms,objects=None,parent=s.ZERO,templates=None):
     return Index(targets+[owner]+children)
 
 
-def final(objects,inventory,*,allow_rename=False):
+def final(objects,inventory,*,allow_rename=False,verified_renames=None):
     """The caller has validated the whole export and all creation plans.
 
     Only class/name/ownership and final child registration are made visible to
     reference readers. Source metadata, versions and snapshots stay unchanged.
     """
     import configuration_export as export
+    verified_renames=verified_renames or {}
     classes={oid:export.class_id(row,inventory) for oid,row in inventory.items()}
     rows=[];renames={}
     for oid,row in inventory.items():
@@ -99,8 +100,10 @@ def final(objects,inventory,*,allow_rename=False):
             m=objects[oid][0]
             if (s.val(m[2]),s.val(m[3]))!=(classes[oid],row['parent_id']):raise ValueError('Final reference identity differs from source')
             if s.val(m[9])!=row['name']:
-                if not allow_rename:raise ValueError('Final reference identity differs from source')
-                renames[oid]=(s.val(m[9]),row['name'])
+                names=(s.val(m[9]),row['name'])
+                if not allow_rename and verified_renames.get(oid)!=names:
+                    raise ValueError('Final reference identity differs from source')
+                renames[oid]=names
             owner=s.val(m[4])
         else:owner=s.ZERO
         children=frozenset((key,classes[key]) for key,child in inventory.items() if child['parent_id']==oid)

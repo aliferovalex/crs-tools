@@ -9,6 +9,7 @@ import xml_namespaces
 import native_predefined_reader
 
 XR='http://v8.1c.ru/8.3/xcf/readable'
+GUID=re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',re.IGNORECASE)
 
 
 def reference_name(reference):
@@ -26,16 +27,234 @@ def reference_name(reference):
     raise ValueError('Unsupported design-time reference: ' + reference)
 
 
-def required(xml):
-    if xml is None:return set()
-    if not isinstance(xml,str) or len(xml.encode('utf-8'))>s.MAX_BYTES or '<!DOCTYPE' in xml.upper() or '<!ENTITY' in xml.upper():raise ValueError('Invalid reference XML')
-    root,scopes=xml_namespaces.parse(xml);result=set()
+def named_value_nodes(root,scopes):
     for node in root.iter():
         kind=node.get(values.XSI+'type')
         if kind is not None and values.qname(kind,xml_namespaces.context(scopes,node))==(XR,'DesignTimeRef'):
             if len(node) or set(node.attrib)!={values.XSI+'type'}:raise ValueError('Invalid design-time reference value')
-            ref=node.text or '';reference_name(ref);result.add(ref)
-    return result
+            ref=node.text or ''
+            reference_name(ref)
+            yield node,ref
+
+
+def _named_value_document(xml):
+    if not isinstance(xml,str) or len(xml.encode('utf-8'))>s.MAX_BYTES or '<!DOCTYPE' in xml.upper() or '<!ENTITY' in xml.upper():raise ValueError('Invalid reference XML')
+    return xml_namespaces.parse(xml)
+
+
+def required(xml):
+    if xml is None:return set()
+    return {ref for _,ref in named_value_nodes(*_named_value_document(xml))}
+
+
+def project_matching_names(original,target,sites,resolve,*,attribute=None):
+    """Project proven XML reference sites without rewriting unrelated bytes."""
+    import xml_metadata_references
+
+    before_root,before_scopes=_named_value_document(original.decode('utf-8-sig'))
+    before=dict(sites(before_root,before_scopes))
+    names=resolve(set(before.values()))
+    if not names:
+        return original,target
+    previous=xml_metadata_references.replace_values(original,before_root,
+        {node:names[ref] for node,ref in before.items() if ref in names},attribute=attribute)
+    if original==target:
+        return previous,previous
+    root,scopes=_named_value_document(target.decode('utf-8-sig'))
+    current=xml_metadata_references.replace_values(target,root,
+        {node:names[ref] for node,ref in sites(root,scopes) if ref in names},attribute=attribute)
+    return previous,current
+
+
+def project_names(original,target,renamed,read_pairs):
+    """Project typed values witnessed by a source record."""
+    def resolve(references):
+        matching=references & renamed.keys()
+        if not matching:
+            return {}
+        native_pairs=set(read_pairs())
+        return {ref:renamed[ref][0] for ref in matching if renamed[ref][1] in native_pairs}
+
+    return project_matching_names(original,target,named_value_nodes,resolve)
+
+
+def native_value_pair(node):
+    """Recognize a native design-time reference pair without reading quoted strings."""
+    if (len(node)==3 and all(isinstance(item,s.Atom) and not item.quoted for item in node)
+            and s.val(node[0])=='0'):
+        kind,value=(s.val(item).lower() for item in node[1:])
+        if GUID.fullmatch(kind) and GUID.fullmatch(value):return kind,value
+    return None
+
+
+def form_choice_pair(node, choice_type):
+    if not (len(node)==3 and isinstance(node[0],s.Atom) and s.val(node[0])=='#'
+            and isinstance(node[1],s.Atom) and not node[1].quoted and s.val(node[1])==choice_type):
+        return None
+    value=node[2]
+    if (not isinstance(value,list) or (len(value),s.val(value[0]) if value and isinstance(value[0],s.Atom) else None) not in ((6,'0'),(7,'1'))
+            or value[0].quoted or not isinstance(value[1],s.Atom) or value[1].quoted or s.val(value[1]) not in ('0','1')):
+        raise ValueError('Unsupported native form choice value')
+    if s.val(value[1])!='0':return None
+    if (not isinstance(value[2],list) or len(value[2])!=1 or not isinstance(value[2][0],s.Atom) or s.val(value[2][0])!='U'
+            or any(not isinstance(item,s.Atom) or item.quoted for item in value[3:5])):
+        raise ValueError('Invalid native form choice reference')
+    return tuple(str(uuid.UUID(s.val(item))) for item in value[3:5])
+
+
+def native_value_sites(documents,*,form=False):
+    choice_type=ids.value_type_id('FormChoiceValue') if form else None
+    pending=[documents]
+    while pending:
+        node=pending.pop()
+        if not isinstance(node,list):continue
+        pair=native_value_pair(node)
+        if pair is not None and s.ZERO not in pair:
+            yield pair,node[2]
+        elif choice_type is not None:
+            pair=form_choice_pair(node,choice_type)
+            if pair is not None and s.ZERO not in pair:
+                yield pair,node[2][4]
+        pending.extend(node)
+
+
+def native_value_pairs(documents,*,form=False):
+    return (pair for pair,_ in native_value_sites(documents,form=form))
+
+
+def form_value_pairs(raw):
+    import native_form_reader
+
+    return native_value_pairs(native_form_reader.bundle(raw),form=True)
+
+
+def enum_values(declaration):
+    from compiled_graph import identifier
+
+    q='{'+xml_namespaces.MD+'}'
+    return [(identifier(node.get('uuid')),node.findtext(q+'Properties/'+q+'Name'))
+            for node in declaration.findall(q+'ChildObjects/'+q+'EnumValue')]
+
+
+def verify_native_substitutions(before, after, redirects, *, form=False, types=None):
+    """Prove that the compiler changed only the declared value and type slots."""
+    import native_collections
+
+    text=before.decode('utf-8-sig')
+    if form:
+        import native_form_reader
+        documents=native_form_reader.bundle(before)
+    else:
+        documents=s.Parser(text).documents()
+    edits=[]
+    if redirects:
+        sites=[(pair,atom) for pair,atom in native_value_sites(documents,form=form) if pair in redirects]
+        if {pair for pair,_ in sites}!=redirects.keys():
+            raise ValueError('Native record lacks the original named value slots')
+        edits.extend((atom.start,atom.end,redirects[pair]) for pair,atom in sites)
+    type_edits=[]
+    if types:
+        from metadata_type_references import type_replacement_edits
+        type_edits=type_replacement_edits(text,documents,types)
+    if (edits or type_edits) and native_collections.splice(before,text,edits+type_edits)==after:
+        return
+    if types:
+        ordered=type_replacement_edits(text,documents,types,ordered=True)
+        if native_collections.splice(before,text,edits+ordered)==after:
+            return
+    raise ValueError('Recompiled native record changed outside verified value or TypeId slots')
+
+
+def resource_value_pairs(codec, raw):
+    if codec=='ManagedForm':
+        return form_value_pairs(raw)
+    if codec=='Flowchart':
+        from native_resource_references import flowchart_links
+
+        return (pair for pair in flowchart_links(raw)[1] if s.ZERO not in pair)
+    raise ValueError('Unsupported native resource for named values: '+codec)
+
+
+def account_predefined_context(oid, objects, image, platform, read):
+    """Load only the predefined stream of the chart linked as subkonto provider."""
+    from serialization_context import external_versions
+
+    owner = native_predefined_reader.account_dimension_owner(image[oid], oid, platform)
+    if owner is None:
+        return
+    kind = 'ChartOfCharacteristicTypes'
+    if owner not in objects or s.val(objects[owner][0][2]) != ids.class_id(kind):
+        raise ValueError('Subkonto provider is absent from the source chart context')
+    key = owner + native_predefined_reader.FAMILIES[kind][1]
+    if key in external_versions(objects[owner][0][11]):
+        read({key})
+
+
+def calculation_predefined_context(oid, objects, image, read):
+    """Fetch only the version-bound plans named by native Base and Leading rows."""
+    from serialization_context import external_versions
+
+    kind='ChartOfCalculationTypes'
+    suffix=native_predefined_reader.FAMILIES[kind][1]
+    providers=native_predefined_reader.calculation_references(image[oid+suffix])-{oid}
+    streams=set()
+    for owner in providers & objects.keys():
+        metadata=objects[owner][0]
+        if s.val(metadata[2])==ids.class_id(kind) and owner+suffix in external_versions(metadata[11]):
+            streams.add(owner+suffix)
+    if streams:read(streams)
+
+
+def source_predefined_context(oid,objects,image,platform,read,*,resource=None):
+    """Read named-value support only for related owners with a matching Ref type."""
+    import metadata_targets
+    import native_references
+    from serialization_context import external_versions
+
+    labels=ids.class_labels()
+    relations=s.metadata_relations(objects[oid][0][14])
+    linked={owner for owner,flag in relations.items() if flag==0 or owner in image or resource is not None}
+    candidates={}
+    for owner in (linked | {oid}) & objects.keys():
+        metadata=objects[owner][0]
+        kind=labels.get(s.val(metadata[2]))
+        if kind not in native_predefined_reader.FAMILIES:continue
+        key=owner+native_predefined_reader.FAMILIES[kind][1]
+        if key in external_versions(metadata[11]):candidates[owner]=(kind,key)
+    if not candidates:return
+    if resource is None:
+        references=native_value_pairs(s.Parser(image[oid].decode('utf-8-sig')).documents())
+    else:
+        codec,stream=resource
+        try:
+            references=list(resource_value_pairs(codec,image[stream]))
+        except (ValueError,TypeError,IndexError,UnicodeError):
+            # The compiler can still verify resource layouts beyond this native reader.
+            return
+    pairs={}
+    for reference_type,value in references:
+        pairs.setdefault(reference_type,set()).add(value)
+    if not pairs:return
+    matched={}
+    markers=tuple(reference_type.encode('ascii') for reference_type in pairs)
+    missing=candidates.keys()-image.keys()
+    bodies=read(missing) if missing else {}
+    for owner,(kind,key) in candidates.items():
+        body=bodies[owner] if owner in bodies else image[owner]
+        lower=body.lower()
+        if not any(marker in lower for marker in markers):continue
+        identity,=metadata_targets.index({owner:objects[owner]}).targets
+        entry=native_references.Entry(identity,body,features(objects[owner][0]))
+        reference_type=native_references.reference_type_id(entry,kind,platform)
+        if reference_type not in pairs:continue
+        if reference_type in matched:raise ValueError('Predefined reference type has several native owners')
+        matched[reference_type]=(kind,key)
+    if not matched:return
+    streams=read({key for _,key in matched.values()})
+    for reference_type,(kind,key) in matched.items():
+        if not pairs[reference_type]<=set(native_predefined_reader.read(streams[key],kind).values()):
+            source='declaration' if resource is None else resource[0]
+            raise ValueError('Source '+source+' references an unknown predefined item: '+key)
 
 
 def add_enum(result,body,metadata):
@@ -50,17 +269,16 @@ def add_enum_identity(result,body,identity,feature_ids):
     if (len(body)!=7 or a(body[0])!='1' or a(body[1][0])!='20' or identity.class_id!=ids.class_id('Enum')):raise ValueError('Unsupported reference Enum body or class')
     common=body[1][5][1];oid=str(uuid.UUID(a(common[1][2])));name=a(common[2])
     if oid!=identity.object_id or name!=identity.name:raise ValueError('Enum reference body/metadata identity mismatch')
-    type_id=str(uuid.UUID(a(body[1][1])));row=body[6]
-    # This group UUID is part of the verified enum layout, not a repository ID.
-    from pathlib import Path
-    import json
-    layout=json.loads(Path(__file__).with_name('enum_layout_851.json').read_text(encoding='utf-8'))
-    group=s.Parser(layout['template']).documents()[0][layout['values_slot']][0]
-    if a(row[0])!=a(group) or int(a(row[1]))!=len(row)-2:raise ValueError('Invalid enum value collection')
+    from native_inline import entries
+    from native_object_profiles import layout as object_layout
+
+    type_id=str(uuid.UUID(a(body[1][1])))
+    layout=object_layout('Enum')
+    values=entries(body,layout['structured_collections']['EnumValue'])
     generated={str(uuid.UUID(a(body[1][slot]))) for slot in layout['generated_slots']}
     if len(generated)!=len(layout['generated_slots']) or oid in generated:raise ValueError('Duplicate enum generated type UUID')
     names=set();value_ids=set()
-    for item in row[2:]:
+    for item in values:
         common=item[0][1];value_id=str(uuid.UUID(a(common[1][2])));value_name=a(common[2])
         if not re.fullmatch(r'[^\W\d]\w{0,79}',value_name,re.UNICODE) or value_name.casefold() in names or value_id in value_ids or value_id not in feature_ids or value_id in generated or value_id==oid:raise ValueError('Invalid enum reference value/features')
         names.add(value_name.casefold());value_ids.add(value_id)
@@ -160,10 +378,24 @@ def resolve(xml,request,storage=None,*,verified_types=None):
     return result
 
 
+def form_style_links(xml,reader,atoms):
+    """Resolve typed UI values only when the compiled form actually refers to them."""
+    from xml_metadata_references import read, replacement_names
+
+    cls=ids.class_id('StyleItem')
+    styles={row for row in reader.targets.targets if row.class_id==cls and row.object_id in atoms}
+    if not styles:return set()
+    references,_=read(xml)
+    names=replacement_names(references,style_items=True)
+    return {row.object_id for row in styles if 'StyleItem.'+row.name in names
+            or (row.object_id,'NativeStyleItemReference') in references}
+
+
 def form_relations(xml,request,parent,previous,raw=None,storage=None,*,target_raw=None):
     """Reconcile proven form type dependencies, retaining opaque relations."""
     import form_attribute_types,native_references,metadata_type_references,metadata_type_sets
     import native_form_reader,compiled_graph,form_register_records,form_reference_paths,common_form_attributes
+    from form_conditional_appearance import native_style_ids
     result=dict(previous);reader=native_references.catalog(request)
     names={reference_name(ref)[:2] for ref in required(xml) if ref}
     final={reader.select(*name,label='Referenced form type').object_id for name in names}
@@ -194,13 +426,19 @@ def form_relations(xml,request,parent,previous,raw=None,storage=None,*,target_ra
     if metadata_type_sets.DYNAMIC_LIST in refs:
         path_for=reader.targets.qualified if target_index is None else target_index.metadata_path
         final.update(form_attribute_types.dynamic_table_bindings(xml,target_form,path_for))
+    target_atoms=set()
+    if target_raw is not None:
+        target_form = target_form or native_form_reader.bundle(target_raw)
+        target_atoms=compiled_graph.atoms(target_form)|native_style_ids(target_form)
+        for oid in form_style_links(xml,reader,target_atoms):
+            result.setdefault(oid,0)
     if raw is not None:
         # The source index remains bound to source versions and includes
         # owners removed from the final declaration index.
         # Source type ownership needs UUIDs, not a particular UI/attribute
         # layout. The final compiled interface is validated independently.
         form=native_form_reader.bundle(raw)
-        atoms=compiled_graph.atoms(form)
+        atoms=compiled_graph.atoms(form)|native_style_ids(form)
         groups={name for name,value in metadata_type_sets.profile().items() if value in atoms}
         if '_source_types' in request:
             index=request['_source_types']
@@ -235,6 +473,10 @@ def form_relations(xml,request,parent,previous,raw=None,storage=None,*,target_ra
             final.update(tables & compiled_graph.atoms(target_form or native_form_reader.bundle(target_raw)))
         for oid in managed:
             if oid!=parent and oid not in final and result.get(oid)==1:result.pop(oid)
+        if target_raw is not None:
+            style_class=ids.class_id('StyleItem')
+            for oid in (atoms & previous.keys() & reader.source.keys())-target_atoms:
+                if s.val(reader.source[oid][0][2])==style_class:result.pop(oid,None)
     result[parent]=1
     for oid in sorted(final):
         if oid!=parent:result[oid]=1

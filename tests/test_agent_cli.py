@@ -1,5 +1,6 @@
 """JSON CLI contracts: validation, read-only preparation and secret boundaries."""
 import copy
+import errno
 import json
 import os
 from pathlib import Path
@@ -18,18 +19,54 @@ OID=str(uuid.uuid4()); ZERO=str(uuid.UUID(int=0))
 class AgentCLITests(unittest.TestCase):
     def request(self, action, **params):return dict(schema=1,action=action,profile='lab',params=params)
 
+    def test_historical_object_restore_rejects_changes_outside_the_selected_object(self):
+        sys.path.insert(0,str(cli.SERIALIZATION))
+        import agent_object
+        from agent_preparation import HistoricalRestoreError
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, output = root/'source', root/'output'
+            source.mkdir()
+            output.mkdir()
+            (source/'Object.xml').write_text('<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"/>',
+                                           encoding='utf-8')
+            params = dict(object_id=OID, expected_version=1, directory=str(source), output_directory=str(output))
+            graph = dict(repository_id='repo', repository_version='head', repository_version_after='head',
+                         repository='lab', platform='8.5.1.1529', context='graph')
+            current = dict(repository_id='repo', repository_version='head', description={})
+            config = dict(platform='8.5.1.1529', ibcmd='compiler')
+            foreign = str(uuid.uuid4())
+            for changes in (dict(changed_ids=[OID, foreign]), dict(new_ids=[foreign]), dict(removed_ids=[foreign])):
+                with self.subTest(changes=changes), \
+                        mock.patch.object(agent_object.object_commit, 'prepare',
+                                          return_value=dict(changes, has_changes=True, review={})), \
+                        self.assertRaisesRegex(HistoricalRestoreError, 'outside the selection'):
+                    agent_object.prepare(params, config, lambda _: graph, lambda _: current,
+                                         restored_from={'version': 1})
+                self.assertEqual(list(output.iterdir()), [])
+            mismatched = dict(has_changes=True, changed_ids=[OID], review={}, target_files={'Object.xml': b'<Other/>'})
+            with mock.patch.object(agent_object.object_commit, 'prepare', return_value=mismatched), \
+                    self.assertRaisesRegex(HistoricalRestoreError, r'differs from the verified historical file: Object\.xml'):
+                agent_object.prepare(params, config, lambda _: graph, lambda _: current,
+                                     restored_from={'version': 1, 'files': {'Object.xml': 'digest'}})
+            self.assertEqual(list(output.iterdir()), [])
+
+    def test_search_resolves_xml_and_repository_class_names(self):
+        for xml_name, storage_name, class_id in (
+                ('Sequence', 'Sequences', 'bc587f20-35d9-11d6-a3c7-0050bae0a776'),
+                ('DocumentNumerator', 'DocumentNumerators', '36a8e346-9aaa-4af9-bdbd-83be3c177977')):
+            for name in (xml_name, storage_name):
+                with self.subTest(kind=name):
+                    request = cli.validate(self.request('objects.search', kind=name))
+                    self.assertEqual(request['params']['class_id'], class_id)
+
     def test_addressed_snapshot_budget_errors_allow_only_multi_body_splits(self):
         sys.path.insert(0,str(cli.SERIALIZATION))
         import agent_object,object_bootstrap
 
-        for mode,code in [('size','bridge_response_too_large'),('timeout','timeout'),('syntax','backend_error')]:
+        for mode,code in [('size','snapshot_batch_too_large'),('timeout','timeout'),('syntax','backend_error')]:
             with self.subTest(mode=mode):
-                def bridge(command,**kwargs):
-                    if mode=='timeout':
-                        raise subprocess.TimeoutExpired(command,kwargs['timeout'])
-                    Path(command[-1]).write_bytes(b' '*128 if mode=='size' else b'[')
-                    return subprocess.CompletedProcess(command,0,b'',b'')
-
                 def prepare(params,config,read,checker):
                     ids=[OID,str(uuid.uuid4())]
                     expected=cli.CLIError if mode=='syntax' else object_bootstrap.SnapshotBatchLimit
@@ -42,9 +79,41 @@ class AgentCLITests(unittest.TestCase):
                     return {}
 
                 request=self.request('changes.prepare',object_id=OID)
-                with mock.patch.object(cli,'BRIDGE_JSON_BYTES',64),mock.patch.object(cli.subprocess,'run',bridge), \
+                with mock.patch.object(cli,'python_repository_backend',side_effect=cli.CLIError(code,mode)), \
                      mock.patch.object(agent_object,'prepare',prepare):
-                    self.assertEqual(cli.backend(request,dict(oscript=sys.executable,module_path='fixture')),{})
+                    self.assertEqual(cli.backend(request,{}),{})
+
+    def test_preparation_profile_does_not_require_onescript(self):
+        sys.path.insert(0, str(cli.SERIALIZATION))
+        import ibcmd_runtime
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.dict(os.environ, CRS_PREPARE_TEST_PASSWORD=''), \
+                mock.patch.object(ibcmd_runtime, 'require', return_value=(0, 7, 0)):
+            path = Path(temporary) / 'config.json'
+            profile = dict(url='tcp://localhost:1542/Test', platform='8.5.1.1529', username='reader',
+                           password_env='CRS_PREPARE_TEST_PASSWORD', cache_directory='cache')
+            path.write_text(json.dumps(dict(schema=1, repositories=dict(lab=profile),
+                runtime=dict(oscript='missing.exe', ibcmd=sys.executable))), encoding='utf-8')
+            for action, params in (('workspace.init', {}), ('modules.prepare', {}),
+                                   ('changes.prepare', {}), ('changes.prepare', {'object_id': OID})):
+                with self.subTest(action=action, params=params):
+                    runtime = cli.configuration(path, 'lab', action, params)
+                    self.assertNotIn('oscript', runtime)
+                    self.assertTrue(Path(runtime['ibcmd']).is_file())
+
+    def test_xml_reads_reject_older_compiler_in_profile_validation(self):
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.dict(os.environ, CRS_PREPARE_TEST_PASSWORD=''):
+            path = Path(temporary) / 'config.json'
+            profile = dict(url='tcp://localhost:1542/Test', platform='8.5.1.1529', username='reader',
+                           password_env='CRS_PREPARE_TEST_PASSWORD')
+            path.write_text(json.dumps(dict(schema=1, repositories=dict(lab=profile),
+                runtime=dict(ibcmd=sys.executable))), encoding='utf-8')
+            version = subprocess.CompletedProcess([], 0, stdout=b'ibcmd-rs 0.6.0')
+            with mock.patch.object(subprocess, 'run', return_value=version) as run:
+                cli.configuration(path, 'lab', 'objects.read', {'format': 'native'})
+                run.assert_not_called()
+                with self.assertRaisesRegex(cli.CLIError, 'Found 0.6.0') as raised:
+                    cli.configuration(path, 'lab', 'objects.read', {'format': 'xml'})
+                self.assertEqual(raised.exception.code, 'configuration_error')
 
     def test_local_conflict_resolution_contract_requires_exact_hashes_and_paths(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -62,7 +131,7 @@ class AgentCLITests(unittest.TestCase):
             request=cli.validate(self.request('workspace.conflicts',prepared_directory=temporary))
             sys.path.insert(0,str(cli.SERIALIZATION));import agent_workspace
             with mock.patch.object(agent_workspace,'run',return_value=dict(repository_writes=False)) as run,\
-                 mock.patch.object(cli.subprocess,'run',side_effect=AssertionError('No child process/transport')):
+                 mock.patch.object(subprocess,'run',side_effect=AssertionError('No child process/transport')):
                 self.assertFalse(cli.backend(request,{})['repository_writes'])
             self.assertEqual(run.call_args.args[0],'workspace.conflicts')
 
@@ -84,7 +153,7 @@ class AgentCLITests(unittest.TestCase):
         request=cli.validate(self.request('workspace.materialize',baseline_id='a'*32,object_ids=[OID],root_collection_plan=True))
         import partial_baseline
         with mock.patch.object(partial_baseline,'materialize',return_value=dict(captured=False,committed=False)) as materialize,\
-             mock.patch.object(cli.subprocess,'run',side_effect=AssertionError('No OneScript/transport/compiler')):
+             mock.patch.object(subprocess,'run',side_effect=AssertionError('No OneScript/transport/compiler')):
             self.assertFalse(cli.backend(request,dict(cache_directory='cache'))['committed'])
         self.assertEqual(materialize.call_args.args[0]['object_ids'],[OID])
         self.assertIs(materialize.call_args.args[0]['root_collection_plan'],True)
@@ -92,6 +161,25 @@ class AgentCLITests(unittest.TestCase):
                        dict(baseline_id='a'*32,object_ids=[OID],root_collection_plan='true'),
                        dict(baseline_id='a'*32,object_ids=[OID,OID])):
             with self.assertRaises(cli.CLIError):cli.validate(self.request('workspace.materialize',**params))
+
+    def test_form_cf_is_an_explicit_file_outside_the_xml_tree(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary)
+            working=root/'xml';working.mkdir()
+            donor=root/'compiled.cf';donor.touch()
+            options=dict(directory=str(working),output_directory=str(root/'review'),form_cf=str(donor))
+            parsed=cli.validate(self.request('changes.prepare',**options))
+            self.assertEqual(parsed['params']['form_cf'],str(donor.resolve()))
+            addressed=cli.validate(self.request('changes.prepare',**options,object_id=OID,expected_version=1))
+            self.assertEqual(addressed['params']['form_cf'],str(donor.resolve()))
+            nested=working/'compiled.cf';nested.touch()
+            with self.assertRaisesRegex(cli.CLIError,'outside the XML working directory'):
+                cli.validate(self.request('changes.prepare',**dict(options,form_cf=str(nested))))
+            resource=dict(directory=str(working),output_directory=str(root/'review'),resource_cf=str(donor))
+            parsed=cli.validate(self.request('changes.prepare',**resource,object_id=OID,expected_version=1))
+            self.assertEqual(parsed['params']['resource_cf'],str(donor.resolve()))
+            parsed=cli.validate(self.request('changes.prepare',**resource))
+            self.assertEqual(parsed['params']['resource_cf'],str(donor.resolve()))
 
     def test_materialize_can_use_a_named_profile_offline_without_password_or_oscript(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -188,6 +276,77 @@ class AgentCLITests(unittest.TestCase):
             for output in (folder,folder/'nested'):
                 with self.assertRaises(cli.CLIError):cli.validate(self.request('changes.prepare',directory=str(folder),output_directory=str(output)))
 
+    def test_complete_review_spills_a_large_diff_with_one_shared_preview_budget(self):
+        sys.path.insert(0,str(cli.SERIALIZATION))
+        import agent_reports as reports
+        import configuration_export as export
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);left=root/'before';right=root/'after';out=root/'out'
+            for directory in (left,right,out):directory.mkdir()
+            for i in range(168):
+                (right/f'{i:03}.bsl').write_bytes(b'x'*201000+b'\n')
+            (right/'binary.bin').write_bytes(b'\x00\x01')
+            (right/'empty.bsl').write_bytes(b'')
+            result=cli.enrich(self.request('changes.prepare',directory=str(right),output_directory=str(out)),
+                dict(has_changes=True,baseline_directory=str(left),plan=dict(
+                    target_fingerprint=export.fingerprint(export.index_files(right)),
+                    baseline_fingerprint=export.fingerprint(export.index_files(left)))),{})
+            diff=out/'plan.diff'
+            self.assertGreater(diff.stat().st_size,cli.MAX_RESULT_BYTES)
+            self.assertEqual(result['diff_sha256'],export.limits.file_digest(diff))
+            self.assertEqual(sum(len(row.get('diff','')) for row in result['files']),reports.DIFF_PREVIEW_CHARS)
+            self.assertTrue(result['files'][-2]['binary'])
+            with diff.open('rb') as stream:
+                stream.seek(-75,2)
+                self.assertIn(b'Empty file empty.bsl create',stream.read())
+            self.assertLess((out/'review.json').stat().st_size,reports.INLINE_RESULT_BYTES)
+
+    def test_complete_review_seals_one_note_for_a_native_only_compound_record(self):
+        sys.path.insert(0,str(cli.SERIALIZATION))
+        import configuration_export as export
+        import object_changes
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);left=root/'before';right=root/'after';out=root/'out'
+            out.mkdir()
+            form='CommonForms/Example/Ext/Form.xml'
+            module='CommonForms/Example/Ext/Form/Module.bsl'
+            for directory in (left,right):
+                (directory/form).parent.mkdir(parents=True,exist_ok=True)
+                (directory/module).parent.mkdir(parents=True,exist_ok=True)
+                (directory/form).write_bytes(b'<Form/>')
+                (directory/module).write_bytes(b'// Fixture module\r\n')
+            key=OID+'.0'
+            before,after=(export.index_files(directory) for directory in (left,right))
+            bindings={form:key,module:key}
+            note=object_changes.native_file_changes(bindings,{key},lambda name:export.file_equal(name,before,after))
+            self.assertEqual(note,{form:key})
+            result=cli.enrich(self.request('changes.prepare',directory=str(right),output_directory=str(out)),
+                dict(has_changes=True,baseline_directory=str(left),native_file_changes=note,
+                     plan=dict(target_fingerprint=export.fingerprint(after),baseline_fingerprint=export.fingerprint(before))),{})
+            diff=out/'plan.diff'
+            self.assertEqual(diff.read_text(encoding='utf-8'),'Native record changed: '+form+' ['+key+']\n')
+            self.assertEqual(result['diff_sha256'],export.limits.file_digest(diff))
+            self.assertEqual(result['files'],[dict(path=form,action='modify',native_record=key)])
+
+            (right/module).write_bytes(b'// Fixture module edit\r\n')
+            after=export.index_files(right)
+            self.assertFalse(object_changes.native_file_changes(bindings,{key},lambda name:export.file_equal(name,before,after)))
+
+    def test_large_status_keeps_readback_and_full_file(self):
+        sys.path.insert(0,str(cli.SERIALIZATION))
+        import agent_reports as reports
+        with tempfile.TemporaryDirectory() as temporary:
+            row=dict(repository_version='v2',version=2,descriptors_match=True,matched_ids=[OID]*60,
+                     missing_ids=[],different_ids=[],remaining_removed_ids=[])
+            result=dict(attempted=True,automatic_retry=False,observed=dict(postconditions=row))
+            with mock.patch.object(reports,'INLINE_RESULT_BYTES',1000):
+                summary=reports.compact_result('changes.status',result,{},dict(state_directory=temporary))
+            self.assertTrue(summary['summary_only'])
+            self.assertTrue(summary['observed']['postconditions']['descriptors_match'])
+            self.assertEqual(summary['observed']['postconditions']['matched_ids_count'],60)
+            self.assertEqual(json.loads(Path(summary['result_file']).read_text('utf-8')),result)
+
     def test_search_uses_current_descriptors_full_names_and_pagination(self):
         sys.path.insert(0,str(cli.SERIALIZATION));import metadata_identifiers
         ids={v:k for k,v in metadata_identifiers.class_labels().items()};root=OID;owner=str(uuid.uuid4());form=str(uuid.uuid4());removed=str(uuid.uuid4())
@@ -199,105 +358,90 @@ class AgentCLITests(unittest.TestCase):
         request['params']['offset']=1;result=cli.enrich(request,data,{})
         self.assertEqual(result['objects'][0]['full_name'],'Catalog.Products.Form.ItemForm')
 
-    def test_config_password_value_does_not_enter_backend_arguments_or_request_file(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            module=Path(temporary);config=dict(oscript=sys.executable,module_path=str(module),url='tcp://localhost:1542/test',platform='8.5.1.1529',username='reader',password_env='CLI_TEST_SECRET',python=sys.executable)
-            config.update(operation_timeout_seconds=7200,compiler_timeout_seconds=3600)
-            def fake(cmd,**kwargs):
-                source=Path(cmd[-2]);contents=source.read_text();self.assertNotIn('VALUE-NEVER-SERIALIZE',contents)
-                self.assertNotIn('VALUE-NEVER-SERIALIZE',' '.join(cmd));self.assertTrue((source.parent/'oscript.cfg').is_file())
-                self.assertEqual(kwargs['env']['CLI_TEST_SECRET'],'VALUE-NEVER-SERIALIZE')
-                self.assertEqual(kwargs['timeout'],7200)
-                self.assertEqual(kwargs['env']['CRS_COMPILER_TIMEOUT_SECONDS'],'3600')
-                Path(cmd[-1]).write_text('{"ok":true,"result":{"connected":true}}')
-                return subprocess.CompletedProcess(cmd,0,b'',b'')
-            with mock.patch.dict(os.environ,CLI_TEST_SECRET='VALUE-NEVER-SERIALIZE'),mock.patch.object(cli.subprocess,'run',side_effect=fake):
-                self.assertTrue(cli.backend(self.request('connect'),config)['connected'])
+    def test_user_routes_ignore_legacy_onescript_paths(self):
+        profile = dict(url='tcp://localhost:1542/test', platform='8.5.1.1529',
+                       username='reader', password_env='CLI_TEST_SECRET', operation_timeout_seconds=7200)
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.dict(os.environ, CLI_TEST_SECRET='secret'):
+            path = Path(temporary)/'config.json'
+            path.write_text(json.dumps(dict(schema=1, repositories=dict(lab=profile),
+                runtime=dict(oscript='missing.exe', module_path='missing'))), encoding='utf-8')
+            for action in ('users.list', 'users.plan', 'users.apply'):
+                config = cli.configuration(path, 'lab', action, {})
+                self.assertNotIn('oscript', config)
+                self.assertNotIn('module_path', config)
+                self.assertEqual(config['repository'], 'test')
+                self.assertEqual(config['operation_timeout_seconds'], 7200)
 
-    def test_backend_logs_or_error_xml_are_not_leaked_as_json(self):
-        def fake(cmd,**kwargs):
-            Path(cmd[-1]).write_text('{"ok":false,"error":{"code":"backend_error","detail":"PASSWORD-HASH-SECRET"}}')
-            return subprocess.CompletedProcess(cmd,1,b'<password>PASSWORD-HASH-SECRET</password>',b'PASSWORD-HASH-SECRET')
-        with tempfile.TemporaryDirectory() as temporary,mock.patch.object(cli.subprocess,'run',side_effect=fake):
-            with self.assertRaises(cli.CLIError) as caught:cli.backend(self.request('connect'),dict(oscript=sys.executable,module_path=temporary))
-            self.assertNotIn('PASSWORD-HASH-SECRET',str(caught.exception))
+    def test_disk_space_preparation_error_has_a_safe_public_message(self):
+        sys.path.insert(0,str(cli.SERIALIZATION))
+        import agent_preparation
+        from repository_connection import RepositorySession
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(RepositorySession,'authenticate'), \
+                mock.patch.dict(os.environ, CRS_PREPARE_TEST_PASSWORD=''):
+            config=dict(url='tcp://localhost:1542/Test', platform='8.5.1.1529',
+                        username='reader', password_env='CRS_PREPARE_TEST_PASSWORD')
+            for error in (ValueError('Insufficient disk space for decoded storage: PRIVATE'),
+                          OSError(errno.ENOSPC,'Failed to write PRIVATE')):
+                with self.subTest(error=type(error).__name__), \
+                        mock.patch.object(agent_preparation,'initialize',side_effect=error):
+                    with self.assertRaises(cli.CLIError) as caught:
+                        cli.backend(self.request('workspace.init',directory=temporary),config)
+                    self.assertEqual(caught.exception.code,'insufficient_disk_space')
+                    self.assertIn('Insufficient disk space',str(caught.exception))
+                    self.assertNotIn('PRIVATE',str(caught.exception))
 
-    def test_disk_space_bridge_error_has_a_safe_public_message(self):
-        def fake(cmd,**kwargs):
-            Path(cmd[-1]).write_text('{"ok":false,"error":{"code":"insufficient_disk_space","detail":"PRIVATE"}}')
-            return subprocess.CompletedProcess(cmd,1,b'',b'')
-        with tempfile.TemporaryDirectory() as temporary,mock.patch.object(cli.subprocess,'run',side_effect=fake):
-            with self.assertRaises(cli.CLIError) as caught:
-                cli.backend(self.request('workspace.init',directory=temporary),dict(oscript=sys.executable,module_path=temporary))
-            self.assertEqual(caught.exception.code,'insufficient_disk_space')
-            self.assertIn('Insufficient disk space',str(caught.exception))
-            self.assertNotIn('PRIVATE',str(caught.exception))
+    def test_workspace_init_reuse_skips_graph_and_compiler(self):
+        sys.path.insert(0, str(cli.SERIALIZATION))
+        import agent_preparation
+        import ibcmd_runtime
 
-    def test_context_file_is_bound_to_proof_and_next_snapshots_have_no_graph(self):
-        import base64
-        import hashlib
-        from test_repository_cache import context,docs,ROOT
+        repository = mock.Mock()
+        version = str(uuid.uuid4())
+        repository.session.version.return_value = version
+        repository.session.platform = '8.3.27.1936'
+        repository.repository_id.return_value = str(uuid.uuid4())
+        baseline = dict(reused=True, baseline_id='a'*32)
+        with tempfile.TemporaryDirectory() as temporary, \
+                mock.patch.object(agent_preparation.repository_baseline, 'reuse_current', return_value=baseline), \
+                mock.patch.object(ibcmd_runtime, 'require') as require:
+            result = agent_preparation.initialize(repository, dict(directory=temporary), dict(cache_directory=temporary))
+        self.assertTrue(result['reused'])
+        self.assertEqual(result['baseline_id'], baseline['baseline_id'])
+        repository.check_version.assert_called_once_with(version)
+        repository.context_graph.assert_not_called()
+        require.assert_not_called()
 
-        raw=base64.b64decode(context({ROOT:docs(ROOT,ZERO)}))
-        art=dict(bytes=len(raw),sha256=hashlib.sha256(raw).hexdigest())
-        for mode in ('valid','missing','truncated','changed','oversized','body'):
-            with self.subTest(mode=mode),tempfile.TemporaryDirectory() as temporary:
-                params=dict(snapshot_ids=[],streams=[],include_context=mode!='body')
-                paths=[]
-                def fake(cmd,**kwargs):
-                    query=json.loads(Path(cmd[-2]).read_text(encoding='utf-8-sig'))
-                    output=query['connection'].get('context_output')
-                    result=dict(snapshots={})
-                    if mode=='body':
-                        self.assertIsNone(output)
-                    else:
-                        path=Path(output);paths.append(path)
-                        self.assertEqual(path.parent,Path(cmd[-1]).parent)
-                        result['context_artifact']=art
-                        if mode!='missing':path.write_bytes({'truncated':raw[:-1],'changed':b'x'+raw[1:]}.get(mode,raw))
-                    Path(cmd[-1]).write_text(json.dumps(dict(ok=True,result=result)))
-                    return subprocess.CompletedProcess(cmd,0,b'',b'')
-                config=dict(oscript=sys.executable,module_path=temporary,limits=dict(storage_bytes=len(raw)-(mode=='oversized')))
-                with mock.patch.object(cli.subprocess,'run',side_effect=fake):
-                    if mode in ('valid','body'):
-                        result=cli.backend(self.request('partial.sources',**params),config)
-                        self.assertEqual(result.get('context'),raw if mode=='valid' else None)
-                        self.assertNotIn('context_artifact',result)
-                    else:
-                        with self.assertRaisesRegex(cli.CLIError,'Invalid repository context file'):
-                            cli.backend(self.request('partial.sources',**params),config)
-                self.assertFalse(any(path.exists() for path in paths))
+    def test_workspace_init_uses_existing_export_path_for_new_baseline(self):
+        sys.path.insert(0, str(cli.SERIALIZATION))
+        import agent_preparation
+        import ibcmd_runtime
 
-    def test_timeout_on_user_write_has_unknown_outcome(self):
-        with tempfile.TemporaryDirectory() as temporary,mock.patch.object(cli.subprocess,'run',side_effect=subprocess.TimeoutExpired('oscript',600)):
-            with self.assertRaises(cli.CLIError) as caught:cli.backend(self.request('users.apply'),dict(oscript=sys.executable,module_path=temporary))
-            self.assertEqual(caught.exception.code,'outcome_unknown')
+        repository = mock.Mock()
+        version = str(uuid.uuid4())
+        repository.session.version.return_value = version
+        repository.session.platform = '8.3.27.1936'
+        repository.repository_id.return_value = str(uuid.uuid4())
+        with tempfile.TemporaryDirectory() as temporary, \
+                mock.patch.object(agent_preparation.repository_baseline, 'reuse_current', return_value=None), \
+                mock.patch.object(ibcmd_runtime, 'require') as require, \
+                mock.patch.object(agent_preparation, 'refresh_cache', return_value=(None, {'generation': 'b'*32}, None)) as refresh, \
+                mock.patch.object(agent_preparation.repository_baseline, 'initialize',
+                                  return_value={'baseline_id': 'a'*32}) as export:
+            config = dict(cache_directory=temporary, ibcmd='compiler')
+            result = agent_preparation.initialize(repository, dict(directory=temporary, allow_partial=True), config)
+        self.assertFalse(result['reused'])
+        require.assert_called_once_with('compiler')
+        refresh.assert_called_once_with(repository, config, binding=dict(repository_version=version,
+            repository_id=repository.repository_id.return_value, platform=repository.session.platform))
+        repository.check_version.assert_called_once_with(version)
+        self.assertTrue(export.call_args.args[0]['allow_partial'])
+        self.assertEqual(export.call_args.args[0]['generation'], 'b'*32)
 
     def test_help_and_invalid_input_are_single_json_from_any_working_directory(self):
         with tempfile.TemporaryDirectory() as temporary:
             for args,raw,expected in [(['--help'],b'',True),(['--config','missing'],b'{"schema":true}',False),(['--unknown'],b'',False)]:
                 p=subprocess.run([sys.executable,str(cli.ROOT/'tools/crs.py'),*args],input=raw,stdout=subprocess.PIPE,stderr=subprocess.PIPE,cwd=temporary)
                 result=json.loads(p.stdout);self.assertEqual(result['ok'],expected);self.assertEqual(p.returncode,0 if expected else 1);self.assertEqual(p.stderr,b'')
-
-    def test_onescript_defaults_and_raw_user_rights_regression(self):
-        engine=Path(os.environ.get('ProgramFiles','C:/Program Files'))/'OneScript/bin/oscript.exe'
-        if not engine.is_file():self.skipTest('OneScript not installed')
-        with tempfile.TemporaryDirectory() as temporary:
-            folder=Path(temporary);(folder/'oscript.cfg').write_text('lib.additional='+str(cli.ROOT/'oscript_modules'),encoding='utf-8-sig')
-            code=(cli.ROOT/'src/cli_bridge.os').read_text(encoding='utf-8-sig').split('\nКодОшибки = "backend_error";')[0]
-            code=code.replace('#Использовать ".."','#Использовать "'+cli.ROOT.as_posix()+'"')
-            code+='''
-Если Значение(Новый Структура, "missing", "preserved") <> "preserved" Тогда ВызватьИсключение "Default lost"; КонецЕсли;
-П = Новый CRSToolsПользовательХранилища; П.Идентификатор = Новый УникальныйИдентификатор; П.Имя = "test"; П.Удален = Ложь;
-П.Роль = CRSToolsРолиХранилища.РольИзСтроки("65535"); Д = ПользовательJSON(П);
-Если Д.role <> "admin" Или Д.rights <> "65535" Тогда ВызватьИсключение "Admin rights lost"; КонецЕсли;
-П.Роль = CRSToolsРолиХранилища.РольИзСтроки("123"); Д = ПользовательJSON(П);
-Если Д.role <> "unknown" Или Д.rights <> "123" Тогда ВызватьИсключение "Unknown rights downgraded"; КонецЕсли;
-Сообщить("PASS");
-'''
-            source=folder/'probe.os';source.write_text(code,encoding='utf-8-sig')
-            p=subprocess.run([str(engine),str(source)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30)
-            self.assertEqual(p.returncode,0,p.stdout.decode('utf-8',errors='replace'));self.assertEqual(p.stdout.strip(),b'PASS');self.assertEqual(p.stderr,b'')
 
 
 if __name__=='__main__':unittest.main()

@@ -23,8 +23,10 @@ class AgentObjectTests(unittest.TestCase):
     def test_named_profile_without_cache_can_prepare_addressed_object(self):
         path=self.root/'config.json';runtime=dict(oscript=sys.executable,ibcmd=sys.executable)
         path.write_text(json.dumps(dict(schema=1,runtime=runtime,repositories=dict(test=dict(url='tcp://localhost/Repo',platform='8.5.1.1529',username='reader',password_env='CRS_TEST_OBJECT_PASSWORD')))))
-        with mock.patch.dict(os.environ,CRS_TEST_OBJECT_PASSWORD='local test value'):
+        with mock.patch.dict(os.environ,CRS_TEST_OBJECT_PASSWORD='local test value'), \
+                mock.patch('ibcmd_runtime.require',return_value='0.7.0') as require:
             config=cli.configuration(path,'test','changes.prepare',self.params)
+        require.assert_called_once_with(sys.executable)
         self.assertNotIn('cache_directory',config)
 
     def test_dispatch_precedes_partial_workspace_and_full_bridge(self):

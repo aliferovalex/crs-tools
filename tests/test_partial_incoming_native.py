@@ -74,7 +74,8 @@ class NativeIncomingTests(unittest.TestCase):
                     packet={key:dto[key] for key in fields},sources=dto['source_descriptions'],baseline_update=update))
                 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'));import agent_cli as cli
                 params=dict(prepared_directory=str(prepared))
-                with mock.patch.object(cli.subprocess,'run',side_effect=AssertionError('Recovery must not contact repository or compiler')):
+                with mock.patch.object(cli,'python_repository_backend',side_effect=AssertionError('Recovery must not contact the repository')), \
+                        mock.patch.object(ibcmd_backend.Compiler,'execute',side_effect=AssertionError('Recovery must not run the compiler')):
                     report=cli.backend(dict(action='workspace.conflicts',params=params),config)
                     row=report['files'][0];merged=Path(row['incoming_file']).read_bytes()
                     merged=re.sub(b'<Comment(?:\\s*/>|>.*?</Comment>)',b'<Comment>merged root edit</Comment>',merged,count=1,flags=re.S)

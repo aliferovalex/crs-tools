@@ -1,6 +1,7 @@
 """Exercise OneScript against a real socket with fragmented native CRS frames."""
 import base64,os,shutil,socket,subprocess,tempfile,threading,time,unittest
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 ROOT=Path(__file__).resolve().parents[1]
 OSCRIPT=shutil.which('oscript') or (r'C:\Program Files\OneScript\bin\oscript.exe' if os.name=='nt' else None)
@@ -65,9 +66,56 @@ class TCPTransportTests(unittest.TestCase):
             with self.subTest(mode=mode):self.exchange(mode)
 
     def test_truncation_bad_marker_and_invalid_headers_are_not_retried(self):
-        for mode,message in [('bad_greeting','приветствие'),('eof_header','до конца ответа'),
-                             ('duplicate_length','Content-Length'),('truncated_body','до конца ответа'),('bad_end','конец TCP')]:
+        for mode,message in [('bad_greeting','TCP greeting'),('eof_header','Truncated TCP response header'),
+                             ('duplicate_length','Content-Length'),('truncated_body','Truncated repository response'),
+                             ('bad_end','TCP end marker')]:
             with self.subTest(mode=mode):self.exchange(mode,message)
+
+    def test_direct_connection_resolves_tcp_alias_and_handles_rejected_reconnect(self):
+        namespace = '{http://v8.1c.ru/8.2/crs}'
+        calls = []
+        errors = []
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(2)
+            listener.settimeout(15)
+
+            def serve():
+                try:
+                    for _ in range(2):
+                        connection, _ = listener.accept()
+                        with connection:
+                            connection.settimeout(15)
+                            connection.sendall(GREETING)
+                            wire = b''
+                            while not wire.endswith(END):
+                                part = connection.recv(65536)
+                                if not part:
+                                    raise ValueError('Truncated request')
+                                wire += part
+                            call = ET.fromstring(wire.split(b'\r\n\r\n', 1)[1][:-4])
+                            name = call.find(namespace+'auth').get('user')
+                            calls.append((call.get('name'), call.get('alias'), name))
+                            root = ET.Element(namespace+'call_return')
+                            ET.SubElement(root, namespace+'ok', value='true' if name == 'test' else 'false')
+                            payload = ET.tostring(root)
+                            header = ('HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n' % len(payload)).encode()
+                            connection.sendall(header+payload+END)
+                except (OSError, ValueError, ET.ParseError) as error:
+                    errors.append(str(error))
+
+            worker = threading.Thread(target=serve, daemon=True)
+            worker.start()
+            result = subprocess.run(
+                [OSCRIPT, str(ROOT/'tests/check-repository-connect.os'),
+                 f'tcp://127.0.0.1:{listener.getsockname()[1]}/Repo'],
+                cwd=ROOT, capture_output=True, timeout=30)
+            worker.join(5)
+
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(result.returncode, 0, (result.stdout+result.stderr).decode('utf-8', errors='replace'))
+        self.assertEqual(calls, [('DevDepot_depotInfo', 'Repo', 'test'), ('DevDepot_depotInfo', 'Repo', 'bad')])
 
     def test_history_server_error_is_not_reported_as_an_empty_history(self):
         namespace='http://v8.1c.ru/8.2/crs'

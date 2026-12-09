@@ -1,5 +1,5 @@
 """Configuration collection identities and root graph reconciliation."""
-import copy,sys,types,unittest,uuid,tempfile
+import copy,sys,types,unittest,uuid
 from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree as E
@@ -16,6 +16,9 @@ CLASS=ids.class_id('Catalog')
 def body(children=(CHILD,),version='1.0',feature=FEATURE,extra=None):
  a=s.atom;props=[a(0) for _ in range(77)];props[0]=a(76)
  props[1]=[a(0),[a(3),[a(1),a(0),a(feature)],a(0),a(0),a('Cfg',True),a(0),a(0),a(0),a(0)]]
+ props[reader.DEFAULT_LANGUAGE_SLOT]=a(s.ZERO)
+ props[reader.DEFAULT_ROLE_SLOT]=a(s.ZERO)
+ props[reader.DEFAULT_ROLES_SLOT]=[a(0),a(0)]
  for i in reader.PROPERTY_SLOTS.values():props[i]=a(version if i==reader.PROPERTY_SLOTS['Version'] else '',True)
  root=[a(2),[a(OID)],a(1),[a(reader.ROOT_FEATURE_CLASS),[a(1),props]],[[a(CLASS),a(len(children))]+[a(v) for v in children]]]
  if extra:root.append(a(extra))
@@ -78,12 +81,10 @@ class ConfigurationRootTests(unittest.TestCase):
    with self.assertRaises(ValueError):reader.stored_collections(data,OID,'8.5.1.1529')
  def test_root_xml_property_admission_is_delegated_to_compiler(self):
   original='<MetaDataObject xmlns="'+compiled.Q[1:-1]+'" version="2.21"><Configuration uuid="'+OID+'"><Properties><Name>Cfg</Name><Comment/><Version>1.0</Version><DefaultLanguage>Language.Russian</DefaultLanguage></Properties><ChildObjects><Catalog>Removed</Catalog></ChildObjects></Configuration></MetaDataObject>'
-  with tempfile.TemporaryDirectory() as temp:
-   baseline=Path(temp);(baseline/'Configuration.xml').write_text(original,encoding='utf-8')
-   final=original.replace('<Comment/>','<Comment>Changed</Comment>').replace('<Version>1.0</Version>','<Version>2.0</Version>').replace('<Catalog>Removed</Catalog>','')
-   change=dict(kind='Configuration',object_xml=final,_removed_children={CHILD:dict(kind='Catalog',name='Removed')})
-   compiled.validate_xml(change,baseline,baseline,Path('Configuration.xml'))
-   compiled.validate_xml(dict(change,object_xml=final.replace('Language.Russian','Language.Other')),baseline,baseline,Path('Configuration.xml'))
+  final=original.replace('<Comment/>','<Comment>Changed</Comment>').replace('<Version>1.0</Version>','<Version>2.0</Version>').replace('<Catalog>Removed</Catalog>','')
+  change=dict(kind='Configuration',object_xml=final,_removed_children={CHILD:dict(kind='Catalog',name='Removed')})
+  compiled.validate_xml(change)
+  compiled.validate_xml(dict(change,object_xml=final.replace('Language.Russian','Language.Other')))
 
  def test_zero_parent_is_reserved_for_configuration_class(self):
   f,objects=frame();compiled.validate_graph(f,OID,objects)

@@ -97,6 +97,10 @@ def enrich(classes,source_dir,upstream_types=None):
             if kind=='Configuration':
                 native.update(status='snapshot_collection',collection_id=collection['item_class_id'],serializer='metadata_classes',lookup='class UUID collection in current snapshot')
                 if not collection['item_class_id']:native['status']='unmapped'
+            if (kind,tag)==('CalculationRegister','Recalculation') and collection['item_class_id']:
+                evidence=dictionary['additional_sources'][collection['item_class_id']]['evidence']
+                native.update(status='snapshot_collection',collection_id=collection['item_class_id'],
+                              serializer='metadata_context',lookup='snapshot_class_collection',evidence=evidence)
             for category,handler in (('child_collections','metadata_context'),('inline_collections','native_features'),('tabular_collections','native_tabular'),('command_collections','native_inline'),('structured_collections','native_inline')):
                 profile=layout.get(category,{}).get(tag)
                 if profile:

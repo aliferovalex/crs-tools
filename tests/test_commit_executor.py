@@ -60,9 +60,17 @@ def value(node,key,v): return E.SubElement(node,Q+key,value=str(v).lower() if is
 
 @unittest.skipUnless(OSCRIPT and Path(OSCRIPT).is_file(),'OneScript unavailable')
 class CommitExecutorTests(unittest.TestCase):
-    def run_case(self,mode,fault='none',auto_code=False,code='2.5 & version',root_externals=False):
+    def run_case(self,mode,fault='none',auto_code=False,code='2.5 & version',root_externals=False, capture_evidence=False, composed=False):
         config=settings(mode,fault);before=copy.deepcopy(config['sources']);after=copy.deepcopy(config['expected'])
         config['expected_code']='' if mode=='delete' else 'Test & version'
+        token = '20260101000000'
+        if composed:
+            config['composed'] = True
+        if capture_evidence:
+            config['captures'] = [dict(id=r['id'], new=True, date=token, version=r['version'])
+                                  for r in config['sources']]
+        if fault == 'capture_replaced':
+            config['error_contains'] = 'Захват был заменён'
         root_snapshot=None
         if auto_code:
             config.update(auto_code=True,expected_code=code)
@@ -86,7 +94,7 @@ class CommitExecutorTests(unittest.TestCase):
         if fault=='stale_source':before[0]['original']='e'*32+'00000000'
         if fault=='collision':before.append(copy.deepcopy(config['expected'][-1]))
         if fault=='not_deleted':after.append(copy.deepcopy(config['sources'][-1]))
-        state=dict(commits=0,latest=0,root_read=False);calls=[];errors=[]
+        state=dict(commits=0,latest=0,root_read=False,stats=0,released=[]);calls=[];errors=[]
         class Handler(socketserver.BaseRequestHandler):
             def handle(inner):
                 try:
@@ -106,11 +114,12 @@ class CommitExecutorTests(unittest.TestCase):
                         v=NEXT if state['commits'] or fault=='stale_repository' and state['latest']>=3 or fault=='version_read_race' and state['root_read'] else REPO
                         value(root,'verID',v)
                     elif method=='DevDepot_devObjectsStatistic':
+                        state['stats'] += 1
                         rows=after if state['commits'] else before;group=E.SubElement(root,Q+'statMap')
                         for r in rows:
                             item=E.SubElement(group,Q+'value');value(item,'first',r['id']);info=E.SubElement(item,Q+'second')
-                            value(info,'verNum',r['version']);value(info,'revised',fault!='capture')
-                            value(info,'revisorID',ZERO if fault=='other_user' else USER);value(info,'reviseDate','2026-01-01T00:00:00')
+                            value(info,'verNum',r['version']);value(info,'revised',fault!='capture' and r['id'] not in state['released'])
+                            value(info,'revisorID',ZERO if fault=='other_user' else USER);value(info,'reviseDate','20260102000000' if fault=='capture_replaced' and state['stats']>=3 else token)
                     elif method=='DevDepot_versionObjects':
                         number=int(params.find(Q+'verNum').get('value'));group=E.SubElement(root,Q+'objects')
                         for r in after if state['commits'] else before:
@@ -119,6 +128,12 @@ class CommitExecutorTests(unittest.TestCase):
                             identity=E.SubElement(info,Q+'_super');value(identity,'id',r['id']);value(identity,'classID',r['class_id'])
                             for key,field in [('name','name'),('pos','pos'),('verNum','version'),('selfVerNum','version'),('parentID','parent_id'),('ownerID','owner_id')]:value(info,key,r[field])
                             versions=E.SubElement(info,Q+'version');value(versions,'original',r['original']);value(versions,'local',r['local']);value(info,'removed',False)
+                    elif method=='DevDepot_reviseDevObjects' and composed:
+                        oid=params.find(f'{Q}objects/{Q}value/{Q}first').get('value')
+                        self.assertEqual(params.find(Q+'revise').get('value'),'false')
+                        state['released'].append(oid)
+                        group=E.SubElement(E.SubElement(root,Q+'result'),Q+'requested')
+                        value(E.SubElement(group,Q+'value'),'first',oid)
                     elif method=='DevDepot_commitObjects':
                         state['commits']+=1
                         self.assertEqual(params.find(Q+'code').get('value'),config.get('expected_code','Test & version'))
@@ -144,9 +159,20 @@ class CommitExecutorTests(unittest.TestCase):
             finally:server.shutdown();worker.join()
         self.assertEqual(errors,[])
         self.assertEqual(result.returncode,0,(result.stdout+result.stderr).decode('utf-8',errors='replace'))
-        preflight={'capture','other_user','stale_source','collision','stale_repository','wrong_repository','version_read_race'}
+        preflight={'capture','other_user','stale_source','collision','stale_repository','wrong_repository','version_read_race','capture_replaced'}
         self.assertEqual(state['commits'],0 if fault in preflight else 1)
+        self.assertEqual(state['released'],[NEW] if composed and mode=='group' and fault=='none' else [])
         return calls
+
+    def test_native_composition_keeps_confirmed_or_unknown_phase_without_resending(self):
+        for mode, fault in (('change', 'none'), ('change', 'lost_reply'), ('group', 'none')):
+            with self.subTest(mode=mode, fault=fault):
+                self.run_case(mode, fault, composed=True)
+
+    def test_composite_capture_evidence_is_checked_again_after_byte_staging(self):
+        for fault in ('none', 'capture_replaced'):
+            with self.subTest(fault=fault):
+                self.run_case('group', fault, capture_evidence=True)
 
     def test_four_operations_have_one_commit_and_preserve_result_shape(self):
         for mode in ('change','create','delete','group'):

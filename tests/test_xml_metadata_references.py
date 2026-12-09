@@ -10,6 +10,29 @@ XSI='http://www.w3.org/2001/XMLSchema-instance'
 
 
 class ReferenceXMLTests(unittest.TestCase):
+    def test_graphical_scheme_reads_only_the_subprocess_of_a_route_point(self):
+        text=(
+            '<GraphicalSchema xmlns="http://v8.1c.ru/8.3/xcf/scheme">'
+            '<Items><SubBusinessProcess><Properties><Subprocess>BusinessProcess.Target</Subprocess>'
+            '<Title>BusinessProcess.TextOnly</Title></Properties></SubBusinessProcess>'
+            '<Decoration><Properties><Subprocess>BusinessProcess.WrongItem</Subprocess></Properties></Decoration>'
+            '</Items></GraphicalSchema>'
+        )
+        self.assertEqual(refs.read(text)[0],{('BusinessProcess.Target','MDObjectRef')})
+
+    def test_graphical_scheme_reads_typed_colors_and_ignores_titles(self):
+        text=(
+            '<GraphicalSchema xmlns="http://v8.1c.ru/8.3/xcf/scheme" '
+            'xmlns:s="http://v8.1c.ru/8.1/data/ui/style">'
+            '<BackColor>s:Canvas</BackColor><Items><Switch><Properties>'
+            '<Title>s:Literal</Title><TextColor>s:Label</TextColor><Font ref="s:CaptionFont"/>'
+            '<Case><backColor>s:Branch</backColor></Case>'
+            '</Properties></Switch></Items></GraphicalSchema>'
+        )
+        references,_=refs.read(text)
+        self.assertEqual(references,{('StyleItem.'+name,'OptionalStyleItemReference') for name in
+                                    ('Canvas','Label','CaptionFont','Branch')})
+
     def test_only_a_typed_native_color_uuid_becomes_a_style_reference(self):
         oid='AABBCCDD-1111-4111-8111-111111111111'
         text='<value xmlns:xsi="'+XSI+'" xmlns:ui="http://v8.1c.ru/8.1/data/ui" xsi:type="ui:Color">0:'+oid+'</value>'
@@ -35,6 +58,24 @@ class ReferenceXMLTests(unittest.TestCase):
             'Catalog.Items.StandardCommand.OpenList','NavigationPanelOrdinary','Subsystem.Main.Tools','Role.Admin'}
         self.assertEqual(refs.read(text),({(name,'MDObjectRef') for name in expected},set()))
         self.assertEqual(refs.read(text.replace(ns,'urn:other')),(set(),set()))
+
+    def test_form_interface_reads_common_commands_from_both_panels(self):
+        text=(f'<Form xmlns="{refs.FORM}" xmlns:r="{XR}"><CommandInterface>'
+              '<NavigationPanel><Item><Command>CommonCommand.Открыть</Command></Item></NavigationPanel>'
+              '<CommandBar><Item><Command>CommonCommand.Refresh</Command></Item>'
+              '<Item><Command>Document.Order.Command.Print</Command><CommandGroup>CommandGroup.Print</CommandGroup>'
+              '<Visible><r:Value name="Role.Sales">true</r:Value></Visible></Item>'
+              '<Item><Command>Form.Command.Local</Command></Item>'
+              '<Item><Command>CommonCommand.Invalid.Tail</Command></Item></CommandBar>'
+              '<Unknown><Item><Command>CommonCommand.Ignored</Command></Item></Unknown>'
+              '</CommandInterface><ChildItems>'
+              '<Button><CommandName>Report.Stock.Command.Open</CommandName></Button>'
+              '<Button><CommandName>Catalog.Item.StandardCommand.OpenList</CommandName></Button>'
+              '<Button><CommandName>Form.StandardCommand.Open</CommandName></Button>'
+              '</ChildItems><Title>CommonCommand.Literal</Title></Form>')
+        expected={'CommonCommand.Открыть','CommonCommand.Refresh','Document.Order.Command.Print',
+                  'CommandGroup.Print','Report.Stock.Command.Open','Catalog.Item.StandardCommand.OpenList','Role.Sales'}
+        self.assertEqual(refs.read(text),({(value,'MDObjectRef') for value in expected},set()))
 
     def test_external_resource_paths_include_only_declared_membership_and_form_fields(self):
         ns='http://v8.1c.ru/8.3/xcf/extrnprops'

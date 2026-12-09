@@ -1,0 +1,15 @@
+{
+  "generated_shape": {"body_marker": "1", "body_count_slot": 2, "header_marker": "4", "header_length": 9},
+  "common_path": [1, 7, 1],
+  "common_container": {"marker": "0", "length": 2},
+  "generated_slots": [1, 2, 3, 4, 5, 6],
+  "generated_categories": ["Record", "Manager", "RecordSet"],
+  "structured_collections": {
+    "Dimension": {
+      "xml_name": "Dimension",
+      "slot": 3,
+      "collection_id": "3c456b74-4ea5-4b22-a957-e9fad9133b54",
+      "id_path": [0, 1, 1, 2]
+    }
+  }
+}

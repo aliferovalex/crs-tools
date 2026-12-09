@@ -11,7 +11,10 @@ class PartialStructureTests(unittest.TestCase):
     def setUp(self):
         self.fixture=fixtures.BootstrapContextTests();self.fixture.setUp();self.addCleanup(self.fixture.doCleanups)
         self.data=self.fixture.data;self.frozen=self.fixture.frozen;self.working=self.fixture.root/'working';self.working.mkdir()
+        self.data['root_id']=self.fixture.root_id
         self.data['entries']={oid:dict(owner_id=oid,status='supported',outputs=[row['definition']['path']],version=None) for oid,row in self.data['objects'].items()}
+        for oid,row in self.data['objects'].items():
+            row.setdefault('entries',[oid])
 
     def materialize(self,oid):
         name=self.data['objects'][oid]['definition']['path'];path=self.working/name;path.parent.mkdir(parents=True,exist_ok=True)
@@ -46,6 +49,31 @@ class PartialStructureTests(unittest.TestCase):
         self.assertEqual(result['data']['objects'][oid]['parent_id'],self.fixture.root_id)
         self.assertEqual(result['files'][path.relative_to(self.working).as_posix()],path.read_bytes())
         self.assertNotIn(oid,self.data['objects'])
+
+    def test_same_name_replacement_retains_frozen_parent_resource(self):
+        root=self.fixture.root_id
+        old=self.fixture.catalog
+        new=str(uuid.uuid4())
+        path=self.materialize(old)
+        path.write_bytes(path.read_bytes().replace(old.encode(),new.encode()))
+        resource='Ext/HomePageWorkArea.xml'
+        stream=root+'.8'
+        frozen=b'<HomePageWorkArea/>'
+        self.fixture.put(resource,frozen,root)
+        self.data['entries'][stream]=dict(owner_id=root,status='supported',outputs=[resource],version=None)
+        self.data['objects'][root]['entries'].append(stream)
+
+        result=self.discover()
+        self.assertEqual(result['plan']['owner_ids'],[root])
+        self.assertEqual(result['plan']['new_ids'],[new])
+        self.assertEqual(result['plan']['removed_ids'],[old])
+        self.assertEqual(result['files'][resource],frozen)
+        self.assertFalse((self.working/resource).exists())
+        self.assertEqual(result['files']['Configuration.xml'],(self.frozen/'Configuration.xml').read_bytes())
+        self.assertFalse((self.working/'Configuration.xml').exists())
+        (self.frozen/resource).write_bytes(frozen.replace(b'Work',b'Test'))
+        with self.assertRaisesRegex(ValueError,'Frozen source file was modified: '+resource):
+            self.discover()
 
     def test_owned_form_uses_the_same_schema_path_and_closest_owner_for_module(self):
         oid,path=self.register(self.fixture.catalog,'Form','Main')
@@ -111,14 +139,46 @@ class PartialStructureTests(unittest.TestCase):
         self.assertIn(self.fixture.catalog,proof['relocated_objects']);self.assertEqual(proof['renamed_paths'][module],companion.relative_to(self.working).as_posix())
         self.assertEqual(result['data']['objects'][self.fixture.catalog]['definition']['name'],'Renamed')
 
-    def test_uuid_replacement_with_the_same_name_requires_whole_parent(self):
-        path=self.materialize(self.fixture.catalog);new=str(uuid.uuid4());path.write_bytes(path.read_bytes().replace(self.fixture.catalog.encode(),new.encode()))
-        with self.assertRaisesRegex(ValueError,'whole partial parent'):self.discover()
-        self.materialize(self.fixture.root_id);result=self.discover()
-        self.assertEqual(result['plan']['new_ids'],[new]);self.assertIn(self.fixture.catalog,result['plan']['removed_ids'])
+    def test_same_name_replacement_reuses_frozen_nested_parent(self):
+        owner=self.fixture.catalog
+        parent='Catalogs/Items.xml'
+        name='Catalogs/Items/Forms/Main.xml'
+        old=self.fixture.define('Form','Main',name,owner,runtime='CatalogForm')
+        self.data['entries'][old]=dict(owner_id=old,status='supported',outputs=[name],version=None)
+        path=self.materialize(old)
+        new=str(uuid.uuid4())
+        path.write_bytes(path.read_bytes().replace(old.encode(),new.encode()))
+
+        result=self.discover()
+        self.assertEqual(result['plan']['owner_ids'],[owner])
+        self.assertEqual(result['plan']['new_ids'],[new])
+        self.assertEqual(result['plan']['removed_ids'],[old])
+        self.assertEqual(result['data']['objects'][new]['parent_id'],owner)
+        original=(self.frozen/parent).read_bytes()
+        self.assertEqual(result['files'][parent],original)
+        self.assertFalse((self.working/parent).exists())
+
+        (self.frozen/parent).write_bytes(original.replace(b'<Name>Items</Name>',b'<Name>Other</Name>'))
+        with self.assertRaisesRegex(ValueError,'Frozen source file was modified: '+parent):
+            self.discover()
+
+    def test_replacement_with_different_name_or_class_requires_whole_parent(self):
+        old=self.fixture.catalog
+        path=self.materialize(old)
+        replacement=path.read_bytes().replace(old.encode(),str(uuid.uuid4()).encode())
+        cases={
+            'name':replacement.replace(b'<Name>Items</Name>',b'<Name>Other</Name>'),
+            'class':replacement.replace(b'<Catalog ',b'<Document ').replace(b'</Catalog>',b'</Document>'),
+        }
+        for field,raw in cases.items():
+            with self.subTest(field=field):
+                self.assertNotEqual(raw,replacement)
+                path.write_bytes(raw)
+                with self.assertRaisesRegex(ValueError,'whole partial parent'):
+                    self.discover()
 
     def test_explicit_root_registration_can_replace_a_same_named_catalog_without_root_xml(self):
-        from root_registration_edits import PLAN_FILE
+        from root_registration_edits import PLAN_FILE,RootEdit
         root=self.fixture.root_id;old=self.fixture.catalog;new=str(uuid.uuid4())
         self.data.update(root_id=root)
         self.data['objects'][root].update(definition=None,entries=[root])
@@ -127,7 +187,7 @@ class PartialStructureTests(unittest.TestCase):
         path=self.materialize(old);path.write_bytes(path.read_bytes().replace(old.encode(),new.encode()))
         changes=dict(Catalog=dict(before=[old],after=[new]))
         result=partial_structure.discover(self.data,self.frozen,self.working,partial_baseline.scan(self.working),
-            root_edit=(b'plan',changes))
+            root_edit=RootEdit(b'plan',changes,None,None,{}))
         self.assertEqual(result['plan']['new_ids'],[new])
         self.assertEqual(result['plan']['removed_ids'],[old])
         self.assertEqual(result['plan']['owner_ids'],[root])
@@ -136,7 +196,7 @@ class PartialStructureTests(unittest.TestCase):
         self.assertEqual(partial_structure.compilation_bodies(self.data,self.frozen,result),{new})
 
     def test_explicit_root_registration_carries_an_opaque_catalog_at_its_new_position(self):
-        from root_registration_edits import PLAN_FILE,classes
+        from root_registration_edits import PLAN_FILE,RootEdit,classes
         root=self.fixture.root_id;old=self.fixture.catalog;new,path=self.register(root,'Catalog','NewCatalog')
         (self.working/'Configuration.xml').unlink()
         self.data.update(root_id=root)
@@ -146,7 +206,7 @@ class PartialStructureTests(unittest.TestCase):
             self.data['entries'][oid].update(status='opaque',outputs=[])
         changes=dict(Catalog=dict(before=[old],after=[new,old]))
         result=partial_structure.discover(self.data,self.frozen,self.working,partial_baseline.scan(self.working),
-            root_edit=(b'plan',changes))
+            root_edit=RootEdit(b'plan',changes,None,None,{}))
         self.assertEqual(result['plan']['carried_root_members'],{classes()['Catalog']:[old]})
         self.assertEqual(result['plan']['opaque_root_position_ids'],[old])
         self.assertEqual(set(result['files']),{PLAN_FILE,path.relative_to(self.working).as_posix()})
@@ -161,6 +221,8 @@ class PartialStructureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'cannot be recreated or moved'):self.discover()
 
     def test_explicit_root_registration_selects_only_the_changed_root_stream(self):
+        from root_registration_edits import RootEdit
+
         root=self.fixture.root_id;old=self.fixture.catalog;new,_=self.register(root,'Catalog','NewCatalog')
         (self.working/'Configuration.xml').unlink()
         self.data.update(root_id=root)
@@ -175,7 +237,7 @@ class PartialStructureTests(unittest.TestCase):
         local=self.working/path;local.parent.mkdir(parents=True);local.write_bytes(page.replace(b'<Column/>',b'<Column><Item/></Column>'))
         changes=dict(Catalog=dict(before=[old],after=[old,new]))
         result=partial_structure.discover(self.data,self.frozen,self.working,partial_baseline.scan(self.working),
-            root_edit=(b'plan',changes))
+            root_edit=RootEdit(b'plan',changes,None,None,{}))
         self.assertEqual(result['plan']['opaque_root_streams'],[key])
         self.assertEqual(result['plan']['submitted_files'][path]['owner_ids'],[root])
         self.assertNotIn(module,result['files'])
@@ -250,6 +312,7 @@ class PartialStructureTests(unittest.TestCase):
         parent.write_bytes(parent.read_bytes().replace(b'<Form>Main</Form>',b''))
         with mock.patch('ibcmd_backend.read_records',side_effect=lambda _,ids:{oid:b'body' for oid in ids}), \
              mock.patch('native_collections.groups',return_value=('',{cls:[child]},{})), \
+             mock.patch('reference_name_projection.project_partial',return_value={}), \
              mock.patch('opaque_root_removals.prove',return_value={child:dict(name='Main')}) as proof:
             result=partial_structure.discover(self.data,self.frozen,self.working,partial_baseline.scan(self.working),
                 source=Path('source.cf'),platform='8.5.1.1529')['plan']
@@ -277,6 +340,7 @@ class PartialStructureTests(unittest.TestCase):
         cls=metadata_identifiers.class_id('Catalog')
         with mock.patch('ibcmd_backend.read_records',return_value={root:b'root',catalog:b'catalog'}), \
              mock.patch('native_collections.groups',return_value=('',{cls:[catalog,sibling]},{})) as groups, \
+             mock.patch('reference_name_projection.project_partial',return_value={}), \
              mock.patch('opaque_root_removals.prove',return_value={catalog:dict(name='Items')}):
             def discover():
                 return partial_structure.discover(self.data,self.frozen,self.working,partial_baseline.scan(self.working),

@@ -56,6 +56,22 @@ class NativeRoleRightsTests(unittest.TestCase):
         text = '{1,1,' + READ + ',1,1,{' + READ + ',{2,{1,"a""b",0},{1,"other",2,"Field1","Field2"}}}}'
         self.assertEqual(len(rights.read(self.parse(text)).restrictions),1)
 
+    def test_inverse_equivalence_preserves_same_uuid_order_and_complete_values(self):
+        from object_resources import source_values_equal
+
+        def raw(rows,flag=0):
+            return ('{10,{'+str(len(rows))+','+','.join(rows)+'},{0},'+str(flag)+',1,0,4294967295}').encode()
+
+        a='{{1,11111111-1111-4111-8111-111111111111,0,1},{0,'+READ+',1}}'
+        alias=a.replace(READ,VIEW)
+        b=a.replace('11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222')
+        compare=lambda left,right: source_values_equal({'codec':'Rights'},left,right)
+        before=raw([a,b,alias])
+        self.assertTrue(compare(before,raw([b,a,alias])))
+        self.assertFalse(compare(before,raw([alias,a,b])))
+        self.assertFalse(compare(before,raw([b,a,alias],flag=1)))
+        self.assertFalse(compare(before,raw([b.replace(',1}}',',-1}}'),a,alias])))
+
 
 if __name__ == '__main__':
     unittest.main()

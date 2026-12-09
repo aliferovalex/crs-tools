@@ -84,26 +84,33 @@ def _qname(node, value):
     raise ValueError('Unbound schema QName: ' + value)
 
 
-def references(raw,*,appearance=False,styles=None):
-    """Typed native UUIDs in every schema part or one appearance XML document."""
-    result=set()
+def reference_values(raw,*,appearance=False):
+    """Return direct UUIDs and style names from typed native XML values."""
+    identifiers,names=set(),set()
     for part in (raw,) if appearance else unpack(raw):
         doc=_parse(part)
         if appearance and (doc.documentElement.namespaceURI,doc.documentElement.localName)!=(APPEARANCE,'AppearanceTemplate'):
             raise ValueError('Unsupported native appearance root')
         for node in doc.getElementsByTagName('*'):
             text=''.join(child.data for child in node.childNodes if child.nodeType==child.TEXT_NODE).strip()
-            if node.namespaceURI==CORE and node.localName=='TypeId':result.add(str(uuid.UUID(text)))
+            if node.namespaceURI==CORE and node.localName=='TypeId':identifiers.add(str(uuid.UUID(text)))
             else:
                 kind=_qname(node,node.getAttributeNS(XSI,'type')) if node.getAttributeNS(XSI,'type') else None
                 typed=kind is not None and kind[0]=='http://v8.1c.ru/8.1/data/ui' and kind[1] in ('Color','Font','Border')
                 if not typed and not (not appearance and node.localName=='color'):continue
                 for field,value in (('text',text),('ref',node.getAttribute('ref') if typed else '')):
                     if value.startswith('0:'):
-                        try:result.add(str(uuid.UUID(value[2:])))
+                        try:identifiers.add(str(uuid.UUID(value[2:])))
                         except ValueError:pass
                     elif ':' in value and (appearance or field=='ref') and (value[0].isalpha() or value[0]=='_'):
                         namespace,name=_qname(node,value)
-                        if namespace=='http://v8.1c.ru/8.1/data/ui/style' and name.removeprefix('StyleItem.') in (styles or {}):
-                            result.add(styles[name.removeprefix('StyleItem.')])
-    return result
+                        if namespace=='http://v8.1c.ru/8.1/data/ui/style':
+                            names.add(name.removeprefix('StyleItem.'))
+    return identifiers,names
+
+
+def references(raw,*,appearance=False,styles=None):
+    """Resolve typed native links in a schema or appearance template."""
+    identifiers,names=reference_values(raw,appearance=appearance)
+    if styles:identifiers.update(styles[name] for name in names & styles.keys())
+    return identifiers

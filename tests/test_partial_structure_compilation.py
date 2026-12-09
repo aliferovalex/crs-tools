@@ -13,10 +13,10 @@ class PartialStoredCompilationTests(unittest.TestCase):
         self.model=fixtures.OptionalPartialFormModuleTests();self.model.setUp();self.addCleanup(self.model.doCleanups)
         self.case=self.model.case;self.root=self.case.materialize('Configuration')
 
-    def compile(self,plan=False):
+    def compile(self,plan=False,**options):
         return baseline.run(dict(mode='plan_partial' if plan else 'compile_partial',cache_directory=str(self.case.cache.directory),
             baseline_id=self.case.basis['baseline_id'],executable=self.case.compiler,
-            output_directory=str(self.case.work/('stored-'+uuid.uuid4().hex))))
+            output_directory=str(self.case.work/('stored-'+uuid.uuid4().hex)),**options))
 
     def clone(self,kind,name,*,register=True):
         source_id,source=next((oid,row['definition']['path']) for oid,row in self.case.coverage['objects'].items() if row['definition'] and row['definition']['kind']==kind)

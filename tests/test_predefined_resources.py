@@ -68,9 +68,7 @@ class PredefinedResourceTests(unittest.TestCase):
         atoms=compiled_graph.atoms(native_form_reader.bundle(stream));self.assertIn(new,atoms);self.assertNotIn(old,atoms)
         self.assertEqual(result['target_files'][path],before);self.native_preserved={path:before}
 
-    def test_complete_xml_rebuilds_unchanged_form_and_default_after_predefined_identity_changes(self):
-        self.form_source()
-        owner,consumer=(self.graph.created[label] for label in ('CycleB','CycleA'))
+    def complete_source(self,owner):
         source=self.life.case.sources
         platform=self.life.request['platform']
         executable=self.life.request['executable']
@@ -84,12 +82,6 @@ class PredefinedResourceTests(unittest.TestCase):
         target=self.life.case.work/'complete-values-working'
         basis=repository_baseline.run(dict(mode='initialize',cache_directory=str(cache.directory),
             generation=saved['generation'],executable=executable,working_directory=str(target)))
-        path=target/'Catalogs/CycleB/Ext/Predefined.xml';raw=path.read_bytes()
-        values=predefined_rebinding.xml_values(raw)
-        old=self.graph.predefined_id
-        alternate=next(value for _,value in values.values() if value!=old)
-        stream=self.form_id+'.0'
-
         def request_for(label):
             request=dict(context=source['context'],repository_id=state['repository_id'],repository='fixture',
                 platform=platform,repository_version=state['repository_version'],repository_version_after=state['repository_version'],
@@ -100,6 +92,18 @@ class PredefinedResourceTests(unittest.TestCase):
             storage=cache.source(dict(request,snapshot_ids=[],storage_output=str(target.parent/(label+'.bin'))))
             return dict(request,target_fingerprint=plan['target_fingerprint'],baseline_fingerprint=plan['baseline_fingerprint'],
                         storage_file=storage['storage_file'],cached_version_source=True)
+
+        return image,target,request_for
+
+    def test_complete_xml_rebuilds_unchanged_form_and_default_after_predefined_identity_changes(self):
+        self.form_source()
+        owner,consumer=(self.graph.created[label] for label in ('CycleB','CycleA'))
+        image,target,request_for=self.complete_source(owner)
+        path=target/'Catalogs/CycleB/Ext/Predefined.xml';raw=path.read_bytes()
+        values=predefined_rebinding.xml_values(raw)
+        old=self.graph.predefined_id
+        alternate=next(value for _,value in values.values() if value!=old)
+        stream=self.form_id+'.0'
 
         for replacement,swapped in ((str(uuid.uuid4()),False),(alternate,True)):
             with self.subTest(swapped=swapped):
@@ -124,9 +128,65 @@ class PredefinedResourceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'references retired predefined values|unknown predefined item'):
                 configuration_commit.compile_configuration(request,compiler)
 
+    def rename_value(self,path):
+        raw=path.read_text(encoding='utf-8-sig')
+        root,scopes=xml_namespaces.parse(raw)
+        q='{http://v8.1c.ru/8.3/xcf/predef}'
+        item,=(node for node in root.iter(q+'Item') if node.get('id')==self.graph.predefined_id)
+        item.find(q+'Name').text='RenamedFirst'
+        path.write_text(xml_namespaces.render(root,raw,scopes),encoding='utf-8')
+
+    def test_stable_predefined_name_keeps_unedited_cf_consumers(self):
+        self.form_source()
+        owner,consumer=(self.graph.created[label] for label in ('CycleB','CycleA'))
+        image,target,request_for=self.complete_source(owner)
+        resource='Catalogs/CycleB/Ext/Predefined.xml'
+        name=self.layout.relative_to(self.life.working).as_posix()
+        key=self.form_id+'.0'
+        self.rename_value(target/resource)
+        request=request_for('rename-value')
+        with ibcmd_backend.Compiler(request) as compiler:
+            packet=packet_objects(configuration_commit.compile_configuration(request,compiler))
+            self.assertEqual(set(packet),{owner})
+            self.assertEqual(set(packet[owner][2]),{owner+'.1c'})
+            self.assertEqual(compiler.after[key],image[key])
+            self.assertEqual(compiler.after[consumer],image[consumer])
+            self.assertIn(name,compiler.projected_reference_files)
+            self.assertIn('Catalogs/CycleA.xml',compiler.projected_reference_files)
+
+        self.rename_value(self.life.working/resource)
+        result=self.life.prepare()
+        self.assertEqual(set(packet_objects(result)),{owner})
+        self.assertIn(b'Catalog.CycleB.RenamedFirst',result['target_files'][name])
+        self.assertIn(b'Catalog.CycleB.First',self.layout.read_bytes())
+
+    def test_partial_predefined_rename_preserves_pair_with_a_form_edit(self):
+        from metadata_references import form_value_pairs
+        from test_stable_reference_type_rename import set_form_title
+
+        self.form_source()
+        owner,consumer=(self.graph.created[label] for label in ('CycleB','CycleA'))
+        resource='Catalogs/CycleB/Ext/Predefined.xml'
+        self.rename_value(self.life.working/resource)
+        self.base.partial_working(owner,consumer)
+        self.case=self.base.case
+        name=self.layout.relative_to(self.life.working).as_posix()
+        original=(Path(self.case.basis['baseline_directory'])/name).read_bytes()
+        layout=self.case.working/name
+        layout.write_bytes(original)
+        edited=set_form_title(layout)
+        result,compiled=self.case.prepare(stored=True,compiler='ibcmd-bootstrap-resources')
+        packet=packet_objects(result)
+        key=self.form_id+'.0'
+        self.assertEqual(set(packet),{owner,self.form_id})
+        self.assertEqual(set(form_value_pairs(packet[self.form_id][2][key])),
+                         set(form_value_pairs(self.life.model.image[key])))
+        self.assertIn(name,compiled['projected_reference_files'])
+        self.assertEqual(layout.read_bytes(),edited)
+
     def omit_form(self,directory):
         prefix='Catalogs/CycleA/Forms/PredefinedForm'
-        for name in (prefix+'.xml',prefix+'/Ext/Form.xml'):
+        for name in (prefix+'.xml',prefix+'/Ext/Form.xml',prefix+'/Ext/Form/Module.bsl'):
             path=Path(directory)/name
             if path.is_file():path.unlink()
 
@@ -135,10 +195,36 @@ class PredefinedResourceTests(unittest.TestCase):
         atoms=compiled_graph.atoms(native_form_reader.bundle(stream));self.assertIn(new,atoms);self.assertNotIn(old,atoms)
         self.assertEqual(result['review']['retargeted_values']['streams'][self.form_id+'.0'],['Catalog.CycleB.'+self.graph.predefined_name])
 
-    def test_unsubmitted_form_choice_cannot_keep_a_retired_predefined_value(self):
-        self.form_source();self.base.replace_current_value();self.omit_form(self.life.working)
+    def test_addressed_predefined_edit_rebinds_unsubmitted_form_and_keeps_literal(self):
+        from metadata_references import verify_native_substitutions
+
+        self.form_source(parameter_array=True)
+        provider,consumer,old,new=self.base.replace_current_value()
+        path=self.layout.relative_to(self.life.working).as_posix()
+        self.omit_form(self.life.working)
+        key=self.form_id+'.0'
+        original=self.life.model.image[key]
+        result=self.life.prepare()
+        packet=packet_objects(result)
+        self.assertCountEqual(result['changed_ids'],(provider,consumer,self.form_id))
+        self.assertEqual(set(packet[self.form_id][2]),{key})
+        self.assertEqual(packet[self.form_id][1],self.life.model.image[self.form_id])
+        self.assertEqual(result['source_files'][path],result['target_files'][path])
+        self.assertFalse(self.layout.exists())
+        ref='Catalog.CycleB.'+self.graph.predefined_name
+        proof=result['review']['retargeted_values']
+        self.assertEqual(proof['streams'][key],[ref])
+        updated=packet[self.form_id][2][key]
+        verify_native_substitutions(original,updated,{(proof['changes'][ref]['type_id'],old):new},form=True)
+        self.assertIn(('"'+old+'"').encode(),updated)
+
+        resource=self.graph.paths['CycleB'].with_suffix('')/'Ext/Predefined.xml'
+        raw=resource.read_text(encoding='utf-8-sig')
+        tree,scopes=xml_namespaces.parse(raw)
+        tree.remove(next(item for item in tree if item.get('id')==new))
+        resource.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
         with mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('Unsubmitted form reference reached packet')):
-            with self.assertRaisesRegex(ValueError,'references retired predefined values: '+self.form_id):self.life.prepare()
+            with self.assertRaisesRegex(ValueError,'references retired predefined values'):self.life.prepare()
 
     def test_partial_unchanged_form_choice_rebinds_and_promotes(self):
         self.form_source();owner,consumer,old,new=self.base.replace_current_value()
@@ -149,11 +235,21 @@ class PredefinedResourceTests(unittest.TestCase):
         self.assertEqual((Path(compiled['review_file']).parent/'submitted'/path).read_bytes(),before)
         self.case.advance(result,compiled);self.native_preserved={path:before}
 
-    def test_partial_unsubmitted_form_choice_cannot_keep_a_retired_predefined_value(self):
-        self.form_source();owner,consumer,_,_=self.base.replace_current_value()
-        self.base.partial_working(owner,consumer);self.case=self.base.case;self.omit_form(self.case.working)
+    def test_partial_unsubmitted_form_choice_cannot_keep_a_deleted_predefined_value(self):
+        self.form_source();owner,consumer,_,new=self.base.replace_current_value()
+        self.graph.default_value('Catalog.CycleB.EmptyRef')
+        self.base.partial_working(owner,consumer);self.case=self.base.case
+        path=self.case.working/'Catalogs/CycleA.xml'
+        path.write_bytes(self.graph.paths['CycleA'].read_bytes())
+        self.omit_form(self.case.working)
+        resource=self.case.working/'Catalogs/CycleB/Ext/Predefined.xml'
+        raw=resource.read_text(encoding='utf-8-sig')
+        tree,scopes=xml_namespaces.parse(raw)
+        tree.remove(next(item for item in tree if item.get('id')==new))
+        resource.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
         with mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('Unsubmitted form reference reached packet')):
-            with self.assertRaisesRegex(ValueError,'references retired predefined values: '+self.form_id):self.case.prepare(stored=True)
+            with self.assertRaisesRegex(ValueError,'references retired predefined values: .*Form.xml'):
+                self.case.prepare(stored=True)
 
     def test_partial_choice_parameter_array_rebinds_reference_and_preserves_uuid_literal(self):
         self.form_source(parameter_array=True)
@@ -175,14 +271,50 @@ class PredefinedResourceTests(unittest.TestCase):
         self.assertEqual((Path(compiled['review_file']).parent/'submitted'/name).read_bytes(),original)
         self.case.advance(result,compiled)
 
-    def test_unsubmitted_choice_parameter_array_cannot_keep_a_retired_reference(self):
+    def test_partial_infers_unsubmitted_choice_parameter_array(self):
+        from metadata_references import verify_native_substitutions
+        import partial_preparation
+
         self.form_source(parameter_array=True)
-        owner,consumer,_,_=self.base.replace_current_value()
-        self.base.partial_working(owner,consumer);self.case=self.base.case
+        owner,consumer,old,new=self.base.replace_current_value()
+        self.base.partial_working(owner,consumer,omit_consumer=True);self.case=self.base.case
+        name=self.layout.relative_to(self.life.working).as_posix()
         self.omit_form(self.case.working)
-        with mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('Retired array member reached packet')):
-            with self.assertRaisesRegex(ValueError,'references retired predefined values: '+self.form_id):
-                self.case.prepare(stored=True)
+        key=self.form_id+'.0'
+        settings=dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
+                      executable=self.life.request['executable'],object_ids=[owner])
+        plan=repository_baseline.run(dict(settings,mode='plan_partial'))
+        self.assertCountEqual(plan['object_ids'],(owner,consumer,self.form_id))
+        self.assertEqual(plan['predefined_form_retargets'],{key:dict(owner_id=self.form_id,path=name)})
+        self.assertIn(self.form_id,plan['external_snapshot_ids'])
+        self.assertIn(dict(name=key,owner_id=self.form_id,path=name,option='bootstrap-resource'),plan['routed_records'])
+        result,compiled=self.case.prepare(stored=True,object_ids=[owner])
+        packet=packet_objects(result)
+        self.assertCountEqual(result['changed_ids'],(owner,consumer,self.form_id))
+        self.assertCountEqual(compiled['changed_records'],(owner+'.1c',consumer,key))
+        self.assertEqual(set(packet[self.form_id][2]),{key})
+        self.assertEqual(packet[self.form_id][1],self.life.model.image[self.form_id])
+        value_proof=compiled['retargeted_values']
+        ref='Catalog.CycleB.'+self.graph.predefined_name
+        self.assertEqual(value_proof['streams'][key],[ref])
+        stream=packet[self.form_id][2][key]
+        verify_native_substitutions(self.life.model.image[key],stream,{(value_proof['changes'][ref]['type_id'],old):new},form=True)
+        self.assertIn(('"'+old+'"').encode(),stream)
+        review=Path(compiled['review_file'])
+        self.assertEqual((review.parent/'submitted'/name).read_bytes(),
+                         (Path(self.case.basis['baseline_directory'])/name).read_bytes())
+        self.assertFalse((self.case.working/name).exists())
+        self.assertFalse((self.case.working/'Catalogs/CycleA.xml').exists())
+
+        altered=json.loads(review.read_bytes())
+        altered.pop('predefined_form_retargets')
+        review.write_text(json.dumps(altered),encoding='utf-8')
+        state=self.case.state
+        with self.assertRaisesRegex(ValueError,'review differs'):
+            partial_preparation.prepare(dict(cache_directory=settings['cache_directory'],compilation_directory=str(review.parent),
+                review_sha256=repository_cache.digest(review.read_bytes()),repository_id=state['repository_id'],repository='fixture',
+                platform=state['platform'],repository_version=state['repository_version'],
+                repository_version_after=state['repository_version'],context=self.case.ctx,snapshots=self.case.snapshots))
 
 
 class NativeFormValueReaderTests(unittest.TestCase):

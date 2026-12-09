@@ -1,39 +1,61 @@
 """JSON boundary for agents; transport and compilation belong to CRS Tools."""
 import argparse
 import base64
-import difflib
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shutil
-import subprocess
 import sys
 import tempfile
 import uuid
-
 ROOT = Path(__file__).resolve().parents[1]
 SERIALIZATION = ROOT / 'src' / 'Сериализация'
-BRIDGE_JSON_BYTES = 128 * 1024 * 1024
+if str(SERIALIZATION) not in sys.path:
+    sys.path.insert(0, str(SERIALIZATION))
+
+from agent_users import ROLES, USER_ACTIONS, UserOperationError
+from agent_users_copy import COPY_ACTIONS
+import agent_queries
+import agent_labels
+
+MAX_RESULT_BYTES = 32 * 1024 * 1024
+MODULE_RESTORE = 'history.restore_module'
+OBJECT_RESTORE = 'history.restore_object'
+OBJECTS_RESTORE = 'history.restore_objects'
+OBJECTS_RECREATE = 'history.recreate_objects'
+MODULE_PREPARE_ACTIONS = ('modules.prepare', MODULE_RESTORE)
+RESTORE_ACTIONS = (MODULE_RESTORE, OBJECT_RESTORE, OBJECTS_RESTORE, OBJECTS_RECREATE)
+PREPARATION_ACTIONS = ('changes.prepare', 'modules.prepare', *RESTORE_ACTIONS)
 ACTIONS = {
+    **agent_queries.QUERY_ACTIONS,
+    **agent_labels.ACTIONS,
     'connect': set(),
     'objects.search': {'query', 'kind', 'class_id', 'offset', 'limit'},
+    'objects.describe': {'object_id'},
     'objects.read': {'object_id', 'format','scoped','declaration_only'},
+    'modules.read': {'object_id', 'module_path', 'output_file'},
     'workspace.init': {'directory', 'allow_partial'},
     'workspace.materialize': {'baseline_id', 'object_ids', 'root_collection_plan'},
     'workspace.conflicts': {'prepared_directory','refresh'},
     'workspace.resolve': {'prepared_directory','conflict_sha256','resolutions'},
-    'changes.prepare': {'directory', 'baseline_directory', 'output_directory','object_id','expected_version'},
+    'changes.prepare': {'directory', 'baseline_directory', 'output_directory','object_id','expected_version','form_cf','resource_cf','base_cfe'},
     'modules.prepare': {'object_id', 'module_path', 'source_file', 'expected_source_sha256', 'output_directory'},
+    MODULE_RESTORE: {'object_id', 'module_path', 'version', 'output_directory'},
+    OBJECT_RESTORE: {'object_id', 'version', 'output_directory', 'restore_names', 'restore_children'},
+    OBJECTS_RESTORE: {'object_ids', 'version', 'output_directory', 'restore_names', 'restore_children'},
+    OBJECTS_RECREATE: {'object_ids', 'version', 'output_directory'},
     'changes.plan': {'prepared_directory','comment','label'},
     'changes.commit': {'plan_file','approved_plan_sha256','execute'},
+    'changes.cleanup': {'plan_file','approved_plan_sha256','execute'},
     'changes.status': {'plan_file','plan_sha256'},
     'users.list': set(),
     'users.plan': {'operation', 'user_id', 'name', 'role', 'password_env'},
     'users.apply': {'operation', 'user_id', 'name', 'role', 'password_env', 'execute', 'expected'},
+    'users.copy.plan': {'source_profile'},
+    'users.copy.apply': {'source_profile', 'approved_plan_sha256', 'execute'},
 }
-ROLES = {'read_only': '0', 'developer': '1', 'developer_extended': '5', 'admin': '32773'}
 
 
 class CLIError(ValueError):
@@ -87,6 +109,10 @@ def validate(request):
     string(request.get('profile'), 'profile')
     params = request.setdefault('params', {})
     keys(params, ACTIONS[action], 'params')
+    if action in agent_queries.QUERY_ACTIONS:
+        agent_queries.validate(action, params, fail=fail, string=string, guid=guid)
+    if action in agent_labels.ACTIONS:
+        agent_labels.validate(action, params, fail=fail, string=string)
     if action == 'objects.search':
         params.setdefault('query', ''); string(params['query'], 'query', True)
         for name, default, low, high in [('offset', 0, 0, 10000000), ('limit', 100, 1, 1000)]:
@@ -95,12 +121,15 @@ def validate(request):
         if 'kind' in params:
             sys.path.insert(0, str(SERIALIZATION))
             import metadata_identifiers
-            names = {v: k for k, v in metadata_identifiers.class_labels().items()}
-            if params['kind'] not in names: fail('Unknown metadata kind')
-            resolved = names[params.pop('kind')]
+            kind = params.pop('kind')
+            if not isinstance(kind, str): fail('Unknown metadata kind')
+            try: resolved = metadata_identifiers.class_id(kind)
+            except ValueError: fail('Unknown metadata kind')
             if 'class_id' in params and guid(params['class_id'], 'class_id') != resolved: fail('kind and class_id disagree')
             params['class_id'] = resolved
         if 'class_id' in params: params['class_id'] = guid(params['class_id'], 'class_id')
+    if action == 'objects.describe':
+        params['object_id'] = guid(params.get('object_id'), 'object_id')
     if action == 'objects.read':
         for flag in ('scoped','declaration_only'):
             if flag in params and type(params[flag]) is not bool:fail(flag+' must be boolean')
@@ -109,15 +138,42 @@ def validate(request):
         if params.get('declaration_only'):
             if params['format']!='xml':fail('declaration_only requires XML format')
             params['scoped']=True
-    if action == 'modules.prepare':
+    if action == 'modules.read':
         params['object_id'] = guid(params.get('object_id'), 'object_id')
         string(params.get('module_path'), 'module_path')
-        if not isinstance(params.get('expected_source_sha256'), str) or not re.fullmatch('[0-9a-f]{64}', params['expected_source_sha256']): fail('expected_source_sha256 must be a lowercase SHA256')
-        source = Path(string(params.get('source_file'), 'source_file')).resolve()
-        if not source.is_file(): fail('source_file must exist')
-        params['source_file'] = str(source)
+        if 'output_file' in params:
+            string(params['output_file'], 'output_file')
+    if action in ('modules.prepare', *RESTORE_ACTIONS):
+        if action in (OBJECT_RESTORE, OBJECTS_RESTORE):
+            for flag in ('restore_names','restore_children'):
+                if flag in params and type(params[flag]) is not bool:
+                    fail(flag+' must be a boolean')
+        if action in (OBJECTS_RESTORE, OBJECTS_RECREATE):
+            ids = params.get('object_ids')
+            minimum = 1 if action == OBJECTS_RECREATE else 2
+            if not isinstance(ids, list) or len(ids) < minimum:
+                fail(f'object_ids must be an array of at least {minimum} UUID(s)')
+            ids = [guid(oid, 'object_id') for oid in ids]
+            if len(set(ids)) != len(ids):
+                fail('object_ids must be distinct UUIDs')
+            params['object_ids'] = sorted(ids)
+        else:
+            params['object_id'] = guid(params.get('object_id'), 'object_id')
+        if action in MODULE_PREPARE_ACTIONS:
+            string(params.get('module_path'), 'module_path')
         out = Path(string(params.get('output_directory'), 'output_directory')).resolve()
-        if out.exists() or out == source or out in source.parents: fail('output_directory must be a new separate directory')
+        if out.exists(): fail('output_directory must be a new separate directory')
+        if action in RESTORE_ACTIONS:
+            version = params.get('version')
+            if type(version) is not int or not 1 <= version <= 2**31 - 1:
+                fail('version must be a positive version number')
+        else:
+            checksum = string(params.get('expected_source_sha256'), 'expected_source_sha256')
+            if not re.fullmatch('[0-9a-f]{64}', checksum): fail('expected_source_sha256 must be a lowercase SHA256')
+            source = Path(string(params.get('source_file'), 'source_file')).resolve()
+            if not source.is_file(): fail('source_file must exist')
+            if out == source or out in source.parents: fail('output_directory must be a new separate directory')
+            params['source_file'] = str(source)
         params['output_directory'] = str(out)
     if action=='changes.plan':
         path=Path(string(params.get('prepared_directory'),'prepared_directory')).resolve()
@@ -153,11 +209,11 @@ def validate(request):
                     row['source_file']=str(Path(string(row.get('source_file'),'source_file')).absolute().resolve())
                     checksum(row.get('source_sha256'),'source_sha256')
                 elif 'source_file' in row or 'source_sha256' in row:fail('Only file resolution accepts a source file')
-    if action in ('changes.commit','changes.status'):
+    if action in ('changes.commit','changes.cleanup','changes.status'):
         params['plan_file']=str(Path(string(params.get('plan_file'),'plan_file')).resolve())
-        name='approved_plan_sha256' if action=='changes.commit' else 'plan_sha256'
+        name='plan_sha256' if action=='changes.status' else 'approved_plan_sha256'
         if not isinstance(params.get(name),str) or not re.fullmatch('[0-9a-f]{64}',params[name]):fail(name+' must be lowercase SHA256')
-        if action=='changes.commit' and params.get('execute') is not True:fail('changes.commit requires execute=true after explicit approval')
+        if action!='changes.status' and params.get('execute') is not True:fail(action+' requires execute=true after explicit approval')
     if action in ('workspace.init', 'changes.prepare'):
         params['directory'] = str(Path(string(params.get('directory'), 'directory')).resolve())
     if action == 'workspace.init' and 'allow_partial' in params:
@@ -170,11 +226,19 @@ def validate(request):
         if len(set(params['object_ids']))!=len(ids): fail('Duplicate object_ids')
         if 'root_collection_plan' in params and type(params['root_collection_plan']) is not bool: fail('root_collection_plan must be boolean')
     if action == 'changes.prepare':
+        if 'base_cfe' in params and params.keys() & {'object_id','expected_version','baseline_directory','form_cf'}:
+            fail('base_cfe cannot be combined with object or CF baseline options')
         if 'object_id' in params:
             params['object_id']=guid(params['object_id'],'object_id')
             if type(params.get('expected_version')) is not int or params['expected_version']<1:fail('expected_version must be a positive integer for addressed preparation')
             if 'baseline_directory' in params:fail('Addressed preparation uses a current object snapshot, without baseline_directory')
         elif 'expected_version' in params:fail('expected_version requires object_id')
+        for field in params.keys() & {'form_cf','resource_cf','base_cfe'}:
+            compiled=Path(string(params[field],field)).resolve()
+            if not compiled.is_file():fail(field+' must exist')
+            if Path(params['directory']) in compiled.parents:
+                fail(field+' must be outside the XML working directory')
+            params[field]=str(compiled)
         params['output_directory'] = str(Path(string(params.get('output_directory'), 'output_directory')).resolve())
         if 'baseline_directory' in params: params['baseline_directory'] = str(Path(string(params['baseline_directory'], 'baseline_directory')).resolve())
         for name in ('directory', 'baseline_directory'):
@@ -185,7 +249,17 @@ def validate(request):
                 source = Path(params[name])
                 if out == source or out in source.parents or source in out.parents: fail('output_directory must be separate from XML sources')
         if out.exists(): fail('output_directory must not exist')
-    if action.startswith('users.') and action != 'users.list':
+    if action in COPY_ACTIONS:
+        source = string(params.get('source_profile'), 'source_profile')
+        if source == request['profile']:
+            fail('Source and destination profiles must differ')
+        if action == 'users.copy.apply':
+            if params.get('execute') is not True:
+                fail('users.copy.apply requires execute=true after approval')
+            digest = string(params.get('approved_plan_sha256'), 'approved_plan_sha256')
+            if not re.fullmatch('[0-9a-f]{64}', digest):
+                fail('approved_plan_sha256 must be a lowercase SHA256')
+    if action in ('users.plan', 'users.apply'):
         operation = params.get('operation')
         if operation not in ('create', 'update', 'delete', 'restore'): fail('Unknown user operation')
         if operation == 'create':
@@ -211,6 +285,12 @@ def validate(request):
                 if not rights.isascii() or not rights.isdecimal() or int(rights)>2**32-1: fail('Invalid expected rights')
             if 'password_env' in params and params['password_env'] not in os.environ: fail('New password environment variable is not set', 'configuration_error')
     return request
+
+
+def python_repository_action(action):
+    return action in (*USER_ACTIONS, *COPY_ACTIONS, *agent_queries.QUERY_ACTIONS, *agent_labels.ACTIONS, 'connect', 'objects.search', 'objects.describe', 'objects.check', 'objects.read',
+                      'objects.sources', 'modules.read', 'partial.sources', 'workspace.init', *PREPARATION_ACTIONS,
+                      'commit.inspect', 'commit.execute', 'commit.cleanup')
 
 
 def configuration(path, profile, action, params):
@@ -243,24 +323,39 @@ def configuration(path, profile, action, params):
     env_name = string(selected.get('password_env'), 'password_env')
     if not local_only and env_name not in os.environ: fail('Repository password environment variable is not set', 'configuration_error')
     runtime = config.get('runtime', {})
-    keys(runtime, {'oscript', 'ibcmd', 'module_path','state_directory'}, 'runtime')
+    keys(runtime, {'oscript', 'ibcmd', 'module_path','state_directory', 'designer'}, 'runtime')
     def resolve(value):
         p = Path(value)
         return str((path.parent / p).resolve()) if not p.is_absolute() else str(p.resolve())
-    oscript = runtime.get('oscript') or shutil.which('oscript')
-    if not oscript and os.name == 'nt': oscript = str(Path(os.environ.get('ProgramFiles', 'C:/Program Files'))/'OneScript/bin/oscript.exe')
-    if not local_only and (not oscript or not Path(resolve(oscript)).is_file()): fail('OneScript executable not found', 'configuration_error')
     result = dict(selected, python=sys.executable, limits=policy)
     result['state_directory']=resolve(runtime.get('state_directory',str(path.parent/'.crs-operations')))
-    if oscript:result['oscript']=resolve(oscript)
     if 'repository' in result: string(result['repository'], 'repository')
+    if python_repository_action(action) or action in ('changes.plan', 'changes.status', 'changes.commit', 'changes.cleanup'):
+        from repository_connection import repository_alias
+        try:
+            result['repository'] = repository_alias(url, result.get('repository'))
+        except ValueError as error:
+            fail(str(error), 'configuration_error')
     if 'cache_directory' in result: result['cache_directory'] = resolve(string(result['cache_directory'], 'cache_directory'))
-    result['module_path'] = resolve(runtime.get('module_path', str(ROOT/'oscript_modules')))
     if runtime.get('ibcmd'): result['ibcmd'] = resolve(string(runtime['ibcmd'], 'ibcmd'))
-    needs_compiler = action in ('workspace.init', 'changes.prepare', 'modules.prepare') or action == 'objects.read' and params['format'] == 'xml'
-    if needs_compiler and not Path(result.get('ibcmd', '')).is_file(): fail('ibcmd executable not found', 'configuration_error')
+    if action in COPY_ACTIONS:
+        source = configuration(path, params['source_profile'], 'users.list', {})
+        if source['url'].rstrip('/').casefold() == url.rstrip('/').casefold():
+            fail('Source and destination must be different repositories', 'configuration_error')
+        result['copy_source'] = source
+    needs_compiler = (action in PREPARATION_ACTIONS or
+                      action in ('objects.read', agent_queries.OBJECT_COMPARISON) and params['format'] == 'xml' or
+                      action == agent_queries.VERSION_COMPARISON and params.get('content') == 'xml')
+    if needs_compiler:
+        import ibcmd_runtime
+
+        try:
+            ibcmd_runtime.require(result.get('ibcmd', ''))
+        except ValueError as error:
+            fail(str(error), 'configuration_error')
     if (action in ('workspace.init', 'workspace.materialize','workspace.conflicts','workspace.resolve', 'changes.prepare')
-            and not (action=='changes.prepare' and params.get('object_id')) and 'cache_directory' not in result): fail('cache_directory is required', 'configuration_error')
+            and not (action=='changes.prepare' and params.keys() & {'object_id','base_cfe'})
+            and 'cache_directory' not in result): fail('cache_directory is required', 'configuration_error')
     return result
 
 
@@ -279,13 +374,137 @@ def load_module_source(request, config):
     request['params']['module_text']=value
 
 
+def python_repository_backend(request, config):
+    from http.client import HTTPException
+    from socket import timeout as SocketTimeout
+    from xml.etree.ElementTree import ParseError
+    from repository_connection import AuthenticationError, RepositorySession
+    from repository_history import HistoryStateError
+    from repository_objects import RepositoryObjects, SnapshotBatchTooLarge
+
+    action, params = request['action'], request['params']
+    def open_session(settings):
+        session = RepositorySession(settings['url'], settings.get('repository'), settings['platform'], settings['username'],
+                                    os.environ[settings['password_env']], settings.get('operation_timeout_seconds', 600))
+        session.authenticate()
+        return session
+
+    try:
+        if action == 'commit.inspect':
+            import commit_inspection
+            from commit_artifacts import CommitError
+
+            with tempfile.TemporaryDirectory(prefix='crs-read-') as folder:
+                try:
+                    return commit_inspection.inspect(
+                        lambda: RepositoryObjects(open_session(config), folder), params, config, folder)
+                except CommitError as error:
+                    fail(str(error), error.code)
+        session = open_session(config)
+        if action in USER_ACTIONS:
+            import agent_users
+            return agent_users.run(session, action, params)
+        if action in COPY_ACTIONS:
+            import agent_users_copy
+            return agent_users_copy.run(action, request['profile'], params, config, session, open_session)
+        if action == 'connect':
+            return dict(connected=True, repository_version=session.version(), platform=config['platform'])
+        with tempfile.TemporaryDirectory(prefix='crs-read-') as folder:
+            if action in agent_labels.ACTIONS:
+                return agent_labels.run(session, folder, action, request['profile'], params, fail=fail)
+            if action in agent_queries.QUERY_ACTIONS:
+                return agent_queries.run(session, folder, action, params, profile=request['profile'],
+                                         executable=config.get('ibcmd'))
+            objects = RepositoryObjects(session, folder)
+            if action == 'objects.search':
+                return objects.search()
+            if action in ('objects.describe', 'objects.check'):
+                return objects.describe(params['object_id'], include_repository_id=action == 'objects.check')
+            if action == 'partial.sources':
+                return objects.sources(params)
+            if action == 'commit.execute':
+                import commit_execution
+                return commit_execution.execute(objects, params, config)
+            if action == 'commit.cleanup':
+                import commit_execution
+                return commit_execution.cleanup(objects, params, config)
+            if action in ('objects.read', 'objects.sources'):
+                if params['format'] == 'native':
+                    return objects.read(params['object_id'])
+                from repository_xml_view import RepositoryXMLView
+                view = RepositoryXMLView(objects, params, sources_only=action == 'objects.sources')
+                return view.sources() if action == 'objects.sources' else view.read(config['ibcmd'])
+            import agent_preparation
+            if action == 'modules.read':
+                return agent_preparation.read_module(objects, params)
+            if action == 'workspace.init':
+                try:
+                    return agent_preparation.initialize(objects, params, config)
+                except agent_preparation.WorkspaceCompilerError as error:
+                    fail(str(error), 'configuration_error')
+            if action == MODULE_RESTORE:
+                return agent_preparation.restore_module(objects, params, config)
+            if action in (OBJECT_RESTORE, OBJECTS_RESTORE, OBJECTS_RECREATE):
+                try:
+                    if action == OBJECTS_RECREATE:
+                        import agent_history_recreate
+                        return agent_history_recreate.prepare(objects, params, config)
+                    return agent_preparation.restore_object(objects, params, config)
+                except agent_preparation.HistoricalRestoreError as error:
+                    fail(str(error), 'restore_conflict')
+            if action == 'modules.prepare':
+                return agent_preparation.prepare_module(objects, params, config)
+            if action == 'changes.prepare' and 'base_cfe' in params:
+                try:
+                    return agent_preparation.prepare_extension(objects,params,config)
+                except ValueError as error:
+                    fail(str(error),'preparation_conflict')
+            return agent_preparation.prepare_complete(objects, params, config)
+    except CLIError:
+        raise
+    except AuthenticationError:
+        fail('Repository authentication failed', 'authentication_failed')
+    except UserOperationError as error:
+        fail(str(error), error.code)
+    except SnapshotBatchTooLarge as error:
+        fail(str(error), 'snapshot_batch_too_large')
+    except (agent_queries.PreviewError, HistoryStateError) as error:
+        fail(str(error), error.code)
+    except (TimeoutError, SocketTimeout):
+        fail('Repository operation timed out', 'timeout')
+    except (ValueError, OSError, HTTPException, ParseError) as error:
+        if action == 'connect':
+            fail('Repository connection failed. Check the address and server version.', 'backend_error')
+        if (isinstance(error, OSError) and error.errno == errno.ENOSPC
+                or 'Insufficient disk space for ' in str(error)):
+            fail('Insufficient disk space for the repository operation', 'insufficient_disk_space')
+        if action == MODULE_RESTORE:
+            fail('Historical module preparation failed. Check that the selected object and module exist in both versions.',
+                 'backend_error')
+        if action == 'modules.read':
+            fail('Module read failed. Check the object, module path, current version and destination file.', 'backend_error')
+        if action in ('workspace.init', *PREPARATION_ACTIONS):
+            fail('Local preparation failed. Check the baseline, source version and compiler coverage.', 'backend_error')
+        if action in (*USER_ACTIONS, *COPY_ACTIONS):
+            fail('Repository user operation failed. Check the connection and permissions.', 'backend_error')
+        if action in ('locks.list', agent_queries.RELEASE_PREVIEW):
+            fail('Repository lock read failed. Check the connection and permissions.', 'backend_error')
+        if action == 'sessions.list':
+            fail('Repository session read failed. Check the connection and permissions.', 'backend_error')
+        if action == 'history.export_cf':
+            fail('Historical CF export failed. Check the version, platform and destination file.', 'backend_error')
+        if action in agent_queries.QUERY_ACTIONS or action in agent_labels.ACTIONS:
+            fail('Repository history read failed. Check the versions, connection and permissions.', 'backend_error')
+        fail('Repository object read failed. Check the object ID and refresh the repository state.', 'backend_error')
+
+
 def backend(request, config):
-    """Secrets stay in environment; arguments only contain temporary file paths."""
+    """Dispatch checked operations to their Python implementation."""
     if request['action'] in ('workspace.conflicts','workspace.resolve'):
         sys.path.insert(0,str(SERIALIZATION));import agent_workspace
         try:return agent_workspace.run(request['action'],request['params'],config)
         except ValueError as error:fail(str(error),'workspace_conflict')
-    if request['action']=='changes.prepare':
+    if request['action']=='changes.prepare' and 'base_cfe' not in request['params']:
         sys.path.insert(0,str(SERIALIZATION))
         if request['params'].get('object_id'):
             import agent_object
@@ -297,7 +516,7 @@ def backend(request, config):
                     return backend(dict(schema=1,action=action,profile=request['profile'],params=params),config)
                 except CLIError as error:
                     if (len(params.get('snapshot_ids',()))>1 and not params.get('streams')
-                            and error.code in ('bridge_response_too_large','timeout')):
+                            and error.code in ('snapshot_batch_too_large','timeout')):
                         raise object_bootstrap.SnapshotBatchLimit(str(error)) from error
                     raise
 
@@ -311,60 +530,15 @@ def backend(request, config):
                 return agent_partial.prepare(request['params'],config,basis,
                     lambda params:backend(dict(schema=1,action='partial.sources',profile=request['profile'],params=params),config))
         except ValueError as exc:fail(str(exc),'workspace_conflict')
+    if python_repository_action(request['action']):
+        if str(SERIALIZATION) not in sys.path:sys.path.insert(0,str(SERIALIZATION))
+        return python_repository_backend(request, config)
     if request['action']=='workspace.materialize':
         sys.path.insert(0,str(SERIALIZATION))
         import partial_baseline
         try:return partial_baseline.materialize(dict(request['params'],cache_directory=config['cache_directory']))
         except ValueError as exc:fail(str(exc),'workspace_conflict')
-    with tempfile.TemporaryDirectory(prefix='crs-cli-') as temporary:
-        folder = Path(temporary)
-        source, target = folder/'request.json', folder/'response.json'
-        connection={k:v for k,v in config.items() if k!='oscript'}
-        context_file=None
-        if request['action']=='partial.sources' and request['params'].get('include_context',True):
-            context_file=folder/'context.bin'
-            connection['context_output']=str(context_file)
-        source.write_text(json.dumps(dict(request,connection=connection),ensure_ascii=False),encoding='utf-8')
-        setting = folder/'oscript.cfg'
-        setting.write_text('lib.additional='+config['module_path']+'\n', encoding='utf-8-sig')
-        # OneScript 1.8 resolves oscript.cfg beside the entrypoint and ignores
-        # OSCRIPT_CONFIG. Keep a private entrypoint there; never edit global cfg.
-        bridge = folder/'bridge.os'
-        code = (ROOT/'src/cli_bridge.os').read_text(encoding='utf-8-sig')
-        bridge.write_text(code.replace('#Использовать ".."', '#Использовать "'+ROOT.as_posix()+'"', 1), encoding='utf-8-sig')
-        env = dict(os.environ, OSCRIPT_CONFIG=str(setting), CRS_IO_PYTHON=config.get('python',sys.executable))
-        if 'limits' in config:env['CRS_LIMITS_JSON']=json.dumps(config['limits'])
-        if 'compiler_timeout_seconds' in config:env['CRS_COMPILER_TIMEOUT_SECONDS']=str(config['compiler_timeout_seconds'])
-        cmd = [config['oscript'], str(bridge), str(source), str(target)]
-        try:
-            process = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=config.get('operation_timeout_seconds',600),
-                                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        except subprocess.TimeoutExpired:
-            fail('Operation timed out; inspect state before retrying a write', 'outcome_unknown' if request['action'] in ('users.apply','commit.execute') else 'timeout')
-        if not target.is_file(): fail('OneScript bridge failed; check runtime and dependencies', 'outcome_unknown' if request['action'] in ('users.apply','commit.execute') else 'backend_error')
-        if request['action']=='partial.sources' and target.stat().st_size>BRIDGE_JSON_BYTES:
-            fail('Snapshot bridge response exceeds size limit','bridge_response_too_large')
-        try: response = load_json(target.read_bytes(), BRIDGE_JSON_BYTES)
-        except CLIError:
-            fail('Invalid bridge response', 'outcome_unknown' if request['action'] in ('users.apply','commit.execute') else 'backend_error')
-        if process.returncode or process.stdout.strip() or process.stderr.strip() or not response.get('ok'):
-            code = response.get('error', {}).get('code', 'outcome_unknown' if request['action'] in ('users.apply','commit.execute') else 'backend_error')
-            messages = {'authentication_failed':'Repository authentication failed', 'user_conflict':'User state differs from expected', 'user_exists':'User name already exists', 'user_not_found':'User was not found'}
-            messages['insufficient_disk_space']='Insufficient disk space for the decoded repository version'
-            fail(messages.get(code, 'Repository operation failed; check permissions, versions and compiler coverage'), code)
-        result=response['result']
-        if request['action']=='partial.sources':
-            if 'context' in result or (context_file is None and 'context_artifact' in result):
-                fail('Unexpected graph in bridge response','backend_error')
-            if context_file is not None:
-                sys.path.insert(0,str(SERIALIZATION))
-                import metadata_context
-                try:
-                    result['context']=metadata_context.read_context_file(context_file,result.pop('context_artifact',None),
-                        budget=config.get('limits',{}).get('storage_bytes'))
-                except (OSError,ValueError):
-                    fail('Invalid repository context file','backend_error')
-        return result
+    fail('Unsupported backend action')
 
 
 def agent_commit(request,config):
@@ -374,15 +548,17 @@ def agent_commit(request,config):
     try:
         if request['action']=='changes.plan':return commit_artifacts.make_plan(request['params'],config,runner)
         if request['action']=='changes.commit':return commit_artifacts.execute(request['params'],config,runner)
+        if request['action']=='changes.cleanup':return commit_artifacts.cleanup(request['params'],config,runner)
         return commit_artifacts.status(request['params'],config,runner)
     except commit_artifacts.CommitError as exc:fail(str(exc),exc.code)
 
 
 def enrich(request, result, config):
-    if request['action'] in ('modules.prepare','changes.prepare') and result.get('has_changes'):
+    if request['action'] in PREPARATION_ACTIONS and result.get('has_changes'):
         prepared=Path(request['params']['output_directory'])/'prepared.json'
         if prepared.is_file():
-            result.update(prepared_directory=str(prepared.parent),prepared_file=str(prepared),prepared_sha256=hashlib.sha256(prepared.read_bytes()).hexdigest())
+            import resource_limits
+            result.update(prepared_directory=str(prepared.parent),prepared_file=str(prepared),prepared_sha256=resource_limits.file_digest(prepared))
     if request['action'] == 'modules.prepare':
         params = request['params']
         expected_size=len(params['module_text'].encode('utf-8'))+3
@@ -392,7 +568,13 @@ def enrich(request, result, config):
         except UnicodeError:fail('Module source file changed during preparation','conflict')
         if actual != params['module_text'] or hashlib.sha256(actual.encode('utf-8')).hexdigest() != result['plan']['after_sha256']:
             fail('Module source file changed during preparation', 'conflict')
-        (Path(params['output_directory'])/'review.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+    if request['action'] in MODULE_PREPARE_ACTIONS:
+        import agent_reports
+        directory=Path(request['params']['output_directory'])
+        diff=agent_reports.text_diff(directory,result['plan']['diff'])
+        result['plan']=dict(result['plan'],diff=diff['diff'],diff_truncated=diff['diff_truncated'])
+        result.update(diff)
+        agent_reports.publish_review(directory,result)
         return result
     if request['action'] == 'objects.search':
         sys.path.insert(0, str(SERIALIZATION))
@@ -421,53 +603,23 @@ def enrich(request, result, config):
         offset,limit=params['offset'],params['limit']
         return dict(repository_version=result['repository_version'], total=len(rows), offset=offset,
                     objects=rows[offset:offset+limit], next_offset=offset+limit if offset+limit<len(rows) else None)
-    if request['action'] == 'objects.read':
-        sys.path.insert(0, str(SERIALIZATION))
-        import object_changes
-        params=request['params'];declaration_only=params.get('declaration_only',False)
-        output = dict(description=result['description'], repository_version=result['repository_version'])
-        if not declaration_only:
-            output['native']=object_changes.compare(dict(object_id=params['object_id'],after=result['snapshots'][0]))
-        native_note='' if declaration_only else '. Native contents are present'
-        if params['format'] == 'xml':
-            if result.get('context_limit')=='read_context_bodies':
-                output['representation']=dict(status='unavailable',
-                    reason='Addressed XML read exceeds read_context_bodies'+native_note)
-                return output
-            import object_xml_changes
-            try:
-                if result.get('context_unavailable'): raise ValueError('Context unavailable')
-                with tempfile.TemporaryDirectory(prefix='crs-cli-view-') as temporary:
-                    files = object_xml_changes.export(Path(config['ibcmd']), config['platform'], result,
-                        params['object_id'], Path(temporary), current_read=True, declaration_only=declaration_only,
-                        verify_form_owner=bool(params.get('scoped')))
-                    output['representation'] = dict(status='available', files=[dict(path=name, **object_changes.value(raw)) for name,raw in sorted(files.items())])
-            except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
-                output['representation'] = dict(status='unavailable', reason='Compiler cannot export the selected object with its available context'+native_note)
-        return output
     if request['action'] == 'changes.prepare':
         if result.get('addressed'):return result
-        if result.get('baseline_kind')=='partial':return result
+        if result.get('baseline_kind') in ('partial','extension'):return result
         sys.path.insert(0, str(SERIALIZATION))
         import configuration_export as export
-        import xml_compare
-        _, before, _, _ = export.inventory(result['baseline_directory'])
-        _, after, _, _ = export.inventory(request['params']['directory'])
+        import agent_reports
+        before=export.index_files(result['baseline_directory'])
+        after=export.index_files(request['params']['directory'])
         if export.fingerprint(before)!=result['plan']['baseline_fingerprint'] or export.fingerprint(after)!=result['plan']['target_fingerprint']:
             fail('XML sources changed after preparation; review is invalid', 'conflict')
-        changes = []
-        for name in sorted(before.keys() | after.keys()):
-            if xml_compare.file_equal(name, before.get(name), after.get(name)): continue
-            row = dict(path=name, action='create' if name not in before else 'delete' if name not in after else 'modify')
-            try:
-                left = before.get(name, b'').decode('utf-8-sig'); right = after.get(name, b'').decode('utf-8-sig')
-                if '\0' in left+right: raise UnicodeError()
-                diff = ''.join(difflib.unified_diff(left.splitlines(True), right.splitlines(True), fromfile='before/'+name, tofile='after/'+name))
-                row.update(diff=diff[:200000], diff_truncated=len(diff)>200000)
-            except UnicodeError: row['binary'] = True
-            changes.append(row)
-        result.update(files=changes, captured=False, committed=False)
-        (Path(request['params']['output_directory'])/'review.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+        directory=Path(request['params']['output_directory'])
+        result.update(agent_reports.complete_diff(directory,before,after,result.get('native_file_changes',{})),
+                      captured=False,committed=False)
+        if export.fingerprint(export.index_files(before.base))!=result['plan']['baseline_fingerprint'] or \
+                export.fingerprint(export.index_files(after.base))!=result['plan']['target_fingerprint']:
+            fail('XML sources changed while generating the review','conflict')
+        agent_reports.publish_review(directory,result)
     return result
 
 
@@ -489,15 +641,17 @@ def main(argv=None):
             request = validate(load_json(raw)); action = request['action']
             config = configuration(args.config, request['profile'], action, request['params'])
             load_module_source(request, config)
-            if action in ('changes.prepare', 'modules.prepare'): Path(request['params']['output_directory']).mkdir(parents=True, exist_ok=False)
+            if action in PREPARATION_ACTIONS: Path(request['params']['output_directory']).mkdir(parents=True, exist_ok=False)
             import resource_limits
             with resource_limits.scope(config['limits']):
-                if action in ('changes.plan','changes.commit','changes.status'):result=agent_commit(request,config)
+                if action in ('changes.plan','changes.commit','changes.cleanup','changes.status'):result=agent_commit(request,config)
                 else:result = enrich(request, backend(request, config), config)
+                import agent_reports
+                result=agent_reports.compact_result(action,result,request['params'],config)
         response = dict(schema=1, ok=True, action=action or 'help', result=result)
-        encoded = json.dumps(response, ensure_ascii=False, allow_nan=False)
-        if len(encoded.encode('utf-8')) > 32*1024*1024: fail('Result exceeds 32 MiB; use a workspace', 'output_too_large')
-        sys.stdout.buffer.write((encoded+'\n').encode('utf-8')); return 0
+        encoded = (json.dumps(response,ensure_ascii=False,allow_nan=False)+'\n').encode('utf-8')
+        if len(encoded)>MAX_RESULT_BYTES:fail('Result exceeds 32 MiB; use a workspace','output_too_large')
+        sys.stdout.buffer.write(encoded);return 0
     except CLIError as error:
         response = dict(schema=1, ok=False, action=action, error=dict(code=error.code, message=str(error)))
     except Exception:

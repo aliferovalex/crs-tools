@@ -20,26 +20,30 @@ CLIENT_INTERFACE_STANDARD_PANELS=frozenset((
     'b2735bd3-d822-4430-ba59-c9e869693b24',
 ))
 # Platform group identities from ibcmd-rs COMMON_COMMAND_GROUPS.
-STANDARD_COMMAND_GROUPS=frozenset((
-    '77ea1b8f-dd79-4717-9dba-5628e7f348cf',  # NavigationPanelOrdinary
-    'bc80566a-86a5-4e87-acd4-872239385a2e',  # NavigationPanelSeeAlso
-    '1af6d528-0b86-4fba-ab95-bd7475db03ba',  # NavigationPanelImportant
-    '4f499c31-050b-47c5-aa84-d0366c0a0da8',  # ActionsPanelCreate
-    '5b360bff-01a1-49b6-93d2-26e7e8e3a038',  # ActionsPanelReports
-    'aabb34e1-98c1-4bd0-bf7f-243f95437b44',  # ActionsPanelTools
-    'dc2ade0f-383e-4c78-85f2-c0dabc0e2dc0',  # FormCommandBarCreateBasedOn
-    'cb50f5c0-8013-4262-93a2-f0db379d6b6b',  # FormCommandBarImportant
-    'eacad741-96b9-4b3a-bf79-dde9ecead1a1',  # FormNavigationPanelGoTo
-    '8ab1540c-0bfa-4fa6-a1e1-5d5069efc7d8',  # FormNavigationPanelSeeAlso
-    'dc11a6be-de1f-4b64-a7a5-9b17bf4ec9f2',  # FormNavigationPanelImportant
-))
+STANDARD_COMMAND_GROUP_IDS={
+    'NavigationPanelOrdinary':'77ea1b8f-dd79-4717-9dba-5628e7f348cf',
+    'NavigationPanelSeeAlso':'bc80566a-86a5-4e87-acd4-872239385a2e',
+    'NavigationPanelImportant':'1af6d528-0b86-4fba-ab95-bd7475db03ba',
+    'ActionsPanelCreate':'4f499c31-050b-47c5-aa84-d0366c0a0da8',
+    'ActionsPanelReports':'5b360bff-01a1-49b6-93d2-26e7e8e3a038',
+    'ActionsPanelTools':'aabb34e1-98c1-4bd0-bf7f-243f95437b44',
+    'FormCommandBarCreateBasedOn':'dc2ade0f-383e-4c78-85f2-c0dabc0e2dc0',
+    'FormCommandBarImportant':'cb50f5c0-8013-4262-93a2-f0db379d6b6b',
+    'FormNavigationPanelGoTo':'eacad741-96b9-4b3a-bf79-dde9ecead1a1',
+    'FormNavigationPanelSeeAlso':'8ab1540c-0bfa-4fa6-a1e1-5d5069efc7d8',
+    'FormNavigationPanelImportant':'dc11a6be-de1f-4b64-a7a5-9b17bf4ec9f2',
+}
+STANDARD_COMMAND_GROUPS=frozenset(STANDARD_COMMAND_GROUP_IDS.values())
 
 
 class _Reader:
-    def __init__(self,raw):
-        docs=s.Parser(raw.decode('utf-8-sig')).documents()
-        if len(docs)!=1 or not isinstance(docs[0],list):raise ValueError('Invalid native resource')
-        self.fields=docs[0];self.position=0;self.ids=set()
+    def __init__(self,raw=None,*,fields=None,reference_atoms=None):
+        if fields is None:
+            docs=s.Parser(raw.decode('utf-8-sig')).documents()
+            if len(docs)!=1 or not isinstance(docs[0],list):raise ValueError('Invalid native resource')
+            fields=docs[0]
+        self.fields=fields;self.position=0;self.ids=set()
+        self.reference_atoms=reference_atoms
 
     def item(self):
         if self.position>=len(self.fields):raise ValueError('Truncated native resource')
@@ -67,11 +71,14 @@ class _Reader:
     def marker(self,value,wanted):
         if self.scalar(value)!=wanted:raise ValueError('Invalid native resource marker')
 
-    def identifier(self,value,allow_zero=False,*,standard=()):
-        value=str(uuid.UUID(self.scalar(value)))
+    def identifier(self,atom,allow_zero=False,*,standard=(),record=True):
+        value=str(uuid.UUID(self.scalar(atom)))
         if value==s.ZERO:
             if not allow_zero:raise ValueError('Zero native resource reference')
-        elif value not in standard:self.ids.add(value)
+        elif value not in standard:
+            if record:self.ids.add(value)
+            if self.reference_atoms is not None:self.reference_atoms.append(atom)
+        return value
 
     def boolean(self,value):
         if not isinstance(value,list) or len(value)!=2 or not isinstance(value[0],s.Atom) or not value[0].quoted or s.val(value[0])!='B':
@@ -84,34 +91,119 @@ class _Reader:
         if not isinstance(inner,list) or len(inner)<3:raise ValueError('Invalid visibility payload')
         self.marker(inner[0],'0');self.boolean(inner[1]);count=self.number(inner[2])
         if len(inner)!=3+2*count:raise ValueError('Invalid visibility count')
-        for i in range(3,len(inner),2):self.identifier(inner[i]);self.boolean(inner[i+1])
+        roles=set()
+        for i in range(3,len(inner),2):
+            roles.add(self.identifier(inner[i]));self.boolean(inner[i+1])
+        return roles
 
 
-def command_interface(raw):
-    reader=_Reader(raw)
+def command_interface_slots(raw):
+    """Return UUID links by native slot kind and (code, UUID) command selectors."""
+    return _command_interface_slots(_Reader(raw))
+
+
+def command_interface_reference_atoms(docs):
+    if len(docs)!=1 or not isinstance(docs[0],list):
+        raise ValueError('Invalid native command interface')
+    atoms=[]
+    _command_interface_slots(_Reader(fields=docs[0],reference_atoms=atoms))
+    return atoms
+
+
+def _command_interface_slots(reader):
+    commands=set();links={'Role':set(),'CommandGroup':set(),'Subsystem':set()}
     def group(value,*,allow_zero=False):
-        reader.identifier(value,allow_zero,standard=STANDARD_COMMAND_GROUPS)
+        value=reader.identifier(value,allow_zero,standard=STANDARD_COMMAND_GROUPS)
+        if value!=s.ZERO and value not in STANDARD_COMMAND_GROUPS:links['CommandGroup'].add(value)
+    def subsystem(value,*,allow_zero=False):
+        value=reader.identifier(value,allow_zero)
+        if value!=s.ZERO:links['Subsystem'].add(value)
     def command(value):
         if not isinstance(value,list):raise ValueError('Invalid command reference')
         if len(value)==1:reader.marker(value[0],'0');return
         if len(value)!=2:raise ValueError('Invalid command reference arity')
-        reader.number(value[0],2**32-1);reader.identifier(value[1])
+        code=reader.number(value[0],2**32-1)
+        commands.add((code,reader.identifier(value[1],record=False)))
     reader.marker(reader.item(),'7')
     for section in range(6):
         present=reader.number(reader.item(),1);count=reader.number(reader.item()) if present else 0
         for _ in range(count):
-            if section==0:command(reader.item());reader.visibility(reader.item())
+            if section==0:command(reader.item());links['Role'].update(reader.visibility(reader.item()))
             elif section==1:command(reader.item());group(reader.item(),allow_zero=True);reader.number(reader.item(),1)
             elif section==2:group(reader.item(),allow_zero=True);command(reader.item())
-            elif section==3:reader.identifier(reader.item(),True)
+            elif section==3:subsystem(reader.item(),allow_zero=True)
             elif section==4:group(reader.item())
-            else:reader.identifier(reader.item());reader.visibility(reader.item())
-    return reader.end()
+            else:subsystem(reader.item());links['Role'].update(reader.visibility(reader.item()))
+    reader.end()
+    return links,commands
+
+
+def form_command_interface_slots(raw):
+    """Read typed command, group and role selectors from each managed form panel."""
+    import native_form_reader
+
+    form=native_form_reader.bundle(raw)
+    if len(form)!=10:
+        return {}
+    panels={}
+    for panel, fields in zip(('NavigationPanel','CommandBar'),form[6:8]):
+        if isinstance(fields,s.Atom) and not fields.quoted and s.val(fields)=='0':
+            continue
+        if not isinstance(fields,list):
+            raise ValueError('Invalid native form command interface panel')
+        reader=_Reader(fields=fields)
+        reader.marker(reader.item(),'0')
+        # Empty panels may omit the count.
+        count=reader.number(reader.item()) if len(fields)>1 else 0
+        if len(fields)!=2+count and not (len(fields)==1 and count==0):
+            raise ValueError('Invalid native form command interface count')
+        commands=set()
+        links={'CommandGroup':set(),'Role':set()}
+        for _ in range(count):
+            row=reader.item()
+            if not isinstance(row,list) or len(row)!=9:
+                raise ValueError('Invalid native form command interface item')
+            reader.marker(row[0],'3')
+            command,group=row[2],row[5]
+            for selector in (command,group):
+                if not isinstance(selector,list) or len(selector) not in (1,2):
+                    raise ValueError('Invalid native form interface selector')
+                if len(selector)==1:
+                    reader.marker(selector[0],'0')
+            if len(command)==2:
+                commands.add((reader.number(command[0],2**32-1),reader.identifier(command[1])))
+            if len(group)==2:
+                reader.marker(group[0],'0')
+                oid=reader.identifier(group[1],allow_zero=True,standard=STANDARD_COMMAND_GROUPS)
+                if oid!=s.ZERO and oid not in STANDARD_COMMAND_GROUPS:
+                    links['CommandGroup'].add(oid)
+            links['Role'].update(reader.visibility(row[8]))
+        reader.end()
+        panels[panel]=links,commands
+    return panels
+
+
+def command_interface_selectors(raw):
+    """Return other metadata links and the (code, UUID) command selectors."""
+    links,commands=command_interface_slots(raw)
+    return set().union(*links.values()),commands
+
+
+def command_interface_references(raw):
+    """Return other metadata links and links in command slots separately."""
+    links,commands=command_interface_selectors(raw)
+    return links,{value for _,value in commands}
+
+
+def command_interface(raw):
+    links,commands=command_interface_references(raw)
+    return links|commands
 
 
 def _home_page(raw):
-    reader=_Reader(raw);reader.marker(reader.item(),'1');template=reader.number(reader.item(),2)
+    reader=_Reader(raw);reader.marker(reader.item(),'1');template=reader.number(reader.item(),2);forms=set();columns=[]
     for column in range(2):
+        rows=[]
         count=reader.number(reader.item())
         if template==0 and column==1 and count:raise ValueError('One-column home page has right-column items')
         for _ in range(count):
@@ -119,13 +211,18 @@ def _home_page(raw):
             if not isinstance(item,list) or len(item)!=4:raise ValueError('Invalid home page item')
             reader.marker(item[0],'0');form=item[1]
             if not isinstance(form,list) or len(form)!=2:raise ValueError('Invalid home page form')
-            reader.marker(form[0],'0');reader.identifier(form[1]);reader.unsigned(item[2]);reader.visibility(item[3])
+            reader.marker(form[0],'0')
+            identity=reader.identifier(form[1])
+            forms.add(identity)
+            reader.unsigned(item[2])
+            rows.append((identity,reader.visibility(item[3])))
+        columns.append(rows)
     has_display=reader.position<len(reader.fields)
     if has_display:reader.number(reader.item(),2)
     identities=reader.end()
     # ibcmd-rs writes 2 when legacy XML has no MACommandInterfaceDisplays.
     fields=reader.fields if has_display else [*reader.fields,s.atom(2)]
-    return identities,fields
+    return identities,fields,forms,columns
 
 
 def home_page(raw):
@@ -137,15 +234,40 @@ def home_page_values(raw):
     return _home_page(raw)[1]
 
 
+def home_page_forms(raw):
+    """Return form UUIDs, excluding roles used by the same layout."""
+    return _home_page(raw)[2]
+
+
+def home_page_rows(raw):
+    """Return the ordered form UUID and its visibility roles in each column."""
+    return _home_page(raw)[3]
+
+
 def exchange_plan(raw):
+    return {oid for oid,_ in _exchange_plan_records(raw)}
+
+
+def exchange_plan_modes(raw):
+    rows=_exchange_plan_records(raw)
+    modes=dict(rows)
+    if len(modes)!=len(rows):raise ValueError('Duplicate native exchange plan participant')
+    return modes
+
+
+def _exchange_plan_records(raw):
     reader=_Reader(raw);version=reader.scalar(reader.item())
     if version not in ('1','2'):raise ValueError('Unsupported exchange plan content version')
     count=reader.number(reader.item())
     # Designer 8.5.1 accepts Deny=0 / Allow=1. ibcmd's Auto=2 round-trips
     # through its own exporter but fails the independent platform XML contract.
-    for _ in range(count):reader.identifier(reader.item());reader.number(reader.item(),1)
+    rows=[]
+    for _ in range(count):
+        oid=reader.identifier(reader.item())
+        rows.append((oid,reader.number(reader.item(),1)))
     if version=='2':reader.marker(reader.item(),'0')
-    return reader.end()
+    reader.end()
+    return rows
 
 
 class StandaloneLayout(NamedTuple):
@@ -223,9 +345,37 @@ def style(raw):
     return reader.end()
 
 
-def additional_indexes(raw,*,standard_fields=None,index_ids=None):
-    """Only table/field selectors are metadata links; index IDs are local."""
-    reader=_Reader(raw);reader.marker(reader.item(),'1');entries=reader.item();seen=set()
+class AdditionalIndex(NamedTuple):
+    identity: str
+    name: str
+    table: str
+    indexed_fields: tuple
+    additional_fields: tuple
+
+
+def additional_index_rows(raw):
+    """Read ordered indexes and field selectors in the native v1 format."""
+    return _additional_index_rows(_Reader(raw))
+
+
+def project_additional_index_selectors(raw, codes):
+    """Replace compiler placeholders at verified field positions only."""
+    reader = _Reader(raw)
+    remaining = set(codes)
+
+    def project(slot, identity):
+        if identity in codes:
+            slot[:] = [s.atom(codes[identity])]
+            remaining.discard(identity)
+
+    _additional_index_rows(reader, project=project)
+    if remaining:
+        raise ValueError('Missing projected additional index field: ' + min(remaining))
+    return s.text_bytes([reader.fields])
+
+
+def _additional_index_rows(reader, *, project=None):
+    reader.marker(reader.item(),'1');entries=reader.item();seen=set()
     def fields(value,length):
         if not isinstance(value,list) or len(value)!=length:raise ValueError('Invalid native additional-index tuple')
         return value
@@ -234,29 +384,49 @@ def additional_indexes(raw,*,standard_fields=None,index_ids=None):
         if not isinstance(value[0],s.Atom) or not value[0].quoted or s.val(value[0])!='#':raise ValueError('Invalid native additional-index type marker')
         reader.marker(value[1],kind);return value[2]
     def selector(value):
-        fields(value,2);reader.marker(value[0],'0');reader.identifier(value[1])
+        fields(value,2);reader.marker(value[0],'0');return reader.identifier(value[1],record=False)
     def field_list(value):
         if not isinstance(value,list) or not value:raise ValueError('Invalid native index field list')
         fields(value,1+reader.number(value[0]))
+        selectors=[]
         for entry in value[1:]:
             payload=fields(typed(entry,INDEX_FIELD_TYPE),2);reader.marker(payload[0],'1');slot=payload[1]
             if isinstance(slot,list) and len(slot)==1:
                 code=reader.scalar(slot[0])
                 if not re.fullmatch(r'-[1-9][0-9]{0,9}',code) or int(code)<-2147483648:raise ValueError('Invalid native standard index field')
-                if standard_fields is not None:standard_fields.add(int(code))
-            else:selector(slot)
+                selectors.append(int(code))
+            else:
+                identity=selector(slot)
+                selectors.append(identity)
+                if project is not None:
+                    project(slot, identity)
+        return tuple(selectors)
     if not isinstance(entries,list) or not entries:raise ValueError('Invalid native index list')
     fields(entries,1+reader.number(entries[0]))
+    result=[]
     for entry in entries[1:]:
         payload=fields(typed(entry,INDEX_TYPE),8);reader.marker(payload[0],'1')
         identity=str(uuid.UUID(reader.scalar(payload[1])))
         if identity==s.ZERO or identity in seen:raise ValueError('Invalid or duplicate local index ID')
         seen.add(identity)
-        if index_ids is not None:index_ids.add(identity)
-        field_list(payload[2]);field_list(payload[3])
+        indexed=field_list(payload[2]);additional=field_list(payload[3])
         if not isinstance(payload[4],s.Atom) or not payload[4].quoted:raise ValueError('Invalid native index name')
-        selector(payload[5]);reader.marker(payload[6],'1');reader.marker(payload[7],s.ZERO)
-    return reader.end()
+        table=selector(payload[5]);reader.marker(payload[6],'1');reader.marker(payload[7],s.ZERO)
+        result.append(AdditionalIndex(identity,s.val(payload[4]),table,indexed,additional))
+    reader.end()
+    return result
+
+
+def additional_indexes(raw,*,standard_fields=None,index_ids=None):
+    """Only table/field selectors are metadata links; index IDs are local."""
+    references=set()
+    for row in additional_index_rows(raw):
+        if index_ids is not None:index_ids.add(row.identity)
+        references.add(row.table)
+        for field in row.indexed_fields+row.additional_fields:
+            if isinstance(field,str):references.add(field)
+            elif standard_fields is not None:standard_fields.add(field)
+    return references
 
 
 def aggregates(raw, *, aggregate_ids=None):
@@ -397,15 +567,56 @@ def validate_client_application_interface(raw):
         raise ValueError('Client application interface requires the complete standard panel definitions')
 
 
+def _flowchart_style_value(reader,value,*,font=False):
+    """Read a custom style UUID from a colour or font slot in a route map."""
+    if not isinstance(value,list) or len(value)<3:return
+    revision=reader.scalar(value[0]);variant=reader.scalar(value[1])
+    if font:
+        if revision not in ('7','8') or variant!='2' or len(value)<6:return
+        payload=value[3]
+    else:
+        if variant!='3' or (revision,len(value)) not in (('3',3),('4',4)):return
+        if revision=='4':reader.marker(value[3],variant)
+        payload=value[2]
+    if isinstance(payload,list) and len(payload)==2:
+        reader.marker(payload[0],'0')
+        reader.identifier(payload[1])
+
+
+def _flowchart_item_styles(reader,code,record):
+    if not isinstance(record,list):return
+    geometry_index=6 if code==1 else 2
+    if geometry_index>=len(record):return
+    wrapper=record[geometry_index]
+    if not isinstance(wrapper,list) or len(wrapper)!=1 or not isinstance(wrapper[0],list) or not wrapper[0]:
+        return
+    inner=wrapper[0]
+    geometry=inner if code in (0,1) else inner[0]
+    if not isinstance(geometry,list) or not geometry:return
+    style=geometry[0]
+    if not isinstance(style,list) or len(style)!=14 or reader.scalar(style[0])!='7':return
+    for color in style[1:4]:_flowchart_style_value(reader,color)
+    _flowchart_style_value(reader,style[4],font=True)
+    if code==6:
+        if len(inner)<3:raise ValueError('Missing native switch style cases')
+        reader.marker(inner[1],'2')
+        cases=reader.number(inner[2])
+        if len(inner)!=3+2*cases:raise ValueError('Invalid native switch style cases')
+        for color in inner[4::2]:_flowchart_style_value(reader,color)
+
+
 def flowchart_links(raw, *, allow_addressing=True):
-    """Read links in BusinessProcess activity and subprocess records."""
+    """Read style, activity and subprocess links in a native graphical scheme."""
     from metadata_identifiers import value_type_id
 
     reader = _Reader(raw)
     design_time_ref = value_type_id('DesignTimeRef')
     reader.marker(reader.item(), '5')
-    if not isinstance(reader.item(), list):
+    settings=reader.item()
+    if not isinstance(settings,list):
         raise ValueError('Invalid native flowchart settings')
+    if len(settings)==1 and isinstance(settings[0],list) and len(settings[0])>=2 and reader.scalar(settings[0][0])=='1':
+        _flowchart_style_value(reader,settings[0][1])
     count = reader.number(reader.item())
     pairs = set()
 
@@ -417,6 +628,7 @@ def flowchart_links(raw, *, allow_addressing=True):
     for _ in range(count):
         code = reader.number(reader.item(), limit=10)
         record = reader.item()
+        _flowchart_item_styles(reader,code,record)
         if code == 10:
             reader.identifier(fields(record, 6)[4], allow_zero=True)
         elif code == 5:
@@ -479,3 +691,10 @@ READERS={'command-interface':command_interface,'home-page':home_page,
 def references(role,raw):
     if role not in READERS:raise ValueError('Unsupported native resource reference role: '+str(role))
     return READERS[role](raw)
+
+
+def unaffected_references(role,raw,known,affected):
+    """Return the complete known reference set when every identity survives."""
+    try:links=references(role,raw)
+    except (ValueError,IndexError,UnicodeError):return None
+    return links if links<=known and not links&affected else None

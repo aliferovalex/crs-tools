@@ -654,11 +654,11 @@
           "runtime_item_kind": "CalculationRegisterResource",
           "item_class_id": null,
           "native": {
-            "status": "unmapped",
-            "path": null,
-            "collection_id": null,
-            "serializer": null,
-            "format": "unknown"
+            "status": "verified_profile",
+            "path": [6],
+            "collection_id": "702b33ad-843e-41aa-8064-112cd38cc92c",
+            "serializer": "native_features",
+            "format": "collection_uuid,count,inline_entries"
           }
         },
         {
@@ -671,11 +671,11 @@
           "runtime_item_kind": "CalculationRegisterAttribute",
           "item_class_id": null,
           "native": {
-            "status": "unmapped",
-            "path": null,
-            "collection_id": null,
-            "serializer": null,
-            "format": "unknown"
+            "status": "verified_profile",
+            "path": [3],
+            "collection_id": "1b304502-2216-440b-960f-60decd04bb5d",
+            "serializer": "native_features",
+            "format": "collection_uuid,count,inline_entries"
           }
         },
         {
@@ -688,11 +688,11 @@
           "runtime_item_kind": "CalculationRegisterDimension",
           "item_class_id": null,
           "native": {
-            "status": "unmapped",
-            "path": null,
-            "collection_id": null,
-            "serializer": null,
-            "format": "unknown"
+            "status": "verified_profile",
+            "path": [9],
+            "collection_id": "b12fc850-8210-43c8-ae05-89567e698fbb",
+            "serializer": "native_features",
+            "format": "collection_uuid,count,inline_entries"
           }
         },
         {
@@ -703,13 +703,16 @@
           "min_occurs": "0",
           "max_occurs": "unbounded",
           "runtime_item_kind": "Recalculation",
-          "item_class_id": null,
+          "item_class_id": "274bf899-db0e-4df6-8ab5-67bf6371ec0b",
+          "class_id_evidence": "project_dictionary",
           "native": {
-            "status": "unmapped",
+            "status": "snapshot_collection",
             "path": null,
-            "collection_id": null,
-            "serializer": null,
-            "format": "unknown"
+            "collection_id": "274bf899-db0e-4df6-8ab5-67bf6371ec0b",
+            "serializer": "metadata_context",
+            "lookup": "snapshot_class_collection",
+            "evidence": "Matching class in a saved repository snapshot and the native CalculationRegister collection from Designer 8.5.1.1529 and ibcmd-rs CFs",
+            "format": "class_uuid,count,object_uuids"
           }
         },
         {
@@ -4797,11 +4800,13 @@
           "runtime_item_kind": "IntegrationServiceIntegrationServiceChannel",
           "item_class_id": null,
           "native": {
-            "status": "unmapped",
-            "path": null,
-            "collection_id": null,
-            "serializer": null,
-            "format": "unknown"
+            "status": "verified_profile",
+            "path": [
+              3
+            ],
+            "collection_id": "acb7e81f-0637-4ebd-88ff-954ba075ae51",
+            "serializer": "native_inline",
+            "format": "collection_uuid,count,inline_entries"
           }
         }
       ],
@@ -4817,7 +4822,12 @@
       "runtime_name": "IntegrationService",
       "class_id": "bf3420b0-f6f9-41a0-b83a-fe9d4ab0b65d",
       "modules": {},
-      "native_identity_path": null,
+      "native_identity_path": [
+        1,
+        1,
+        1,
+        2
+      ],
       "automatic_deletion_supported": false,
       "content_files": {}
     },
@@ -5000,11 +5010,13 @@
           "runtime_item_kind": "RecalculationDimension",
           "item_class_id": null,
           "native": {
-            "status": "unmapped",
-            "path": null,
-            "collection_id": null,
-            "serializer": null,
-            "format": "unknown"
+            "status": "verified_profile",
+            "path": [
+              3
+            ],
+            "collection_id": "3c456b74-4ea5-4b22-a957-e9fad9133b54",
+            "serializer": "native_inline",
+            "format": "collection_uuid,count,inline_entries"
           }
         }
       ],
@@ -5018,9 +5030,15 @@
         "DataLockControlMode"
       ],
       "runtime_name": "Recalculation",
-      "class_id": null,
+      "class_id": "274bf899-db0e-4df6-8ab5-67bf6371ec0b",
       "modules": {},
-      "native_identity_path": null,
+      "native_identity_path": [
+        1,
+        7,
+        1,
+        1,
+        2
+      ],
       "automatic_deletion_supported": false,
       "content_files": {}
     },

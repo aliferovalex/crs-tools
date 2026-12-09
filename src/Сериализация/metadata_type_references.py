@@ -12,6 +12,19 @@ import xml_namespaces
 import xml_qnames
 
 CONFIG_NAMESPACE=types.CONFIG_NAMESPACE
+CORE_NAMESPACE=types.Q[1:-1]
+
+# The compiler's type_pattern_items uses these keys alongside reference TypeIds.
+PRIMITIVE_ORDER={
+    'B':('5d800000-0000-0000-0000-000000000000',(1,),((xml_qnames.XSD,'boolean'),)),
+    'S':('9c000000-0000-0000-0000-000000000000',(1,3),((xml_qnames.XSD,'string'),)),
+    'D':('aa000000-0000-0000-0000-000000000000',(1,2),((xml_qnames.XSD,'dateTime'),)),
+    'N':('af000000-0000-0000-0000-000000000000',(1,4),((xml_qnames.XSD,'decimal'),)),
+    'L':('f0000000-0000-0000-0000-000000000000',(1,),((CORE_NAMESPACE,'Null'),)),
+    'R':('40000000-0000-0000-0000-000000000000',(1,3),((xml_qnames.XSD,'base64Binary'),(CORE_NAMESPACE,'BinaryData'))),
+}
+PRIMITIVE_XML_KEYS={name:key for key,_,names in PRIMITIVE_ORDER.values() for name in names}
+QUALIFIER_TAGS={types.Q+kind+'Qualifiers' for kind in ('String','Number','Date','BinaryData')}
 
 
 def reference_definition(value):
@@ -43,9 +56,12 @@ def required(xml,index=None):
 
 def declared_type(node,scopes):
     """Canonical internal key for a namespace-qualified XML type value."""
-    value=types.text(node)
-    namespace,name=types.canonical(xml_qnames.qname(value,xml_namespaces.context(scopes,node)))
+    namespace,name=type_qname(node,scopes)
     return 'cfg:'+name if namespace==CONFIG_NAMESPACE else None
+
+
+def type_qname(node,scopes):
+    return types.canonical(xml_qnames.qname(types.text(node),xml_namespaces.context(scopes,node)))
 
 
 def required_nodes(nodes,index,scopes):
@@ -104,20 +120,106 @@ def needs_storage(xml,context,oid):
     return any(flag==0 and key in objects and s.val(objects[key][0][2]) in classes for key,flag in s.metadata_relations(objects[oid][0][14]).items())
 
 
+def type_patterns(node):
+    if not isinstance(node,list):return
+    if node and not isinstance(node[0],list) and s.val(node[0])=='Pattern':
+        yield node
+    for child in node:yield from type_patterns(child)
+
+
+def type_atoms(node):
+    """Yield the UUID atoms in native reference Type patterns."""
+    for pattern in type_patterns(node):
+        for arm in pattern[1:]:
+            if isinstance(arm,list) and arm and not isinstance(arm[0],list) and s.val(arm[0])=='#':
+                if len(arm)!=2 or not isinstance(arm[1],s.Atom):
+                    raise ValueError('Invalid native reference Type pattern')
+                yield arm[1]
+
+
 def type_ids(node):
-    result=set()
-    def visit(value):
-        if not isinstance(value,list):return
-        if value and not isinstance(value[0],list) and s.val(value[0])=='Pattern':
-            for arm in value[1:]:
-                if isinstance(arm,list) and arm and s.val(arm[0])=='#':
-                    if len(arm)!=2:raise ValueError('Invalid native reference Type pattern')
-                    result.add(str(uuid.UUID(s.val(arm[1]))))
-        for child in value:visit(child)
-    visit(node);return result
+    return {str(uuid.UUID(s.val(atom))) for atom in type_atoms(node)}
 
 
-def source_owners(request,source,layout,relations,oid,*,strict=True):
+def replacement_types(names,source,target,replacements):
+    """Resolve equivalent XML type names through reviewed owner replacements."""
+    types={}
+    for name in sorted(names):
+        old_type,old_owner=source.reference(name)
+        if old_owner not in replacements:
+            continue
+        new_type,new_owner=target.reference(name)
+        if replacements[old_owner]==new_owner and old_type!=new_type:
+            if types.setdefault(old_type,new_type)!=new_type:
+                raise ValueError('Conflicting replacement TypeId: '+old_type)
+    return types
+
+
+def alternative_order(before,after):
+    """Return a changed order only for canonical, distinct alternatives."""
+    if (len(before)<2 or len(after)!=len(before) or None in before or None in after
+            or before!=sorted(set(before)) or len(set(after))!=len(after)):
+        return ()
+    order=sorted(range(len(after)),key=after.__getitem__)
+    return order if order!=list(range(len(after))) else ()
+
+
+def type_replacement_sites(node,types):
+    """Find every occurrence of each reviewed replacement in typed slots."""
+    sites=[]
+    found=set()
+    for atom in type_atoms(node):
+        type_id=str(uuid.UUID(s.val(atom)))
+        if type_id in types:
+            found.add(type_id)
+            sites.append((atom,types[type_id]))
+    if found!=types.keys():
+        raise ValueError('Replacement TypeId is missing from native type slots')
+    return sites
+
+
+def native_alternative_key(arm):
+    if (not isinstance(arm,s.Group) or not arm or not all(isinstance(item,s.Atom) for item in arm)
+            or not arm[0].quoted):
+        return None
+    code=s.val(arm[0])
+    if code=='#' and len(arm)==2 and not arm[1].quoted:
+        return s.val(arm[1])
+    if code in PRIMITIVE_ORDER:
+        key,widths,_=PRIMITIVE_ORDER[code]
+        if len(arm) in widths:
+            return key
+    return None
+
+
+def type_replacement_edits(text,node,types,*,ordered=False):
+    """Keep exact native bytes while changing verified TypeIds and arm positions."""
+    sites=type_replacement_sites(node,types)
+    edits={atom.start:(atom.start,atom.end if atom.quoted else atom.start+len(s.val(atom)),
+                       s.render(s.atom(value,atom.quoted))) for atom,value in sites}
+    if not ordered:
+        return list(edits.values())
+    for pattern in type_patterns(node):
+        arms=pattern[1:]
+        before=[native_alternative_key(arm) for arm in arms]
+        affected=[edits.get(arm[1].start) if key is not None and s.val(arm[0])=='#' else None
+                  for arm,key in zip(arms,before)]
+        after=[edit[2] if edit else key for edit,key in zip(affected,before)]
+        order=alternative_order(before,after)
+        if not order:
+            continue
+        replacements=[]
+        for arm,edit in zip(arms,affected):
+            if edit:
+                start,end,value=edits.pop(edit[0])
+                replacements.append(text[arm.start:start]+value+text[end:arm.end])
+            else:
+                replacements.append(text[arm.start:arm.end])
+        edits.update((arm.start,(arm.start,arm.end,replacements[position])) for arm,position in zip(arms,order))
+    return list(edits.values())
+
+
+def source_owners(request,source,layout,relations,oid,source_generated,*,strict=True):
     """Prove source dependencies using mapped properties and generated types."""
     import metadata_identifiers
     managed=set();all_types=type_ids(source);old_types=all_types-set(type_sets.profile().values())
@@ -142,7 +244,7 @@ def source_owners(request,source,layout,relations,oid,*,strict=True):
     if old_types:
         kinds=reference_kinds();matched=set()
         # A self reference has no separate repository dependency.
-        own={s.val(source[1][slot]) for slot in layout['generated_slots']}
+        own=set(source_generated)
         identity=next((entry for entry in reader.targets.targets if entry.object_id==oid),None)
         if identity is not None:
             kind=metadata_identifiers.class_labels().get(identity.class_id)
@@ -160,9 +262,9 @@ def source_owners(request,source,layout,relations,oid,*,strict=True):
     return managed
 
 
-def reconcile(request,source,target,layout,relations,oid,xml):
+def reconcile(request,source,target,layout,relations,oid,xml,source_generated):
     """Replace only proven structured dependencies; retain opaque relations."""
-    managed=source_owners(request,source,layout,relations,oid)
+    managed=source_owners(request,source,layout,relations,oid,source_generated)
     final=object_ids(xml,native_references.catalog(request))
     import native_object_reader
     target_relations=native_object_reader.reference_dependencies(target,layout,oid)

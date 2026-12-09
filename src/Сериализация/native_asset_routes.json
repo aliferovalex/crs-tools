@@ -25,6 +25,94 @@
       "codec": "AdditionalIndexes"
     },
     {
+      "family": "InformationRegister",
+      "role": "AdditionalIndexes",
+      "suffix": ".3",
+      "path": "Ext/AdditionalIndexes.xml",
+      "codec": "AdditionalIndexes",
+      "evidence": "Native Designer 8.5.1.1529 and 8.5.4.1878 XML load, CF dump and independent XML export"
+    },
+    {
+      "family": "AccountingRegister",
+      "role": "AdditionalIndexes",
+      "suffix": ".8",
+      "path": "Ext/AdditionalIndexes.xml",
+      "codec": "AdditionalIndexes",
+      "evidence": "Native Designer 8.5.1.1529 XML load, CF dump and independent XML export"
+    },
+    {
+      "family": "ChartOfAccounts",
+      "role": "AdditionalIndexes",
+      "suffix": ".16",
+      "path": "Ext/AdditionalIndexes.xml",
+      "codec": "AdditionalIndexes",
+      "evidence": "Native Designer 8.5.1.1529 XML load, CF dump and independent XML export"
+    },
+    {
+      "family": "BusinessProcess",
+      "role": "AdditionalIndexes",
+      "suffix": ".9",
+      "path": "Ext/AdditionalIndexes.xml",
+      "codec": "AdditionalIndexes",
+      "evidence": "Native Designer 8.5.1.1529 XML load, CF dump and independent XML export"
+    },
+    {
+      "family": "Task",
+      "role": "AdditionalIndexes",
+      "suffix": ".8",
+      "path": "Ext/AdditionalIndexes.xml",
+      "codec": "AdditionalIndexes",
+      "evidence": "Native Designer 8.5.1.1529 XML load, CF dump and independent XML export"
+    },
+    {
+      "family": "ExchangePlan",
+      "role": "AdditionalIndexes",
+      "suffix": ".4",
+      "path": "Ext/AdditionalIndexes.xml",
+      "codec": "AdditionalIndexes",
+      "evidence": "Native Designer 8.5.1.1529 XML load, CF dump and independent XML export"
+    },
+    {
+      "family": "ChartOfCalculationTypes",
+      "role": "AdditionalIndexes",
+      "suffix": ".4",
+      "path": "Ext/AdditionalIndexes.xml",
+      "codec": "AdditionalIndexes",
+      "evidence": "Native Designer 8.5.1.1529 XML load, CF dump and independent XML export"
+    },
+    {
+      "family": "ChartOfCharacteristicTypes",
+      "role": "AdditionalIndexes",
+      "suffix": ".17",
+      "path": "Ext/AdditionalIndexes.xml",
+      "codec": "AdditionalIndexes",
+      "evidence": "Native Designer 8.5.1.1529 XML load, CF dump and independent XML export"
+    },
+    {
+      "family": "CalculationRegister",
+      "role": "AdditionalIndexes",
+      "suffix": ".3",
+      "path": "Ext/AdditionalIndexes.xml",
+      "codec": "AdditionalIndexes",
+      "evidence": "Native Designer 8.5.1.1529 XML load, CF dump and independent XML export"
+    },
+    {
+      "family": "DocumentJournal",
+      "role": "AdditionalIndexes",
+      "suffix": ".2",
+      "path": "Ext/AdditionalIndexes.xml",
+      "codec": "AdditionalIndexes",
+      "evidence": "Native Designer 8.5.1.1529 XML load, CF dump and independent XML export"
+    },
+    {
+      "family": "Sequence",
+      "role": "AdditionalIndexes",
+      "suffix": ".1",
+      "path": "Ext/AdditionalIndexes.xml",
+      "codec": "AdditionalIndexes",
+      "evidence": "Native Designer 8.5.1.1529 XML load, CF dump and independent XML export"
+    },
+    {
       "family": "Configuration",
       "role": "OrdinaryApplicationModule",
       "suffix": ".0",
@@ -667,6 +755,13 @@
       "codec": "Module"
     },
     {
+      "family": "WSReference",
+      "role": "WSDefinition",
+      "suffix": ".0",
+      "path": "Ext/WSDefinition.xml",
+      "codec": "WSDefinition"
+    },
+    {
       "family": "Template",
       "role": "Template",
       "suffix": ".0",
@@ -702,5 +797,5 @@
       "codec": "Style"
     }
   ],
-  "notes": "Snapshot of asset registry plus source_assets.rs routes and additional_indexes_suffix. ManagedForm primary path is Form.xml; its embedded module is checked separately. Template extension comes from TemplateType. CRS classifies Style and AdditionalIndexes as structured read-only reference codecs; their format markers and local IDs are not metadata dependencies. Catalog index routing is known, but the installed ibcmd-rs 0.4.1 binary rejects its writer mapping. No XML property conversion."
+  "notes": "Snapshot of asset registry plus source_assets.rs routes and additional_indexes_suffix. ManagedForm primary path is Form.xml; its embedded module is checked separately. Template extension comes from TemplateType. CRS reads structured Style and AdditionalIndexes references; their format markers and local IDs are not metadata dependencies. Stock ibcmd-rs 0.7.0 writes Catalog indexes, unlike 0.4.1. No XML property conversion."
 }

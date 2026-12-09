@@ -11,6 +11,7 @@ import metadata_targets
 import native_metadata as s
 import serialization_context as contexts
 import native_object_profiles
+import repository_metadata
 
 
 def feature_ids(metadata):
@@ -55,15 +56,8 @@ class Catalog:
         if kind not in native_object_profiles.profiles():
             raise ValueError('Reference type requires a compiled CF index for metadata class: '+kind)
         identity=self.select(kind,name,label='Referenced type')
-        layout=native_object_profiles.layout(kind,self.request['platform'])
-        if category is None:category=layout.get('reference_category','Ref')
-        categories=layout.get('generated_categories',('Object','Ref','Selection','List','Manager'))
-        if category not in categories or len(layout['generated_slots'])!=len(categories)*2:raise ValueError('Unsupported generated reference category')
-        position=list(categories).index(category)*2
         entry=self.load(identity,storage,label='Reference type')
-        generated=generated_ids(entry.body,entry.identity,layout)
-        if entry.features.intersection(generated):raise ValueError('Generated reference type UUID overlaps a feature')
-        return generated[position]
+        return reference_type_id(entry,kind,self.request['platform'],category)
 
     def select(self,kind,name,label='Reference'):
         import metadata_identifiers as ids
@@ -98,7 +92,8 @@ class Catalog:
             (_,docs,body,_),=external_data.iter_native(storage,{oid},stream_filter=lambda *_:False)
             saved=docs[0]
             if (any(s.val(saved[field])!=s.val(m[field]) for field in (2,3)) or int(s.val(saved[5]))!=int(s.val(m[5]))
-                    or any(uuid.UUID(s.val(saved[field]))!=uuid.UUID(s.val(m[field])) for field in (7,8))):
+                    or any(repository_metadata.version_bytes(saved,field)!=repository_metadata.version_bytes(m,field)
+                           for field in (7,8))):
                 raise ValueError(label+' version storage/context mismatch')
             raw=s.inflate(body)
         else:
@@ -121,9 +116,10 @@ class Catalog:
             source_identity=self.source_identity(identities[oid])
             if (len(docs)!=3 or any(s.val(saved[field])!=s.val(m[field]) for field in (2,3,4,9))
                     or int(s.val(saved[5]))!=int(s.val(m[5]))
-                    or any(uuid.UUID(s.val(saved[field]))!=uuid.UUID(s.val(m[field])) for field in (7,8))):
+                    or any(repository_metadata.version_bytes(saved,field)!=repository_metadata.version_bytes(m,field)
+                           for field in (7,8))):
                 raise ValueError(label+' version storage/context mismatch')
-            if contexts.external_versions(saved[11])!=contexts.external_versions(m[11]):
+            if repository_metadata.stream_versions(saved)!=repository_metadata.stream_versions(m):
                 raise ValueError(label+' external versions/context mismatch')
             result[oid]=FileEntry(source_identity,s.inflate(body),{name:s.inflate(raw) for name,raw in streams.items()})
         return result
@@ -138,10 +134,12 @@ def matches_generated_shape(body,shape):
     if any(not isinstance(value,s.Atom) or s.val(value)!=marker
            for value,marker in zip(body[1],prefix)):
         return False
+    length=shape.get('body_length')
+    if length is not None and len(body)!=length:return False
     slot=shape.get('body_count_slot')
     if slot is not None:
         return len(body)>slot and s.val(body[slot])==str(len(body)-slot-1)
-    return len(body)==shape['body_length']
+    return length is not None
 
 
 def generated_layout(body,layout):
@@ -181,6 +179,17 @@ def generated_ids(raw,identity,layout):
     result=[str(uuid.UUID(s.val(item))) for item in slots]
     if len(set(result+[identity.object_id]))!=len(result)+1 or s.ZERO in result:raise ValueError('Invalid generated reference type UUIDs')
     return result
+
+
+def reference_type_id(entry,kind,platform,category=None):
+    layout=native_object_profiles.layout(kind,platform)
+    if category is None:category=layout.get('reference_category','Ref')
+    categories=layout.get('generated_categories',('Object','Ref','Selection','List','Manager'))
+    if category not in categories or len(layout['generated_slots'])!=len(categories)*2:
+        raise ValueError('Unsupported generated reference category')
+    generated=generated_ids(entry.body,entry.identity,layout)
+    if entry.features.intersection(generated):raise ValueError('Generated reference type UUID overlaps a feature')
+    return generated[categories.index(category)*2]
 
 
 def tabular_generated_types(entry,kind):

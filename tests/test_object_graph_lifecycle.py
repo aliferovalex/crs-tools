@@ -168,15 +168,61 @@ class ObjectGraphLifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'unknown predefined item'):self.prepare()
 
     def test_source_declaration_with_predefined_default_can_be_edited_addressedly(self):
-        self.predefined_cycle();self.life.promote_locally(self.prepare())
+        import metadata_references
+
+        self.predefined_cycle()
+        life = self.life
+        life.promote_locally(self.prepare())
+        consumer,owner=(self.created[name] for name in ('CycleA','CycleB'))
+        stream=owner+'.1c'
         path=self.paths['CycleB'].with_suffix('')/'Ext/Predefined.xml'
-        self.preserved_files={path.relative_to(self.life.working).as_posix():path.read_bytes()};path.unlink()
-        q=self.life.model.inline.q;path=self.paths['CycleA'];raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
+        path.unlink()
+        self.paths['CycleB'].unlink()
+        (life.working/'Configuration.xml').unlink()
+        q=life.model.inline.q;path=self.paths['CycleA'];raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
         tree.find(q+'Catalog/'+q+'Properties/'+q+'Comment').text='Addressed default context'
         path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
-        dto=self.prepare();self.assertEqual(dto['changed_ids'],[self.created['CycleA']]);self.assertFalse(dto['externals'])
+        key=path.relative_to(life.working).as_posix()
+        agent=agent_fixture.AddressedAgentSourceTests();agent.life=life;agent.select(consumer)
+        reference='Catalog.CycleB.'+self.predefined_name
+        self.assertIn(reference,metadata_references.required(raw))
+
+        def verify_packet(expected):
+            result,saved,reads=agent.invoke(mcp_call=True)
+            self.assertEqual(reads,{stream})
+            self.assertEqual(saved['packet']['changed_ids'],[consumer])
+            self.assertEqual(result['plan']['changed_files'],[key])
+            packet = base64.b64encode(Path(result['packet_file']).read_bytes()).decode()
+            objects=packet_objects(dict(data=packet))
+            self.assertEqual(set(objects),{consumer})
+            _,body,streams=objects[consumer]
+            self.assertFalse(streams)
+            values={value for _,value in metadata_references.native_value_pairs(native.Parser(body.decode('utf-8-sig')).documents())}
+            self.assertEqual(self.predefined_id in values,expected)
+            return result
+
+        verify_packet(True)
+        self.default_value('Catalog.CycleB.EmptyRef')
+        result=verify_packet(False)
+        review=Path(result['packet_file']).with_name('plan.diff').read_text(encoding='utf-8')
+        self.assertIn(reference,review)
+        self.assertIn('Catalog.CycleB.EmptyRef',review)
+
+        original=life.model.image[stream]
+        altered=original.replace(self.predefined_id.encode(),str(uuid.uuid4()).encode())
+        self.assertNotEqual(altered,original)
+        with mock.patch.dict(life.model.image,{stream:altered}), \
+                mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('No unproved predefined reference')):
+            with self.assertRaisesRegex(ValueError,'Source declaration references an unknown predefined item'):
+                self.prepare()
 
     def test_new_owned_form_and_module_can_reference_another_new_owner_in_the_same_packet(self):
+        self.prepare_new_owned_form_with_reference(explicit_layout=True)
+
+    def test_prefixed_new_owned_form_can_omit_layout_properties(self):
+        self.prepare_new_owned_form_with_reference(explicit_layout=False)
+
+    def prepare_new_owned_form_with_reference(self,*,explicit_layout):
         self.predefined_cycle();life=self.life;q=life.model.inline.q
         common=next(key for key,docs in life.case.objects.items() if native.val(docs[0][2])==metadata_identifiers.class_id('CommonForm'))
         source=life.case.work/('target-'+common)/'CommonForms/CRSAPI_StartPage.xml'
@@ -190,17 +236,19 @@ class ObjectGraphLifecycleTests(unittest.TestCase):
         layout=path.with_suffix('')/'Ext/Form.xml';layout.parent.mkdir(parents=True)
         raw=source.with_suffix('').joinpath('Ext/Form.xml').read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
         f='{http://v8.1c.ru/8.3/xcf/logform}';v='{http://v8.1c.ru/8.1/data/core}'
-        for pos,(name,value) in enumerate((('WindowOpeningMode','DontBlock'),('Group','Vertical'))):
-            node=E.Element(f+name);node.text=value;tree.insert(pos,node)
+        if explicit_layout:
+            for pos,(name,value) in enumerate((('WindowOpeningMode','DontBlock'),('Group','Vertical'))):
+                node=E.Element(f+name);node.text=value;tree.insert(pos,node)
         attrs=tree.find(f+'Attributes')
         if attrs is None:attrs=E.SubElement(tree,f+'Attributes')
         attr=E.SubElement(attrs,f+'Attribute',dict(name='Peer',id='100'))
         E.SubElement(E.SubElement(attr,f+'Type'),v+'Type').text='cfg:CatalogRef.CycleB'
         tree.set('xmlns:cfg','http://v8.1c.ru/8.1/data/enterprise/current-config')
-        layout.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
+        authored=xml_namespaces.render(tree,raw,scopes).encode('utf-8')
+        layout.write_bytes(authored)
         module=layout.with_suffix('')/'Module.bsl';module.parent.mkdir()
         # Explicit test-only placeholder; no production task is implied.
-        module.write_text('// +- LME aliferov.av (#TASK-123) (17.11.2026) Тестовый модуль новой формы\n&AtClient\nProcedure GraphProbe()\nEndProcedure\n',encoding='utf-8')
+        module.write_text('// Тестовый модуль новой формы\n&AtClient\nProcedure GraphProbe()\nEndProcedure\n',encoding='utf-8')
         owner=self.paths['CycleA'];raw=owner.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
         children=tree[0].find(q+'ChildObjects');E.SubElement(children,q+'Form').text='GraphForm'
         order=[row['xml_name'] for row in metadata_structure.profile('Catalog')['collections']]
@@ -210,6 +258,86 @@ class ObjectGraphLifecycleTests(unittest.TestCase):
         proof=next(row for row in dto['verification'] if row['id']==self.form_id)
         self.assertEqual(proof['relations'][self.created['CycleB']],1)
         self.assertIn(self.form_id+'.0',packet_objects(dto)[self.form_id][2])
+        self.assertEqual(layout.read_bytes(),authored)
+
+    def test_move_catalog_form_to_new_owner_with_explicit_reference_updates(self):
+        from test_filter_and_external_source import register
+        import native_object_reader
+
+        self.create_cycle()
+        life = self.life
+        q = configuration_export.Q
+        old_owner, new_owner = (self.created[name] for name in ('CycleA', 'CycleB'))
+        old_form, old_path = life.add_form('TransferForm', owner=self.paths['CycleA'])
+        old_layout = old_path.with_suffix('')/'Ext/Form.xml'
+        old_selector = 'Catalog.CycleA.Form.TransferForm'
+        new_selector = 'Catalog.CycleB.Form.TransferForm'
+
+        def default_form(path, selector):
+            raw = path.read_text(encoding='utf-8-sig')
+            tree, scopes = xml_namespaces.parse(raw)
+            tree[0].find(q+'Properties/'+q+'DefaultObjectForm').text = selector
+            path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
+
+        default_form(self.paths['CycleA'], old_selector)
+        fixture_path = Path(__file__).with_name('fixtures')/'compiled_subsystems.json'
+        fixture = json.loads(fixture_path.read_text(encoding='utf-8'))
+        template = next(row['xml'] for row in fixture['objects'] if row['parent_id'] == fixture['root_id'])
+        tree, scopes = xml_namespaces.parse(template)
+        subsystem, name = str(uuid.uuid4()), 'CRSFormTransferSubsystem'
+        tree[0].set('uuid', subsystem)
+        tree[0].find(q+'ChildObjects')[:] = []
+        props = tree[0].find(q+'Properties')
+        props.find(q+'Name').text = name
+        content = props.find(q+'Content')
+        if content is None:
+            content = E.SubElement(props, q+'Content')
+        content[:] = []
+        E.SubElement(content, compiled_graph.XR+'Item',
+                     {'{http://www.w3.org/2001/XMLSchema-instance}type': 'xr:MDObjectRef'}).text = old_selector
+        watcher = life.working/'Subsystems'/f'{name}.xml'
+        watcher.parent.mkdir(exist_ok=True)
+        before = xml_namespaces.render(tree,template,scopes)
+        watcher.write_text(before,encoding='utf-8')
+        register(life.working/'Configuration.xml', 'Subsystem', name)
+        life.promote_locally(self.prepare())
+        self.assertIn(old_form,native_object_reader.subsystem_content(life.model.image[subsystem]))
+
+        new_form,new_path = life.add_form('TransferForm',owner=self.paths['CycleB'])
+        new_path.write_bytes(old_path.read_bytes().replace(old_form.encode(),new_form.encode()))
+        new_layout = new_path.with_suffix('')/'Ext/Form.xml'
+        new_layout.write_bytes(old_layout.read_bytes())
+        old_path.unlink()
+        old_layout.unlink()
+        declaration = self.paths['CycleA']
+        raw = declaration.read_text(encoding='utf-8-sig')
+        tree,scopes = xml_namespaces.parse(raw)
+        children = tree[0].find(q+'ChildObjects')
+        children.remove(next(node for node in children.findall(q+'Form') if node.text=='TransferForm'))
+        declaration.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
+        default_form(declaration,None)
+        default_form(self.paths['CycleB'],new_selector)
+        (life.working/'Configuration.xml').unlink()
+
+        agent = agent_fixture.AddressedAgentSourceTests()
+        agent.life = life
+        agent.select(old_owner)
+        watcher.unlink()
+        with mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('No packet with dangling form')):
+            with self.assertRaisesRegex(ValueError,'deleted|Unresolved|surviving'):
+                self.prepare()
+        watcher.write_text(before.replace(old_selector,new_selector),encoding='utf-8')
+        result,saved,_ = agent.invoke(mcp_call=True)
+        self.assertEqual(saved['packet']['new_ids'],[new_form])
+        self.assertEqual(saved['packet']['removed_ids'],[old_form])
+        self.assertEqual(set(saved['packet']['changed_ids']),{old_owner,new_owner,subsystem})
+        packet = base64.b64encode(Path(result['packet_file']).read_bytes()).decode()
+        sent = packet_objects(dict(data=packet))
+        docs,_,streams = sent[new_form]
+        self.assertEqual(native.val(docs[0][3]),new_owner)
+        self.assertIn(new_form+'.0',streams)
+        self.assertEqual(native_object_reader.subsystem_content(sent[subsystem][1]),(new_form,))
+        self.assertFalse(result['captured'] or result['committed'])
 
 
 if __name__=='__main__':unittest.main()

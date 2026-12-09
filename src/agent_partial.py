@@ -1,17 +1,17 @@
 """Read-only partial workspace preparation behind the common CLI/MCP entry."""
-import base64
-import json
 from pathlib import Path
 import shutil
+from tempfile import TemporaryDirectory
 
-import commit_artifacts
+from agent_preparation import publish_packet
+from agent_reports import existing_diff,publish_review
 import partial_baseline
 import partial_compilation
+import partial_exchange_content
 import partial_preparation
 import partial_receipts
 import partial_structure
 import repository_baseline
-import resource_limits as limits
 
 
 def baseline(config):
@@ -22,15 +22,22 @@ def baseline(config):
 
 
 def prepare(params,config,basis,reader):
+    output=Path(params['output_directory']).resolve()
+    if not output.is_dir() or any(output.iterdir()):raise ValueError('Partial preparation output must be a new empty directory')
+    with TemporaryDirectory(prefix='crs-packet-',dir=output) as stage:
+        return _prepare(params,config,basis,reader,Path(stage)/'packet.bin')
+
+
+def _prepare(params,config,basis,reader,packet_output):
     working=Path(basis['working_directory']).resolve();output=Path(params['output_directory']).resolve()
     if Path(params['directory']).resolve()!=working:raise ValueError('Partial preparation requires its bound working directory')
     if params.get('baseline_directory') and Path(params['baseline_directory']).resolve()!=Path(basis['baseline_directory']).resolve():
         raise ValueError('Partial preparation belongs to another baseline directory')
     if config['platform']!=basis['platform']:raise ValueError('Partial preparation profile platform differs from baseline')
-    if not output.is_dir() or any(output.iterdir()):raise ValueError('Partial preparation output must be a new empty directory')
     before=partial_baseline.scan(working)
     request=dict(cache_directory=config['cache_directory'],baseline_id=basis['baseline_id'],executable=config['ibcmd'],
                  output_directory=str(output/'compiled'),compiler_timeout_seconds=config.get('compiler_timeout_seconds'))
+    request.update({name:params[name] for name in ('form_cf','resource_cf') if name in params})
     compiled=partial_compilation.compile_xml(request)
     result=dict(baseline_kind='partial',baseline_directory=basis['baseline_directory'],baseline_id=basis['baseline_id'],
                 has_changes=compiled['has_changes'],captured=False,committed=False,packet_file=None,
@@ -43,10 +50,19 @@ def prepare(params,config,basis,reader):
         changed={coverage['entries'][key]['owner_id'] for key in old_deltas}
         changed.update(row['owner_id'] for row in compiled.get('new_entries',{}).values() if row['owner_id'] not in compiled.get('new_ids',()))
         required=set(changed)
-        required.update(set(compiled.get('compilation_context',{}).get('object_ids',()))-set(compiled.get('new_ids',())))
+        for field in ('compilation_context','branch_compilation_context'):
+            context=compiled.get(field,{})
+            owners=set(context.get('object_ids',()))|set(context.get('external_type_owners',()))
+            required.update(owners-set(compiled.get('new_ids',())))
         required.update(compiled.get('removed_ids',()))
+        required.update(compiled.get('source_type_owners',()))
+        required.update(compiled.get('external_branch_dependencies',()))
+        required.update(compiled.get('retained_external_registration_ids',()))
+        required.update(compiled.get('collection_position_ids',()))
         required.update(partial_structure.carried_position_ids(compiled))
         required.update(compiled.get('opaque_relocations',{}))
+        required.update(compiled.get('relocated_objects',{}))
+        required.update(partial_exchange_content.owner_ids(compiled.get('exchange_plan_target_context',{})))
         for oid in changed:
             definition=coverage['objects'][oid]['definition']
             if definition is not None and definition['kind'].endswith('Form'):required.add(coverage['objects'][oid]['parent_id'])
@@ -54,25 +70,25 @@ def prepare(params,config,basis,reader):
         current=reader(dict(snapshot_ids=sorted(required),streams=streams))
         if config.get('repository') is not None and config['repository']!=current['repository']:
             raise ValueError('Current repository alias differs from profile')
-        dto=partial_preparation.prepare(dict(current,cache_directory=config['cache_directory'],compilation_directory=str(output/'compiled'),review_sha256=compiled['review_sha256']))
+        dto=partial_preparation.prepare(dict(current,cache_directory=config['cache_directory'],compilation_directory=str(output/'compiled'),
+                                            review_sha256=compiled['review_sha256'],packet_output=packet_output))
         if partial_baseline.scan(working)!=before:raise ValueError('Partial working files changed during preparation')
-        packet=base64.b64decode(dto['data'],validate=True)
-        if len(packet)>limits.get('packet_bytes'):raise ValueError('Partial packet exceeds packet_bytes')
-        with (output/'packet.bin').open('xb') as target:target.write(packet)
         update=partial_receipts.register(dict(cache_directory=config['cache_directory'],compilation_directory=str(output/'compiled'),
-            review_sha256=compiled['review_sha256'],executable=config['ibcmd'],python=config['python']),dto,packet)
+            review_sha256=compiled['review_sha256'],executable=config['ibcmd'],python=config['python']),dto,Path(dto['packet_file']))
         if update.get('workspace_policy'):result['baseline_workspace_policy']=update['workspace_policy']
-        fields=('repository_version','repository','platform','version_code','version_code_resolved','changed_ids','new_ids','removed_ids','descriptions','requested','externals','verification')
-        commit_artifacts.save(dict(directory=str(output),binding=dict(url=config['url'],repository=current['repository'],platform=config['platform'],repository_id=current['repository_id']),
-            packet={key:dto[key] for key in fields},sources=dto['source_descriptions'],baseline_update=update))
+        dto['baseline_update']=update
         shutil.copyfile(output/'compiled/changes.diff',output/'plan.diff')
-        if limits.file_digest(output/'plan.diff')!=dto['review']['diff_sha256']:raise ValueError('Partial review diff changed during publication')
-        raw=(output/'plan.diff').read_text(encoding='utf-8')
-        result.update(packet_file=str(output/'packet.bin'),plan=dto['review'],diff=raw[:200000],diff_truncated=len(raw)>200000,
-                      diff_file=str(output/'plan.diff'),files=[dict(path=name,action='modify' if name in coverage.get('files',{}) else 'create') for name in compiled['changed_files'] if name not in compiled.get('deleted_files',())]
+        diff=existing_diff(output/'plan.diff')
+        if diff['diff_sha256']!=dto['review']['diff_sha256']:raise ValueError('Partial review diff changed during publication')
+        originals=(coverage.get('files',{}).keys()|dto['review'].get('unavailable_source_xml',{}).keys()
+                   |compiled.get('source_proof',{}).get('source_files',{}).keys())
+        result.update(diff,plan=dto['review'],
+                      files=[dict(path=name,action='modify' if name in originals else 'create') for name in compiled['changed_files'] if name not in compiled.get('deleted_files',())]
                           +[dict(path=name,action='delete') for name in compiled.get('deleted_files',())])
     if partial_baseline.scan(working)!=before:raise ValueError('Partial working files changed during preparation')
     active=repository_baseline.read(config['cache_directory'])
     if active['baseline_id']!=basis['baseline_id']:raise ValueError('Partial baseline changed during preparation')
-    (output/'review.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
+    if result['has_changes']:
+        result['packet_file']=publish_packet(output,dto,current['repository_id'],dto['source_descriptions'],config)
+    publish_review(output,result)
     return result

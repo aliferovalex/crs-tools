@@ -33,12 +33,18 @@ def capture(cache,receipt,receipt_sha,basis,paths):
     key=uuid.uuid4().hex;pending=cache.directory/'pending'/partial.key(receipt['receipt_id'])
     folder=pending/'conflicts'/key;folder.mkdir(parents=True);rows=[];total=0
     aliases={os.path.normcase(name):name for name in old['files']}
+    projected=receipt.get('projected_reference_files',{})
     for name in sorted(set(paths)):
         original=aliases.get(os.path.normcase(name),name)
-        if name in receipt['submitted_files'] or original not in old['files'] and name not in current['files']:
+        if (name in receipt['submitted_files'] and name not in projected
+                or original not in old['files'] and name not in current['files']):
             raise ValueError('Invalid partial conflict file scope')
-        before=old['files'].get(original)
-        if before is not None:partial.copy_files(source/'xml',folder/'base',{original:before})
+        if name in projected:
+            before=projected[name]
+            partial.copy_files(pending/'unprojected',folder/'base',{name:before})
+        else:
+            before=old['files'].get(original)
+            if before is not None:partial.copy_files(source/'xml',folder/'base',{original:before})
         incoming=current['files'].get(name)
         if incoming is not None:partial.copy_files(target/'xml',folder/'incoming',{name:incoming})
         path=refresh.working_file(working,name);local=None
@@ -120,7 +126,9 @@ def inspect(request):
             done=(working/partial.MARKER).read_bytes()==(Path(basis['baseline_directory'])/partial.MARKER).read_bytes()
             if not done:
                 _,old=source_basis(cache,receipt);data=partial.verify(Path(basis['manifest_file']).parent,basis)
-                try:refresh.plan(working,old,data,receipt['submitted_files'])
+                try:refresh.plan(working,old,data,receipt['submitted_files'],
+                    obsolete_files=receipt.get('structure',{}).get('obsolete_workspace_files'),
+                    projected=receipt.get('projected_reference_files'))
                 except refresh.WorkspaceConflict as error:paths=error.paths
                 if snapshot is not None and not rediscovered:paths=sorted(set(paths)|{row['path'] for row in snapshot[1]['files']})
             capture(cache,receipt,request['receipt_sha256'],basis,paths)
@@ -185,8 +193,11 @@ def resolve(request):
             if (state['generation'],state['cf_sha256'])!=(basis['cache_generation'],basis['cf_sha256']):raise ValueError('Cache changed since conflict snapshot; refresh the incoming basis first')
             source,old=source_basis(cache,receipt);data=partial.verify(Path(basis['manifest_file']).parent,basis)
             root,chosen=stage_resolution(folder,report,basis,receipt,request['resolutions'])
-            excluded=set(receipt['submitted_files'])|{row['path'] for row in chosen}
-            clean=refresh.plan(Path(receipt['working_directory']),old,data,excluded)
+            chosen_paths={row['path'] for row in chosen}
+            excluded=set(receipt['submitted_files'])|chosen_paths
+            projected={name:row for name,row in receipt.get('projected_reference_files',{}).items() if name not in chosen_paths}
+            clean=refresh.plan(Path(receipt['working_directory']),old,data,excluded,
+                obsolete_files=receipt.get('structure',{}).get('obsolete_workspace_files'),projected=projected)
             resolution=dict(schema=1,selection_sha256=fingerprint,conflict_sha256=checksum,
                 directory=root.name,updates=clean+chosen)
             artifacts.seal(plan_file,resolution)

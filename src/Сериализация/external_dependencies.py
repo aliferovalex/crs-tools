@@ -7,13 +7,28 @@ import native_object_profiles as profiles
 import serialization_context as contexts
 import native_streams
 import native_resource_references
+import repository_metadata
+
+
+DIRECT_RESOURCE_ROLES = frozenset(native_resource_references.READERS) | {'rights'}
+
+
+def direct_resource_references(role,raw):
+    """Read UUID links from a resource with a known direct native layout."""
+    if role == 'rights':
+        from role_rights_native import file_references
+        return set(file_references(raw))
+    if role == 'graphical-template':
+        return native_resource_references.graphical_template_links(raw)[0]
+    return native_resource_references.references(role,raw)
 
 
 def watched(metadata):
     kind=ids.class_labels().get(s.val(metadata[2]),'')
     if kind in profiles.profiles() and any(rule.get('relation_flag',0) is None for rule in profiles.layout(kind).get('reference_values',{}).values()):return True
     if not kind or s.val(metadata[11][0])=='0':return False
-    return any(row['codec'] in native_streams.STRUCTURED_CODECS for row in native_streams.routes(kind).values())
+    return any(native_streams.route_role(row) in native_streams.STRUCTURED_ROLES
+               for row in native_streams.routes(kind).values())
 
 
 def has_watchers(objects,removed=()):
@@ -21,26 +36,35 @@ def has_watchers(objects,removed=()):
     return any(oid not in removed and watched(docs[0]) for oid,docs in objects.items())
 
 
+def form_ids(raw):
+    import native_form_reader
+    from form_conditional_appearance import native_style_ids
+
+    item_classes = {ids.group_id(name) for name in ('ManagedFormUI','ManagedFormCommand')}
+    result=set()
+    def visit(node):
+        if isinstance(node,list):
+            if (len(node)==2 and all(isinstance(item,s.Atom) and not item.quoted for item in node)
+                    and s.val(node[0]).lstrip('-').isdecimal() and s.val(node[1]) in item_classes):return
+            for child in node:visit(child)
+        elif not node.quoted:
+            try:
+                value=str(uuid.UUID(s.val(node)))
+                if value!=s.ZERO:result.add(value)
+            except ValueError:pass
+    body = native_form_reader.bundle(raw)
+    visit(body)
+    result.update(native_style_ids(body))
+    return result
+
+
 def stream_ids(kind,body,raw,owners=None):
     if kind=='Role':
-        import role_rights_native
-        return set(role_rights_native.file_references(raw))
+        return direct_resource_references('rights',raw)
     if kind.endswith('Form'):
-        import native_form_reader
-        result=set()
-        def visit(node):
-            if isinstance(node,list):
-                if (len(node)==2 and all(isinstance(item,s.Atom) and not item.quoted for item in node)
-                        and s.val(node[0]).lstrip('-').isdecimal() and s.val(node[1])==ids.group_id('ManagedFormUI')):return
-                for child in node:visit(child)
-            elif not node.quoted:
-                try:
-                    value=str(uuid.UUID(s.val(node)))
-                    if value!=s.ZERO:result.add(value)
-                except ValueError:pass
-        visit(native_form_reader.bundle(raw));return result
+        return form_ids(raw)
     code=native_streams.template_content_code(kind,body)
-    if code=='8':return native_resource_references.graphical_template_links(raw)[0]
+    if code=='8':return direct_resource_references('graphical-template',raw)
     if code not in ('6','7'):return set()  # Other template formats are preserved without reference analysis.
     import schema_content
     styles={}
@@ -61,8 +85,11 @@ def stream_references(kind, object_id, body, streams, owners=None,*,partial=Fals
     for name,role in roles.items():
         if role in ('managed-form','rights','template-content'):
             result.update(stream_ids(kind,body,streams[name],owners))
+        elif role=='calculation-predefined':
+            import native_predefined_reader
+            result.update(native_predefined_reader.calculation_references(streams[name]))
         elif role in native_resource_references.READERS:
-            result.update(native_resource_references.references(role,streams[name]))
+            result.update(direct_resource_references(role,streams[name]))
     return result
 
 
@@ -83,16 +110,23 @@ def compiled_targets(index, removed, targets):
     return result
 
 
-def validate(request,objects,removed,targets,changed):
+def validate(request,objects,removed,targets,changed,*,compiled_image=None):
     """changed maps UUID to final (docs, body, compressed streams) tuples."""
     removed=set(removed);targets=set(targets)
     if not targets:return
     watchers={oid for oid,docs in objects.items() if oid not in removed and watched(docs[0])}
     watchers.update(oid for oid,entry in changed.items() if oid not in removed and watched(entry[0][0]))
-    if not watchers:return
-    if '_source_types' not in request:raise ValueError('External deletion validation requires a bound source CF index')
-    targets=compiled_targets(request['_source_types'],removed,targets)
-    validate_streams(request,objects,watchers,targets,changed)
+    if not watchers and compiled_image is None:return
+    if '_source_types' not in request:raise ValueError('Deletion validation requires a bound source CF index')
+    source=request['_source_types']
+    targets=compiled_targets(source,removed,targets)
+    if compiled_image is not None:
+        import compiled_dependencies
+        retained=sorted((objects.keys() | changed.keys()) - removed)
+        bodies=((oid,changed[oid][1] if oid in changed else compiled_image[oid]) for oid in retained)
+        compiled_dependencies.validate_final_types(bodies,targets & source.owners.keys())
+    if watchers:
+        validate_streams(request,objects,watchers,targets,changed)
 
 
 def validate_streams(request,objects,watchers,targets,changed):
@@ -123,10 +157,12 @@ def validate_streams(request,objects,watchers,targets,changed):
             storage=version if version is not None else contexts.decode(snapshots[oid],'Invalid external dependency snapshot')
             (_,docs,packed,streams),=external_data.iter_native(storage,{oid},stream_filter=selected)
             m=objects[oid][0];stored=docs[0]
-            fields=lambda row:(s.val(row[2]),s.val(row[3]),int(s.val(row[5])),uuid.UUID(s.val(row[7])),uuid.UUID(s.val(row[8])))
+            fields=lambda row:(s.val(row[2]),s.val(row[3]),int(s.val(row[5])),
+                               repository_metadata.version_bytes(row,7),repository_metadata.version_bytes(row,8))
             if fields(stored)!=fields(m):raise ValueError('External dependency storage/context mismatch')
             if native_streams.identities(stored)!=native_streams.identities(m):raise ValueError('External dependency feature ownership mismatch')
-            if contexts.external_versions(stored[11])!=contexts.external_versions(m[11]):raise ValueError('External dependency source stream version mismatch')
+            if repository_metadata.stream_versions(stored)!=repository_metadata.stream_versions(m):
+                raise ValueError('External dependency source stream version mismatch')
             body=s.inflate(packed)
             del packed
         if oid in changed:

@@ -107,6 +107,19 @@ class ReferenceTests(unittest.TestCase):
              '</Form>')
         self.assertEqual(refs.required(xml),{'Enum.Test.EnumValue.First','Catalog.Test.EmptyRef'})
 
+    def test_projected_value_name_requires_the_source_native_pair_and_typed_xml(self):
+        old='Enum.Test.EnumValue.First'
+        new='Enum.Test.EnumValue.Renamed'
+        pair=('8d2d3e2e-ed5c-4772-8194-34a49c6a93ab','240c3fa2-a7f9-4ad7-80dc-805f22d989de')
+        xml=(f'<Form xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xr="{refs.XR}">'
+             f'<Label>{old}</Label><Value xsi:type="xr:DesignTimeRef">{old}</Value>'
+             f'<Value xmlns:xr="urn:other" xsi:type="xr:DesignTimeRef">{old}</Value></Form>').encode()
+        names={old:(new,pair)}
+        expected=xml.replace(f'<Value xsi:type="xr:DesignTimeRef">{old}'.encode(),
+                             f'<Value xsi:type="xr:DesignTimeRef">{new}'.encode())
+        self.assertEqual(refs.project_names(xml,xml,names,lambda:{pair}),(expected,expected))
+        self.assertEqual(refs.project_names(xml,xml,names,lambda:{(s.ZERO,pair[1])}),(xml,xml))
+
     def test_unbound_design_time_value_prefix_and_malformed_values_are_rejected(self):
         prefix='<Value xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
         with self.assertRaisesRegex(ValueError,'Unbound XML type QName'):

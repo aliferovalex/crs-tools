@@ -1,0 +1,25 @@
+{
+  "scalar_properties": {
+    "Representation": {
+      "path": [1, 1, 2, 2],
+      "values": {"Text": 0, "Picture": 1, "PictureAndText": 2, "Auto": 3}
+    },
+    "IncludeHelpInContents": {
+      "path": [1, 1, 2, 6],
+      "values": {"false": 0, "true": 1}
+    },
+    "ModifiesData": {
+      "path": [1, 1, 2, 10],
+      "values": {"false": 0, "true": 1}
+    },
+    "ParameterUseMode": {
+      "path": [1, 1, 2, 11],
+      "values": {"Single": 0, "Multiple": 1}
+    }
+  },
+  "localized_properties": {
+    "ToolTip": [1, 1, 2, 3]
+  },
+  "generated_slots": [],
+  "generated_categories": []
+}

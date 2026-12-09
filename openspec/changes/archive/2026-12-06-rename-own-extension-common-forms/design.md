@@ -1,0 +1,3 @@
+## Design
+
+Match complete CFE declarations by UUID, parent, and own CommonForm kind. Write the new name in a temporary CFE using the verified native common record. Use that image as the compiler base to keep any requested layout or module changes on the existing path. Retain the original source image for archive binding, native delta, and review. Use the existing relocated file inventory to match both paths. A root registration whose native UUID and other values remain identical needs no native write. Verify the form body and descriptor against both names and reject a different UUID, kind, owner, or unexplained file change.

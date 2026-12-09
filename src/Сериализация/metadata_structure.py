@@ -18,6 +18,15 @@ def profile(kind):
     return copy.deepcopy(matches[0])
 
 
+@lru_cache(maxsize=256)
+def xml_name(kind):
+    """Translate a known repository label for use in XML paths and selectors."""
+    try:
+        return profile(kind)['xml_name']
+    except ValueError:
+        return kind
+
+
 def automatic_owners():
     return frozenset(v['runtime_name'] for v in _map()['classes'].values() if v['automatic_deletion_supported'])
 

@@ -146,10 +146,72 @@ class OpaqueRootDependencyTests(unittest.TestCase):
         from partial_resource_files import root_reference_delta
         from test_repository_cache import CHILD,OTHER,ROOT
         key=ROOT+'.8';proof={key:[CHILD]}
-        self.assertEqual(root_reference_delta(proof,{key:({CHILD},{OTHER})}),
+        self.assertEqual(root_reference_delta(proof,{key:({CHILD},{OTHER})},retired={CHILD}),
                          {key:dict(before=[CHILD],after=[OTHER])})
         with self.assertRaisesRegex(ValueError,'Retired metadata identity remains'):
-            root_reference_delta(proof,{key:({CHILD},{CHILD,OTHER})})
+            root_reference_delta(proof,{key:({CHILD},{CHILD,OTHER})},retired={CHILD})
+        self.assertEqual(root_reference_delta(proof,{key:({CHILD,OTHER},{CHILD,OTHER})},retired=set()),
+                         {key:dict(before=[],after=[])})
+
+    def test_final_deletion_scan_indexes_cf_once_and_checks_late_batches(self):
+        from test_repository_cache import OTHER,ROOT,context,docs
+
+        children=[str(uuid.UUID(int=index+1)) for index in range(129)]
+        retained={ROOT:docs(ROOT,native.ZERO),**{oid:docs(oid,ROOT) for oid in children}}
+        _,rows,objects=repository_cache.inventory(context(retained))
+        state=dict(root_id=ROOT,objects=rows)
+        image={'root':native.text_bytes([[native.atom(2),native.atom(ROOT)]]),
+               'version':b'{1}',**{oid:b'{0}' for oid in retained}}
+        image[children[-1]]=('{0,'+OTHER+'}').encode()
+        image['versions']=repository_cache.service_versions(image,rows)
+        with tempfile.TemporaryDirectory() as temporary:
+            path=Path(temporary)/'source.cf'
+            ibcmd_backend.write_cf(path,image)
+            with mock.patch.object(ibcmd_backend,'open_cf_records',wraps=ibcmd_backend.open_cf_records) as opened:
+                with self.assertRaisesRegex(ValueError,'native content references deleted metadata: '+children[-1]):
+                    partial_dependencies.check_inline_deletions(path,dict(objects={},files={}),state,rows,objects,
+                        {},{},set(),{OTHER},Path(temporary),verify_all_bodies=True)
+                opened.assert_called_once_with(path,file_backed=True)
+
+    def test_partial_deletion_checks_retained_cf_types_without_graph_edges(self):
+        from test_repository_cache import CHILD,OTHER,ROOT,context,docs
+
+        retained={ROOT:docs(ROOT,native.ZERO),CHILD:docs(CHILD,ROOT)}
+        _,rows,objects=repository_cache.inventory(context(retained))
+        state=dict(root_id=ROOT,objects=rows)
+        text=('{"Pattern",{"S"},"'+OTHER+'",'+OTHER+'}').encode()
+        typed=('{"Pattern",{"#","'+OTHER+'"}}').encode()
+        image={'root':native.text_bytes([[native.atom(2),native.atom(ROOT)]]),
+               'version':b'{1}',ROOT:text,CHILD:typed}
+        image['versions']=repository_cache.service_versions(image,rows)
+        with tempfile.TemporaryDirectory() as temporary:
+            path=Path(temporary)/'source.cf'
+            ibcmd_backend.write_cf(path,image)
+
+            def verify(after, current=rows):
+                partial_dependencies.check_inline_deletions(path,dict(objects={},files={}),state,current,objects,
+                    after,{},set(),{OTHER},Path(temporary),deleted_types={OTHER})
+
+            with mock.patch.object(ibcmd_backend,'open_cf_records',wraps=ibcmd_backend.open_cf_records) as opened:
+                with self.assertRaisesRegex(ValueError,'body type references deleted metadata: '+CHILD+' .*'+OTHER):
+                    verify({})
+                opened.assert_called_once_with(path,file_backed=True)
+            verify({CHILD:text})
+            with self.assertRaisesRegex(ValueError,'Retained deletion source changed.*'+CHILD):
+                verify({},dict(rows,**{CHILD:dict(rows[CHILD],local='stale')}))
+
+    def test_deletion_checks_new_structured_stream_from_final_bytes(self):
+        from test_repository_cache import CHILD,ROOT,context,docs
+
+        _,rows,objects=repository_cache.inventory(context({ROOT:docs(ROOT,native.ZERO)}))
+        state=dict(root_id=ROOT,objects=rows)
+        stream=ROOT+'.8'
+        after={ROOT:b'{0}',stream:('{1,0,1,{0,{0,'+CHILD+'},20,{0,{0,{"B",1},0}}},0,0}').encode()}
+        read=mock.Mock(side_effect=AssertionError('The final new stream is available in the result'))
+        with self.assertRaisesRegex(ValueError,'native content references deleted metadata: '+ROOT):
+            partial_dependencies.check_inline_deletions(None,dict(objects={},files={}),state,rows,objects,
+                after,{}, {ROOT},{CHILD},Path('.'),read_source=read,final_streams={ROOT:{stream}})
+        read.assert_not_called()
 
     def test_structural_root_resources_verify_only_requested_snapshot_streams(self):
         from native_configuration_reader import ROOT_FEATURE_CLASS
@@ -180,7 +242,7 @@ class OpaqueRootDependencyTests(unittest.TestCase):
         projected={ROOT:objects[ROOT],OTHER:docs(OTHER,ROOT)}
 
         def final_links(target):
-            return partial_dependencies.reconcile_opaque_root_links({},state,objects,rows,ROOT,b'{0}',
+            return partial_dependencies.reconcile_opaque_resource_links({},state,objects,rows,ROOT,b'{0}',
                 {ROOT+'.8':(set(),{target})},Path('base.cf'),Path('frozen'),projected=projected)
 
         relation,dependencies=final_links(OTHER)
@@ -221,7 +283,7 @@ class OpaqueRootDependencyTests(unittest.TestCase):
         source=copy.deepcopy(rows)
         if stale:source[OTHER]['local']=str(uuid.uuid4())
         roots={ROOT+'.8':(old,new)}
-        result,used=partial_dependencies.reconcile_opaque_root_links({},dict(objects=source),objects,rows,root_id,
+        result,used=partial_dependencies.reconcile_opaque_resource_links({},dict(objects=source),objects,rows,root_id,
             b'{0}',roots,Path('base.cf'),Path('frozen'),**readers)
         return native.metadata_relations(result),used
 
@@ -255,7 +317,7 @@ class OpaqueRootDependencyTests(unittest.TestCase):
         root[0][14]=[native.atom(1),native.atom(CHILD),native.atom(0)]
         root_id,rows,objects=repository_cache.inventory(context({ROOT:root,CHILD:docs(CHILD,ROOT)}))
         read=mock.Mock(side_effect=AssertionError('The updated resource already proves the retained dependency'))
-        relation,used=partial_dependencies.reconcile_opaque_root_links({},dict(objects=rows),objects,rows,root_id,
+        relation,used=partial_dependencies.reconcile_opaque_resource_links({},dict(objects=rows),objects,rows,root_id,
             b'{0}',{deleted:({CHILD},set()),edited:(set(),{CHILD})},None,None,read_source=read)
         self.assertEqual(native.metadata_relations(relation),{CHILD:0})
         self.assertEqual(used,set())

@@ -25,6 +25,16 @@ class ObjectInterfaceTests(unittest.TestCase):
         outputs=view.data['entries'][self.stream]['outputs'];self.assertEqual(len(outputs),1)
         return oid,self.life.working/outputs[0]
 
+    def without_participant_xml(self,ids):
+        export=object_xml_changes.export
+
+        def declaration(executable,platform,snapshots,key,work,**options):
+            if key in ids and options.get('declaration_only'):
+                raise object_xml_changes.ExportUnavailable('Participant declaration unavailable')
+            return export(executable,platform,snapshots,key,work,**options)
+
+        return mock.patch.object(object_xml_changes,'export',side_effect=declaration)
+
     def test_exchange_plan_content_changes_registration_and_removes_old_dependency(self):
         oid,path=self.source('ExchangePlan','.1');raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
         q='{http://v8.1c.ru/8.3/xcf/extrnprops}'
@@ -42,12 +52,242 @@ class ObjectInterfaceTests(unittest.TestCase):
         tree[:]=[];path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
         dto=self.life.prepare();self.assertEqual(dto['changed_ids'],[oid])
 
+    def test_addressed_exchange_content_binds_document_when_declaration_is_unavailable(self):
+        import ibcmd_backend
+        import native_owner_paths
+        from native_resource_references import exchange_plan_modes
+
+        oid,path=self.source('ExchangePlan','.1')
+        (self.life.working/self.resource.source_view.data['objects'][oid]['definition']['path']).unlink()
+        document=next(key for key,docs in self.life.case.objects.items()
+                      if native.val(docs[0][2])==metadata_identifiers.class_id('Document'))
+        q='{http://v8.1c.ru/8.3/xcf/extrnprops}'
+        raw=path.read_text(encoding='utf-8-sig')
+        tree,scopes=xml_namespaces.parse(raw)
+        item,=(item for item in tree if item.findtext(q+'Metadata').startswith('Document.'))
+        selector=item.findtext(q+'Metadata')
+        def wrong_registration(*args,**kwargs):
+            return iter(()) if kwargs['label']=='Addressed exchange plan' else registered(*args,**kwargs)
+
+        registered=native_owner_paths.declarations
+        item.find(q+'AutoRecord').text='Allow'
+        path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
+        with self.without_participant_xml({document}), \
+                mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('No complete source CF')):
+            with mock.patch.object(native_owner_paths,'declarations',side_effect=wrong_registration), \
+                    mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('No unverified membership')):
+                with self.assertRaisesRegex(ValueError,'differs from its native registration'):
+                    self.life.prepare()
+            for present in (True,False,True):
+                if present:
+                    if item not in tree:tree.append(item)
+                    item.find(q+'AutoRecord').text='Allow'
+                else:tree.remove(item)
+                path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
+                self.life.calls.clear()
+                dto=self.life.prepare()
+                sent=packet_objects(dto)
+                self.assertEqual(set(sent),{oid})
+                self.assertEqual([row['name'] for row in dto['externals'] if row['action']==1],[self.stream])
+                self.assertEqual(exchange_plan_modes(sent[oid][2][self.stream]).get(document),1 if present else None)
+                self.assertEqual(sent[oid][1],self.life.model.image[oid])
+                proof=dto['review']['exchange_plan_target_context'][self.stream]
+                self.assertEqual(proof['after'].get(selector),dict(owner_id=document,mode='Allow') if present else None)
+                self.assertEqual(document in dto['verification'][0]['relations'],present)
+                self.assertTrue(any(document in ids for ids,_ in self.life.calls))
+                self.assertTrue(all(not any(row['owner_id']==document for row in streams) for _,streams in self.life.calls))
+                self.life.promote_locally(dto)
+
     def test_unresolved_exchange_membership_cannot_reach_packet_assembly(self):
         _,path=self.source('ExchangePlan','.1');raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
         tree[0].find('{http://v8.1c.ru/8.3/xcf/extrnprops}Metadata').text='Catalog.MissingOwner'
         path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
         with mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('No packet with unresolved membership')):
             with self.assertRaisesRegex(ValueError,'Unresolved compilation-context reference'):self.life.prepare()
+
+    def test_addressed_exchange_content_without_plan_declaration(self):
+        import ibcmd_backend
+        from native_resource_references import exchange_plan_modes
+        from test_module_commit import native_module
+
+        oid,path=self.source('ExchangePlan','.1')
+        (self.life.working/self.resource.source_view.data['objects'][oid]['definition']['path']).unlink()
+        module=oid+'.2'
+        self.resource.add_source_stream(oid,'.2',native_module(''))
+        document=next(key for key,docs in self.life.case.objects.items()
+                      if native.val(docs[0][2])==metadata_identifiers.class_id('Document'))
+        catalog=next(key for key,docs in self.life.case.objects.items()
+                     if native.val(docs[0][2])==metadata_identifiers.class_id('Catalog'))
+        initial=path.read_bytes()
+        q='{http://v8.1c.ru/8.3/xcf/extrnprops}'
+        text=initial.decode('utf-8-sig')
+        tree,scope=xml_namespaces.parse(text)
+        items={item.findtext(q+'Metadata').split('.')[0]:item for item in tree}
+        items['Document'].find(q+'AutoRecord').text='Allow'
+        versions=({catalog:1,document:1},{catalog:1},{},{catalog:1,document:1})
+        with self.without_participant_xml({oid,catalog,document}), \
+                mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('No complete source CF')):
+            for modes in versions:
+                tree[:]=[items[kind] for kind,member in (('Catalog',catalog),('Document',document)) if member in modes]
+                path.write_text(xml_namespaces.render(tree,text,scope),encoding='utf-8')
+                self.life.calls.clear()
+                dto=self.life.prepare()
+                sent=packet_objects(dto)
+                self.assertEqual(set(sent),{oid})
+                self.assertEqual(sent[oid][1],self.life.model.image[oid])
+                self.assertEqual(exchange_plan_modes(sent[oid][2][self.stream]),modes)
+                self.assertEqual([row['name'] for row in dto['externals'] if row['action']==1],[self.stream])
+                self.assertEqual([row['name'] for row in dto['externals'] if row['action']==0],[module])
+                self.assertTrue(all(module not in {row['name'] for row in rows} for _,rows in self.life.calls))
+                relation=dto['verification'][0]['relations']
+                self.assertEqual({catalog,document}&relation.keys(),modes.keys())
+                self.assertEqual(dto['review']['changed_files'],[path.relative_to(self.life.working).as_posix()])
+                self.life.promote_locally(dto)
+                with mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('No no-op packet')):
+                    self.assertFalse(self.life.prepare()['has_changes'])
+
+    def test_addressed_exchange_content_adds_first_stream_to_native_plan(self):
+        from native_resource_references import exchange_plan_modes
+
+        oid,path=self.source('ExchangePlan','.1')
+        (self.life.working/self.resource.source_view.data['objects'][oid]['definition']['path']).unlink()
+        original=path.read_text(encoding='utf-8-sig')
+        header=self.life.case.objects[oid][0]
+        old=native.metadata_relations(header[14])
+        for participant in exchange_plan_modes(self.life.model.image.pop(self.stream)):old.pop(participant,None)
+        header[14]=[native.atom(len(old)),*(native.atom(key) for key in old),*(native.atom(flag) for flag in old.values())]
+        header[11]=[native.atom(0)]
+        self.life.case.fixture['context']=self.life.case.sources['context']=context(self.life.case.objects)
+        tree,scope=xml_namespaces.parse(original)
+        expected=tree[:]
+        with self.without_participant_xml({oid}):
+            tree[:]=[]
+            path.write_text(xml_namespaces.render(tree,original,scope),encoding='utf-8')
+            self.assertFalse(self.life.prepare()['has_changes'])
+            module=path.with_name('ManagerModule.bsl')
+            module.write_bytes(b'Procedure Added() Export\nEndProcedure\n')
+            dto=self.life.prepare()
+            self.assertEqual(set(packet_objects(dto)[oid][2]),{oid+'.3'})
+            module.unlink()
+            tree[:]=expected
+            path.write_text(xml_namespaces.render(tree,original,scope),encoding='utf-8')
+            dto=self.life.prepare()
+        self.assertEqual(dto['changed_ids'],[oid])
+        self.assertFalse(dto['source_files'])
+        self.assertEqual([row['name'] for row in dto['externals'] if row['action']==1],[self.stream])
+        self.assertEqual(len(exchange_plan_modes(packet_objects(dto)[oid][2][self.stream])),2)
+
+    def test_addressed_native_plan_compiles_content_and_modules_together(self):
+        import ibcmd_backend
+        import module_commit
+        from native_resource_references import exchange_plan_modes
+        from test_module_commit import native_module
+
+        oid,path=self.source('ExchangePlan','.1')
+        declaration=self.resource.source_view.data['objects'][oid]['definition']['path']
+        (self.life.working/declaration).unlink()
+        module=oid+'.2'
+        manager=oid+'.3'
+        initial=native_module('Procedure Before()\nEndProcedure\n',info=b'{3,1,0,"source-info",0}')
+        self.resource.add_source_stream(oid,'.2',initial)
+        self.assertNotIn(manager,self.life.model.image)
+        raw=path.read_text(encoding='utf-8-sig')
+        tree,scope=xml_namespaces.parse(raw)
+        q='{http://v8.1c.ru/8.3/xcf/extrnprops}'
+        tree[:]=[item for item in tree if item.findtext(q+'Metadata').startswith('Document.')]
+        tree[0].find(q+'AutoRecord').text='Allow'
+        path.write_text(xml_namespaces.render(tree,raw,scope),encoding='utf-8')
+        submitted={module:('ObjectModule.bsl','Procedure After()\nEndProcedure\n'),
+                   manager:('ManagerModule.bsl','Procedure Added() Export\nEndProcedure\n')}
+        for name,value in submitted.values():path.with_name(name).write_bytes(value.encode())
+        document=next(key for key,docs in self.life.case.objects.items()
+                      if native.val(docs[0][2])==metadata_identifiers.class_id('Document'))
+        with self.without_participant_xml({oid,document}), \
+                mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('No complete source CF')):
+            agent=agent_fixture.AddressedAgentSourceTests()
+            agent.life=self.life
+            prepared,saved,reads=agent.invoke(mcp_call=True)
+            self.assertEqual(saved['packet']['changed_ids'],[oid])
+            self.assertEqual(reads,{self.stream,module})
+            self.assertFalse(prepared['captured'] or prepared['committed'])
+            dto=self.life.prepare()
+            sent=packet_objects(dto)
+            self.assertEqual(set(sent),{oid})
+            self.assertEqual(sent[oid][1],self.life.model.image[oid])
+            self.assertEqual(set(sent[oid][2]),{self.stream,module,manager})
+            self.assertEqual(exchange_plan_modes(sent[oid][2][self.stream]),{document:1})
+            self.assertEqual(module_commit.module_companions(sent[oid][2][module]),module_commit.module_companions(initial))
+            for key,(_,value) in submitted.items():
+                self.assertEqual(module_commit.source_text(sent[oid][2][key]).splitlines(),value.splitlines())
+            self.assertEqual({Path(name).name for name in dto['review']['changed_files']},
+                             {'Content.xml','ObjectModule.bsl','ManagerModule.bsl'})
+            self.life.promote_locally(dto)
+            with mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('No no-op packet')):
+                self.assertFalse(self.life.prepare()['has_changes'])
+            path.with_name('ObjectModule.bsl').write_bytes(b'')
+            empty=self.life.prepare()
+            streams=packet_objects(empty)[oid][2]
+            self.assertEqual(set(streams),{module})
+            self.assertEqual(module_commit.source_text(streams[module]),'')
+            self.assertEqual(module_commit.module_companions(streams[module]),module_commit.module_companions(initial))
+
+    def test_addressed_native_plan_rejects_unbound_member_and_competing_file(self):
+        oid,path=self.source('ExchangePlan','.1')
+        (self.life.working/self.resource.source_view.data['objects'][oid]['definition']['path']).unlink()
+        original=path.read_bytes()
+        target=original.replace(b'Document.CRSAPI_TestDocument',b'Document.MissingExchangeMember')
+        self.assertNotEqual(target,original)
+        path.write_bytes(target)
+        with self.without_participant_xml({oid}), \
+                mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('No unverified archive')):
+            with self.assertRaisesRegex(ValueError,'Unresolved or ambiguous exchange plan participant'):
+                self.life.prepare()
+            path.write_bytes(original)
+            path.with_name('UnexpectedModule.bsl').write_bytes(b'')
+            with self.assertRaises(object_xml_changes.ExportUnavailable):
+                self.life.prepare()
+
+    def test_addressed_create_exchange_plan_with_native_document(self):
+        import compiled_graph
+        import metadata_structure
+        from xml.etree import ElementTree as ET
+        from native_resource_references import exchange_plan_modes
+
+        oid,path=self.source('ExchangePlan','.1')
+        data=self.resource.source_view.data['objects'][oid]['definition']
+        declaration_xml=(self.life.working/data['path']).read_text(encoding='utf-8-sig')
+        content=path.read_bytes()
+        document=next(oid for oid,docs in self.life.case.objects.items()
+                      if native.val(docs[0][2])==metadata_identifiers.class_id('Document'))
+        catalog=next(oid for oid,docs in self.life.case.objects.items()
+                     if native.val(docs[0][2])==metadata_identifiers.class_id('Catalog'))
+        name='AddressedNativeParticipantPlan'
+        tree,_=xml_namespaces.parse(declaration_xml)
+        values={oid,*(child.text for field in tree.iter(compiled_graph.XR+'GeneratedType') for child in field)}
+        identities={value:str(uuid.uuid4()) for value in values}
+        for value,replacement in identities.items():declaration_xml=declaration_xml.replace(value,replacement)
+        root=self.life.root_source()
+        source=root.read_text(encoding='utf-8-sig')
+        tree,scope=xml_namespaces.parse(source)
+        q='{'+xml_namespaces.MD+'}'
+        children=tree[0].find(q+'ChildObjects')
+        ET.SubElement(children,q+'ExchangePlan').text=name
+        order=[row['xml_name'] for row in metadata_structure.profile('Configuration')['collections']]
+        children[:]=sorted(children,key=lambda item:order.index(item.tag.removeprefix(q)))
+        root.write_text(xml_namespaces.render(tree,source,scope),encoding='utf-8')
+        target=self.life.working/'ExchangePlans'/(name+'.xml')
+        resource=target.with_suffix('')/'Ext'/'Content.xml'
+        resource.parent.mkdir(parents=True)
+        target.write_text(declaration_xml.replace(data['name'],name),encoding='utf-8')
+        resource.write_bytes(content)
+        with self.without_participant_xml({catalog,document}):
+            dto=self.life.prepare()
+        created=identities[oid]
+        sent=packet_objects(dto)
+        self.assertEqual(set(sent),{self.life.oid,created})
+        self.assertEqual(dto['new_ids'],[created])
+        self.assertEqual(exchange_plan_modes(sent[created][2][created+'.1']),{catalog:1,document:0})
+        self.assertTrue({catalog,document}<=next(row for row in dto['verification'] if row['id']==created)['relations'].keys())
 
     def test_exchange_plan_can_include_new_catalogs_in_the_same_packet(self):
         graph=graph_fixture.ObjectGraphLifecycleTests();graph.setUp();self.addCleanup(graph.doCleanups)
@@ -113,7 +353,7 @@ class ObjectInterfaceTests(unittest.TestCase):
     def standalone_source(self):
         self.life.root_source();module=self.life.working/'Ext/ManagedApplicationModule.bsl';module.parent.mkdir(parents=True,exist_ok=True)
         # Test-only source; the module bytes are produced by stock ibcmd.
-        module.write_text('// +- LME aliferov.av (#TASK-123) (17.11.2026) Тестовый модуль приложения\nProcedure AddressedProbe()\nEndProcedure\n',encoding='utf-8')
+        module.write_text('// Тестовый модуль приложения\nProcedure AddressedProbe()\nEndProcedure\n',encoding='utf-8')
         self.life.promote_locally(self.life.prepare())
         return self.source('Configuration','.f')
 

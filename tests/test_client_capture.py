@@ -94,7 +94,7 @@ class ClientCaptureTests(unittest.TestCase):
         return dict(state,elapsed_seconds=round(time.monotonic()-started,2),rpc_count=len(calls))
 
     def test_file_capture_release_keep_distinct_content_and_capture_versions(self):self.run_case()
-    def test_native_transport_without_python_remains_supported(self):self.run_case(python=False)
+    def test_transport_uses_python_from_path_by_default(self):self.run_case(python=False)
     def test_newer_profile_does_not_request_851_capture_counter(self):self.run_case(platform='8.5.4.1878')
     def test_stale_missing_duplicate_and_tail_error_prevent_capture(self):
         for fault in ('stale','missing','duplicate','tail'):

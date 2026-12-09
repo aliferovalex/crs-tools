@@ -44,10 +44,14 @@ def common(entry):
     except (IndexError,TypeError):raise ValueError('Unsupported TabularSection layout') from None
 
 
-def attributes(entry):
+def attribute_row(entry):
     common(entry);row=entry[2]
     if not isinstance(row,list) or len(row)<2 or s.val(row[0]) not in attribute_collection_ids() or int(s.val(row[1]))!=len(row)-2:raise ValueError('Unsupported TabularSection Attribute collection')
-    return row[2:]
+    return row
+
+
+def attributes(entry):
+    return attribute_row(entry)[2:]
 
 
 def feature_ids(entry):

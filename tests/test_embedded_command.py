@@ -1,5 +1,7 @@
 """Native ibcmd-rs 0.4.1 fixture: new inline command survives the CRS packet."""
 import base64
+import copy
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -7,6 +9,7 @@ import sys
 import tempfile
 import unittest
 import uuid
+import zlib
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'src/Сериализация'))
@@ -16,10 +19,13 @@ import compiled_metadata
 import configuration_commit
 import configuration_export as export
 import export_coverage
+import extension_resource_relations
 import external_data
 import ibcmd_backend
+import native_content
 import native_metadata as s
 import packet_builder as packets
+import repository_metadata
 from test_repository_cache import context,snapshot
 
 
@@ -92,6 +98,47 @@ class EmbeddedCommandTests(unittest.TestCase):
         self.after[self.owner]=self.after[self.owner].replace(self.command.encode(),b'77777777-7777-4777-8777-777777777777')
         with self.assertRaisesRegex(ValueError,'absent from compiled CF'):
             self.delta()
+
+    def test_revision6_uses_the_standalone_profile_only_for_verified_command_features(self):
+        from test_module_commit import long_module_text, native_module
+
+        saved = source_metadata(self.index, self.after)[self.owner]
+        header = saved[0]
+        old_names = [s.val(key) for key in header[11][1::2]]
+        old_versions = {name: hashlib.sha1(s.compress(self.after[name])).hexdigest() for name in old_names}
+        header[0] = s.atom(6)
+        header[11] = [s.atom(len(old_versions))]
+        for name, version in old_versions.items():
+            header[11].extend((s.atom(name, True), s.atom(base64.b64encode(bytes.fromhex(version)).decode())))
+        unrelated_id = '75ab5381-aa50-44de-898b-e1867b266602'
+        features = header[13][1:]
+        header[13] = [s.atom(len(features)+1), *features, s.atom(unrelated_id)]
+        unrelated = unrelated_id+'.2'
+        module = native_module(long_module_text())
+        encoder = zlib.compressobj(6, zlib.DEFLATED, -15, 9)
+        standalone = encoder.compress(module)+encoder.flush()
+        default = s.compress(module)
+        self.assertNotEqual(standalone, default)
+
+        # A supplied packed resource outside the command collection keeps its bytes.
+        supplied = {self.stream: default, unrelated: s.compress(module, mem_level=5)}
+        result = native_content.compiled_stream_updates(
+            copy.deepcopy(saved), saved, self.after[self.owner], self.owner, dict.fromkeys(supplied, module),
+            packed_updates=supplied, platform='8.3.27.2342')
+        expected = {self.stream: standalone, unrelated: supplied[unrelated]}
+        self.assertEqual(dict(result.streams), expected)
+        versions = old_versions | {name: hashlib.sha1(data).hexdigest() for name, data in expected.items()}
+        self.assertEqual(repository_metadata.stream_versions(result.docs[0]), versions)
+        self.assertEqual({row['name']: row['version'] for row in result.externals}, versions)
+        self.assertEqual(result.body, self.after[self.owner])
+
+    def test_extension_interface_links_native_inline_command_to_its_owner(self):
+        interface=json.loads((ROOT/'tests/fixtures/native_command_interface.json').read_text(encoding='utf-8'))
+        original=base64.b64decode(interface['native'])
+        raw=original.replace(interface['command_id'].encode(),self.command.encode())
+        self.assertEqual(extension_resource_relations.command_interface_owners(self.index,raw),{self.owner})
+        with self.assertRaisesRegex(ValueError,'Unresolved extension command selector'):
+            extension_resource_relations.command_interface_owners(self.index,original)
 
     def test_bootstrap_retention_keeps_the_new_command_stream_of_changed_owner(self):
         baseline_files=export.inventory(self.source)[1];target_files=export.inventory(self.target)[1]

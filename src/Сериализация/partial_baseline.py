@@ -8,6 +8,7 @@ import json
 import mmap
 import os
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -23,6 +24,7 @@ import native_metadata
 import partial_vendor_support
 import repository_cache
 import resource_limits as limits
+import xml_compare
 
 MARKER='.crs-partial.json'
 IO_WORKERS=32
@@ -98,6 +100,10 @@ def metadata(path,oid,checksum=None):
     raw=path.read_bytes()
     if checksum is not None and repository_cache.digest(raw)!=checksum:
         raise ValueError('Partial metadata changed after hashing: '+oid)
+    return metadata_xml(raw,oid)
+
+
+def metadata_xml(raw,oid):
     if b'<!DOCTYPE' in raw.upper():raise ValueError('Partial export DOCTYPE is unsupported')
     top=ET.fromstring(raw)
     if top.tag!=export.Q+'MetaDataObject' or len(top)!=1 or top[0].get('uuid')!=oid:
@@ -107,8 +113,9 @@ def metadata(path,oid,checksum=None):
 
 def native_versions(cf,state):
     """Read only CF service records, even when the exporter omitted dump info."""
-    wanted={oid:row['local'] for oid,row in state['objects'].items()}
-    for row in state['objects'].values():wanted.update(row['externals'])
+    import repository_metadata
+
+    wanted=repository_cache.record_versions(state['objects'])
     # The container reader seeks to the end to validate every block. A mapped
     # read-only view avoids flushing/reloading a buffered file for each seek;
     # mapping the CF does not materialize its decoded bodies in memory.
@@ -119,7 +126,8 @@ def native_versions(cf,state):
             raise ValueError('Partial source CF inventory differs from native cache')
         versions=repository_cache.versions(native_metadata.inflate(b''.join(container.files['versions'].data)))
         root=native_metadata.Parser(native_metadata.inflate(b''.join(container.files['root'].data)).decode('utf-8-sig')).documents()
-        if (set(versions)!=set(container.files)|{''} or any(versions.get(k)!=v for k,v in wanted.items())
+        if (set(versions)!=set(container.files)|{''}
+                or any(versions.get(k)!=repository_metadata.compiler_uuid(v) for k,v in wanted.items())
                 or len(root)!=1 or len(root[0])!=2 or native_metadata.val(root[0][0])!='2'
                 or native_metadata.val(root[0][1])!=state['root_id']):
             raise ValueError('Partial source CF versions/root differ from native cache')
@@ -163,6 +171,7 @@ def coverage(state,cf,xml,report,*,index_file=None):
             or Path(report.get('input','')).resolve()!=cf.resolve()
             or Path(report.get('output_dir','')).resolve()!=xml.resolve()):
         raise ValueError('Partial export report belongs to another CF or directory')
+    ibcmd_backend.require_export_disk_space(report)
     storage=report.get('export',{}).get('storage',{})
     rows=storage.get('entries')
     if storage.get('schema_version')!=1 or not isinstance(rows,list):
@@ -247,7 +256,7 @@ def coverage(state,cf,xml,report,*,index_file=None):
     with ThreadPoolExecutor(max_workers=IO_WORKERS) as pool:
         for oid in state['objects']:
             row=entries[oid]
-            paths=[name for name in row['outputs'] if name.lower().endswith('.xml')] if row['status']=='supported' else []
+            paths=[name for name in row['outputs'] if xml_compare.xml_source_file(name)] if row['status']=='supported' else []
             size=sum(files[name]['bytes'] for name in paths)
             if batch and (len(batch)>=512 or batch_bytes+size>64*1024*1024):
                 parsed.update(pool.map(definition,batch));batch=[];batch_bytes=0
@@ -300,11 +309,14 @@ def verify(folder,manifest,*,all_files=False):
         owner=metadata(folder/'xml'/'Configuration.xml',data['root_id'],data['files']['Configuration.xml']['sha256'])
         support,opaque=partial_vendor_support.bind_partial(owner,data['entries'],data['files'],folder/'xml')
         if len(support)==1:
+            import repository_metadata
+
             list_key=support[partial_vendor_support.LIST_PATH]
             version=data['entries'][list_key]['version']
+            stamp=repository_metadata.wire_version(repository_metadata.compiler_uuid(version))
             dump=folder/'xml'/'ConfigDumpInfo.xml'
             if ('ConfigDumpInfo.xml' in data['files'] and
-                    version_map({'ConfigDumpInfo.xml':dump.read_bytes()}).get(list_key)!=uuid.UUID(version).bytes_le.hex()+'00000000'):
+                    version_map({'ConfigDumpInfo.xml':dump.read_bytes()}).get(list_key)!=stamp):
                 raise ValueError('Partial export versions differ from native cache: '+list_key)
             cf=folder.parent.parent/'generations'/key(data['cache_generation'])/'base.cf'
             partial_vendor_support.verify_native(cf,support,data['files'],list_version=version,
@@ -334,20 +346,31 @@ def initialize(request,*,adopt=False):
         folder=cache.directory/'baselines'/identity;xml=folder/'xml'
         working=working_path(cache,request,identity)
         if (folder/'manifest.json').exists():raise ValueError('Partial snapshot has already been published')
+        report_path=folder/'export-report.json'
         if adopt:
-            report=json.loads(Path(request['report_file']).read_text(encoding='utf-8-sig'))
+            source_report=Path(request['report_file']).resolve()
+            report=json.loads(source_report.read_text(encoding='utf-8-sig'))
+            if source_report!=report_path:
+                json_file(report_path,report)
             data=coverage(state,cf,xml,report,index_file=folder/'file-index.json')
         else:
             folder.mkdir(parents=True)
-            options=dict(compiler=dict(backend='ibcmd',executable=request['executable'],base_cf=str(cf)))
+            options=dict(compiler=dict(backend='ibcmd',executable=request['executable'],base_cf=str(cf)),
+                         compiler_timeout_seconds=request.get('compiler_timeout_seconds'))
             with ibcmd_backend.Compiler(options) as compiler:
-                report=compiler.export_configuration(cf,xml,state['platform'],allow_partial=True)
+                try:
+                    report=compiler.export_configuration(cf,xml,state['platform'],allow_partial=True)
+                except ibcmd_backend.CompilationRejected as error:
+                    if error.report is not None:
+                        with suppress(OSError):
+                            json_file(report_path,error.report)
+                    raise
+                json_file(report_path,report)
                 data=coverage(state,cf,xml,report,index_file=folder/'file-index.json')
                 restore_standalone(data,state,cf,xml,compiler)
         # This mode intentionally never decodes/rebuilds the complete CF.
         current,current_cf=cache.load_state()
         if current!=state or current_cf!=cf:raise ValueError('Cache changed during partial export')
-        json_file(folder/'export-report.json',report)
         json_file(folder/'coverage.json',data)
         checksum=limits.file_digest(folder/'coverage.json')
         marker=dict(schema=1,baseline_id=identity,coverage_sha256=checksum)
@@ -402,6 +425,13 @@ def materialization_files(data,wanted):
             if name not in data.get('vendor_support',{}) and owners.intersection(row['owner_ids'])}
 
 
+def verify_working_directory(folder, target):
+    marker = target/MARKER
+    if (target.is_symlink() or target.resolve() != target or marker.is_symlink()
+            or not marker.is_file() or marker.read_bytes() != (folder/'xml'/MARKER).read_bytes()):
+        raise ValueError('Working directory belongs to another partial baseline')
+
+
 def materialize(request):
     """Copy selected owners for editing. No CF compiler and no repository I/O."""
     want_root_plan=request.get('root_collection_plan',False)
@@ -417,9 +447,8 @@ def materialize(request):
         wanted=request.get('object_ids')
         if not isinstance(wanted,list) or not wanted or any(oid not in data['objects'] for oid in wanted):
             raise ValueError('Select existing partial baseline object_ids')
-        target=Path(basis['working_directory']);marker=target/MARKER
-        if target.is_symlink() or target.resolve()!=target or marker.is_symlink() or marker.read_bytes()!=(folder/'xml'/MARKER).read_bytes():
-            raise ValueError('Working directory belongs to another partial baseline')
+        target=Path(basis['working_directory'])
+        verify_working_directory(folder, target)
         selected=materialization_files(data,wanted)
         for name,row in selected.items():
             source=folder/'xml'/name

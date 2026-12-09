@@ -28,8 +28,8 @@ class RootRegistrationEditTests(unittest.TestCase):
         template=registrations.template(self.data,self.source,self.platform)
         self.assertEqual(template['collections']['Catalog'],dict(before=[CHILD],after=[CHILD]))
         changes=self.read([CHILD],[OTHER,CHILD])
-        self.assertEqual(registrations.replacements(changes),{CLASS:[OTHER,CHILD]})
-        self.assertEqual(self.read([CHILD,OTHER],[CHILD]),{})
+        self.assertEqual(registrations.replacements(changes.collections),{CLASS:[OTHER,CHILD]})
+        self.assertIsNone(self.read([CHILD,OTHER],[CHILD]))
 
     def test_stale_order_invalid_uuid_and_duplicate_member_fail(self):
         for left,right,message in (
@@ -65,6 +65,13 @@ class RootRegistrationEditTests(unittest.TestCase):
             targets[CHILD]['after']['name']='CatalogRenamed'
             proof=registrations.prove_renames(self.data,self.source,self.platform,targets,{},{})
         self.assertEqual(proof[CHILD],dict(class_id=CLASS,position=0,before='CatalogOld',after='CatalogRenamed'))
+        read=mock.Mock(side_effect=lambda ids:{oid:bodies[oid] for oid in ids})
+        with mock.patch.object(registrations.ibcmd_backend,'read_records',side_effect=AssertionError('No source CF')):
+            self.assertEqual(registrations.prove_renames(self.data,None,self.platform,targets,{},{},read_source=read),proof)
+            targets[CHILD]['after']['name']='cataloghidden'
+            with self.assertRaisesRegex(ValueError,'Root member name collides'):
+                registrations.prove_renames(self.data,None,self.platform,targets,{},{},read_source=read)
+        self.assertEqual(read.call_args_list,[mock.call({OID}),mock.call({CHILD,OTHER})]*2)
         current={oid:docs(oid,OID) for oid in (CHILD,OTHER)}
         for position,(oid,name) in enumerate(((CHILD,'CatalogOld'),(OTHER,'CatalogHidden'))):
             row=current[oid][0];row[2]=native.atom(CLASS);row[9]=native.atom(name,True);row[10]=native.atom(position)

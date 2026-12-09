@@ -11,7 +11,6 @@
   },
   "runtime": {
     "state_directory": "../.crs-operations",
-    "ibcmd": "C:/tools/ibcmd-rs.exe",
-    "module_path": "../oscript_modules"
+    "ibcmd": "C:/tools/ibcmd-rs.exe"
   }
 }

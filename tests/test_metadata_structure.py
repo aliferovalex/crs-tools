@@ -1,9 +1,12 @@
 """Schema availability is distinct from verified native write coverage."""
 import importlib.util, sys, unittest
 from pathlib import Path
+from xml.etree import ElementTree as ET
 root=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(next((root/'src').rglob('metadata_structure.py')).parent))
 import metadata_structure as structure
+import metadata_identifiers
+import object_view_context
 spec=importlib.util.spec_from_file_location('schema_map_builder',root/'tools'/'build_metadata_structure.py')
 builder=importlib.util.module_from_spec(spec);spec.loader.exec_module(builder)
 
@@ -50,13 +53,32 @@ class MetadataStructureTests(unittest.TestCase):
         routes=structure.stored_routes();pairs={(row['owner'],row['collection']) for row in routes}
         self.assertIn(('Subsystem','Subsystem'),pairs)
         self.assertIn(('Catalog','Form'),pairs)
-        self.assertIn(('CalculationRegister','Recalculation'),pairs)
+        recalculation=next(row for row in routes if (row['owner'],row['collection'])==('CalculationRegister','Recalculation'))
+        self.assertEqual(recalculation['class_id'],metadata_identifiers.class_id('Recalculation'))
         self.assertNotIn(('ExternalDataProcessor','Form'),pairs)
         self.assertNotIn(('ExternalReport','Form'),pairs)
         missing={(row['owner'],row['collection']) for row in routes if not row['class_id']}
-        self.assertEqual(missing,{('CalculationRegister','Recalculation')})
+        self.assertEqual(missing,set())
         routes[0]['owner']='Changed'
         self.assertNotEqual(structure.stored_routes()[0]['owner'],'Changed')
+
+    def test_recalculation_reads_as_a_stored_child_instead_of_a_body_dependency(self):
+        parent='c8821943-def5-4b6d-a260-819260b5dad8'
+        child='da257021-a623-404c-82f1-0ad88e813092'
+        cls='274bf899-db0e-4df6-8ab5-67bf6371ec0b'
+        # Collection as stored in the native 8.5.1.1529 CalculationRegister.
+        native=b'{274bf899-db0e-4df6-8ab5-67bf6371ec0b,1,da257021-a623-404c-82f1-0ad88e813092}'
+        self.assertEqual(metadata_identifiers.class_labels()[cls],'Recalculation')
+        plan=object_view_context.plan(native,parent,'CalculationRegister','8.5.1.1529')
+        self.assertEqual(plan,dict(collections=[dict(class_id=cls,tag='Recalculation',ids=[child])],references=[]))
+        ns='http://v8.1c.ru/8.3/MDClasses';q='{'+ns+'}'
+        stub=f'<MetaDataObject xmlns="{ns}"><CalculationRegister uuid="{parent}"/></MetaDataObject>'.encode()
+        descriptions={child:dict(class_id=cls,parent_id=parent,name='CRSAPI_Recalculation')}
+        bound=object_view_context.bind_children(stub,parent,plan['collections'],descriptions)
+        self.assertEqual(ET.fromstring(bound)[0].findtext(f'{q}ChildObjects/{q}Recalculation'),'CRSAPI_Recalculation')
+        descriptions[child]['class_id']=metadata_identifiers.class_id('Catalog')
+        with self.assertRaisesRegex(ValueError,'class/parent differs'):
+            object_view_context.bind_children(stub,parent,plan['collections'],descriptions)
 
     def test_characteristic_collections_match_verified_owner_specific_slots(self):
         rules={r['xml_name']:r['native'] for r in structure.profile('ChartOfCharacteristicType')['collections']}

@@ -5,7 +5,8 @@ import hashlib
 import uuid
 import external_data
 import native_metadata as s
-import serialization_context
+import repository_metadata
+import xml_compare
 
 MAX_DIFF_TEXT = 512 * 1024
 
@@ -13,49 +14,84 @@ MAX_DIFF_TEXT = 512 * 1024
 def stream_manifest(request):
     oid = str(uuid.UUID(request['object_id']))
     raw = s.decode_storage(request['snapshot'])
-    row = external_data.extract_many(raw, {oid}, partial_externals=not request.get('complete', False))[oid]
-    metadata, _ = s.read_record(raw, 12)
-    m = s.Parser(metadata.decode('utf-8-sig')).documents()[0]
-    if s.val(m[1]) != oid:
-        raise ValueError('Unexpected first snapshot object')
-    refs = serialization_context.external_versions(m[11])
-    return dict(streams=[dict(name=name, version=uuid.UUID(version).bytes_le.hex()+'00000000')
+    index=external_data.version_index(raw)
+    _,docs,_,_=next(external_data.iter_native(index,{oid},partial_externals=not request.get('complete',False),
+                                              stream_filter=lambda *_:False))
+    m=docs[0]
+    refs = repository_metadata.stream_versions(m)
+    return dict(streams=[dict(name=name, version=version)
                          for name, version in sorted(refs.items())],
-                original=row['original'], local=row['local'])
+                original=repository_metadata.exposed_version(m,7),local=repository_metadata.exposed_version(m,8))
 
 
-def text_diff(before, after, name, *, before_name=None):
+def text_diff_lines(before, after, name, *, before_name=None):
     lines = difflib.unified_diff(before.splitlines(True), after.splitlines(True),
                                  fromfile='before/'+(before_name or name), tofile='after/'+name)
     # difflib leaves unterminated source lines unterminated too. Preserve that
     # fact explicitly, otherwise the removed/added lines run into one another.
-    return ''.join(line if line.endswith('\n') else line+'\n\\ No newline at end of file\n'
-                   for line in lines)
+    for line in lines:
+        yield line if line.endswith('\n') else line+'\n\\ No newline at end of file\n'
+
+
+def text_diff(before, after, name, *, before_name=None):
+    return ''.join(text_diff_lines(before,after,name,before_name=before_name))
+
+
+def unavailable_source_note(name,proof):
+    return ('Original XML unavailable for '+proof.get('source_path',name)+'. Whole replacement of native stream '+proof['stream']
+            +' (version '+proof['version']+', SHA-256 '+proof['sha256']+').\n')
+
+
+def file_diff_lines(before,after,name,*,before_name=None):
+    if before==after:return iter(())
+    if xml_compare.opaque_companion(name):return None
+    try:
+        left=before.decode('utf-8-sig');right=after.decode('utf-8-sig')
+        for value in (left,right):
+            if any(ord(c)<32 and c not in '\r\n\t' for c in value):return None
+    except UnicodeDecodeError:
+        return None
+    return text_diff_lines(left.replace('\r\n','\n'),right.replace('\r\n','\n'),name,before_name=before_name)
 
 
 def file_diff(before,after,name,*,before_name=None):
     """Review complete text files; opaque binary payloads get a file-level marker."""
-    if before==after:return ''
-    try:
-        left=before.decode('utf-8-sig');right=after.decode('utf-8-sig')
-        if any(ord(c)<32 and c not in '\r\n\t' for c in left+right):raise ValueError('Binary file')
-    except (UnicodeDecodeError,ValueError):return 'Binary file '+name+' changed\n'
-    return text_diff(left.replace('\r\n','\n'),right.replace('\r\n','\n'),name,before_name=before_name)
+    lines=file_diff_lines(before,after,name,before_name=before_name)
+    return 'Binary file '+name+' changed\n' if lines is None else ''.join(lines)
+
+
+def native_file_changes(bindings,changed,unchanged):
+    """Choose one visible path per changed record with unchanged whole files."""
+    text_changes=set()
+    native_changes={}
+    candidates=((name,key) for name,key in bindings.items() if key in changed)
+    for name,key in sorted(candidates,key=lambda row:(row[0].count('/'),row[0])):
+        if not unchanged(name):
+            text_changes.add(key)
+        else:
+            native_changes.setdefault(key,name)
+    return {name:key for key,name in native_changes.items() if key not in text_changes}
+
+
+def native_file_note(name,key):
+    return 'Native record changed: '+name+' ['+key+']\n'
 
 
 def snapshot(encoded, oid):
-    row = external_data.extract(s.decode_storage(encoded), oid)
+    data = encoded if isinstance(encoded, external_data.VersionIndex) else s.decode_storage(encoded)
+    row = external_data.extract(data, oid)
     streams = {'$body': s.inflate(base64.b64decode(row['data'], validate=True))}
     for stream in row['externals']:
         streams[stream['name']] = s.inflate(base64.b64decode(stream['data'], validate=True))
     return row, streams
 
 
-def value(raw):
+def value(raw, *, include_payloads=True):
     if raw is None:
         return None
-    result = dict(size=len(raw), sha256=hashlib.sha256(raw).hexdigest(),
-                  data=base64.b64encode(raw).decode('ascii'))
+    result = dict(size=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+    if include_payloads:
+        result['data'] = base64.b64encode(raw).decode('ascii')
     try:
         text = raw.decode('utf-8-sig')
         if any(ord(c) < 32 and c not in '\r\n\t' for c in text):
@@ -64,6 +100,22 @@ def value(raw):
     except (UnicodeDecodeError, ValueError):
         result['format'] = 'binary'
     return result
+
+
+def comparison_record(before, after, name, *, include_payloads):
+    a = value(before, include_payloads=include_payloads)
+    b = value(after, include_payloads=include_payloads)
+    row = dict(before=a, after=b, action='create' if a is None else 'delete' if b is None else 'modify')
+    sides = [side for side in (a, b) if side is not None]
+    if all(side['format'] == 'text' for side in sides):
+        if sum(side['size'] for side in sides) <= MAX_DIFF_TEXT:
+            row['diff'] = text_diff(a['text'] if a else '', b['text'] if b else '', name)
+        else:
+            row['diff_omitted'] = 'text_size_limit'
+    if not include_payloads:
+        for side in sides:
+            side.pop('text', None)
+    return row
 
 
 def compare(request):
@@ -75,22 +127,17 @@ def compare(request):
     new_meta, new = snapshot(after, oid) if after is not None else (None, {})
     if old_meta and new_meta and old_meta['class_id'] != new_meta['class_id']:
         raise ValueError('Object class changed for the same UUID')
+    include_payloads = request.get('include_payloads', True)
     changes = []
     for name in sorted(set(old) | set(new)):
         left, right = old.get(name), new.get(name)
         if left == right:
             continue
-        row = dict(name=name, action='create' if left is None else 'delete' if right is None else 'modify',
-                   before=value(left), after=value(right))
-        sides = [side for side in (row['before'], row['after']) if side is not None]
-        if all(side['format'] == 'text' for side in sides):
-            if sum(side['size'] for side in sides) <= MAX_DIFF_TEXT:
-                a = row['before']['text'] if left is not None else ''
-                b = row['after']['text'] if right is not None else ''
-                row['diff'] = text_diff(a, b, name)
-            else:
-                row['diff_omitted'] = 'text_size_limit'
-        changes.append(row)
+        changes.append(dict(name=name, **comparison_record(left, right, name, include_payloads=include_payloads)))
+    if not include_payloads:
+        for metadata in (old_meta, new_meta):
+            if metadata is not None:
+                del metadata['data'], metadata['externals']
     return dict(object_id=oid, action='create' if before is None else 'delete' if after is None else 'modify',
                 before=old_meta, after=new_meta, streams=changes,
                 content_changed=bool(changes), representation='native')

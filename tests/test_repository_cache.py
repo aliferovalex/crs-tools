@@ -9,14 +9,22 @@ import sys
 import tempfile
 import unittest
 import uuid
+import zlib
 from unittest import mock
+from xml.etree import ElementTree as ET
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
+import agent_preparation
 import repository_cache as cache
 import ibcmd_backend
 import metadata_identifiers
 import native_metadata as s
 import external_data
+from file_exchange import RepositoryHTTPError
+from native_storage_file import FileStorage
+from repository_objects import NS, Q, RepositoryObjects
+import resource_limits
 
 ROOT='11111111-1111-4111-8111-111111111111'
 CHILD='22222222-2222-4222-8222-222222222222'
@@ -38,13 +46,33 @@ def docs(oid,parent,version=OLD,streams=None):
 def context(objects):return base64.b64encode(s.storage([s.text_bytes(row) for row in objects.values()],s.text_bytes([[s.atom(0)]]))).decode()
 
 
-def snapshot(oid,description,body,streams=None):
+def snapshot(oid,description,body,streams=None,*,packed_streams=None):
     streams=streams or {};meta=s.text_bytes(description);body=s.compress(body)
+    packed_streams=packed_streams or {}
     payloads=[meta,body];a=s.atom
     manifest=[a(0),a(1),a(oid),a(hashlib.sha1(meta).hexdigest(),True),a(hashlib.sha1(body).hexdigest(),True),a(len(streams))]
     for name,raw in streams.items():
-        packed=s.compress(raw);payloads.append(packed);manifest.extend([a(name,True),a(hashlib.sha1(packed).hexdigest(),True)])
+        packed=packed_streams[name] if name in packed_streams else s.compress(raw)
+        payloads.append(packed);manifest.extend([a(name,True),a(hashlib.sha1(packed).hexdigest(),True)])
     return base64.b64encode(s.storage(payloads,s.text_bytes([manifest]))).decode()
+
+
+def joined_snapshots(values):
+    a=s.atom;payloads={};manifest=[a(0),a(len(values))]
+    for item in values:
+        records,entry=external_data.records(base64.b64decode(item))
+        _,meta,body,streams=next(external_data.manifest_entries(records,entry))
+        for name in (meta,body,*streams.values()):payloads[name]=records[name]
+        manifest.extend(entry[2:])
+    return base64.b64encode(s.storage(list(payloads.values()),s.text_bytes([manifest]))).decode()
+
+
+def snapshot_descriptor(oid, description):
+    fields = description[0]
+    return dict(id=oid,class_id=s.val(fields[2]),parent_id=s.val(fields[3]),owner_id=s.val(fields[4]),
+                version=int(s.val(fields[5])),own_version=int(s.val(fields[6])),name='Object',pos=0,
+                original=uuid.UUID(s.val(fields[7])).bytes_le.hex()+'00000000',
+                local=uuid.UUID(s.val(fields[8])).bytes_le.hex()+'00000000')
 
 
 class CacheTests(unittest.TestCase):
@@ -70,6 +98,105 @@ class CacheTests(unittest.TestCase):
         source=self.cache.source(dict(self.request,snapshot_ids=[]))
         return dict(self.request,storage=source['storage'],repository_version_after=OLD)
 
+    def test_revision6_cache_preserves_packed_streams_through_bootstrap_and_refresh(self):
+        import configuration_export
+        import export_snapshot
+        import partial_baseline
+        import repository_metadata
+
+        def pack_uncompressed(raw):
+            compressor=zlib.compressobj(0,zlib.DEFLATED,-15)
+            return compressor.compress(raw)+compressor.flush()
+
+        def checksum(value):
+            return hashlib.sha1(value).hexdigest()
+
+        def token(value):
+            return s.atom(base64.b64encode(bytes.fromhex(value)).decode('ascii'))
+
+        first,second=CHILD+'.0',CHILD+'.1'
+        streams={first:b'first stream'*80,second:b'second stream'*80}
+        original_packed={name:pack_uncompressed(raw) for name,raw in streams.items()}
+        objects=copy.deepcopy(self.objects)
+        for header,*_ in objects.values():
+            header[0]=s.atom(6)
+            header[7:9]=[token(uuid.UUID(value).bytes_le.hex()+suffix)
+                         for value,suffix in ((OLD,'000000aa'),(NEW,'000000bb'))]
+        refs=objects[CHILD][0][11]
+        refs[2]=token(checksum(original_packed[first]));refs[4]=token(checksum(original_packed[second]))
+        archive=self.work/'revision6.bin'
+        archive.write_bytes(base64.b64decode(joined_snapshots((snapshot(ROOT,objects[ROOT],self.image[ROOT]),
+            snapshot(CHILD,objects[CHILD],self.image[CHILD],streams,packed_streams=original_packed)))))
+        revision6=cache.Cache(self.work/'cache6')
+        request=dict(self.request,context=context(objects),platform='8.3.27.1936',storage_file=str(archive),repository_version_after=OLD)
+        result=revision6.bootstrap(request)
+        state,_,cf=revision6.load_metadata()
+        self.assertEqual(state['generation'],result['generation'])
+        self.assertEqual(state['objects'][CHILD]['externals'],{name:checksum(packed) for name,packed in original_packed.items()})
+        self.assertEqual(export_snapshot.expected_versions(state),configuration_export.source_versions(objects))
+        self.assertEqual(partial_baseline.native_versions(cf,state),cache.record_versions(state['objects']))
+        with ibcmd_backend.open_cf_records(cf) as read:
+            for name,packed in original_packed.items():self.assertEqual(read(name),(packed,streams[name]))
+
+        # A repacked stream has a new version even when its decoded data repeats.
+        changed=s.compress(streams[first]);self.assertNotEqual(changed,original_packed[first])
+        refs[2]=token(checksum(changed))
+        request.update(context=context(objects),repository_version=NEW,repository_version_after=NEW)
+        plan=revision6.plan(request)
+        self.assertFalse(plan['body_ids'])
+        self.assertEqual(plan['fetch'],[dict(object_id=CHILD,streams=[dict(name=first,version=checksum(changed))])])
+        request.update(generation=plan['generation'],context_sha256=plan['context_sha256'])
+        partial=self.work/'changed-revision6.bin'
+        pointer=(revision6.directory/'current.json').read_bytes()
+        for packed,valid in [(original_packed[first],False),(changed,True)]:
+            partial.write_bytes(base64.b64decode(snapshot(CHILD,objects[CHILD],self.image[CHILD],
+                {first:streams[first]},packed_streams={first:packed})))
+            selected={CHILD:external_data.VersionIndex(FileStorage(partial))}
+            if valid:
+                result=revision6.update(request,native_snapshots=selected)
+                self.assertEqual(result['fetched_streams'],[first])
+            else:
+                with self.assertRaisesRegex(ValueError,'Cache packed stream SHA-1 differs'):
+                    revision6.update(request,native_snapshots=selected)
+                self.assertEqual((revision6.directory/'current.json').read_bytes(),pointer)
+
+        restored=self.work/'restored-revision6.bin'
+        revision6.source(dict(request,snapshot_ids=[],storage_output=str(restored)))
+        index=external_data.VersionIndex(FileStorage(restored))
+        oid,header,_,packed=next(external_data.iter_native(index,{CHILD}))
+        self.assertEqual(oid,CHILD)
+        self.assertEqual(s.text_bytes(header),s.text_bytes(objects[CHILD]))
+        self.assertEqual(packed,{first:changed,second:original_packed[second]})
+        self.assertEqual(repository_metadata.stream_versions(header[0]),{name:checksum(value) for name,value in packed.items()})
+        sources=revision6.source(dict(request,snapshot_ids=[CHILD]))['snapshots']
+        self.assertEqual(sources[0]['description']['local'],repository_metadata.version_bytes(header[0],8).hex())
+        state,_,cf=revision6.load_metadata()
+        revision6_seed=cache.Cache(self.work/'cache6-seed')
+        revision6_seed.initialize(dict(request,seed_cf=str(cf)))
+        self.assertEqual(revision6_seed.load_metadata()[0]['objects'],state['objects'])
+
+    def test_complete_source_reads_native_records_from_bound_cf(self):
+        state, cf = self.cache.load_state()
+        generation = state['generation']
+        stream_name = CHILD+'.0'
+        with self.cache.open_preparation_source(self.request,self.objects,cf,generation) as (image,index):
+            [(oid,description,body,streams)] = external_data.iter_native(
+                index,{CHILD},stream_filter=lambda _,name:name==stream_name)
+            self.assertEqual(oid,CHILD)
+            self.assertEqual(s.text_bytes(description),s.text_bytes(self.objects[CHILD]))
+            self.assertEqual(s.inflate(body),image[CHILD])
+            self.assertEqual({name:s.inflate(packed) for name,packed in streams.items()},
+                             {stream_name:self.image[stream_name]})
+
+        updated = dict(self.objects)
+        updated[CHILD] = docs(CHILD,ROOT,version=NEW,streams={CHILD+'.0':OLD,CHILD+'.1':OLD})
+        with self.assertRaisesRegex(ValueError,'Refresh cache'):
+            with self.cache.open_preparation_source(self.request,updated,cf,generation):
+                self.fail('Changed object version accepted')
+        with self.assertRaisesRegex(ValueError,'generation changed'):
+            with self.cache.open_preparation_source(self.request,self.objects,cf,'old-generation'):
+                self.fail('Inactive generation accepted')
+
     def test_file_source_and_bootstrap_do_not_exchange_aggregate_base64(self):
         from native_storage_file import FileStorage
         path=self.work/'source.bin'
@@ -87,10 +214,19 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(encoded['storage']),path.read_bytes())
         request=dict(self.request,storage_file=str(path),repository_version_after=OLD)
         fresh=cache.Cache(self.work/'file-bootstrap')
-        fresh.bootstrap(request)
+        # CF member headers include local temporary-file timestamps.
+        with mock.patch.object(ibcmd_backend.cf_container,'epoch2int',return_value=0), \
+             mock.patch.object(fresh,'publish',wraps=fresh.publish) as publish:
+            result=fresh.bootstrap(request)
+        members=publish.call_args.args[0]
+        self.assertTrue(all(isinstance(members[name],ibcmd_backend.RecordUpdate) for name in set(self.image)-cache.SERVICE))
         _,image,_=fresh.load()
         for name in set(self.image)-cache.SERVICE:self.assertEqual(image[name],self.image[name])
         self.assertEqual(external_data.extract(FileStorage(path),CHILD)['object_id'],CHILD)
+        reference=self.work/'eager.cf'
+        with mock.patch.object(ibcmd_backend.cf_container,'epoch2int',return_value=0):
+            ibcmd_backend.write_cf(reference,{name:image[name] for name in members})
+        self.assertEqual(Path(result['base_cf']).read_bytes(),reference.read_bytes())
 
     def test_file_source_rejects_late_checksum_and_leaves_no_output(self):
         state,cf=self.cache.load_state()
@@ -166,6 +302,68 @@ class CacheTests(unittest.TestCase):
             with self.subTest(extra=list(extra)),self.assertRaises(ValueError):fresh.bootstrap(dict(request,**extra))
             self.assertFalse((fresh.directory/'current.json').exists())
 
+    def test_file_bootstrap_rejects_changed_input_and_removes_incomplete_cf(self):
+        source=self.work/'version.bin'
+        source.write_bytes(base64.b64decode(self.bootstrap_request()['storage']))
+        request=dict(self.request,storage_file=str(source),repository_version_after=OLD)
+        fresh=cache.Cache(self.work/'rejected-bootstrap')
+        write=ibcmd_backend.write_cf
+
+        def mutate(*args,**kwargs):
+            with source.open('ab') as stream:stream.write(b'changed after bootstrap verification')
+            return write(*args,**kwargs)
+
+        with mock.patch.object(ibcmd_backend,'write_cf',side_effect=mutate), \
+             self.assertRaisesRegex(ValueError,'Storage file changed after validation'):
+            fresh.bootstrap(request)
+        self.assertFalse((fresh.directory/'current.json').exists())
+        self.assertEqual(list((fresh.directory/'generations').iterdir()),[])
+
+    def test_file_cache_uses_explicit_total_limits_and_keeps_memory_defaults(self):
+        initial=self.bootstrap_request()
+        source=self.work/'native-version.bin'
+        source.write_bytes(base64.b64decode(initial['storage']))
+        request={key:value for key,value in initial.items() if key!='storage'}
+        request['storage_file']=str(source)
+        fresh=cache.Cache(self.work/'file-cache');projected=self.work/'projected.bin'
+        with resource_limits.scope({}),mock.patch.multiple(ibcmd_backend,MAX_CF_BYTES=64,MAX_IMAGE_BYTES=64):
+            fresh.bootstrap(request)
+            state,cf=fresh.load_state()
+            self.assertGreater(cf.stat().st_size,64)
+            with fresh.open_image(state,cf) as image:
+                self.assertEqual(image[CHILD],self.image[CHILD])
+            fresh.source(dict(self.request,snapshot_ids=[],storage_output=str(projected)))
+            with self.assertRaisesRegex(ValueError,'oversized'):
+                fresh.load()
+            with self.assertRaisesRegex(ValueError,'Oversized decoded initial'):
+                cache.Cache(self.work/'memory-cache').bootstrap(initial)
+        for policy,error in ((dict(image_bytes=64),'Oversized decoded initial'),(dict(cf_bytes=64),'Oversized ibcmd result')):
+            rejected=cache.Cache(self.work/next(iter(policy)))
+            with resource_limits.scope(policy),self.assertRaisesRegex(ValueError,error):rejected.bootstrap(request)
+            self.assertFalse((rejected.directory/'current.json').exists())
+        disk=cache.Cache(self.work/'disk-full-cache')
+        with mock.patch.object(resource_limits.OutputSpace,'require',side_effect=ValueError('Insufficient disk space')):
+            with self.assertRaisesRegex(ValueError,'Insufficient disk space'):disk.bootstrap(request)
+        self.assertFalse((disk.directory/'current.json').exists())
+        self.assertEqual(list((disk.directory/'generations').iterdir()),[])
+
+    def test_file_source_can_exceed_default_container_size_and_checks_disk(self):
+        image=dict(self.image);image[CHILD+'.0']=os.urandom(16384)
+        self.cache.publish(image,self.cache.load_state()[0])
+        args=dict(self.request,snapshot_ids=[]);output=self.work/'large-file-source.bin'
+        with resource_limits.scope({}),mock.patch.object(s,'MAX_STORAGE_BYTES',8192), \
+             mock.patch.object(external_data,'MAX_STORAGE_BYTES',8192):
+            self.cache.source(dict(args,storage_output=str(output)))
+            self.assertGreater(output.stat().st_size,8192)
+            with self.assertRaisesRegex(ValueError,'storage exceeds'):
+                self.cache.source(args)
+        blocked=self.work/'disk-full-source.bin'
+        with mock.patch.object(resource_limits.OutputSpace,'require',side_effect=ValueError('Insufficient disk space')):
+            with self.assertRaisesRegex(ValueError,'Insufficient disk space'):
+                self.cache.source(dict(args,storage_output=str(blocked)))
+        self.assertFalse(blocked.exists())
+        self.assertFalse(list(self.work.glob('disk-full-source.bin.*.tmp')))
+
     def test_unchanged_cache_needs_no_snapshots_or_repacking(self):
         plan=self.cache.plan(self.request)
         self.assertEqual(plan['fetch'],[])
@@ -194,6 +392,125 @@ class CacheTests(unittest.TestCase):
         _,image,_=self.cache.load()
         self.assertEqual(result['fetched_streams'],[CHILD+'.0']);self.assertEqual(image[CHILD+'.0'],b'changed stream')
         self.assertEqual(image[CHILD+'.1'],b'second');self.assertEqual(image[CHILD],self.image[CHILD])
+
+    def file_snapshot(self):
+        objects=copy.deepcopy(self.objects)
+        objects[CHILD][0][8]=s.atom(NEW)
+        objects[CHILD][0][11][2]=s.atom(NEW)
+        path=self.work/'selected.bin'
+        path.write_bytes(base64.b64decode(snapshot(CHILD,objects[CHILD],b'new body',{CHILD+'.0':b'new stream'})))
+        return context(objects),path,external_data.VersionIndex(FileStorage(path))
+
+    def test_python_refresh_uses_verified_files_and_preserves_unchanged_packed_records(self):
+        objects=copy.deepcopy(self.objects)
+        objects[ROOT][0][8]=objects[CHILD][0][8]=s.atom(NEW)
+        objects[CHILD][0][11][2]=s.atom(NEW)
+        new_stream=CHILD+'.0'
+        payloads={ROOT:snapshot(ROOT,objects[ROOT],b'new root'),
+                  CHILD:snapshot(CHILD,objects[CHILD],b'new body',{new_stream:b'new stream'})}
+        descriptions={oid:snapshot_descriptor(oid,description) for oid,description in objects.items()}
+        session=mock.Mock(platform=self.request['platform'])
+        session.version.return_value=NEW
+        repository=RepositoryObjects(session,self.work)
+        repository.repository_id=mock.Mock(return_value=REPO)
+        repository.context_graph=mock.Mock(return_value=context(objects))
+        repository.descriptions=mock.Mock(return_value=descriptions)
+        repository.version_storage=mock.Mock(side_effect=AssertionError('Unexpected complete version'))
+        calls=[]
+
+        def receive(method,write,build_params):
+            params=ET.Element('params',{'xmlns:crs':NS})
+            build_params(params)
+            params=ET.fromstring(ET.tostring(params))
+            requested=[row.find(Q+'first').get('value') for row in params.find(Q+'requested')]
+            streams={row.find(Q+'first').get('value'):
+                     [(item.find(Q+'first').get('value'),item.find(f'.//{Q}verID').get('value'))
+                      for item in row.find(f'{Q}second/{Q}externals')]
+                     for row in params.find(Q+'changes')}
+            calls.append((method,params.find(Q+'clientVerID').get('value'),requested,streams))
+            encoded=joined_snapshots([payloads[oid] for oid in requested])
+            write(f'<call_return xmlns="{NS}"><snapshots><data>{encoded}</data></snapshots></call_return>'.encode())
+
+        session.receive.side_effect=receive
+        old,_=ibcmd_backend.record_fingerprints(self.initial['base_cf'])
+        with mock.patch.object(ibcmd_backend,'MAX_CF_BYTES',64), \
+             mock.patch.object(cache,'inventory',wraps=cache.inventory) as inventory:
+            _,result,_=agent_preparation.refresh_cache(repository,dict(cache_directory=self.cache.directory))
+        self.assertEqual(inventory.call_count,2)  # Planning before the request, then validating the generation once.
+        self.assertEqual(calls,[('DevDepot_updateObjects',NEW,[ROOT,CHILD],
+                                {ROOT:[],CHILD:[(new_stream,uuid.UUID(NEW).bytes_le.hex()+'00000000')]})])
+        repository.version_storage.assert_not_called()
+        self.assertEqual(list(self.work.glob('cache-refresh-*')),[])
+        state,image,_=self.cache.load()
+        self.assertEqual(state['repository_version'],NEW)
+        self.assertEqual({name:image[name] for name in (ROOT,CHILD,new_stream)},
+                         {ROOT:b'new root',CHILD:b'new body',new_stream:b'new stream'})
+        actual,_=ibcmd_backend.record_fingerprints(result['base_cf'])
+        untouched=set(old)-{ROOT,CHILD,new_stream,'versions'}
+        self.assertEqual({name:actual[name] for name in untouched},{name:old[name] for name in untouched})
+
+    def test_batch_splits_only_when_reading_a_large_or_valid_incomplete_group(self):
+        repository=RepositoryObjects(mock.Mock(),self.work)
+        descriptions={oid:snapshot_descriptor(oid,row) for oid,row in self.objects.items()}
+        fetch=[dict(object_id=oid,streams=[]) for oid in descriptions]
+        encoded={oid:snapshot(oid,row,self.image[oid]) for oid,row in self.objects.items()}
+        for mode in ('413','subset','unexpected'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=self.work) as temporary:
+                calls=[]
+                def receive(path,rows,version):
+                    ids=[obj['id'] for obj,_ in rows]
+                    calls.append((ids,version))
+                    if len(ids)>1:
+                        if mode=='413':
+                            raise RepositoryHTTPError(413,'DevDepot_updateObjects')
+                        if mode=='subset':
+                            ids=ids[:1]
+                        else:
+                            ids=ids+[OTHER]
+                    values=[encoded.get(oid) or snapshot(oid,docs(oid,ROOT),b'extra') for oid in ids]
+                    path.write_bytes(base64.b64decode(joined_snapshots(values)))
+                    return external_data.VersionIndex(FileStorage(path))
+
+                with mock.patch.object(repository,'_receive_snapshots',side_effect=receive):
+                    if mode=='unexpected':
+                        with self.assertRaisesRegex(ValueError,'unrequested objects'):
+                            repository.cache_snapshots(descriptions,NEW,fetch,Path(temporary))
+                        self.assertEqual(calls,[([ROOT,CHILD],NEW)])
+                    else:
+                        indexes=repository.cache_snapshots(descriptions,NEW,fetch,Path(temporary))
+                        self.assertEqual(calls,[([ROOT,CHILD],NEW),([ROOT],NEW),([CHILD],NEW)])
+                        self.assertEqual({oid:list(index.entries) for oid,index in indexes.items()},
+                                         {ROOT:[ROOT],CHILD:[CHILD]})
+                        self.assertEqual(len(list(Path(temporary).iterdir())),2)
+
+    def test_native_snapshot_rejects_an_index_with_an_unplanned_object(self):
+        current,path,_=self.file_snapshot()
+        selected=base64.b64encode(path.read_bytes()).decode()
+        extra=snapshot(ROOT,self.objects[ROOT],self.image[ROOT])
+        path.write_bytes(base64.b64decode(joined_snapshots([selected,extra])))
+        index=external_data.VersionIndex(FileStorage(path))
+        request=dict(self.request,context=current,repository_version=NEW,repository_version_after=NEW)
+        plan=self.cache.plan(request)
+        request.update(generation=plan['generation'],context_sha256=plan['context_sha256'])
+        with self.assertRaisesRegex(ValueError,'snapshot object differs from plan'):
+            self.cache.update(request,native_snapshots={CHILD:index})
+        self.assertEqual(self.cache.load_state()[0]['generation'],self.initial['generation'])
+
+    def test_native_snapshot_replacement_rejects_source_changes_before_publish(self):
+        current,path,index=self.file_snapshot()
+        request=dict(self.request,context=current,repository_version=NEW,repository_version_after=NEW)
+        plan=self.cache.plan(request)
+        request.update(generation=plan['generation'],context_sha256=plan['context_sha256'])
+        replace=ibcmd_backend.replace_records
+
+        def mutate(*args,**kwargs):
+            with path.open('ab') as stream:stream.write(b'changed after cache verification')
+            return replace(*args,**kwargs)
+
+        with mock.patch.object(ibcmd_backend,'replace_records',side_effect=mutate), \
+             self.assertRaisesRegex(ValueError,'Storage file changed after validation'):
+            self.cache.update(request,native_snapshots={CHILD:index})
+        self.assertEqual(self.cache.load_state()[0]['generation'],self.initial['generation'])
 
     def test_new_and_deleted_entries_follow_the_complete_context(self):
         objects={ROOT:self.objects[ROOT],OTHER:docs(OTHER,ROOT,NEW)}
@@ -224,6 +541,17 @@ class CacheTests(unittest.TestCase):
     def test_cache_file_tampering_is_detected(self):
         path=Path(self.initial['base_cf']);path.write_bytes(path.read_bytes()+b'changed')
         with self.assertRaisesRegex(ValueError,'CF checksum'):self.cache.load()
+
+    def test_verified_image_checks_unread_entries_and_repeated_reads_share_size_budget(self):
+        state,path=self.cache.load_state()
+        with resource_limits.scope(dict(image_bytes=sum(map(len,self.image.values())))):
+            with self.cache.open_image(state,path) as image:
+                self.assertEqual(image[CHILD],self.image[CHILD])
+                self.assertEqual(image[CHILD],self.image[CHILD])
+        wrong=dict(state,entries=dict(state['entries'],**{CHILD+'.1':'0'*64}))
+        with self.assertRaisesRegex(ValueError,'Cache entry checksum mismatch'):
+            with self.cache.open_image(wrong,path):
+                self.fail('An unread stream hash was not verified')
 
     def test_missing_snapshot_or_unrequested_stream_cannot_advance_cache(self):
         objects=copy.deepcopy(self.objects);objects[CHILD][0][8]=s.atom(NEW)

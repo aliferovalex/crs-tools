@@ -1,6 +1,7 @@
 """Whole aggregate collections through addressed and partial preparation."""
 import os
 from pathlib import Path
+import re
 import unittest
 import uuid
 from unittest import mock
@@ -65,6 +66,13 @@ class RegisterAggregateTests(unittest.TestCase):
         self.assertEqual(dimensions, set() if empty else {dimension or self.dimension_id})
         self.assertEqual(observed, set() if empty else {self.aggregate_id})
 
+    def rename_dimension(self,declaration,old,new):
+        source=declaration.read_bytes()
+        pattern=rb'<((?:\w+:)?Name)>'+old.encode()+rb'</\1>'
+        renamed=re.sub(pattern,rb'<\1>'+new.encode()+rb'</\1>',source,count=1)
+        self.assertNotEqual(renamed,source)
+        declaration.write_bytes(renamed)
+
     def test_addressed_aggregate_change_uses_the_whole_file(self):
         self.life.promote_locally(self.create())
         self.resource.source_resource(self.oid, {self.key})
@@ -90,6 +98,86 @@ class RegisterAggregateTests(unittest.TestCase):
         self.assertEqual(result['changed_ids'], [self.oid])
         self.assertEqual(set(packet_objects(result)[self.oid][2]), {self.key, self.oid + '.0'})
         self.assertIn(page.relative_to(self.life.working).as_posix(), result['target_files'])
+
+    def test_addressed_aggregate_period_edit_uses_the_retained_dimension_uuid(self):
+        self.life.promote_locally(self.create())
+        self.resource.source_resource(self.oid, {self.key})
+        declaration=self.life.working/self.definition
+        self.rename_dimension(declaration,'Key','RenamedKey')
+        path=self.life.working/self.relative
+        retained=self.life.prepare()
+        self.assertNotIn(self.key,packet_objects(retained)[self.oid][2])
+        path.write_bytes(self.xml('Quarter'))
+        result=self.life.prepare()
+        self.assert_stream(result)
+        expected=self.xml('Quarter').replace(b'.Dimension.Key"',b'.Dimension.RenamedKey"')
+        self.assertTrue(xml_compare.file_equal(self.relative,result['target_files'][self.relative],expected))
+        self.assertEqual(path.read_bytes(),self.xml('Quarter'))
+
+    def test_partial_aggregate_dimension_rename_keeps_stream_and_independent_edit(self):
+        path=self.partial_basis(self.create())
+        declaration=self.case.working/self.definition
+        self.rename_dimension(declaration,'Key','RenamedKey')
+        path.write_bytes(self.xml())
+        result,compiled=self.case.prepare(compiler='ibcmd-bootstrap-inline')
+        self.assertEqual(compiled['changed_records'],[self.oid])
+        self.assertNotIn(self.key,packet_objects(result)[self.oid][2])
+        self.case.advance(result,compiled)
+        expected=self.xml().replace(b'.Dimension.Key"',b'.Dimension.RenamedKey"')
+        self.assertTrue(xml_compare.file_equal(self.relative,path.read_bytes(),expected))
+        self.rename_dimension(declaration,'RenamedKey','FinalKey')
+        submitted=self.xml('Quarter').replace(b'.Dimension.Key"',b'.Dimension.RenamedKey"')
+        path.write_bytes(submitted)
+        result,compiled=self.case.prepare()
+        self.assertEqual(set(compiled['changed_records']),{self.oid,self.key})
+        self.assert_stream(result)
+        self.assertEqual(path.read_bytes(),submitted)
+
+    def test_complete_aggregate_dimension_rename_keeps_stream_and_independent_edit(self):
+        import ibcmd_backend
+        import metadata_context
+        import repository_baseline
+        import repository_cache
+        from test_configuration_commit import CompleteStandaloneTests
+
+        self.partial_basis(self.create())
+        model=CompleteStandaloneTests()
+        model.cache=self.case.cache
+        model.executable=self.life.request['executable']
+        model.objects=metadata_context.context_objects(self.case.ctx)
+        state,source=model.cache.load_state()
+        old_version=repository_cache.versions(ibcmd_backend.read_records(source,{'versions'})['versions'])[self.key]
+        model.basis=repository_baseline.run(dict(mode='initialize',cache_directory=str(model.cache.directory),
+            generation=state['generation'],executable=model.executable,
+            working_directory=str(self.life.case.work/'complete-aggregates-working')))
+        model.working=Path(model.basis['working_directory'])
+        declaration=model.working/self.definition
+        resource=model.working/self.relative
+        native_before=self.life.model.image[self.key]
+        old='Key'
+        for edit,new in ((False,'RenamedKey'),(True,'FinalKey')):
+            with self.subTest(edit=edit):
+                self.rename_dimension(declaration,old,new)
+                saved=resource.read_bytes()
+                if edit:
+                    self.assertIn(b'>Month<',saved)
+                    resource.write_bytes(saved.replace(b'>Month<',b'>Quarter<'))
+                dto,packet=model.prepare_and_advance(direct_cache=True)
+                self.assertEqual(set(packet),{self.oid})
+                self.assertIn(self.relative,dto['projected_reference_files'])
+                if edit:
+                    self.assert_stream(dto)
+                else:
+                    self.assertNotIn(self.key,packet[self.oid][2])
+                    self.assertEqual(model.image[self.key],native_before)
+                expected=self.xml('Quarter' if edit else 'Month').replace(b'.Dimension.Key"',f'.Dimension.{new}"'.encode())
+                self.assertTrue(xml_compare.file_equal(self.relative,resource.read_bytes(),expected))
+                version=repository_cache.versions(model.image['versions'])[self.key]
+                if edit:
+                    self.assertNotEqual(version,old_version)
+                else:
+                    self.assertEqual(version,old_version)
+                old=new
 
     def test_partial_clear_keeps_the_empty_native_table_and_promotes(self):
         path = self.partial_basis(self.create())

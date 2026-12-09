@@ -5,14 +5,20 @@ from functools import lru_cache
 from html.parser import HTMLParser
 from xml.etree import ElementTree
 from xml.parsers import expat
+from xml.sax.saxutils import escape
 import xml_namespaces
 import xml_qnames
 import xml_type_text
 
 Q = '{' + xml_namespaces.MD + '}'
 PREDEF='{http://v8.1c.ru/8.3/xcf/predef}'
+ROLES='{http://v8.1c.ru/8.2/roles}'
 FORM='{http://v8.1c.ru/8.3/xcf/logform}'
+DCS_VALUE='{http://v8.1c.ru/8.1/data-composition-system/core}value'
+UI='http://v8.1c.ru/8.1/data/ui'
 EXTERNAL='{http://v8.1c.ru/8.3/xcf/extrnprops}'
+READABLE='{'+xml_namespaces.READABLE+'}'
+SPREADSHEET='{http://v8.1c.ru/8.2/data/spreadsheet}'
 XML_SPACE='{http://www.w3.org/XML/1998/namespace}space'
 TYPE_DECLARATIONS={xml_type_text.Q+'Type',xml_type_text.Q+'TypeSet'}
 TYPE_QUALIFIERS={xml_type_text.Q+name for name in
@@ -23,7 +29,8 @@ FORM_ROOT_ORDER={FORM+name:index for index,name in enumerate((
     'Title','Width','Height','WindowOpeningMode','EnterKeyBehavior','AutoSaveDataInSettings','SaveDataInSettings',
     'SaveWindowSettings','SettingsStorage','AutoTitle','AutoURL','Group','HorizontalSpacing','VerticalSpacing',
     'ChildItemsWidth','HorizontalAlign','VerticalAlign','AutoFillCheck','Customizable','Enabled','ChildrenAlign',
-    'CommandBarLocation','VerticalScroll','ScalingMode','ConversationsRepresentation','MobileDeviceCommandBarContent',
+    'ChildItemsTitleLocation','CommandBarLocation','VerticalScroll','ScalingMode','ConversationsRepresentation',
+    'MobileDeviceCommandBarContent',
     'CommandSet','ShowTitle','ShowCloseButton','CollapseItemsByImportanceVariant','CreateButtonsGroupTitle','WindowViewMode',
     'ShowCommandBar','AutoTime','UsePostingMode','RepostOnWrite','UseForFoldersAndItems','ReportResult','DetailsData',
     'ReportFormType','VariantAppearance','AutoShowState','CustomSettingsFolder','ReportResultViewMode',
@@ -31,11 +38,19 @@ FORM_ROOT_ORDER={FORM+name:index for index,name in enumerate((
     'Commands','Parameters','CommandInterface',
 ))}
 XML_START_TAG=re.compile(rb"""<(?:[^<>"']|"[^"]*"|'[^']*')*>""")
+XML_TAG_NAME=re.compile(rb'<[^\s/>]+')
+XML_ATTRIBUTE=re.compile(rb"""([^\s=]+)\s*=\s*("[^"]*"|'[^']*')""")
+XML_PREFIX_DECLARATION=re.compile(rb"""\s+xmlns:([^\s=]+)\s*=\s*(?:"[^"]*"|'[^']*')""")
+# Prefixes the ibcmd-rs WebService exporter uses from the document root.
+XDTO_ROOT_PREFIXES=('xs','v8','xsi','v8ui','app','cfg','ent','xr','xen','style','web','win','lf','cmi','sys','xpr')
 COMMAND_SECTIONS=('CommandsVisibility','CommandsPlacement','CommandsOrder','SubsystemsVisibility','SubsystemsOrder','GroupsOrder')
 XML_BINARY_FILES={'Ext/StandaloneConfigurationContent.bin':EXTERNAL+'StandaloneContent'}
 HELP_DOCTYPE=b'<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.0 Transitional//EN">'
 TEMPLATE_FILES='8eb4fad1-1fa6-403e-970f-2c12dbb43e23_files/'
 HTML_ATTRIBUTE=re.compile(r'''\s+([^\s/=>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?''')
+WSDL='{http://schemas.xmlsoap.org/wsdl/}'
+XSD_TAG='{'+xml_qnames.XSD+'}'
+WSDL_SCHEMA_QNAME_ATTRIBUTES=frozenset(('type','base','ref','itemType','substitutionGroup'))
 
 
 def template_page(raw):
@@ -72,8 +87,36 @@ def template_page(raw):
     return text.encode('latin-1')
 
 
+def opaque_companion(name):
+    """Recognize attachment slots in canonical configuration export paths."""
+    parts=str(name).replace('\\','/').split('/')
+    if len(parts)==4 and parts[0]=='WSReferences' and parts[2]=='Ext':
+        return parts[-1]!='WSDefinition.xml'
+    for index in range(0,len(parts)-2,2):
+        if parts[index]!='Ext':continue
+        resource=parts[index+1];tail=parts[index+2:]
+        if resource in ('Help','Template'):
+            return len(tail)>1 or Path(tail[0]).suffix.lower() not in ('.html','.htm')
+        return resource in ('Picture','Logo','MainSectionPicture','Splash','Flowchart')
+    return False
+
+
+def xml_source_file(name):
+    return Path(name).suffix.lower()=='.xml' and not opaque_companion(name)
+
+
 def xml_file(name):
-    return str(name).replace('\\','/') in XML_BINARY_FILES or Path(name).suffix.lower()=='.xml'
+    return str(name).replace('\\','/') in XML_BINARY_FILES or xml_source_file(name)
+
+
+def is_role_rights_file(name):
+    parts=str(name).replace('\\','/').split('/')
+    return len(parts)==4 and parts[0]=='Roles' and bool(parts[1]) and parts[-2:]==['Ext','Rights.xml']
+
+
+def is_ws_definition(name):
+    parts=str(name).replace('\\','/').split('/')
+    return len(parts)==4 and parts[0]=='WSReferences' and bool(parts[1]) and parts[-2:]==['Ext','WSDefinition.xml']
 
 
 @lru_cache(maxsize=1)
@@ -103,9 +146,9 @@ def standalone_order(children):
     return ordered
 
 
-def form_type_order(node,children,preserve):
+def grouped_type_order(node,children,preserve=False):
     """Group simple type declarations by tag and keep trailing qualifiers in place."""
-    if (node.tag!=FORM+'Type' or node.attrib or preserve or (node.text or '').strip()
+    if (node.attrib or preserve or (node.text or '').strip()
             or any((child.tail or '').strip() for child in children)):
         return children
     count=sum(child.tag in TYPE_DECLARATIONS for child in children)
@@ -116,6 +159,42 @@ def form_type_order(node,children,preserve):
             or not all(child.tag in TYPE_QUALIFIERS for child in qualifiers)):
         return children
     return sorted(declarations,key=lambda child:child.tag)+qualifiers
+
+
+def property_state_order(children):
+    states={index:child for index,child in enumerate(children) if child.tag==READABLE+'PropertyState'}
+    names=[]
+    for row in states.values():
+        if (row.attrib or (row.text or '').strip()
+                or [child.tag for child in row]!=[READABLE+'Property',READABLE+'State']
+                or any(child.attrib or len(child) or not child.text or (child.tail or '').strip() for child in row)):
+            return children
+        names.append(row[0].text)
+    if len(set(names))!=len(names):
+        return children
+    for index,row in zip(states,sorted(states.values(),key=lambda row:row[0].text)):
+        children[index]=row
+    return children
+
+
+def form_type_order(node,children,preserve):
+    return grouped_type_order(node,children,preserve) if node.tag==FORM+'Type' else children
+
+
+def form_group_order(node,children,preserve):
+    """Compare the two witnessed orders of the usual group's adjacent properties."""
+    if (node.tag!=FORM+'UsualGroup' or set(node.attrib)!={'name','id'} or preserve
+            or (node.text or '').strip() or any((child.tail or '').strip() for child in children)):
+        return children
+    format_tag,margin_tag = FORM+'Format',FORM+'ShowLeftMargin'
+    properties = [(index,child) for index,child in enumerate(children) if child.tag in (format_tag,margin_tag)]
+    if len(properties)!=2:
+        return children
+    (start,format_node),(end,margin) = properties
+    if (end!=start+1 or format_node.tag!=format_tag or margin.tag!=margin_tag
+            or format_node.attrib or margin.attrib or len(margin) or margin.text not in ('true','false')):
+        return children
+    return children[:start]+[margin,format_node]+children[end+1:]
 
 
 def form_root_order(node,children):
@@ -160,10 +239,90 @@ def stage_form_order(text):
     return _stage_element_order(text,root,moves) if moves else text
 
 
-def _stage_element_order(text,root,moves):
-    # ElementTree supplies the same eligibility rules as the comparator.
-    # Expat supplies UTF-8 offsets without re-rendering namespaces or text.
-    raw=text.encode('utf-8')
+def stage_form_source(path,raw):
+    """Present a whole equivalent Form.xml in the spelling ibcmd recognises."""
+    from form_standard_pictures import compiler_source
+
+    raw=compiler_source(raw)
+    if b'><' not in raw and b':Form' not in raw:
+        return raw
+    upper=raw.upper()
+    if b'<!DOCTYPE' in upper or b'<!ENTITY' in upper:
+        return raw
+    parser=expat.ParserCreate(encoding='UTF-8',namespace_separator='}')
+    parser.namespace_prefixes=True
+    edits={}
+    namespace_edits={}
+    explicit_layout_fields=set()
+    has_children=[]
+    supported=False
+    prefix=b''
+    original_default=None
+    form_namespace=FORM[1:-1].encode('utf-8')
+
+    def default_attribute(offset,end):
+        token=XML_START_TAG.match(raw,offset)
+        return next((attr for attr in XML_ATTRIBUTE.finditer(raw,end,token.end()) if attr[1]==b'xmlns'),None)
+
+    def opening(name,attributes):
+        nonlocal supported,prefix,original_default
+        offset=parser.CurrentByteIndex
+        if not has_children:
+            namespace,_,local=name.partition('}')
+            tag,_,alias=local.partition('}')
+            supported=namespace==FORM[1:-1] and tag=='Form' and attributes=={'version':'2.21'}
+            if supported and alias:
+                prefix=alias.encode('utf-8')+b':'
+                namespace_edits[offset+1]=(offset+1+len(prefix),b'')
+                end=offset+1+len(prefix)+len(b'Form')
+                default=default_attribute(offset,end)
+                quoted=b'"'+form_namespace+b'"'
+                if default is None:
+                    original_default=b'""'
+                    namespace_edits[end]=(end,b' xmlns='+quoted)
+                elif default[2][1:-1]!=form_namespace:
+                    original_default=default[2]
+                    namespace_edits[default.start(2)]=(default.end(2),quoted)
+        else:
+            has_children[-1]=True
+            if supported and raw[offset-1:offset]==b'>':edits[offset]=(offset,b'\n')
+            if len(has_children)==1 and prefix:
+                namespace,_,local=name.partition('}')
+                tag=local.partition('}')[0]
+                if namespace==FORM[1:-1] and tag in ('WindowOpeningMode','Group'):
+                    explicit_layout_fields.add(tag)
+                if original_default is not None:
+                    # Preserve the old namespace bindings within each child subtree.
+                    end=XML_TAG_NAME.match(raw,offset).end()
+                    if default_attribute(offset,end) is None:
+                        namespace_edits[end]=(end,b' xmlns='+original_default)
+        has_children.append(False)
+
+    def closing(_name):
+        offset=parser.CurrentByteIndex
+        if has_children.pop() and supported and raw[offset-1:offset+2]==b'></':
+            edits[offset]=(offset,b'\n')
+        if not has_children and prefix and raw[offset:offset+2]==b'</':
+            namespace_edits[offset+2]=(offset+2+len(prefix),b'')
+
+    parser.StartElementHandler=opening
+    parser.EndElementHandler=closing
+    try:parser.Parse(raw,True)
+    except expat.ExpatError:return raw
+    if len(explicit_layout_fields)<2:edits.update(namespace_edits)
+    if not edits:return raw
+    pieces=[]
+    previous=0
+    for start,(end,replacement) in sorted(edits.items()):
+        pieces.extend((raw[previous:start],replacement))
+        previous=end
+    pieces.append(raw[previous:])
+    staged=b''.join(pieces)
+    return staged if file_equal(path,raw,staged,document_form_defaults=False) else raw
+
+
+def element_spans(raw,root,selected):
+    """Find byte ranges for selected nodes of an already parsed UTF-8 document."""
     parser=expat.ParserCreate(encoding='UTF-8')
     nodes=iter(root.iter())
     frames=[]
@@ -174,7 +333,7 @@ def _stage_element_order(text,root,moves):
 
     def end(_name):
         node,offset=frames.pop()
-        if node in moves:
+        if node in selected:
             opening_end=XML_START_TAG.match(raw,offset).end()
             end=(opening_end if raw[opening_end-2:opening_end]==b'/>'
                  else raw.index(b'>',parser.CurrentByteIndex)+1)
@@ -183,6 +342,162 @@ def _stage_element_order(text,root,moves):
     parser.StartElementHandler=start
     parser.EndElementHandler=end
     parser.Parse(raw,True)
+    return spans
+
+
+def stage_xdto_type_prefixes(path, raw, root, scopes):
+    """Use the verified WebService export spelling for equivalent XDTO types."""
+    if len(root) != 1 or root[0].tag != Q+'WebService':
+        return raw
+    root_bindings = scopes.declarations[root]
+    root_prefixes = {root_bindings[prefix]:prefix for prefix in reversed(XDTO_ROOT_PREFIXES)
+                     if prefix in root_bindings}
+    aliases = set()
+    types = {}
+    depths = {Q+'XDTOReturningValueType':6, Q+'XDTOValueType':8}
+    for node in root[0].iter():
+        value = (node.text or '').strip()
+        if node.tag not in depths or node.attrib or len(node) or ':' not in value:
+            continue
+        prefix, _, _ = value.partition(':')
+        try:
+            uri, name = xml_qnames.xdto_type(value, scopes[node])
+        except ValueError:
+            return raw
+        target = root_prefixes.get(uri)
+        local = scopes.declarations[node]
+        if target is None:
+            target = f'd{depths[node.tag]}p1'
+            if prefix == target and local.get(target) == uri:
+                continue
+            namespace = escape(uri, {'"':'&quot;'})
+            declaration = (f' xmlns:{target}="{namespace}"'.encode('utf-8')
+                           if local.get(target) != uri else b'')
+        else:
+            if prefix == target and target not in local:
+                continue
+            declaration = b''
+        if prefix not in XDTO_ROOT_PREFIXES or prefix in local:
+            aliases.add((prefix, uri))
+        types[node] = (declaration, escape(target+':'+name).encode('utf-8'))
+    if not types:
+        return raw
+    selected = {node:set(scopes.declarations[node].items()) & aliases for node in root.iter()}
+    spans = element_spans(raw, root, types.keys() | {node for node, bindings in selected.items() if bindings})
+    edits = []
+    for node, (start, end) in spans.items():
+        opening_end = XML_START_TAG.match(raw, start).end()
+        prefixes = {prefix.encode('utf-8') for prefix, _ in selected[node]
+                    if node is not root or prefix not in XDTO_ROOT_PREFIXES}
+        tag = XML_PREFIX_DECLARATION.sub(lambda match: b'' if match[1] in prefixes else match[0],
+                                       raw[start:opening_end])
+        if node in types:
+            closing_start = raw.rindex(b'</', opening_end, end)
+            if b'<' in raw[opening_end:closing_start]:
+                return raw
+            declaration, value = types[node]
+            edits.append((start, closing_start, tag[:-1]+declaration+b'>'+value))
+        elif tag != raw[start:opening_end]:
+            edits.append((start, opening_end, tag))
+    parts = []
+    cursor = 0
+    for start, end, replacement in sorted(edits):
+        parts.extend((raw[cursor:start], replacement))
+        cursor = end
+    parts.append(raw[cursor:])
+    staged = b''.join(parts)
+    try:
+        return staged if file_equal(path, raw, staged, document_form_defaults=False) else raw
+    except (ValueError, ElementTree.ParseError):
+        return raw
+
+
+def stage_stored_child_groups(path, raw, root):
+    if len(root)!=1 or root[0].tag not in collection_children():
+        return raw
+    owner=root[0]
+    groups=owner.findall(Q+'ChildObjects')
+    if (len(groups)!=1 or groups[0].attrib or (groups[0].text or '').strip()
+            or any(node.get(XML_SPACE)=='preserve' for node in (root,owner))):
+        return raw
+    import metadata_structure
+
+    classes=metadata_structure.profile(owner.tag.removeprefix(Q))['collections']
+    tags={Q+row['xml_name'] for row in classes if row['storage']=='stored_name'}
+    children=[node for node in groups[0] if node.tag in tags]
+    if any(node.attrib or len(node) or not (node.text or '').strip() or (node.tail or '').strip() for node in children):
+        return raw
+    order={tag:index for index,tag in enumerate(dict.fromkeys(node.tag for node in children))}
+    ordered=sorted(children,key=lambda node:order[node.tag])
+    if children==ordered:
+        return raw
+    staged=_stage_element_order(raw.decode('utf-8'),root,dict(zip(children,ordered))).encode('utf-8')
+    return staged if file_equal(path,raw,staged) else raw
+
+
+def stage_metadata_layout(path, raw, *, xdto_types=False, child_groups=False):
+    """Reindent element-only metadata containers without rewriting their tags."""
+    if (not path.endswith('.xml') or path.startswith('.ibcmd/') or b'MetaDataObject' not in raw
+            or b'<!DOCTYPE' in raw.upper()):
+        return raw
+    try:
+        root, scopes = xml_namespaces.parse(raw.decode('utf-8-sig'))
+    except (UnicodeError, ElementTree.ParseError):
+        return raw
+    if root.tag != Q+'MetaDataObject' or root.get('version') not in ('2.20', '2.21'):
+        return raw
+    if xdto_types:
+        staged = stage_xdto_type_prefixes(path, raw, root, scopes)
+        if staged != raw:
+            raw = staged
+            root, _ = xml_namespaces.parse(raw.decode('utf-8-sig'))
+    if child_groups:
+        staged=stage_stored_child_groups(path,raw,root)
+        if staged!=raw:
+            raw=staged
+            root,_=xml_namespaces.parse(raw.decode('utf-8-sig'))
+    staged = stage_integration_channel_layout(path, raw, root)
+    if staged != raw:
+        raw = staged
+        root, _ = xml_namespaces.parse(raw.decode('utf-8-sig'))
+    spans = element_spans(raw, root, set(root.iter()))
+    edits = []
+
+    def indent(node, depth, preserve=False):
+        preserve = node.get(XML_SPACE, 'preserve' if preserve else 'default') == 'preserve'
+        if len(node) and not preserve:
+            start, end = spans[node]
+            cursor = XML_START_TAG.match(raw, start).end()
+            gaps = []
+            for child in node:
+                child_start, child_end = spans[child]
+                gaps.append((cursor, child_start, depth+1))
+                cursor = child_end
+            gaps.append((cursor, raw.rindex(b'</', cursor, end), depth))
+            if all(not raw[left:right].strip(b' \t\r\n') for left, right, _ in gaps):
+                for left, right, level in gaps:
+                    replacement = b'\r\n'+b'\t'*level
+                    if raw[left:right] != replacement:
+                        edits.append((left, right, replacement))
+        for child in node:
+            indent(child, depth+1, preserve)
+
+    indent(root, 0)
+    if not edits:
+        return raw
+    parts = []
+    cursor = 0
+    for start, end, replacement in sorted(edits):
+        parts.extend((raw[cursor:start], replacement))
+        cursor = end
+    parts.append(raw[cursor:])
+    staged = b''.join(parts)
+    return staged if file_equal(path, raw, staged, document_form_defaults=False) else raw
+
+
+def _stage_element_order(text,root,moves):
+    raw=text.encode('utf-8')
+    spans=element_spans(raw,root,moves)
     parts=[]
     offset=0
     for old,(start_at,end_at) in sorted(spans.items(),key=lambda item:item[1]):
@@ -194,30 +509,51 @@ def _stage_element_order(text,root,moves):
 
 
 def canonical(node,scopes=None,preserve=False,calculation_predefined=False,metadata_collections=False,
-              indexes=False,containers=(),collection_tags=None,*,managed_form=False,document_form=False):
+              indexes=False,containers=(),collection_tags=None,*,managed_form=False,document_form=False,wsdl_schema=False,
+              literal_values=()):
     attributes=dict(node.attrib)
     mode=node.get(XML_SPACE)
     if mode is not None:preserve=mode=='preserve'
     text=node.text or ''
+    if managed_form and node.tag==FORM+'MarkRequiredComplete' and not preserve and not attributes and not len(node):
+        text={'0':'false','1':'true'}.get(text,text)
     if (len(node) or node.tag in containers or indexes and node.tag in {EXTERNAL+name for name in ('AdditionalIndexes','AdditionalIndex','IndexedFields','AdditionalFields')}) and not preserve and not text.strip():text=''
     lexical_namespaces=[]
     if scopes is not None:
         bindings=xml_namespaces.context(scopes,node)
         kind=attributes.get(xml_qnames.XSI+'type')
         if kind is not None:attributes[xml_qnames.XSI+'type']=xml_qnames.qname(kind,bindings)
+        if wsdl_schema and node.tag.startswith(XSD_TAG):
+            for name in attributes.keys() & WSDL_SCHEMA_QNAME_ATTRIBUTES:
+                attributes[name]=xml_qnames.xdto_type(attributes[name],bindings)
         if node.tag in TYPE_DECLARATIONS:
             text=xml_type_text.canonical(xml_qnames.qname(text,bindings))
+        elif node.tag in xml_qnames.XDTO_TYPES and text.strip():
+            text=xml_qnames.xdto_type(text.strip(),bindings)
         elif attributes.get(xml_qnames.XSI+'type')==(xml_qnames.XSD,'QName'):
             text=xml_qnames.qname(text,bindings)
+        elif node.tag==DCS_VALUE and attributes.get(xml_qnames.XSI+'type')==(UI,'Color'):
+            prefix,separator,name=text.partition(':')
+            if separator and bindings.get(prefix)==UI+'/style':
+                text=(bindings[prefix],name)
         # Schema-specific values (for example style:NormalText) may also use
         # namespace prefixes. Keep their spelling and binding conservatively;
         # only known QName fields above are normalized to expanded names.
-        for value in [text,*attributes.values()]:
+        lexical_values=list(attributes.values())
+        if node not in literal_values:
+            lexical_values.append(text)
+        for value in lexical_values:
             if not isinstance(value,str):continue
             match=re.fullmatch(r'([^\W\d][\w.-]*):[^\W\d][\w.-]*',value,re.UNICODE)
             if match:lexical_namespaces.append((value,bindings.get(match[1])))
     ordered=list(node)
-    if managed_form:ordered=form_type_order(node,ordered,preserve)
+    if managed_form:
+        ordered=form_type_order(node,ordered,preserve)
+        ordered=form_group_order(node,ordered,preserve)
+    if (node.tag==Q+'InternalInfo' and not preserve and not attributes and not text.strip()
+            and not any((child.tail or '').strip() for child in ordered)):
+        text=''
+        ordered=property_state_order(ordered)
     if (node.tag==EXTERNAL+'StandaloneContent' and node.get('version') in ('2.20','2.21') and set(node.attrib)=={'version'}
             and not preserve and not text.strip() and not any((child.tail or '').strip() for child in ordered)):
         text=''
@@ -256,15 +592,8 @@ def canonical(node,scopes=None,preserve=False,calculation_predefined=False,metad
             ordered=sorted(ordered,key=lambda child:child.get('name'))
     # Exchange-plan membership is keyed by Metadata; native output can reorder
     # the records. Compare every unique member and its registration flag.
-    if (node.tag==EXTERNAL+'ExchangePlanContent' and node.get('version') in ('2.20','2.21') and set(node.attrib)=={'version'}
-            and not preserve and not text.strip() and not any((child.tail or '').strip() for child in ordered)):
-        def member(child):
-            if child.tag!=EXTERNAL+'Item' or child.attrib or (child.text or '').strip():return None
-            if [row.tag for row in child]!=[EXTERNAL+'Metadata',EXTERNAL+'AutoRecord']:return None
-            if any(row.attrib or len(row) or (row.tail or '').strip() for row in child):return None
-            return child[0].text if child[0].text and child[1].text in ('Allow','Deny','Auto') else None
-        names=[member(child) for child in ordered]
-        if all(names) and len(names)==len(set(names)):ordered=sorted(ordered,key=lambda child:child[0].text)
+    if node.tag==EXTERNAL+'ExchangePlanContent' and not preserve and exchange_members(node) is not None:
+        ordered=sorted(ordered,key=lambda child:child[0].text)
     # Compare proven defaults without filling omissions before compilation.
     if node.tag==FORM+'Form' and node.get('version')=='2.21' and not preserve:
         defaults=(('AutoTitle','true'),)
@@ -290,19 +619,204 @@ def canonical(node,scopes=None,preserve=False,calculation_predefined=False,metad
         tail=child.tail or ''
         tags=(collection_children().get(node.tag) if metadata_collections and set(node.attrib)=={'uuid'} and child.tag==Q+'ChildObjects' else None)
         value=canonical(child,scopes,preserve,calculation_predefined,metadata_collections,indexes,
-                        containers,tags,managed_form=managed_form)
+                        containers,tags,managed_form=managed_form,wsdl_schema=wsdl_schema,literal_values=literal_values)
         children.append([value,tail if preserve or tail.strip() else ''])
     return [node.tag,attributes,text,children,sorted(lexical_namespaces)]
 
 
-def document(text,*,document_form=False):
+def role_object_order(root,scopes):
+    """Sort whole blocks only in the known role envelope with unique names."""
+    if (root.tag!=ROLES+'Rights' or root.get('version') not in ('2.20','2.21')
+            or set(root.attrib)!={'version',xml_qnames.XSI+'type'} or (root.text or '').strip()
+            or xml_qnames.qname(root.get(xml_qnames.XSI+'type'),xml_namespaces.context(scopes,root))!=(ROLES[1:-1],'Rights')
+            or any((child.tail or '').strip() for child in root)):
+        return
+    flags=('setForNewObjects','setForAttributesByDefault','independentRightsOfChildObjects')
+    if ([node.tag for node in root[:3]]!=[ROLES+flag for flag in flags]
+            or any(node.attrib or len(node) or node.text not in ('false','true') for node in root[:3])):
+        return
+    objects={}
+    for row in root[3:]:
+        if row.tag!=ROLES+'object':break
+        if (row.attrib or (row.text or '').strip() or len(row)<2 or row[0].tag!=ROLES+'name'
+                or any(child.tag!=ROLES+'right' for child in row[1:]) or any((child.tail or '').strip() for child in row)):
+            return
+        name=row[0]
+        key=(name.text or '').casefold()
+        if name.attrib or len(name) or not key or name.text!=name.text.strip() or key in objects:
+            return
+        objects[key]=row
+    end=3+len(objects)
+    if all(child.tag==ROLES+'restrictionTemplate' for child in root[end:]):
+        root[3:end]=[objects[name] for name in sorted(objects)]
+
+
+def integration_channel_pairs(root):
+    """Find adjacent, independent channel scalars in either verified order."""
+    if root.tag!=Q+'MetaDataObject' or len(root)!=1 or root[0].tag!=Q+'IntegrationService':return
+    handler,direction=(Q+name for name in ('ReceiveMessageProcessing','MessageDirection'))
+    for fields in root[0].findall(f'{Q}ChildObjects/{Q}IntegrationServiceChannel/{Q}Properties'):
+        pair=[index for index,child in enumerate(fields) if child.tag in (handler,direction)]
+        if len(pair)!=2 or pair[1]!=pair[0]+1:continue
+        first,second=(fields[index] for index in pair)
+        if {first.tag,second.tag}=={handler,direction} and all(
+                not node.attrib and not len(node) and not (node.tail or '').strip() for node in (first,second)):
+            yield fields,pair[0],first,second
+
+
+def integration_channel_property_order(root):
+    """The schema and ibcmd export put these two channel scalars in opposite order."""
+    for fields,position,first,second in integration_channel_pairs(root):
+        if first.tag==Q+'MessageDirection':
+            fields[position:position+2]=[second,first]
+
+
+def stage_integration_channel_layout(path, raw, root):
+    pairs=[(first,second) for _,_,first,second in integration_channel_pairs(root)]
+    if not pairs:
+        return raw
+    spans=element_spans(raw,root,{node for pair in pairs for node in pair})
+    parts=[]
+    cursor=0
+    for first,second in pairs:
+        start,first_end=spans[first]
+        second_start,end=spans[second]
+        handler,direction=(first,second) if first.tag==Q+'ReceiveMessageProcessing' else (second,first)
+        handler_start,handler_end=spans[handler]
+        opening_end=XML_START_TAG.match(raw,handler_start).end()
+        handler_xml=raw[handler_start:handler_end]
+        if raw[opening_end:handler_end].startswith(b'</'):
+            handler_xml=raw[handler_start:opening_end-1]+b'/>'
+        direction_start,direction_end=spans[direction]
+        parts.extend((raw[cursor:start],raw[direction_start:direction_end],raw[first_end:second_start],handler_xml))
+        cursor=end
+    parts.append(raw[cursor:])
+    staged=b''.join(parts)
+    return staged if staged!=raw and file_equal(path,raw,staged,document_form_defaults=False) else raw
+
+
+def optional_predefined_section(parent, name):
+    sections = parent.findall(PREDEF+name)
+    if len(sections) != 1 or sections[0].attrib:
+        return None
+    section = sections[0]
+    if (section.text or '').strip() or any((child.tail or '').strip() for child in section):
+        return None
+    if not len(section):
+        parent.remove(section)
+        return None
+    return section
+
+
+def predefined_account_empty_sections(root):
+    """Normalize only the empty collections of complete account items."""
+    pending = list(root)
+    while pending:
+        item = pending.pop()
+        if (item.tag != PREDEF+'Item' or set(item.attrib) != {'id'} or (item.text or '').strip()
+                or any((child.tail or '').strip() for child in item)):
+            continue
+        optional_predefined_section(item, 'AccountingFlags')
+        dimensions = optional_predefined_section(item, 'ExtDimensionTypes')
+        if dimensions is not None:
+            for entry in dimensions:
+                if (entry.tag == PREDEF+'ExtDimensionType' and set(entry.attrib) == {'name'}
+                        and not (entry.text or '').strip() and not any((child.tail or '').strip() for child in entry)):
+                    optional_predefined_section(entry, 'AccountingFlags')
+        children = item.findall(PREDEF+'ChildItems')
+        if len(children) == 1 and not children[0].attrib and not (children[0].text or '').strip():
+            pending.extend(children[0])
+
+
+def standard_table_filter_defaults(root, owner):
+    """Designer prints a nil filter for standard tables that ibcmd omits."""
+    import native_form_bindings
+
+    collections=native_form_bindings.owners()[owner]['standard_collections']
+    paths={'Object.'+name for name in collections}
+    for table in root.iter(FORM+'Table'):
+        filters=table.findall(FORM+'RowFilter')
+        if table.findtext(FORM+'DataPath') not in paths or len(filters)!=1:
+            continue
+        node=filters[0]
+        if (node.attrib=={xml_qnames.XSI+'nil':'true'} and not len(node)
+                and not (node.text or '').strip() and not (node.tail or '').strip()):
+            table.remove(node)
+
+
+def spreadsheet_has_format_references(root):
+    return any(node.text!='0' or node.attrib or len(node)
+               for tag in ('formatIndex','defaultFormatIndex','f') for node in root.iter(SPREADSHEET+tag))
+
+
+def spreadsheet_empty_row(root):
+    """Designer materializes this placeholder for an otherwise empty unformatted sheet."""
+    rows = root.findall(SPREADSHEET+'rowsItem')
+    if (root.tag!=SPREADSHEET+'document' or root.attrib or len(rows)!=1
+            or root.find(SPREADSHEET+'format') is not None or spreadsheet_has_format_references(root)):
+        return
+    item = rows[0]
+    if [node.tag for node in item]!=[SPREADSHEET+'index',SPREADSHEET+'row']:
+        return
+    index, row = item
+    if len(index) or index.text!='0' or [node.tag for node in row]!=[SPREADSHEET+'empty']:
+        return
+    empty = row[0]
+    if (len(empty) or empty.text!='true' or (item.text or '').strip() or (row.text or '').strip()
+            or any(node.attrib or (node.tail or '').strip() for node in item.iter())):
+        return
+    root.remove(item)
+
+
+def webservice_package_order(root, scopes):
+    """Compare XDTO references and namespaces as separate ordered native lists."""
+    service = root[0]
+    properties = service.find(Q+'Properties')
+    packages = service.findall(Q+'Properties/'+Q+'XDTOPackages')
+    if len(packages) != 1:
+        return ()
+    package_list = packages[0]
+    typed = {item: xml_qnames.package_item_value(item, scopes) for item in package_list}
+    literals = {value for value, kind in typed.values() if kind == (xml_qnames.XSD, 'string')}
+    if (package_list.attrib or (package_list.text or '').strip()
+            or any(node.get(XML_SPACE) == 'preserve' for node in (root, service, properties))
+            or any((item.tail or '').strip() or item.attrib for item in package_list)):
+        return literals
+    if all(kind in xml_qnames.XDTO_PACKAGE_TYPES for _, kind in typed.values()):
+        package_list[:] = sorted(package_list, key=lambda item: typed[item][1] == (xml_qnames.XSD, 'string'))
+    return literals
+
+
+def document(text,*,document_form=False,standard_filter_owner=None,role_rights=False,ws_definition=False,
+             spreadsheet_template=False):
     """Compare XML structure and QName values using their actual namespaces."""
     if '<!DOCTYPE' in text.upper() or '<!ENTITY' in text.upper():raise ValueError('DOCTYPE/ENTITY is unsupported in compiler XML')
     root,scopes=xml_namespaces.parse(text)
+    if spreadsheet_template:spreadsheet_empty_row(root)
+    if ws_definition and root.tag!=WSDL+'definitions':raise ValueError('Expected a WSDL definition')
     kind=root.get(xml_qnames.XSI+'type')
-    calculation=(root.tag==PREDEF+'PredefinedData' and kind is not None
-                 and xml_qnames.qname(kind,xml_namespaces.context(scopes,root))==(PREDEF[1:-1],'CalculationTypePredefinedItems'))
+    predefined_kind=(xml_qnames.qname(kind,xml_namespaces.context(scopes,root))
+                     if root.tag==PREDEF+'PredefinedData' and kind is not None else None)
+    calculation=predefined_kind==(PREDEF[1:-1],'CalculationTypePredefinedItems')
+    if (predefined_kind==(PREDEF[1:-1],'ChartOfAccountsPredefinedItems') and root.get('version')=='2.21'
+            and set(root.attrib)=={'version',xml_qnames.XSI+'type'} and not (root.text or '').strip()
+            and not any((child.tail or '').strip() for child in root)):
+        predefined_account_empty_sections(root)
     known=known_version(root)
+    if known:integration_channel_property_order(root)
+    literal_values=()
+    if known and root.tag==Q+'MetaDataObject' and len(root)==1 and root[0].tag==Q+'WebService':
+        literal_values=webservice_package_order(root,scopes)
+    if known and root.tag==Q+'MetaDataObject' and len(root)==1 and root[0].tag==Q+'FilterCriterion':
+        properties=root[0].find(Q+'Properties')
+        types=None if properties is None else properties.find(Q+'Type')
+        if types is not None:
+            preserve=any(node.get('{http://www.w3.org/XML/1998/namespace}space')=='preserve'
+                         for node in (root,root[0],properties))
+            types[:]=grouped_type_order(types,list(types),preserve)
+    if known and root.tag==Q+'MetaDataObject' and len(root)==1 and root[0].tag in (Q+'Catalog', Q+'Document'):
+        import owner_type_links
+        owner_type_links.normalize_xml(root[0])
     containers=({'ExchangePlanContent':('ExchangePlanContent',),'HomePageWorkArea':('HomePageWorkArea','Column'),
         'CommandInterface':('CommandInterface',*COMMAND_SECTIONS)}
         .get(root.tag.removeprefix(EXTERNAL),()) if known and root.tag.startswith(EXTERNAL) else ())
@@ -311,18 +825,27 @@ def document(text,*,document_form=False):
             and set(root.attrib)<={'version',xml_qnames.XSI+'type'}):containers.add(root.tag)
     managed_form=known and root.tag==FORM+'Form'
     if managed_form:root[:]=form_root_order(root,list(root))
+    if managed_form and standard_filter_owner is not None and root.get('version')=='2.21':
+        standard_table_filter_defaults(root,standard_filter_owner)
+    if role_rights:role_object_order(root,scopes)
     return canonical(root,scopes,calculation_predefined=calculation,
         metadata_collections=known and root.tag==Q+'MetaDataObject',indexes=known and root.tag==EXTERNAL+'AdditionalIndexes',
-        containers=containers,managed_form=managed_form,document_form=document_form)
+        containers=containers,managed_form=managed_form,document_form=document_form,wsdl_schema=ws_definition,
+        literal_values=literal_values)
 
 
 def file_document(name,raw,*,document_form_defaults=True):
     """Known textual .bin resources are XML; arbitrary .bin payloads remain opaque."""
     path=str(name).replace('\\','/')
     parts=path.split('/')
-    document_form=(document_form_defaults and len(parts)==6 and parts[0]=='Documents'
-                   and parts[1] and parts[2]=='Forms' and parts[3] and parts[-2:]==['Ext','Form.xml'])
-    result=document(raw.decode('utf-8-sig').replace('\r\n','\n'),document_form=document_form)
+    managed_form_path=(len(parts)==6 and parts[1] and parts[2]=='Forms'
+                       and parts[3] and parts[-2:]==['Ext','Form.xml'])
+    document_form=document_form_defaults and managed_form_path and parts[0]=='Documents'
+    filter_owner=({'ChartsOfCalculationTypes':'ChartOfCalculationTypes','ChartsOfAccounts':'ChartOfAccounts'}.get(parts[0])
+                  if managed_form_path else None)
+    result=document(raw.decode('utf-8-sig').replace('\r\n','\n'),document_form=document_form,
+                    standard_filter_owner=filter_owner,role_rights=is_role_rights_file(path),
+                    ws_definition=is_ws_definition(path),spreadsheet_template=parts[-2:]==['Ext','Template.xml'])
     expected=XML_BINARY_FILES.get(path)
     if expected is not None and (result[0]!=expected or result[1].get('version') not in ('2.20','2.21')):
         raise ValueError('Unexpected XML format in resource: '+str(name))
@@ -330,6 +853,29 @@ def file_document(name,raw,*,document_form_defaults=True):
         # ibcmd can emit either supported envelope for the same native record.
         result[1]['version']='2.20'
     return result
+
+
+def exchange_members(node):
+    """Return recording modes from the known complete Content.xml layout."""
+    if (node.tag!=EXTERNAL+'ExchangePlanContent' or node.get('version') not in ('2.20','2.21')
+            or set(node.attrib)!={'version'} or (node.text or '').strip()):
+        return None
+    result={}
+    for child in node:
+        if (child.tag!=EXTERNAL+'Item' or child.attrib or (child.text or '').strip() or (child.tail or '').strip()
+                or [row.tag for row in child]!=[EXTERNAL+'Metadata',EXTERNAL+'AutoRecord']
+                or any(row.attrib or len(row) or (row.tail or '').strip() for row in child)):
+            return None
+        name,mode=(row.text for row in child)
+        if not name or name in result or mode not in ('Allow','Deny','Auto'):return None
+        result[name]=mode
+    return result
+
+
+def changed_form_sections(path, original, target, sections):
+    """Compare complete form XML sections using the caller's native slot names."""
+    before, after = ({node[0]:node for node,_ in file_document(path,raw)[3]} for raw in (original,target))
+    return {slot for slot,name in sections.items() if before.get(FORM+name)!=after.get(FORM+name)}
 
 
 def file_equal(name,before,after,*,document_form_defaults=True):
@@ -340,7 +886,7 @@ def file_equal(name,before,after,*,document_form_defaults=True):
     StandaloneConfigurationContent.bin is XML despite its extension.
     """
     if before==after:return True
-    if before is None or after is None:return False
+    if before is None or after is None or opaque_companion(name):return False
     suffix=Path(name).suffix.lower()
     if suffix in ('.html','.htm'):
         def html(raw):

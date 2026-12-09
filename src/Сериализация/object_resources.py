@@ -21,11 +21,21 @@ def source_map(context,key):
 
 
 def read_source(context,key,keys):
-    import external_dependencies,object_xml_changes,native_metadata as native
+    import external_dependencies,metadata_references,object_xml_changes,native_metadata as native
     context.read(set(keys)|{key});_,assets=source_map(context,key)
     definition=context.data['objects'][key]['definition']
-    if definition['kind'] in ('Form','CommonForm') and key+'.0' in context.rows[key]['externals']:
-        context.read({key+'.0'})
+    for suffix,route in native_streams.routes(definition['kind']).items():
+        stream=key+suffix;codec=route['codec']
+        if codec=='ManagedForm' and stream in context.rows[key]['externals']:
+            context.read({stream})
+        elif codec=='Predefined' and definition['kind']=='ChartOfAccounts' and stream in keys:
+            metadata_references.account_predefined_context(key,context.objects,context.image,
+                                                           context.request['platform'],context.read)
+        elif codec=='Predefined' and definition['kind']=='ChartOfCalculationTypes' and stream in keys:
+            metadata_references.calculation_predefined_context(key,context.objects,context.image,context.read)
+        elif codec=='Flowchart' and stream in keys:
+            metadata_references.source_predefined_context(key,context.objects,context.image,context.request['platform'],
+                                                          context.read,resource=(codec,stream))
     style_owners=native_streams.named_style_owners(context.data['objects'],context.root)
     found=external_dependencies.stream_references(definition['kind'],key,context.image[key],{name:context.image[name] for name in keys},{**style_owners,**assets},partial=True)
     features={native.val(value):owner for owner,docs in context.objects.items() for value in docs[0][13][1:]}
@@ -50,9 +60,47 @@ def read_source(context,key,keys):
         context.folder/('asset-'+uuid.uuid4().hex),selected_assets=keys,verify_form_owner=True,
         diagnostic_verifier=lambda files,names:verify_source(context,key,files,names))
     context.store_assets(key,files,keys)
+    return files
 
 
-def routes(records,*,codecs=None):
+def read_replacement_sources(context,owner,keys,resources):
+    """Read whole replacement sources, allowing a proved omitted PVR file."""
+    from export_coverage import OmittedPredefinedExport
+
+    try:
+        read_source(context,owner,keys)
+    except OmittedPredefinedExport as error:
+        stream=error.stream
+        route=resources['routes'].get(stream,{})
+        previous=resources['prior_routes'].get(stream,{})
+        if (stream not in keys or stream not in resources['whole'] or route.get('owner_id')!=owner
+                or previous.get('path')!=error.path):
+            raise
+        proof=calculation_source_proof(route,stream,context.rows[owner]['externals'][stream],context.image[stream])
+        if proof is None:raise
+        if remaining:=keys-{stream}:
+            read_source(context,owner,remaining)
+        target=route['path']
+        if target!=error.path:proof['source_path']=error.path
+        return {target:proof}
+    return {}
+
+
+def calculation_source_proof(route,stream,version,raw):
+    """Prove nonempty native input independently of an omitted XML file."""
+    import hashlib
+    import native_predefined_reader
+
+    kind='ChartOfCalculationTypes'
+    owner=route.get('owner_id')
+    if route.get('kind')!=kind or route.get('codec')!='Predefined' or owner is None:
+        return None
+    if stream!=owner+native_predefined_reader.FAMILIES[kind][1] or not version or not native_predefined_reader.read(raw,kind):
+        return None
+    return dict(object_id=owner,stream=stream,version=version,sha256=hashlib.sha256(raw).hexdigest())
+
+
+def routes(records,*,codecs=None,standalone=False):
     result={}
     owners=native_streams.asset_owners(records)
     configuration_features={row['object_id'] for identity,row in owners.items() if row['kind']=='Configuration' and identity!=row['object_id']}
@@ -60,6 +108,7 @@ def routes(records,*,codecs=None):
         if record['kind']=='Configuration' and identity==record['object_id'] and identity in configuration_features:continue
         for suffix,rule in native_streams.routes(record['kind']).items():
             if codecs is not None and rule['codec'] not in codecs:continue
+            if standalone and not native_streams.standalone_resource(rule):continue
             try:path=native_streams.export_path(record,rule)
             except ValueError:
                 if rule['codec']=='Template':continue
@@ -69,13 +118,176 @@ def routes(records,*,codecs=None):
     return result
 
 
+def has_companions(route):
+    return (route['codec'] in ('Help','Picture','ManagedForm','Flowchart','WSDefinition')
+            or route['codec']=='Template' and route.get('template_type') in ('HTMLDocument','GraphicalSchema'))
+
+
+def companion_directory(route):
+    path=PurePosixPath(route['path'])
+    return path.parent if route['codec']=='WSDefinition' else path.with_suffix('')
+
+
 def matches(route,path):
     primary=route['path'];codec=route['codec']
     if path==primary:return True
     if codec=='Module':return path==str(PurePosixPath(primary).with_suffix('.bin'))
-    if codec in ('Help','Picture','ManagedForm','Flowchart') or codec=='Template' and primary.endswith('.xml'):
-        return path.startswith(str(PurePosixPath(primary).with_suffix(''))+'/')
-    return False
+    if codec=='WSDefinition':return PurePosixPath(path).parent==companion_directory(route)
+    prefix=str(companion_directory(route))+'/'
+    if not has_companions(route) or not path.startswith(prefix):return False
+    if codec!='Template':return True
+    parts=path[len(prefix):].split('/')
+    if route['template_type']=='HTMLDocument':
+        return len(parts)==1 or len(parts)==2 and parts[0]=='_files'
+    return len(parts)==3 and parts[0]=='Items'
+
+
+def standalone_declaration(context,owner,snapshot):
+    """Use the verified owner only for complete resources with canonical paths."""
+    definition=context.data['objects'][owner]['definition']
+    path=definition['path']
+    if owner==context.root or path in snapshot:
+        return {}
+    if definition['kind']!='WSReference' and not any(native_streams.standalone_input(name) for name in snapshot):
+        return {}
+    record=dict(id=owner,**definition,node=partial.metadata(context.frozen/path,owner))
+    available=routes({owner:record},standalone=True)
+    require_ws_definition(available,snapshot)
+    selected=[route for route in available.values() if route['path'] in snapshot]
+    if not selected or not all(any(matches(route,name) for route in selected) for name in snapshot):
+        return {}
+    return {path:context.data['files'][path]}
+
+
+def require_ws_definition(routes,snapshot):
+    for route in routes.values():
+        if route['codec']=='WSDefinition' and route['path'] not in snapshot and any(matches(route,name) for name in snapshot):
+            raise ValueError('Materialize the whole WSReference definition: '+route['path'])
+
+
+def addressed_reference_resource_owners(context,definitions,snapshot):
+    """Find the existing declaration context for submitted reference resources."""
+    import reference_name_projection
+
+    paths={name for name in snapshot if reference_name_projection.resource(name) or name.endswith('/Ext/Predefined.xml')}
+    if not paths:return set()
+    result=set()
+    for oid,row in context.data['objects'].items():
+        declaration=row['definition']
+        if declaration is None or declaration['path'] in snapshot or oid in definitions:
+            continue
+        prefix=declaration['path'].removesuffix('.xml')+'/'
+        paths_for_owner={prefix+route['path']+('.xml' if route['codec']=='Template' else '')
+                         for route in native_streams.routes(declaration['kind']).values()
+                         if route['codec'] in ('Rights','CommandInterface','ExchangePlanContent','Flowchart','Template','Predefined')}
+        if paths&paths_for_owner:result.add(oid)
+    return result
+
+
+def addressed_predefined_resources(context,values,removed):
+    """Find whole XML streams using the pinned graph and typed source slots."""
+    import metadata_identifiers
+    import native_metadata as native
+    import predefined_rebinding
+
+    if not values:
+        return {}
+    providers={row['owner_id'] for row in values.values()}
+    classes=metadata_identifiers.class_labels()
+    codecs={}
+    for oid,docs in context.objects.items():
+        kind=classes.get(native.val(docs[0][2]),'')
+        routes=predefined_rebinding.xml_resource_routes(kind)
+        if oid in removed or not routes or not providers & native.metadata_relations(docs[0][14]).keys():
+            continue
+        codecs.update((oid+suffix,rule['codec']) for suffix,rule in routes if oid+suffix in context.data['entries'])
+    if not codecs:
+        return {}
+    identities=tuple(row['before'].encode('ascii') for row in values.values())
+    return {key:(codecs[key],refs) for key,raw in context.read(codecs.keys()).items() if any(value in raw for value in identities)
+            and (refs:=predefined_rebinding.xml_resource_references(codecs[key],raw,values))}
+
+
+def addressed_predefined_inputs(context,structure,unavailable_sources):
+    """Freeze unchanged declarations and resources affected by submitted provider values."""
+    import native_predefined_reader
+    import platform_profiles
+    import predefined_rebinding
+    from partial_compilation import frozen_file
+
+    platform=context.request['platform']
+    if not platform_profiles.legacy(platform):
+        return {},{},{},{}
+    data=context.data
+    targets={oid:record for oid,record in structure['records'].items()
+             if oid in data['objects'] and record['kind'] in native_predefined_reader.FAMILIES}
+    files=structure['files']
+    providers={}
+    for key,route in routes(targets,codecs={'Predefined'}).items():
+        if key not in data['entries'] or route['path'] not in files:
+            continue
+        oid=route['owner_id']
+        record=data['objects'][oid]['definition']
+        path=record['path']
+        providers[oid]=dict(id=oid,**record,node=partial.metadata(frozen_file(context.frozen,path,data['files'][path]),oid))
+    values=predefined_rebinding.changes(providers,targets,data['entries'],files,context.read)
+    removed=set(structure['plan']['removed_ids'])
+    bodies=predefined_rebinding.dependent_source_bodies(values,context.objects,context.iter_bodies,
+        excluded=structure['records'].keys()|removed)
+    affected=predefined_rebinding.affected_source_resources(values,data['objects'],data['entries'],
+        context.iter_bodies,context.read,platform,removed=removed)
+    xml_resources=addressed_predefined_resources(context,values,removed)
+    affected={**{key:('Predefined',refs) for key,refs in affected.items()},**xml_resources}
+    declarations,resources,proofs={},{},{}
+    for oid,refs in bodies.items():
+        context.declaration(oid)
+        path=data['objects'][oid]['definition']['path']
+        raw=frozen_file(context.frozen,path,data['files'][path]).read_bytes()
+        predefined_rebinding.verify_unchanged_declaration(path,raw,refs,values)
+        declarations[path]=raw
+    for key,(codec,refs) in affected.items():
+        oid=data['entries'][key]['owner_id']
+        context.declaration(oid)
+        definition=data['objects'][oid]['definition']
+        path=definition['path']
+        raw=frozen_file(context.frozen,path,data['files'][path]).read_bytes()
+        record=dict(id=oid,**definition,node=partial.metadata(context.frozen/path,oid))
+        route=routes({oid:record},codecs={codec}).get(key)
+        if route is None:
+            raise ValueError('Affected predefined resource has no verified route: '+key)
+        name=route['path']
+        target=structure['plan'].get('renamed_paths',{}).get(name,name)
+        if target in files and unavailable_sources.get(target,{}).get('stream')==key:
+            continue
+        if name not in data['entries'][key]['outputs']:
+            read_source(context,oid,{key})
+        if key in xml_resources:
+            outputs=set(data['entries'][key]['outputs'])
+            if name not in outputs or any(data['files'][output]['owner_ids']!=[oid] for output in outputs):
+                raise ValueError('Affected XML resource differs from its source binding: '+name)
+            previous={output:frozen_file(context.frozen,output,data['files'][output]).read_bytes() for output in outputs}
+            if any(output in files and not xml_compare.file_equal(output,raw,files[output]) for output,raw in previous.items()):
+                continue
+            predefined_rebinding.verify_unchanged_declaration(name,previous[name],refs,values)
+            if path not in files and oid not in structure['records']:
+                declarations[path]=raw
+            resources.update((output,(oid,raw)) for output,raw in previous.items())
+            proofs[key]=dict(owner_id=oid,path=name,codec=codec)
+            continue
+        if data['entries'][key]['outputs']!=[name] or data['files'].get(name,{}).get('owner_ids')!=[oid]:
+            raise ValueError('Affected predefined resource differs from its source binding: '+name)
+        original=frozen_file(context.frozen,name,data['files'][name]).read_bytes()
+        if target in files and not xml_compare.file_equal(target,original,files[target]):
+            continue
+        if any(values[ref]['after'] is None for ref in refs):
+            if record['kind']=='ChartOfCalculationTypes':
+                raise ValueError('Predefined calculation resource retains a deleted item: '+name)
+            raise ValueError('Predefined account retains a deleted subkonto name: '+name)
+        if path not in files and oid not in structure['records']:
+            declarations[path]=raw
+        resources[name]=oid,original
+        proofs[key]=dict(owner_id=oid,path=target)
+    return declarations,resources,proofs,bodies
 
 
 def plan(context,definitions,snapshot):
@@ -84,7 +296,9 @@ def plan(context,definitions,snapshot):
     for key in definitions:
         context.declaration(key);definition=context.data['objects'][key]['definition']
         records[key]=dict(id=key,**definition,node=partial.metadata(context.frozen/definition['path'],key))
-    return plan_records(records,definitions,snapshot,entries=context.data['entries'])
+    result=plan_records(records,definitions,snapshot,entries=context.data['entries'])
+    require_ws_definition(result['routes'],snapshot)
+    return result
 
 
 def plan_records(records,definitions,snapshot,*,entries=None):
@@ -107,6 +321,49 @@ def plan_records(records,definitions,snapshot,*,entries=None):
         result['retired']=retired_streams(records,definitions,entries)
         result['replacements']=representation_changes(records,definitions,result,entries)
     return result
+
+
+def scoped_module_paths(data,frozen,resources,selected,expected,*,root_routes=None):
+    """Find changed whole BSL files with the same bound source and target key."""
+    from partial_compilation import frozen_file
+
+    before={**resources['prior_routes'],**(root_routes or {})}
+    after={**resources['routes'],**(root_routes or {})}
+    paths={};baseline={}
+    for key in selected & data['entries'].keys() & before.keys() & after.keys():
+        source,target=before[key],after[key]
+        old,name=source['path'],target['path']
+        entry=data['entries'][key]
+        if (source['codec']!='Module' or target['codec']!='Module'
+                or source['owner_id']!=entry['owner_id'] or target['owner_id']!=entry['owner_id']
+                or old not in entry['outputs'] or old not in data['files'] or name not in expected):
+            continue
+        raw=frozen_file(frozen,old,data['files'][old]).read_bytes()
+        if not xml_compare.file_equal(name,raw,expected[name]):
+            paths[key]=(old,name)
+            baseline[old]=raw
+    return paths,baseline
+
+
+def retire_verified_resources(context, definitions, snapshot, resources, removals):
+    """Confirm complete removals against the addressed source and target."""
+    for key, proof in removals.items():
+        owner = proof['owner_id']
+        prior = resources['prior_routes'].get(key)
+        target = resources['routes'].get(key)
+        if (owner not in definitions or prior is None or target is None
+                or prior['owner_id'] != owner or prior != dict(target, path=prior['path'])
+                or not clears_as_removal(prior)
+                or key in resources['requested']
+                or context.rows[owner]['externals'].get(key) != proof['version']):
+            raise ValueError('Historical resource no longer matches its pinned source and target: '+key)
+        read_source(context, owner, {key})
+        entry = context.data['entries'][key]
+        paths = sorted(entry['outputs'])
+        if (entry['owner_id'] != owner or paths != proof['files'] or prior['path'] not in paths
+                or set(paths) & snapshot.keys()):
+            raise ValueError('Historical resource removal differs from its verified current files: '+key)
+        resources['retired'][key] = dict(prior, reason='historical-absence')
 
 
 def retired_streams(records,definitions,entries):
@@ -142,6 +399,26 @@ def representation_changes(records,definitions,resources,entries):
     return result
 
 
+def complete_obsolete_template_files(old_files,old,target_files,target):
+    """Prove clean copies from a replaced template in the complete XML tree."""
+    kinds={'Template','CommonTemplate'}
+    prior=routes({oid:row for oid,row in old.items() if row['kind'] in kinds},codecs={'Template'})
+    future=routes({oid:row for oid,row in target.items() if row['kind'] in kinds},codecs={'Template'})
+    obsolete={}
+    for key in sorted(prior.keys()&future.keys()):
+        before,after=prior[key],future[key]
+        if (before['owner_id']!=after['owner_id'] or before['template_type']==after['template_type']
+                or after['path'] not in target_files):continue
+        oid=after['owner_id'];names=set(target[oid]['files'])
+        for name,source in partial.export.relocated_files(old[oid],target[oid]).items():
+            if name not in names or not matches(before,source) or matches(after,name):continue
+            expected=partial.export.file_identity(old_files,source)
+            if expected is None or expected!=partial.export.file_identity(target_files,name):
+                raise ValueError('Obsolete resource representation has competing local edits: '+name)
+            obsolete[name]=dict(source=source,stream=key,sha256=expected[1])
+    return obsolete
+
+
 def replaced_representation_files(data,resources,replacements,frozen,working,snapshot):
     """Only files unclaimed by the target representation become obsolete."""
     from partial_compilation import frozen_file
@@ -162,15 +439,16 @@ def replaced_representation_files(data,resources,replacements,frozen,working,sna
 
 
 def relocated_files(data,resources):
-    """Map actual files through stable stream identities and unchanged codecs."""
+    """Map actual files through stable stream identities and representations."""
     result={};owners={}
     for name,row in data['files'].items():
         for oid in row['owner_ids']:owners.setdefault(oid,[]).append(name)
     for key,before in resources.get('prior_routes',{}).items():
         after=resources['routes'].get(key)
-        if after is None or before['path']==after['path']:continue
+        if after is None or key in resources.get('retired',{}) or before['path']==after['path']:continue
         if before['owner_id']!=after['owner_id']:raise ValueError('Existing native stream UUID cannot move to another metadata owner: '+key)
         if (before['codec'],before['kind'],PurePosixPath(before['path']).suffix)!=(after['codec'],after['kind'],PurePosixPath(after['path']).suffix):continue
+        if before.get('template_type')!=after.get('template_type'):continue
         prefix=str(PurePosixPath(before['path']).with_suffix(''))+'/'
         future_prefix=str(PurePosixPath(after['path']).with_suffix(''))+'/'
         for name in owners.get(before['owner_id'],()):
@@ -208,14 +486,35 @@ def replaced_files(context,resources,definitions):
     return result
 
 
-def changed(context,resources,structure):
+def retained_form_modules(context,resources,snapshot):
+    """Keep the original BSL when a whole form layout is submitted by itself."""
+    from partial_compilation import frozen_file
+
+    kept={}
+    for key in resources['whole'] & resources['prior_routes'].keys():
+        target=resources['routes'][key]
+        if target['codec']!='ManagedForm':continue
+        prior=resources['prior_routes'][key]
+        old=prior['path'].removesuffix('.xml')+'/Module.bsl'
+        new=target['path'].removesuffix('.xml')+'/Module.bsl'
+        if old in context.data['entries'][key]['outputs'] and new not in snapshot:
+            row=context.data['files'][old]
+            if row['owner_ids']!=[target['owner_id']]:
+                raise ValueError('Form module differs from verified layout ownership: '+old)
+            kept[new]=target['owner_id'],frozen_file(context.frozen,old,row).read_bytes()
+    return kept
+
+
+def changed(context,resources,structure,*,projected_indexes=()):
     """Text/bundle changes; retired native links are handled by retargeted."""
     previous={new:old for old,new in structure['plan'].get('renamed_paths',{}).items()}
     result={key for key in resources['whole'] if key not in context.data['entries']};submitted=structure['files']
+    original=structure.get('unprojected_files',{})
     for path,row in resources['files'].items():
         if path not in submitted:continue
         source=previous.get(path,path);raw=(context.frozen/source).read_bytes() if source in context.data['files'] else None
-        if not xml_compare.file_equal(path,raw,submitted[path]):result.update(row['streams'])
+        target=original.get(path,submitted[path]) if path in projected_indexes else submitted[path]
+        if not xml_compare.file_equal(path,raw,target):result.update(row['streams'])
     relocated=structure['plan'].get('renamed_paths',{})
     for key in resources['whole']:
         if any(relocated.get(path,path) not in submitted for path in context.data['entries'].get(key,{}).get('outputs',())):result.add(key)
@@ -237,28 +536,58 @@ def retired_identities(records,targets,removed=()):
     return retired
 
 
-def retargeted_metadata(records,targets,whole,read_source,removed=(),*,retired=None):
+def rebound_identities(records,targets,*,inline_owners=None):
+    """Source identities whose canonical path now resolves to another object."""
+    import compiled_dependencies,compiled_graph
+
+    occupants={record['path']:oid for oid,record in targets.items()}
+    surviving=records.keys() & targets.keys()
+    if inline_owners is None:inline_owners=surviving
+    result=set()
+    for oid in surviving:
+        record=records[oid]
+        target=targets[oid]
+        successor=occupants.get(record['path'])
+        if successor is not None and successor!=oid:
+            result.update((oid,*compiled_graph.features(record),*compiled_graph.generated(record)))
+        elif oid in inline_owners and record['node'] is not target['node']:
+            before=compiled_graph.named_features(record)
+            after=compiled_graph.named_features(target)
+            rebound={before[path] for path in before.keys()&after.keys() if before[path]!=after[path]}
+            rebound.intersection_update(after.values())
+            if rebound:
+                result.update(rebound)
+                generated=compiled_dependencies.generated_owners(record)
+                result.update(value for feature in rebound for value in generated.get(feature,()))
+    return result
+
+
+def rebinding_identities(records,targets,removed=()):
+    return retired_identities(records,targets,removed)|rebound_identities(records,targets)
+
+
+def retargeted_metadata(records,targets,whole,read_source,removed=(),*,identities=None):
     """Recompile whole supplied metadata whose native UUID resolution changes."""
     import compiled_graph,native_metadata as native
-    if retired is None:retired=retired_identities(records,targets,removed)
+    if identities is None:identities=rebinding_identities(records,targets,removed)
     owners=(set(whole)&records.keys()&targets.keys())-set(removed)
-    if not retired or not owners:return {}
+    if not identities or not owners:return {}
     image=read_source(owners);result={}
     for owner in owners:
-        found=compiled_graph.atoms(native.Parser(image[owner].decode('utf-8-sig')).documents())&retired
+        found=compiled_graph.atoms(native.Parser(image[owner].decode('utf-8-sig')).documents())&identities
         if found:result[owner]=sorted(found)
     return result
 
 
-def retargeted(records,targets,entries,whole,read_source,removed=(),*,retired=None):
-    """Whole submitted resources must rebind references to retired identities.
+def retargeted(records,targets,entries,whole,read_source,removed=(),*,identities=None):
+    """Whole submitted resources must rebind references with a changed target.
 
     An unchanged readable name can now denote a replacement UUID. Only stock
     compiler output may update that link; unsubmitted resources stay untouched.
     """
     import external_dependencies
-    if retired is None:retired=retired_identities(records,targets,removed)
-    if not retired:return {}
+    if identities is None:identities=rebinding_identities(records,targets,removed)
+    if not identities:return {}
     assets=native_streams.asset_owners(records);keys={}
     for key in whole:
         if key not in entries:continue
@@ -269,8 +598,33 @@ def retargeted(records,targets,entries,whole,read_source,removed=(),*,retired=No
     if not keys:return {}
     image=read_source(set(keys)|set(keys.values()));result={}
     for key,owner in keys.items():
-        found=external_dependencies.stream_references(records[owner]['kind'],owner,image[owner],{key:image[key]},assets,partial=True)&retired
+        found=external_dependencies.stream_references(records[owner]['kind'],owner,image[owner],{key:image[key]},assets,partial=True)&identities
         if found:result[key]=sorted(found)
+    return result
+
+
+def complete_stream_retargets(records, targets, files, objects, image, bindings, identities, *, excluded=()):
+    """Resolve affected retained streams to complete files in the target tree."""
+    if not identities:return {}
+    from serialization_context import external_versions
+
+    bound=set(bindings.values())-set(excluded)
+    entries={key:dict(owner_id=oid) for oid in records.keys()&targets.keys()
+             for key in external_versions(objects[oid][0][11]) if key in bound and key in image}
+    affected=retargeted(records,targets,entries,entries,lambda _:image,identities=identities)
+    if not affected:return {}
+    owners={entries[key]['owner_id'] for key in affected}
+    target_routes=routes({oid:targets[oid] for oid in owners})
+    result={}
+    for key in affected:
+        owner=entries[key]['owner_id']
+        route=target_routes.get(key)
+        if route is None or route['owner_id']!=owner or route['path'] not in files:
+            raise ValueError('Missing complete target files for a stream that requires rebinding: '+key)
+        paths=tuple(path for path in targets[owner]['files'] if path in files and matches(route,path))
+        if route['path'] not in paths:
+            raise ValueError('Rebound target resource differs from its declared ownership: '+key)
+        result[key]=dict(owner_id=owner,paths=paths)
     return result
 
 
@@ -356,12 +710,18 @@ def restore_complete_empty_resources(records,expected,rendered,image,*,cleared=N
     result=restore_removed_resources(cleared,expected,rendered,image)
     supported={'Predefined.xml':'Predefined','Aggregates.xml':'Aggregates',
                'CommandInterface.xml':'CommandInterface','MainSectionCommandInterface.xml':'CommandInterface'}
-    missing={name:supported[leaf] for name in expected.keys()-rendered.keys()
+    absent=expected.keys()-rendered.keys()
+    missing={name:supported[leaf] for name in absent
              if (leaf:=name.rsplit('/',1)[-1]) in supported}
+    missing.update((name,'ManagedForm') for name in absent if name.endswith('/Ext/Form/Module.bsl')
+                   and expected[name] in (b'',b'\xef\xbb\xbf'))
     if not missing:return result
     known=routes(records,codecs=set(missing.values()));bindings={}
     for key,route in known.items():
         path=route['path']
+        if route['codec']=='ManagedForm':
+            if key not in image or path not in rendered:continue
+            path=str(companion_directory(route)/'Module.bsl')
         if missing.get(path)!=route['codec']:continue
         if path in bindings:raise ValueError('Ambiguous empty native resource: '+path)
         bindings[path]=dict(owner_id=route['owner_id'],streams=[key])
@@ -432,10 +792,13 @@ def xml_records(files):
     from xml.etree import ElementTree as ET
     records={}
     for path,raw in files.items():
-        if not path.endswith('.xml'):continue
+        if not xml_compare.xml_source_file(path):continue
         root=ET.fromstring(raw)
         if root.tag!=partial.export.Q+'MetaDataObject' or len(root)!=1:continue
-        node=root[0];oid=node.get('uuid');records[oid]=dict(id=oid,kind=node.tag.removeprefix(partial.export.Q),path=path,node=node,xml_version=root.get('version'))
+        node=root[0];oid=node.get('uuid')
+        name=node.findtext(partial.export.Q+'Properties/'+partial.export.Q+'Name')
+        records[oid]=dict(id=oid,kind=node.tag.removeprefix(partial.export.Q),name=name,path=path,node=node,
+                          xml_version=root.get('version'))
     return records
 
 
@@ -483,6 +846,11 @@ def source_values_equal(route,before,after):
         import export_coverage,module_commit
         return (export_coverage._module(before) is not None and export_coverage._module(before)==export_coverage._module(after)
             and module_commit.module_companions(before)==module_commit.module_companions(after))
+    if route['codec']=='WSDefinition':
+        from export_coverage import ws_definition
+        left,old_imports=ws_definition(before)
+        right,new_imports=ws_definition(after)
+        return old_imports==new_imports and xml_compare.file_equal(route['path'],left,right)
     if route['codec']=='Template' and route['path'].endswith('.txt'):
         return before.decode('utf-8-sig')==after.decode('utf-8-sig')
     if route['codec']=='Template' and route.get('template_type')=='DataCompositionAppearanceTemplate':
@@ -509,35 +877,89 @@ def source_values_equal(route,before,after):
     if route['codec']=='HomePageWorkArea':
         from native_resource_references import home_page_values
         return value(home_page_values(before))==value(home_page_values(after))
-    return (tuple(value(row) for row in native.Parser(before.decode('utf-8-sig')).documents())
-        ==tuple(value(row) for row in native.Parser(after.decode('utf-8-sig')).documents()))
+    if route['codec']=='Help':
+        from export_coverage import _group,help_payload,help_slots
+
+        left,right=_group(before),_group(after)
+        pages,attachments=help_slots(left)
+        if (pages,attachments)!=help_slots(right):return False
+        directory=PurePosixPath(route['path']).with_suffix('')
+        for language,slot in pages.items():
+            path=str(directory/(language+'.html'))
+            if not xml_compare.file_equal(path,help_payload(left[slot]),help_payload(right[slot])):return False
+            right[slot]=left[slot]
+        return value(left)==value(right)
+    def values(raw):
+        docs=native.Parser(raw.decode('utf-8-sig')).documents()
+        if route['codec']=='Rights':
+            from role_rights_native import order_file_objects
+            docs=order_file_objects(docs)
+        return value(docs)
+    return values(before)==values(after)
+
+
+def verify_compiled_source(files, names, native_image, compiler, platform, work, compilation_inputs):
+    """Prove resource values with the same stock inverse for every source."""
+    import export_snapshot
+    import ibcmd_backend
+
+    empty_files = empty_source_files(files, names, native_image)
+    source = compilation_inputs(dict(files, **empty_files))
+    source.update(empty_files)
+    directory = work/'xml'
+    export_snapshot.write_files(directory, source, exclusive=True)
+    candidate = work/'proof.cf'
+    with ibcmd_backend.Compiler(compiler, base_free=True) as backend:
+        backend.execute('cf','bootstrap',directory,candidate,'--platform',platform,'--base-free')
+    inventory, _ = ibcmd_backend.record_fingerprints(candidate)
+    rebuilt = ibcmd_backend.read_records(candidate, set(names) & inventory.keys())
+    planned = routes(xml_records(files))
+    for name in names:
+        route = planned[name]
+        if name not in rebuilt:
+            if route['codec']=='Help' and route['path'] in empty_files:
+                continue
+            raise ValueError('Compiler source export loses native resource values: '+name)
+        if not source_values_equal(route, native_image[name], rebuilt[name]):
+            raise ValueError('Compiler source export loses native resource values: '+name)
+    files.update(empty_files)
+    return dict(compiled_cf=candidate, source_files=empty_files)
 
 
 def verify_source(context,key,files,names,*,selection=None,image=None):
     """A discovery warning needs a complete native inverse, not a waiver."""
-    import ibcmd_backend,object_bootstrap,export_snapshot,native_metadata as native
+    import object_bootstrap
+
     active=getattr(context,'verifying_resources',set())
     if key in active:raise ValueError('Cyclic native resource source verification')
     context.verifying_resources=active;active.add(key)
     try:
         native_image=context.image if image is None else image
-        empty_files=empty_source_files(files,names,native_image);represented=dict(files,**empty_files)
-        selected=selection if selection is not None else object_bootstrap.Selection(context,{key},represented)
-        selected.closure()
-        source=selected.files();source.update(empty_files)
-        work=context.folder/('resource-proof-'+uuid.uuid4().hex);directory=work/'xml'
-        export_snapshot.write_files(directory,source,exclusive=True);candidate=work/'proof.cf'
-        with ibcmd_backend.Compiler(dict(compiler=dict(backend='ibcmd',executable=context.request['executable']),
-                compiler_timeout_seconds=context.request.get('compiler_timeout_seconds')),base_free=True) as compiler:
-            compiler.execute('cf','bootstrap',directory,candidate,'--platform',context.request['platform'],'--base-free')
-        inventory,_=ibcmd_backend.record_fingerprints(candidate);rebuilt=ibcmd_backend.read_records(candidate,set(names)&inventory.keys())
-        planned=routes(xml_records(files))
-        for name in names:
-            route=planned[name]
-            if name not in rebuilt:
-                if route['codec']=='Help' and route['path'] in empty_files:continue
-                raise ValueError('Compiler source export loses native resource values: '+name)
-            if not source_values_equal(route,native_image[name],rebuilt[name]):raise ValueError('Compiler source export loses native resource values: '+name)
-        files.update(empty_files)
-        return dict(compiled_cf=candidate,source_files=empty_files)
+
+        def compilation_inputs(represented):
+            selected=selection if selection is not None else object_bootstrap.Selection(context,{key},represented)
+            selected.closure()
+            return selected.files()
+
+        compiler=dict(compiler=dict(backend='ibcmd',executable=context.request['executable']),
+                      compiler_timeout_seconds=context.request.get('compiler_timeout_seconds'))
+        work=context.folder/('resource-proof-'+uuid.uuid4().hex)
+        return verify_compiled_source(files,names,native_image,compiler,context.request['platform'],work,compilation_inputs)
     finally:active.remove(key)
+
+
+def verify_snapshot_source(executable, platform, snapshots, owner, work, files, names, *, timeout=None):
+    """Verify a scoped export using only the respective pinned endpoint."""
+    import bootstrap_context
+    import object_xml_changes
+
+    native_input = object_xml_changes.snapshot_rows(snapshots['snapshots'], owner)
+
+    def compilation_inputs(represented):
+        selection = bootstrap_context.SnapshotSelection(executable, platform, snapshots, native_input, owner,
+                                                        represented, work)
+        selection.closure()
+        return selection.files()
+
+    compiler = dict(compiler=dict(backend='ibcmd', executable=str(executable)), compiler_timeout_seconds=timeout)
+    return verify_compiled_source(files,names,native_input['image'],compiler,platform,work,compilation_inputs)

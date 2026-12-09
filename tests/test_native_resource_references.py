@@ -87,7 +87,8 @@ class ResourceReferencesTests(unittest.TestCase):
 
     def test_nonportable_index_field_is_rejected_only_for_new_affected_streams(self):
         raw=self.index_resource().replace(b'{-5}',b'{-4}')
-        for kind,suffix in (('Document','.3'),('AccumulationRegister','.4')):
+        main=self.index_resource(table=ROOT).replace(b'{-5}',b'{-4}')
+        for kind,suffix in (('Document','.3'),('Catalog','.1d')):
             metadata=docs(ROOT,s.ZERO)[0];metadata[2]=s.atom(ids.class_id(kind));stream=ROOT+suffix
             with self.subTest(kind=kind):
                 with self.assertRaisesRegex(ValueError,'AdditionalIndexes LineNumber'):
@@ -96,10 +97,9 @@ class ResourceReferencesTests(unittest.TestCase):
                 native_streams.validate_writes(metadata,{})
                 native_streams.validate_writes(metadata,{stream:self.index_resource()})
                 native_streams.validate_writes(metadata,{ROOT+'.unknown':raw})
-        metadata=docs(ROOT,s.ZERO)[0];metadata[2]=s.atom(ids.class_id('Catalog'))
-        # Catalog -4 names Parent, not LineNumber. The generic reader remains
-        # usable for source snapshots regardless of the selected writer.
-        native_streams.validate_writes(metadata,{ROOT+'.1d':raw})
+                native_streams.validate_writes(metadata,{stream:main})
+        metadata=docs(ROOT,s.ZERO)[0];metadata[2]=s.atom(ids.class_id('AccumulationRegister'))
+        native_streams.validate_writes(metadata,{ROOT+'.4':main})
 
     def test_additional_indexes_require_complete_typed_layout(self):
         good=self.index_resource()
@@ -171,7 +171,10 @@ class ResourceReferencesTests(unittest.TestCase):
                 self.assertEqual(refs.exchange_plan(raw),{COMMAND})
         self.assertEqual(refs.exchange_plan(b'{1,0}'),set())
         self.assertEqual(refs.exchange_plan(b'{2,0,0}'),set())
-        self.assertEqual(refs.exchange_plan(('{2,2,'+COMMAND+',0,'+COMMAND+',1,0}').encode()),{COMMAND})
+        duplicate=('{2,2,'+COMMAND+',0,'+COMMAND+',1,0}').encode()
+        self.assertEqual(refs.exchange_plan(duplicate),{COMMAND})
+        with self.assertRaisesRegex(ValueError,'Duplicate native exchange plan participant'):
+            refs.exchange_plan_modes(duplicate)
 
     def test_exchange_plan_requires_complete_layout_and_known_modes(self):
         good=('{2,1,'+COMMAND+',1,0}').encode()

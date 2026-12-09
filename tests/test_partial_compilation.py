@@ -116,14 +116,18 @@ class PartialCompilationTests(unittest.TestCase):
         (self.working/self.definition).unlink()
         result=self.plan();self.assertFalse(result['has_changes']);self.assertEqual(result['snapshot_ids'],[])
 
-    def test_plan_rejects_new_files_and_incomplete_edited_owner(self):
+    def test_plan_rejects_unknown_files_and_fills_verified_sparse_files(self):
         added=self.working/'new.xml';added.write_bytes(b'<New/>')
         with self.assertRaisesRegex(ValueError,'explicit creation'):self.plan()
         added.unlink();self.edit()
         data=json.loads(Path(self.basis['coverage_file']).read_text(encoding='utf-8'))
         companion=next(name for name,row in data['files'].items() if self.case.selected in row['owner_ids'] and name.endswith('.bsl'))
         (self.working/companion).unlink()
-        with self.assertRaisesRegex(ValueError,'Materialize every'):self.plan()
+        result=self.plan()
+        self.assertEqual(result['object_ids'],[self.case.selected])
+        self.assertEqual(result['changed_files'],[self.definition])
+        self.assertEqual(result['external_snapshot_ids'],[])
+        self.assertFalse((self.working/companion).exists())
 
     def test_compilation_can_use_the_same_inferred_owner_selection(self):
         self.edit();self.request.pop('object_ids');result=self.compile()
@@ -161,11 +165,14 @@ class PartialCompilationTests(unittest.TestCase):
         self.assertFalse(Path(self.request['output_directory']).exists())
         self.assertFalse((self.working/'Constants').exists())
 
-    def test_missing_materialized_companion_and_new_files_are_not_inferred(self):
+    def test_compilation_carries_verified_sparse_companion_but_rejects_unknown_files(self):
         self.edit();data=json.loads(Path(self.basis['coverage_file']).read_text())
         module=next(name for name in data['files'] if name.endswith('.bsl'));path=self.working/module;raw=path.read_bytes();path.unlink()
-        with self.assertRaisesRegex(ValueError,'Materialize every'):self.compile()
-        path.write_bytes(raw);(self.working/'new.xml').write_bytes(b'<New/>')
+        result=self.compile()
+        self.assertEqual(result['changed_records'],[self.case.selected])
+        self.assertEqual((Path(result['review_file']).parent/'submitted'/module).read_bytes(),raw)
+        self.assertFalse(path.exists())
+        (self.working/'new.xml').write_bytes(b'<New/>')
         with self.assertRaisesRegex(ValueError,'explicit creation'):self.compile()
 
     def test_unrelated_record_removal_versions_and_failed_reverse_export_do_not_publish(self):

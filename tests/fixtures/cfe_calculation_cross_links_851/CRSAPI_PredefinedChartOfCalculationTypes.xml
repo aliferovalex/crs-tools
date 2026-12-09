@@ -1,0 +1,102 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:cmi="http://v8.1c.ru/8.2/managed-application/cmi" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:pal="http://v8.1c.ru/8.1/data/ui/colors/palette" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xen="http://v8.1c.ru/8.3/xcf/enums" xmlns:xpr="http://v8.1c.ru/8.3/xcf/predef" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.21">
+	<ChartOfCalculationTypes uuid="483dbd62-8df7-4901-bf21-1e375f70a2eb">
+		<InternalInfo>
+			<xr:GeneratedType name="ChartOfCalculationTypesObject.CRSAPI_PredefinedChartOfCalculationTypes" category="Object">
+				<xr:TypeId>54322f75-d7f0-40fc-8a00-bef8207208a4</xr:TypeId>
+				<xr:ValueId>1731d426-f46f-446d-b5a8-d773bf414285</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="ChartOfCalculationTypesRef.CRSAPI_PredefinedChartOfCalculationTypes" category="Ref">
+				<xr:TypeId>96bb61f1-1c0c-4aa9-9471-e632a9d0c869</xr:TypeId>
+				<xr:ValueId>39d32553-075e-4868-94e6-bb97c88908b5</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="ChartOfCalculationTypesSelection.CRSAPI_PredefinedChartOfCalculationTypes" category="Selection">
+				<xr:TypeId>f890a321-f9cd-4a04-a01e-5a137ed9934b</xr:TypeId>
+				<xr:ValueId>4c3c554b-f19d-4af6-b5d3-e2d783a8b1a6</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="ChartOfCalculationTypesList.CRSAPI_PredefinedChartOfCalculationTypes" category="List">
+				<xr:TypeId>ee8bdd90-2ea9-428c-afd7-1ec1d0abeca9</xr:TypeId>
+				<xr:ValueId>a4c30f35-cfff-4cf0-89f1-25e6b92b5e13</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="ChartOfCalculationTypesManager.CRSAPI_PredefinedChartOfCalculationTypes" category="Manager">
+				<xr:TypeId>5a11140c-9090-41a9-a8b6-c049d0f89ec8</xr:TypeId>
+				<xr:ValueId>3b04d0a0-f5e1-4eba-b0f8-59186aeb48be</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="DisplacingCalculationTypes.CRSAPI_PredefinedChartOfCalculationTypes" category="DisplacingCalculationTypes">
+				<xr:TypeId>f4f15bca-991b-4806-82cd-42946f384403</xr:TypeId>
+				<xr:ValueId>c6975cda-969c-413d-95b7-e1756f7e4320</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="DisplacingCalculationTypesRow.CRSAPI_PredefinedChartOfCalculationTypes" category="DisplacingCalculationTypesRow">
+				<xr:TypeId>5ae3de79-2897-47ae-87a1-3cc46cb485a2</xr:TypeId>
+				<xr:ValueId>cb78554b-588b-4989-808d-e620c57bc357</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="BaseCalculationTypes.CRSAPI_PredefinedChartOfCalculationTypes" category="BaseCalculationTypes">
+				<xr:TypeId>45ae2d79-e506-4d4d-8d89-f637d9e6a443</xr:TypeId>
+				<xr:ValueId>cbb096db-94c9-4b24-b775-48efc450ccaa</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="BaseCalculationTypesRow.CRSAPI_PredefinedChartOfCalculationTypes" category="BaseCalculationTypesRow">
+				<xr:TypeId>82082b5d-ccb0-48e0-a6fa-554192ea56d3</xr:TypeId>
+				<xr:ValueId>acc28454-c0de-4cc2-a4ec-377e2ed7a40d</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="LeadingCalculationTypes.CRSAPI_PredefinedChartOfCalculationTypes" category="LeadingCalculationTypes">
+				<xr:TypeId>2286c4fa-393c-47ca-b3da-7ba5ce1db55e</xr:TypeId>
+				<xr:ValueId>a9c810f0-deb3-4445-bcf2-c1bbdd410ba9</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="LeadingCalculationTypesRow.CRSAPI_PredefinedChartOfCalculationTypes" category="LeadingCalculationTypesRow">
+				<xr:TypeId>64f53c7a-1c92-4507-b5d5-301d1e90d4dc</xr:TypeId>
+				<xr:ValueId>83a2b4e9-e68f-4125-be1b-bb7d83c0d3e6</xr:ValueId>
+			</xr:GeneratedType>
+		</InternalInfo>
+		<Properties>
+			<Name>CRSAPI_PredefinedChartOfCalculationTypes</Name>
+			<Synonym/>
+			<Comment/>
+			<UseStandardCommands>true</UseStandardCommands>
+			<CodeLength>9</CodeLength>
+			<DescriptionLength>40</DescriptionLength>
+			<CodeType>String</CodeType>
+			<CodeAllowedLength>Variable</CodeAllowedLength>
+			<DefaultPresentation>AsDescription</DefaultPresentation>
+			<EditType>InDialog</EditType>
+			<QuickChoice>false</QuickChoice>
+			<ChoiceMode>BothWays</ChoiceMode>
+			<InputByString>
+				<xr:Field>ChartOfCalculationTypes.CRSAPI_PredefinedChartOfCalculationTypes.StandardAttribute.Description</xr:Field>
+				<xr:Field>ChartOfCalculationTypes.CRSAPI_PredefinedChartOfCalculationTypes.StandardAttribute.Code</xr:Field>
+			</InputByString>
+			<SearchStringModeOnInputByString>Begin</SearchStringModeOnInputByString>
+			<FullTextSearchOnInputByString>DontUse</FullTextSearchOnInputByString>
+			<ChoiceDataGetModeOnInputByString>Directly</ChoiceDataGetModeOnInputByString>
+			<CreateOnInput>DontUse</CreateOnInput>
+			<ChoiceHistoryOnInput>Auto</ChoiceHistoryOnInput>
+			<DefaultObjectForm/>
+			<DefaultListForm/>
+			<DefaultChoiceForm/>
+			<AuxiliaryObjectForm/>
+			<AuxiliaryListForm/>
+			<AuxiliaryChoiceForm/>
+			<BasedOn/>
+			<DependenceOnCalculationTypes>OnActionPeriod</DependenceOnCalculationTypes>
+			<BaseCalculationTypes>
+				<xr:Item xsi:type="xr:MDObjectRef">ChartOfCalculationTypes.CRSAPI_PredefinedChartOfCalculationTypes</xr:Item>
+				<xr:Item xsi:type="xr:MDObjectRef">ChartOfCalculationTypes.CRSPredefinedProvider</xr:Item>
+			</BaseCalculationTypes>
+			<ActionPeriodUse>true</ActionPeriodUse>
+			<Characteristics/>
+			<PredefinedDataUpdate>Auto</PredefinedDataUpdate>
+			<IncludeHelpInContents>false</IncludeHelpInContents>
+			<DataLockFields/>
+			<DataLockControlMode>Managed</DataLockControlMode>
+			<FullTextSearch>Use</FullTextSearch>
+			<ObjectPresentation/>
+			<ExtendedObjectPresentation/>
+			<ListPresentation/>
+			<ExtendedListPresentation/>
+			<Explanation/>
+			<DataHistory>DontUse</DataHistory>
+			<UpdateDataHistoryImmediatelyAfterWrite>false</UpdateDataHistoryImmediatelyAfterWrite>
+			<ExecuteAfterWriteDataHistoryVersionProcessing>false</ExecuteAfterWriteDataHistoryVersionProcessing>
+		</Properties>
+		<ChildObjects/>
+	</ChartOfCalculationTypes>
+</MetaDataObject>

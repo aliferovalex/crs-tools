@@ -17,9 +17,10 @@ import packet_builder
 import compiled_graph
 import compiled_dependencies
 import configuration_export
+import repository_metadata
 
 
-def allocate(request,change,objects,image,root_saved,inventory,*,class_inventory=None):
+def allocate(request,change,objects,image,root_saved,inventory,*,class_inventory=None,packed_streams=None):
     kind=change['kind'];oid=change['object_id'];record=change['_record']
     form=record['kind'] in ('Form','CommonForm')
     if oid in objects:raise ValueError('Creation UUID already exists')
@@ -43,7 +44,12 @@ def allocate(request,change,objects,image,root_saved,inventory,*,class_inventory
     if form:
         if oid+'.0' not in image:raise ValueError('Created managed form has no interface stream')
         native_form_reader.interface(image[oid+'.0'])
-    return native_content.compiled_stream_changes(docs,copy.deepcopy(docs),raw,oid,{},image,names)
+    if packed_streams is not None:
+        return native_content.compiled_stream_updates(docs,copy.deepcopy(docs),raw,oid,
+            {name:image[name] for name in names},packed_versions=True,packed_updates=packed_streams,
+            platform=request['platform'])
+    return native_content.compiled_stream_changes(docs,copy.deepcopy(docs),raw,oid,{},image,names,
+        packed_versions=repository_metadata.revision(root_saved[0])=='6',platform=request['platform'])
 
 
 def finalize(request,change,entry):

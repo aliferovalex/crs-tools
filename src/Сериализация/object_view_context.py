@@ -6,15 +6,54 @@ import metadata_structure
 import native_configuration_reader
 import native_object_reader
 import native_metadata as s
+import native_streams
 import xml_namespaces
 
 
-def plan(body, oid, kind, platform):
+METADATA_OBJECT_REFERENCE = '157fa490-4ce9-11d4-9415-008048da11f9'
+
+
+def filter_content_references(record):
+    """The version-14 criterion stores Content as typed metadata UUIDs."""
+    header = record[1]
+    if not isinstance(header, list) or len(header) != 13 or s.val(header[0]) != '14':
+        return set()
+    content = header[6]
+    if (not isinstance(content, list) or len(content) < 2
+            or [s.val(row) for row in content[:2]] != ['0', str(len(content) - 2)]):
+        raise ValueError('Invalid native filter criterion content')
+    result = set()
+    for row in content[2:]:
+        if (not isinstance(row, list) or len(row) != 3 or s.val(row[0]) != '#'
+                or s.val(row[1]) != METADATA_OBJECT_REFERENCE or not isinstance(row[2], list)
+                or len(row[2]) != 2 or s.val(row[2][0]) != '1'):
+            raise ValueError('Invalid native filter criterion content reference')
+        result.add(str(uuid.UUID(s.val(row[2][1]))))
+    return result
+
+
+def reference_owners(metadata, identities):
+    """Resolve required identities to unique stored owners in a coherent graph."""
+    identities = set(identities)
+    owners = {}
+    if not identities:
+        return set()
+    for key, row in metadata:
+        for identity in identities & native_streams.identities(row):
+            if identity in owners:
+                raise ValueError('Metadata reference has multiple native owners: ' + identity)
+            owners[identity] = key
+    if missing := identities - owners.keys():
+        raise ValueError('Metadata reference owner is absent from the native graph: ' + min(missing))
+    return set(owners.values())
+
+
+def plan(body, oid, kind, platform, *, relations=None, include_extension=False):
     kind = 'Form' if kind.endswith('Form') and kind != 'CommonForm' else kind
     profile = metadata_structure.profile(kind)
     documents = s.Parser(body.decode('utf-8-sig')).documents()
     if kind == 'Configuration':
-        groups = native_configuration_reader.stored_collections(documents, oid, platform)
+        groups = native_configuration_reader.stored_collections(documents, oid, platform, include_extension=include_extension)
     else:
         groups = native_object_reader.stored_collections(documents[0], kind)
     rules = {row['item_class_id']: row for row in profile['collections']
@@ -34,7 +73,21 @@ def plan(body, oid, kind, platform):
             except ValueError: return
             if value not in constants: references.add(value)
     visit(documents)
-    return dict(collections=collections, references=sorted(references))
+    if relations:
+        import metadata_type_references
+        import metadata_type_sets
+        named = metadata_type_references.type_ids(documents).difference(metadata_type_sets.profile().values())
+        if named:
+            # A generated TypeId is distinct from its repository owner's UUID.
+            references.update(key for key, flag in relations.items() if flag == 0 and key != oid)
+    result=dict(collections=collections, references=sorted(references))
+    import metadata_references
+
+    if any(metadata_references.native_value_pairs(documents)):
+        result['named_value_context']=True
+    if kind=='FilterCriterion' and (items:=filter_content_references(documents[0])):
+        result['feature_references']=sorted(items)
+    return result
 
 
 def bind_children(raw, oid, collection_plan, descriptions):

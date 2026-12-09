@@ -3,7 +3,8 @@ from pathlib import Path,PurePosixPath
 
 import bootstrap_context,compiled_metadata,configuration_export as export
 import common_attribute_context
-import external_data,metadata_identifiers
+import external_data,metadata_identifiers,metadata_structure
+import metadata_references
 import native_metadata as native,native_streams,object_view_context,object_xml_changes
 import partial_baseline as partial,repository_cache
 import serialization_context as contexts
@@ -22,10 +23,17 @@ class SnapshotBatchLimit(ValueError):
 class Context:
     def __init__(self,request,oid,original,bindings,folder,fetcher):
         supplied=request['sources']
-        if not supplied.get('context'):raise ContextRequired('Addressed bootstrap requires coherent metadata context')
+        if not (supplied.get('context') or supplied.get('inventory')):
+            raise ContextRequired('Addressed bootstrap requires coherent metadata context')
         self.request,self.supplied,self.oid,self.fetcher=request,supplied,oid,fetcher
-        self.root,self.rows,self.objects=repository_cache.inventory(supplied['context'])
+        if 'inventory' in supplied:
+            import root_append
+
+            self.root,self.rows,self.objects=root_append.compact_inventory(supplied,oid)
+        else:
+            self.root,self.rows,self.objects=repository_cache.inventory(supplied['context'])
         self.image={};self.frames={};self.encoded={};self.exported=set();self.full=set();self.resource_codecs=set();self.source_dependencies={};self.active=set();self.native_bytes=0
+        self.snapshot_descriptors={}
         self.body_batch_limit=None
         self.folder=folder;self.frozen=folder/'xml';self.frozen.mkdir(parents=True)
         self.data=dict(objects={},files={},entries={})
@@ -34,6 +42,7 @@ class Context:
             if key in self.data['objects']:return self.data['objects'][key]
             if key in done:raise ValueError('Cyclic addressed metadata ownership')
             done.add(key);m=self.objects[key][0];parent=native.val(m[3]);kind=labels.get(native.val(m[2]))
+            if kind:kind=metadata_structure.xml_name(kind)
             if kind and kind!='CommonForm' and kind.endswith('Form'):kind='Form'
             if kind and kind!='CommonTemplate' and kind.endswith('Template'):kind='Template'
             name=native.val(m[9]);native_streams.asset_component(name)
@@ -53,14 +62,16 @@ class Context:
         self.data['root_id']=self.root
         self.owners={}
         for key,row in self.rows.items():
-            for name in (key,*row['externals']):self.data['entries'][name]=dict(owner_id=key,outputs=[])
+            self.data['objects'][key]['entries']=[key,*row['externals']]
+            for name in (key,*row['externals']):self.data['entries'][name]=dict(owner_id=key,outputs=[],status='opaque')
         self.owners={name:row['owner_id'] for name,row in self.data['entries'].items()}
         for encoded in supplied['snapshots']:self.accept(encoded)
         if original is not None:
             self.store(oid,original,bindings);self.exported.add(oid);self.full.add(oid)
 
-    def accept(self,encoded,*,expected=None):
-        (key,saved,compressed,streams),=external_data.iter_native(native.decode_storage(encoded),partial_externals=True)
+    def decode_snapshot(self,encoded,expected):
+        snapshot=encoded if isinstance(encoded,external_data.VersionIndex) else native.decode_storage(encoded)
+        (key,saved,compressed,streams),=external_data.iter_native(snapshot,partial_externals=True)
         if expected is not None and key!=expected:raise ValueError('Addressed snapshot body belongs to another object: '+expected)
         if key not in self.objects:raise ValueError('Addressed snapshot is outside coherent metadata graph')
         if len(saved)!=3:raise ValueError('Snapshot/context mismatch: invalid document count')
@@ -68,7 +79,10 @@ class Context:
         contexts.validate_metadata(saved[0],current[0],key)
         frame=contexts.SnapshotContext(saved,current,compressed)
         compiled_metadata.validate_graph(frame,key,self.objects,allow_bound_dependency=True)
-        body=native.inflate(compressed)
+        return key,frame,native.inflate(compressed),streams
+
+    def accept(self,encoded,*,expected=None):
+        key,frame,body,streams=self.decode_snapshot(encoded,expected)
         if key in self.image and self.image[key]!=body:raise ValueError('Addressed context body changed')
         self.remember(key,body);self.frames[key]=frame;self.encoded[key]=encoded
         for name,raw in streams.items():
@@ -88,7 +102,7 @@ class Context:
         self.fetch([key],[dict(owner_id=key,name=name) for name in sorted(names)])
         if not names<=self.image.keys():raise ValueError('Addressed bootstrap source streams are incomplete')
 
-    def fetch(self,keys,streams):
+    def fetch_snapshots(self,keys,streams):
         if self.fetcher is None:raise ValueError('Missing addressed bootstrap source snapshots: '+keys[0])
         result=self.fetcher(keys,streams)
         if (any(result.get(field)!=self.supplied[field] for field in ('repository_id','repository_version','repository'))
@@ -97,25 +111,50 @@ class Context:
         if result.get('repository_version_after',result['repository_version'])!=result['repository_version']:
             raise ValueError('Repository changed during addressed bootstrap source read')
         if set(result['snapshots'])!=set(keys):raise ValueError('Addressed bootstrap snapshot selection differs')
-        for key in keys:self.accept(result['snapshots'][key],expected=key)
+        descriptions=result.get('descriptions')
+        if descriptions is not None:
+            if descriptions.keys()!=result['snapshots'].keys():
+                raise ValueError('Addressed bootstrap descriptor selection differs')
+            for oid,row in descriptions.items():
+                if self.snapshot_descriptors.setdefault(oid,row)!=row:
+                    raise ValueError('Addressed bootstrap source descriptor changed: '+oid)
+        return result['snapshots']
 
-    def fetch_bodies(self,keys):
-        try:self.fetch(keys,[])
+    def fetch(self,keys,streams):
+        snapshots=self.fetch_snapshots(keys,streams)
+        for key in keys:self.accept(snapshots[key],expected=key)
+
+    def body_batch(self,keys):
+        try:
+            snapshots=self.fetch_snapshots(keys,[])
         except SnapshotBatchLimit:
             if len(keys)==1:raise
             midpoint=len(keys)//2
             self.body_batch_limit=min(self.body_batch_limit or midpoint,midpoint)
-            self.fetch_bodies(keys[:midpoint])
-            self.fetch_bodies(keys[midpoint:])
+            yield from self.body_batch(keys[:midpoint])
+            yield from self.body_batch(keys[midpoint:])
+        else:
+            for key in keys:yield key,snapshots[key]
 
-    def load_bodies(self,keys):
+    def missing_body_snapshots(self,keys):
         missing=sorted(set(keys)-self.image.keys())
         limit=limits.get('read_context_bodies')
         start=0
         while start<len(missing):
             size=min(limit,self.body_batch_limit or limit)
-            self.fetch_bodies(missing[start:start+size])
+            yield from self.body_batch(missing[start:start+size])
             start+=size
+
+    def load_bodies(self,keys):
+        for key,encoded in self.missing_body_snapshots(keys):self.accept(encoded,expected=key)
+
+    def iter_bodies(self,keys):
+        """Read pinned source bodies for validation without retaining snapshots."""
+        keys=set(keys)
+        for key in sorted(keys&self.image.keys()):yield key,self.image[key]
+        for key,encoded in self.missing_body_snapshots(keys):
+            _,_,body,_=self.decode_snapshot(encoded,key)
+            yield key,body
 
     def read(self,names):
         names=set(names)
@@ -130,8 +169,10 @@ class Context:
         return {name:self.image[name] for name in names}
 
     def sources(self):
+        versions={key:object_xml_changes.compiler_record_versions(self.objects[key][0])
+                  for key in self.frames}
         return dict(self.supplied,snapshots=list(self.encoded.values()),_native_input=dict(
-            image=self.image,objects=self.objects,versions=self.rows),descriptions={key:dict(
+            image=self.image,objects=self.objects,versions=versions),descriptions={key:dict(
             class_id=native.val(docs[0][2]),parent_id=native.val(docs[0][3]),name=native.val(docs[0][9])) for key,docs in self.objects.items()})
 
     def prerequisites(self,key):
@@ -144,8 +185,19 @@ class Context:
             for oid in sorted(pending):
                 kind=labels.get(self.rows[oid]['class_id'])
                 if kind is None:raise ValueError('Unknown addressed bootstrap context class')
-                plan=object_view_context.plan(self.image[oid],oid,kind,self.request['platform'])
-                references=(set(plan['references']) & self.objects.keys())-{oid}
+                dependencies=native.metadata_relations(self.objects[oid][0][14])
+                plan=object_view_context.plan(self.image[oid],oid,kind,self.request['platform'],relations=dependencies)
+                values=set(plan['references'])
+                references=values & self.objects.keys()
+                if plan.get('feature_references'):
+                    references.update(object_view_context.reference_owners(
+                        ((key,docs[0]) for key,docs in self.objects.items()),plan['feature_references']))
+                embedded=values-self.objects.keys()
+                if embedded:
+                    for owner in dependencies.keys() & self.objects.keys():
+                        if embedded & native_streams.identities(self.objects[owner][0]):
+                            references.add(owner)
+                references.discard(oid)
                 if references:self.source_dependencies.setdefault(oid,set()).update(references)
                 parent=self.rows[oid]['parent_id']
                 next_bodies.update(references)
@@ -159,7 +211,10 @@ class Context:
             partial.relative(name);path=self.frozen/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(raw)
             self.data['files'][name]=dict(bytes=len(raw),sha256=repository_cache.digest(raw),owner_ids=[key])
             record=bindings.get(name)
-            if record and name not in self.data['entries'][record]['outputs']:self.data['entries'][record]['outputs'].append(name)
+            if record:
+                entry=self.data['entries'][record]
+                if name not in entry['outputs']:entry['outputs'].append(name)
+                entry['status']='supported'
 
     def store_assets(self,key,files,keys):
         """Store only the declaration and independently proven owned files."""
@@ -173,6 +228,7 @@ class Context:
     def declaration(self,key):
         if key in self.exported:return
         self.prerequisites(key)
+        metadata_references.source_predefined_context(key,self.objects,self.image,self.request['platform'],self.read)
         parent=self.rows[key]['parent_id'];converter_frames={key:self.objects[key][0]}
         if parent in self.objects:converter_frames[parent]=self.objects[parent][0]
         converter_owner=object_xml_changes.owned_template_parent(self.image,
@@ -182,6 +238,12 @@ class Context:
             # returning metadata XML. Bodies suffice; their layouts/modules
             # remain unrequested unless the compilation actually needs them.
             self.load_bodies(child for child,row in self.rows.items() if row['parent_id']==converter_owner)
+        if parent in self.rows:
+            labels=metadata_identifiers.class_labels()
+            parent_kind=labels.get(self.rows[parent]['class_id'],'')
+            kind=labels.get(self.rows[key]['class_id'],'')
+            if kind.endswith('Form') and parent_kind in ('Table','Cube','DimensionTable') and key+'.0' in self.rows[key]['externals']:
+                self.load(key,{key+'.0'})
         files=object_xml_changes.export(Path(self.request['executable']),self.request['platform'],self.sources(),key,
             self.folder/('declaration-'+key),declaration_only=True)
         expected=self.data['objects'][key]['definition']
@@ -202,6 +264,15 @@ class Context:
                 object_resources.read_source(self,key,keys)
             self.resource_codecs.add((key,codec));return
         self.prerequisites(key);self.load(key,self.rows[key]['externals'])
+        import native_predefined_reader
+
+        kind=metadata_identifiers.class_labels().get(self.rows[key]['class_id'])
+        if (kind in ('ChartOfAccounts','ChartOfCalculationTypes')
+                and key+native_predefined_reader.FAMILIES[kind][1] in self.image):
+            if kind=='ChartOfAccounts':
+                metadata_references.account_predefined_context(key,self.objects,self.image,self.request['platform'],self.read)
+            else:
+                metadata_references.calculation_predefined_context(key,self.objects,self.image,self.read)
         files=object_xml_changes.export(Path(self.request['executable']),self.request['platform'],self.sources(),key,
             self.folder/('resources-'+key),verify_form_owner=True)
         self.declaration(key);self.store_assets(key,files,self.rows[key]['externals'])
@@ -211,15 +282,21 @@ class Context:
 class Selection(bootstrap_context.Selection):
     def __init__(self,context,selected,submitted,*,preserve_children=()):
         self.context=context
-        references=common_attribute_context.AddressedResolver(context.data,context,set(selected))
+        data=context.data
+        root=context.root
+        self.native_root_context=data['objects'][root]['definition'] is None
+        if self.native_root_context:
+            data,submitted=bootstrap_context.root_context_inputs(
+                data,context.read({root})[root],context.request['platform'],submitted,with_dependencies=True)
+        references=common_attribute_context.AddressedResolver(data,context,set(selected))
         files=references.bind_submitted(selected,submitted)
-        super().__init__(context.data,context.frozen,selected,files,preserve_children=preserve_children,
-            common_references=references)
+        super().__init__(data,context.frozen,selected,files,preserve_children=preserve_children,
+            common_references=references,read_body=lambda oid:context.read({oid})[oid],platform=context.request['platform'])
         bootstrap_context.verify_preserved(self)
 
     def text(self,key):
         """Contextual form metadata does not require compiling its layout."""
-        self.context.declaration(key)
+        if not (self.native_root_context and key==self.context.root):self.context.declaration(key)
         return super().text(key)
 
     def resource(self,key,codec):

@@ -166,6 +166,15 @@ class CompiledGraphTests(unittest.TestCase):
             self.assertEqual(index.object_ids_required(declared),set(groups.values()))
 
     def missing_class_inventory(self):
+        profile=metadata_structure.profile
+        def schema_without_class(kind):
+            row=profile(kind)
+            if kind=='CalculationRegister':
+                next(rule for rule in row['collections'] if rule['xml_name']=='Recalculation')['item_class_id']=None
+            return row
+        patch=mock.patch.object(metadata_structure,'profile',side_effect=schema_without_class)
+        patch.start()
+        self.addCleanup(patch.stop)
         parent=dict(id=PARENT,kind='CalculationRegister',parent_id=s.ZERO,name='Register',node=E.Element(Q+'CalculationRegister',uuid=PARENT))
         child=dict(id=OID,kind='Recalculation',parent_id=PARENT,name='Recalc',node=E.Element(Q+'Recalculation',uuid=OID))
         body=s.Parser('{'+UNKNOWN+',1,'+OID+'}').documents()
@@ -192,9 +201,10 @@ class CompiledGraphTests(unittest.TestCase):
                 graph.collection_class(s.Parser(text).documents(),[OID])
 
     def test_class_binding_rejects_owned_identity_and_conflicting_previous_binding(self):
-        inventory,image=self.missing_class_inventory();image[PARENT]=image[PARENT].replace(UNKNOWN.encode(),PARENT.encode())
+        inventory,image=self.missing_class_inventory();body=image[PARENT]
+        image[PARENT]=body.replace(UNKNOWN.encode(),PARENT.encode())
         with self.assertRaisesRegex(ValueError,'overlaps an owned identity'):graph.TypeIndex(inventory,image)
-        inventory,image=self.missing_class_inventory();inventory[OID]['_class_id']=FEATURE
+        image[PARENT]=body;inventory[OID]['_class_id']=FEATURE
         with self.assertRaisesRegex(ValueError,'Conflicting native class binding'):graph.TypeIndex(inventory,image)
 
     def test_inferred_class_is_used_by_complete_parent_and_child_identity_checks(self):

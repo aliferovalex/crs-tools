@@ -13,6 +13,18 @@ from test_partial_structure_preparation import packet_objects,source_docs
 from test_repository_cache import context,snapshot
 
 
+def record_compiler_changes(commands):
+    execute = ibcmd_backend.Compiler.execute
+
+    def run(driver, *args):
+        # Scoped source reads and inverse verification also invoke the compiler.
+        if args[:2] != ('cf', 'export'):
+            commands.append(args[:2])
+        return execute(driver, *args)
+
+    return mock.patch.object(ibcmd_backend.Compiler, 'execute', run)
+
+
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
 class ObjectLifecycleTests(unittest.TestCase):
     def setUp(self):
@@ -394,9 +406,12 @@ class ObjectLifecycleTests(unittest.TestCase):
             self.assertFalse(self.prepare()['has_changes'])
 
     def test_public_root_read_restores_standalone_and_can_prepare_its_files(self):
-        import agent_cli
+        import external_data
+        from native_storage_file import FileStorage
         import object_xml_changes
+        import repository_xml_view
         import standalone_exchange as exchange
+        from test_repository_cache import snapshot_descriptor
 
         self.root_source()
         root=self.oid
@@ -414,7 +429,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.promote_locally(self.prepare())
 
         image=self.model.image;objects=self.case.objects
-        descriptions={oid:dict(class_id=native.val(docs[0][2]),parent_id=native.val(docs[0][3]),name=native.val(docs[0][9]))
+        descriptions={oid:dict(snapshot_descriptor(oid,docs),name=native.val(docs[0][9]),deleted=False)
                       for oid,docs in objects.items()}
         root_streams={native.val(name):image[native.val(name)] for name in objects[root][0][11][1::2]}
         initial=snapshot(root,objects[root],image[root],root_streams)
@@ -422,13 +437,28 @@ class ObjectLifecycleTests(unittest.TestCase):
         context_plan=object_xml_changes.read_context(dict(object_id=root,snapshot=initial,platform=platform))
         self.assertIn(plan_id,context_plan['references'])
         self.assertIn(plan_id,context_plan['dependencies'])
-        sources=dict(description=self.case.sources['description'],descriptions=descriptions,
-                     repository_version=self.case.sources['repository_version'])
-        config=dict(platform=platform,ibcmd=self.request['executable'])
-        query=dict(action='objects.read',params=dict(object_id=root,format='xml',scoped=True))
-        dependency_bodies={oid:snapshot(oid,objects[oid],image[oid])
-                           for oid in set(context_plan['references'])&objects.keys()}
-        result=agent_cli.enrich(query,dict(sources,snapshots=[initial,*dependency_bodies.values()]),config)
+        def read(work, *, omitted=()):
+            work.mkdir()
+            repository=mock.Mock(work=work)
+            repository.session.platform=platform
+            repository.session.version.return_value=self.case.sources['repository_version']
+            repository.descriptions.side_effect=lambda keys,**_: {
+                oid:descriptions[oid] for oid in sorted(keys) if oid in descriptions and oid not in omitted}
+
+            def read_snapshot(description,version,*,with_streams,stream_names=()):
+                oid=description['id']
+                self.assertTrue(not with_streams or oid==root)
+                streams={name:image[name] for name in stream_names}
+                encoded=initial if with_streams else snapshot(oid,objects[oid],image[oid],streams)
+                path=work/(oid+'.bin')
+                path.write_bytes(base64.b64decode(encoded))
+                return external_data.VersionIndex(FileStorage(path))
+
+            repository.read_snapshot.side_effect=read_snapshot
+            view=repository_xml_view.RepositoryXMLView(repository,dict(object_id=root,scoped=True))
+            return view.read(self.request['executable'])
+
+        result=read(self.case.work/'complete-root-read')
         self.assertEqual(result['representation']['status'],'available')
         files={row['path']:base64.b64decode(row['data']) for row in result['representation']['files']}
         self.assertEqual(set(files),{'Configuration.xml','Ext/HomePageWorkArea.xml',exchange.PATH})
@@ -439,21 +469,20 @@ class ObjectLifecycleTests(unittest.TestCase):
         for name,raw in files.items():(self.working/name).write_bytes(raw)
         self.assertFalse(self.prepare()['has_changes'])
 
-        del dependency_bodies[plan_id]
-        result=agent_cli.enrich(query,dict(sources,snapshots=[initial,*dependency_bodies.values()]),config)
+        result=read(self.case.work/'partial-root-read',omitted={plan_id})
         self.assertEqual(result['representation']['status'],'unavailable')
         self.assertIn(key,{row['name'] for row in result['native']['after']['externals']})
 
     def test_large_root_read_uses_graph_for_names_and_fetches_only_required_bodies(self):
-        import agent_cli
-        import hashlib
+        import external_data
+        from native_storage_file import FileStorage
         import native_collections
         import object_xml_changes
+        import repository_xml_view
+        import resource_limits
         import standalone_exchange as exchange
-        from test_repository_cache import docs
+        from test_repository_cache import docs, snapshot_descriptor
 
-        engine=Path(os.environ.get('ProgramFiles','C:/Program Files'))/'OneScript/bin/oscript.exe'
-        if not engine.is_file():self.skipTest('OneScript not installed')
         self.root_source()
         root=self.oid;platform=self.request['platform'];image=self.model.image
         objects=dict(self.case.objects);body=image[root]
@@ -479,7 +508,6 @@ class ObjectLifecycleTests(unittest.TestCase):
         root_streams={native.val(name):image[native.val(name)] for name in objects[root][0][11][1::2]}
         initial=snapshot(root,objects[root],body,root_streams)
         graph=context(objects)
-        graph_sha256=hashlib.sha256(base64.b64decode(graph)).hexdigest()
         plan=object_xml_changes.read_context(dict(object_id=root,platform=platform,snapshot=initial,context=graph))
         required=set(plan['body_ids'])
         declaration=snapshot(root,objects[root],body)
@@ -488,89 +516,80 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertTrue(required)
         self.assertTrue(required<set(self.case.objects))
         self.assertTrue(required.isdisjoint(names))
-        nodes=[]
-        for oid in sorted({root}|required|declaration_required):
-            row=objects[oid][0]
-            nodes.append(dict(id=oid,class_id=native.val(row[2]),name=native.val(row[9]),parent_id=native.val(row[3]),
-                owner_id=native.val(row[4]),version=int(native.val(row[5])),own_version=int(native.val(row[6])),
-                original=uuid.UUID(native.val(row[7])).bytes_le.hex()+'00000000',
-                local=uuid.UUID(native.val(row[8])).bytes_le.hex()+'00000000',
-                snapshot=initial if oid==root else snapshot(oid,objects[oid],image[oid])))
-        folder=self.case.work/'large-read-bridge';folder.mkdir()
-        repo=agent_cli.ROOT
-        (folder/'oscript.cfg').write_text('lib.additional='+str(repo/'oscript_modules'),encoding='utf-8-sig')
-        code=(repo/'src/cli_bridge.os').read_text(encoding='utf-8-sig').split('\nКодОшибки = "backend_error";')[0]
-        code=code.replace('#Использовать ".."',f'#Использовать "{repo.as_posix()}"\n#Использовать "{(repo/"tests/support").as_posix()}"')
-        code+='''
-Чтение = Новый ЧтениеJSON; Чтение.ОткрытьФайл(АргументыКоманднойСтроки[0]); Данные = ПрочитатьJSON(Чтение); Чтение.Закрыть();
-Клиент = Новый ИмитацияАдресногоЧтения(Данные);
-Попытка
- Результат = ПрочитатьОбъектАдресно(Клиент, Новый Структура("object_id,declaration_only", Данные.root, Данные.declaration_only), Данные);
- Ошибка = "";
-Исключение
- Результат = Неопределено; Ошибка = ОписаниеОшибки();
-КонецПопытки;
-Если Новый Файл(Клиент.ПутьГрафа).Существует() Тогда ВызватьИсключение "Temporary graph was left behind"; КонецЕсли;
-Записать(АргументыКоманднойСтроки[1], Новый Структура("result,error,graph,descriptions,bodies", Результат, Ошибка, Клиент.ЧтенияГрафа, Клиент.ЗапросыОписаний, Клиент.ЗапросыТел));
-'''
-        probe=folder/'probe.os';probe.write_text(code,encoding='utf-8-sig')
-        config=dict(platform=platform,ibcmd=self.request['executable'])
-        query=dict(action='objects.read',params=dict(object_id=root,format='xml',scoped=True))
-        before='matching-version'
+        nodes={}
+        for oid in {root}|required|declaration_required:
+            m=objects[oid][0]
+            nodes[oid]=dict(snapshot_descriptor(oid,objects[oid]),name=native.val(m[9]),deleted=False)
+        before=self.case.sources['repository_version']
         required_budget=len(required)+1
-        variants=((before,required_budget,False,False),(before,1,False,False),('racing-version',1,False,False),
+        variants=((before,required_budget,False,False),(before,1,False,False),(str(uuid.uuid4()),1,False,False),
                   (before,required_budget,True,False),(before,len(declaration_required)+1,False,True))
-        for graph_version,budget,changed_name,declaration_only in variants:
+        for index,(graph_version,budget,changed_name,declaration_only) in enumerate(variants):
             with self.subTest(graph_version=graph_version,budget=budget,changed_name=changed_name,declaration_only=declaration_only):
-                source,target=folder/'input.json',folder/'output.json'
                 reported=copy.deepcopy(nodes)
-                if changed_name:next(node for node in reported if node['id']==min(required))['name']='DifferentName'
-                if declaration_only:next(node for node in reported if node['id']==root)['snapshot']=declaration
-                source.write_text(json.dumps(dict(root=root,context=graph,platform=platform,python=sys.executable,
-                    version=before,graph_version=graph_version,graph_sha256=graph_sha256,nodes=reported,declaration_only=declaration_only)),encoding='utf-8')
-                env=dict(os.environ,CRS_LIMITS_JSON=json.dumps(dict(read_context_bodies=budget)))
-                process=subprocess.run([str(engine),str(probe),str(source),str(target)],env=env,capture_output=True,timeout=45)
-                self.assertEqual(process.returncode,0,(process.stdout+process.stderr).decode('utf-8',errors='replace'))
-                reply=json.loads(target.read_text(encoding='utf-8-sig'))
-                self.assertEqual(reply['graph'],1)
-                if graph_version!=before:
-                    self.assertIn('Repository changed during addressed context read',reply['error'])
-                    self.assertEqual(reply['bodies'],[root])
-                    continue
-                if changed_name:
-                    self.assertIn('Addressed context description changed',reply['error'])
-                    self.assertEqual(reply['bodies'],[root])
-                    continue
-                self.assertFalse(reply['error'],reply['error'])
-                effective=dict(query,params=dict(query['params'],declaration_only=declaration_only))
-                result=agent_cli.enrich(effective,reply['result'],config)
-                if declaration_only:
-                    self.assertNotIn('native',result)
-                    self.assertEqual(reply['descriptions'],[sorted(declaration_required)])
-                    self.assertEqual(reply['bodies'],[root,*sorted(declaration_required)])
-                    self.assertEqual(result['representation']['status'],'available')
-                    file,=result['representation']['files']
-                    self.assertEqual(file['path'],'Configuration.xml')
-                    tree=E.fromstring(file['text']);q=self.model.inline.q
-                    self.assertEqual([row.text for row in tree[0].findall(q+'ChildObjects/'+q+'Catalog')][-len(names):],list(names.values()))
-                    continue
+                if changed_name:reported[min(required)]['name']='DifferentName'
+                folder=self.case.work/('large-read-python-'+str(index));folder.mkdir()
+                repository=mock.Mock(work=folder)
+                repository.session.platform=platform
+                repository.session.version.return_value=before
+                repository.descriptions.side_effect=lambda keys: {key:reported[key] for key in sorted(keys)}
+
+                def read_graph(version):
+                    if version!=graph_version:raise ValueError('Repository changed during addressed context read')
+                    return graph
+
+                def read_snapshot(description,version,*,with_streams,stream_names=()):
+                    key=description['id']
+                    self.assertEqual(version,before)
+                    self.assertEqual(with_streams,key==root and not declaration_only)
+                    self.assertFalse(with_streams and stream_names)
+                    streams={name:image[name] for name in stream_names}
+                    encoded=initial if with_streams else snapshot(key,objects[key],body if key==root else image[key],streams)
+                    path=folder/(key+'.bin')
+                    path.write_bytes(base64.b64decode(encoded))
+                    return external_data.VersionIndex(FileStorage(path))
+
+                repository.context_graph.side_effect=read_graph
+                repository.read_snapshot.side_effect=read_snapshot
+                params=dict(object_id=root,scoped=True,declaration_only=declaration_only)
+                with resource_limits.scope(dict(read_context_bodies=budget)):
+                    if graph_version!=before or changed_name:
+                        message=('Repository changed during addressed context read' if graph_version!=before
+                                 else 'Addressed context description changed')
+                        with self.assertRaisesRegex(ValueError,message):
+                            repository_xml_view.RepositoryXMLView(repository,params)
+                        repository.context_graph.assert_called_once_with(before)
+                        self.assertEqual(repository.read_snapshot.call_count,1)
+                        continue
+                    view=repository_xml_view.RepositoryXMLView(repository,params)
+                    result=view.read(self.request['executable'])
+
+                repository.context_graph.assert_called_once_with(before)
+                repository.check_version.assert_called_once_with(before)
+                plan_bodies=declaration_required if declaration_only else required
+                looked_up=[call.args[0] for call in repository.descriptions.call_args_list]
+                fetched=[call.args[0]['id'] for call in repository.read_snapshot.call_args_list]
                 if budget==1:
-                    self.assertEqual(reply['descriptions'],[])
-                    self.assertEqual(reply['bodies'],[root])
+                    self.assertEqual(looked_up,[{root}])
+                    self.assertEqual(fetched,[root])
                     self.assertEqual(result['representation']['status'],'unavailable')
                     self.assertIn('read_context_bodies',result['representation']['reason'])
                     self.assertTrue(result['native']['after']['externals'])
                     continue
-                self.assertEqual(reply['descriptions'],[sorted(required)])
-                self.assertEqual(reply['bodies'],[root,*sorted(required)])
-                self.assertEqual(result['representation']['status'],'available')
+                self.assertEqual(looked_up,[{root},plan_bodies])
+                self.assertEqual(fetched,[root,*sorted(plan_bodies)])
+                self.assertEqual(result['representation']['status'],'available',result['representation'])
                 files={row['path']:row['text'] for row in result['representation']['files']}
-                self.assertIn(exchange.PATH,files)
+                if declaration_only:
+                    self.assertNotIn('native',result)
+                    self.assertEqual(set(files),{'Configuration.xml'})
+                else:
+                    self.assertIn(exchange.PATH,files)
+                    for row in result['representation']['files']:
+                        path=self.working/row['path'];path.parent.mkdir(parents=True,exist_ok=True)
+                        path.write_bytes(base64.b64decode(row['data']))
                 tree=E.fromstring(files['Configuration.xml']);q=self.model.inline.q
                 self.assertEqual([row.text for row in tree[0].findall(q+'ChildObjects/'+q+'Catalog')][-len(names):],list(names.values()))
-                for row in result['representation']['files']:
-                    path=self.working/row['path'];path.parent.mkdir(parents=True,exist_ok=True)
-                    path.write_bytes(base64.b64decode(row['data']))
 
         self.case.objects.update(objects);image[root]=body;self.case.fixture['context']=graph
         self.case.sources['context']=graph
@@ -686,6 +705,89 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertFalse(self.prepare()['has_changes'])
         self.assertEqual(partial.scan(self.working),inputs)
 
+    def test_addressed_root_resource_removal_and_object_module_share_one_packet(self):
+        import native_configuration_reader
+        import packet_builder
+        import root_registration_edits
+        from partial_resource_files import ROOT_RESOURCE_PLAN
+        from serialization_context import external_versions
+        from standalone_exchange import PATH as standalone
+
+        catalog, module_key, module = self.metadata_module_group(root_edit=False, owner_edit=False, with_common=True)
+        root_file = self.root_source()
+        root = self.oid
+        declaration = root_file.read_text(encoding='utf-8-sig')
+        root_file.unlink()
+        image = self.model.image
+        root_versions = external_versions(self.case.objects[root][0][11])
+        catalog_versions = external_versions(self.case.objects[catalog][0][11])
+        root_key, = [name for name in root_versions if name.endswith('.f')]
+        exact = {standalone: root_versions[root_key], module: catalog_versions[module_key]}
+        control = self.working/ROOT_RESOURCE_PLAN
+        partial.json_file(control, dict(schema=1, remove=exact))
+
+        def verify(*, changed_root=False, deleted=()):
+            frozen = partial.scan(self.working)
+            with mock.patch.object(packet_builder, 'assemble', wraps=packet_builder.assemble) as assemble, \
+                    mock.patch.object(ibcmd_backend, 'read_cf', side_effect=AssertionError('Complete source CF decoded')):
+                dto = self.prepare()
+            self.assertEqual(assemble.call_count, 1)
+            self.assertEqual(partial.scan(self.working), frozen)
+            self.assertEqual(set(dto['changed_ids']), {root, catalog})
+            self.assertEqual(dto['removed_ids'], list(deleted))
+            self.assertEqual(dto['review']['root_resource_removals'], {standalone: exact[standalone]})
+            self.assertEqual(dto['review']['module_removals'], {module: exact[module]})
+            self.assertLessEqual({standalone, module}, set(dto['review']['deleted_files']))
+            sent = packet_objects(dto)
+            self.assertEqual(set(sent), {root, catalog})
+            for oid, versions, dropped in ((root, root_versions, root_key), (catalog, catalog_versions, module_key)):
+                docs, body, payloads = sent[oid]
+                self.assertEqual(body != image[oid], changed_root and oid == root)
+                self.assertFalse(payloads)
+                self.assertEqual(external_versions(source_docs(docs)[0][11]),
+                                 {k: v for k, v in versions.items() if k != dropped})
+            return dto
+
+        verify()
+        tree, scopes = xml_namespaces.parse(declaration)
+        q = self.model.inline.q
+        tree[0].find(q+'Properties/'+q+'Comment').text = 'Retire two explicitly versioned resources'
+        root_file.write_text(xml_namespaces.render(tree, declaration, scopes), encoding='utf-8')
+        dto = verify(changed_root=True)
+        self.assertIn('Configuration.xml', dto['review']['changed_files'])
+        root_file.unlink()
+
+        self.make_root_opaque()
+        verify()
+        native_root = native.Parser(image[root].decode('utf-8-sig')).documents()
+        groups = native_configuration_reader.stored_collections(native_root, root, self.request['platform'])
+        members = groups[root_registration_edits.classes()['CommonModule']]
+        common = self.common_module_id
+        self.assertIn(common, members)
+        partial.json_file(self.working/root_registration_edits.PLAN_FILE, dict(schema=1, collections={
+            'CommonModule': dict(before=members, after=[oid for oid in members if oid != common])}))
+        verify(changed_root=True, deleted=[common])
+
+        for path in exact:
+            with self.subTest(path=path):
+                partial.json_file(control, dict(schema=1, remove={**exact, path: str(uuid.UUID(int=301))}))
+                with self.assertRaisesRegex(ValueError, 'version changed since removal'):
+                    self.prepare()
+        partial.json_file(control, dict(schema=1, remove={**exact, 'Ext/Unknown.xml': exact[standalone]}))
+        with self.assertRaisesRegex(ValueError, 'Invalid root resource removal plan'):
+            self.prepare()
+        partial.json_file(control, dict(schema=1, remove=exact))
+        target = self.working/module
+        target.write_bytes(b'// Conflicting input\n')
+        with self.assertRaisesRegex(ValueError, 'competing BSL file'):
+            self.prepare()
+        target.unlink()
+        root_target = self.working/standalone
+        root_target.parent.mkdir(exist_ok=True)
+        root_target.write_bytes(b'Conflicting whole resource')
+        with self.assertRaisesRegex(ValueError, 'Root resource has competing local changes'):
+            self.prepare()
+
     def test_addressed_root_resource_removal_keeps_the_opaque_root_and_versions(self):
         from partial_resource_files import ROOT_RESOURCE_PLAN
         from standalone_exchange import PATH
@@ -739,6 +841,32 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertEqual(dto['target_files'],{exchange.PATH:path.read_bytes()})
         self.promote_locally(dto)
         self.assertFalse(self.prepare()['has_changes'])
+
+    def test_addressed_native_catalog_registration_and_standalone_settings(self):
+        import native_configuration_reader
+        import root_registration_edits as registrations
+        import standalone_exchange as exchange
+        from native_resource_references import standalone_layout
+
+        created,_=self.add_catalog()
+        root=self.oid
+        body=self.model.image[root]
+        groups=native_configuration_reader.stored_collections(native.Parser(body.decode('utf-8-sig')).documents(),
+            root,self.request['platform'])
+        before=groups[registrations.classes()['Catalog']]
+        key,=(name for name in self.root_view.rows[root]['externals'] if name.endswith('.f'))
+        object_resources.read_source(self.root_view,root,{key})
+        plan_id,_=self.write_standalone_settings((self.root_view.frozen/exchange.PATH).read_text(encoding='utf-8-sig'))
+        (self.working/'Configuration.xml').unlink()
+        self.make_root_opaque()
+        partial.json_file(self.working/registrations.PLAN_FILE,dict(schema=1,
+            collections={'Catalog':dict(before=before,after=before+[created])}))
+        dto=self.prepare()
+        self.assertEqual(dto['new_ids'],[created])
+        self.assertEqual(dto['review']['root_resource_changes'],[key])
+        _,_,streams=packet_objects(dto)[root]
+        self.assertEqual(set(streams),{key})
+        self.assertEqual(exchange.native_settings(standalone_layout(streams[key])),[plan_id,'0','600','1500','0','30'])
 
     def test_mixed_root_resource_plan_checks_version_conflict_and_input_race(self):
         from partial_resource_files import ROOT_RESOURCE_PLAN
@@ -906,9 +1034,8 @@ class ObjectLifecycleTests(unittest.TestCase):
 
     def test_multiple_metadata_files_share_one_overlay_and_one_packet(self):
         import packet_builder
-        owner=self.metadata_group();execute=ibcmd_backend.Compiler.execute;commands=[];self.calls.clear()
-        def compile(driver,*args):commands.append(args[:2]);return execute(driver,*args)
-        with mock.patch.object(ibcmd_backend.Compiler,'execute',compile), \
+        owner=self.metadata_group();commands=[];self.calls.clear()
+        with record_compiler_changes(commands), \
                 mock.patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble, \
                 mock.patch.object(object_lifecycle.Selection,'closure',side_effect=AssertionError('No full declaration closure')):
             dto=self.prepare()
@@ -930,7 +1057,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         name='Catalogs/CRSAPI_TestCatalog/Ext/ObjectModule.bsl'
         target=self.working/name;target.parent.mkdir(parents=True,exist_ok=True)
         # TASK-123 is an explicit fixture template, not an application task.
-        target.write_text('// +- LME aliferov.av (#TASK-123) (17.11.2026) Исходный тестовый модуль\n',encoding='utf-8')
+        target.write_text('// Исходный тестовый модуль\n',encoding='utf-8')
         self.promote_locally(self.prepare())
         if with_common:
             from test_object_resources import ObjectResourceTests
@@ -939,14 +1066,14 @@ class ObjectLifecycleTests(unittest.TestCase):
                 ('Server','true'),('ExternalConnection','false'),('ClientOrdinaryApplication','false'),('ServerCall','false'),
                 ('Privileged','false'),('ReturnValuesReuse','DontUse')])
             module=definition.with_suffix('')/'Ext/Module.bsl';module.parent.mkdir(parents=True)
-            module.write_text('// +- LME aliferov.av (#TASK-123) (17.11.2026) Исходный общий тестовый модуль\n',encoding='utf-8')
+            module.write_text('// Исходный общий тестовый модуль\n',encoding='utf-8')
             self.promote_locally(self.prepare())
         owner=self.metadata_group(root_edit=root_edit,owner_edit=owner_edit)
         key=owner+'.0'
         object_resources.read_source(self.root_view,owner,{key})
         raw=(self.root_view.frozen/name).read_bytes()
         # TASK-123 is an explicit fixture template, not an application task.
-        marker='\n// +- LME aliferov.av (#TASK-123) (17.11.2026) Тест группы XML и модулей\n'
+        marker='\n// Тест группы XML и модулей\n'
         target=self.working/name;target.parent.mkdir(parents=True,exist_ok=True)
         target.write_bytes(b'' if empty else raw if unchanged else raw+marker.encode('utf-8'))
         if with_common:
@@ -961,9 +1088,8 @@ class ObjectLifecycleTests(unittest.TestCase):
 
     def test_metadata_and_object_module_share_one_overlay_and_packet(self):
         import packet_builder
-        owner,key,name=self.metadata_module_group();commands=[];execute=ibcmd_backend.Compiler.execute;self.calls.clear()
-        def compile(driver,*args):commands.append(args[:2]);return execute(driver,*args)
-        with mock.patch.object(ibcmd_backend.Compiler,'execute',compile), \
+        owner,key,name=self.metadata_module_group();commands=[];self.calls.clear()
+        with record_compiler_changes(commands), \
                 mock.patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble, \
                 mock.patch.object(object_lifecycle.Selection,'closure',side_effect=AssertionError('No unrelated declarations')):
             dto=self.prepare()
@@ -987,9 +1113,8 @@ class ObjectLifecycleTests(unittest.TestCase):
     def test_modules_of_two_owners_share_one_overlay_without_cross_binding(self):
         import packet_builder
         owner,key,_=self.metadata_module_group(root_edit=False,owner_edit=False,with_common=True)
-        commands=[];execute=ibcmd_backend.Compiler.execute;self.calls.clear()
-        def compile(driver,*args):commands.append(args[:2]);return execute(driver,*args)
-        with mock.patch.object(ibcmd_backend.Compiler,'execute',compile), \
+        commands=[];self.calls.clear()
+        with record_compiler_changes(commands), \
                 mock.patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble:
             dto=self.prepare()
         common=self.common_module_id
@@ -1008,8 +1133,10 @@ class ObjectLifecycleTests(unittest.TestCase):
 
     def test_unchanged_metadata_module_group_does_not_compile(self):
         self.metadata_module_group(root_edit=False,owner_edit=False,unchanged=True)
-        with mock.patch.object(ibcmd_backend.Compiler,'execute',side_effect=AssertionError('No compiler for noop')):
+        commands=[]
+        with record_compiler_changes(commands):
             dto=self.prepare()
+        self.assertEqual(commands,[])
         self.assertFalse(dto['has_changes']);self.assertNotIn('data',dto)
 
     def test_metadata_module_group_rejects_invalid_bsl_before_compiling(self):
@@ -1017,9 +1144,10 @@ class ObjectLifecycleTests(unittest.TestCase):
         _,_,name=self.metadata_module_group();path=self.working/name
         for raw,exception,pattern in ((b'\xff',UnicodeDecodeError,''),(b'\0',ValueError,'without NUL'),(b'12345',ValueError,'module_bytes')):
             path.write_bytes(raw)
-            with self.subTest(raw=raw),resource_limits.scope(dict(module_bytes=4)), \
-                    mock.patch.object(ibcmd_backend.Compiler,'execute',side_effect=AssertionError('Invalid BSL must not compile')):
+            commands=[]
+            with self.subTest(raw=raw),resource_limits.scope(dict(module_bytes=4)),record_compiler_changes(commands):
                 with self.assertRaisesRegex(exception,pattern):self.prepare()
+                self.assertEqual(commands,[])
 
     def test_metadata_module_group_rechecks_module_input_before_assembly(self):
         import packet_builder
@@ -1043,8 +1171,11 @@ class ObjectLifecycleTests(unittest.TestCase):
 
     def test_metadata_module_overlay_cannot_change_non_text_companions(self):
         import module_commit,packet_builder
-        self.metadata_module_group()
-        with mock.patch.object(module_commit,'module_companions',side_effect=[{},dict(extra=b'lost')]), \
+        _,key,_=self.metadata_module_group()
+        original=self.model.image[key];read_companions=module_commit.module_companions
+        def companions(raw):
+            return dict(extra=b'unknown companion') if raw==original else read_companions(raw)
+        with mock.patch.object(module_commit,'module_companions',side_effect=companions), \
                 mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('Corrupt module must not be sealed')):
             with self.assertRaisesRegex(ValueError,'non-text module companions'):self.prepare()
 
@@ -1062,7 +1193,7 @@ class ObjectLifecycleTests(unittest.TestCase):
     def embedded_module_group(self):
         owner=self.metadata_group();name='Catalogs/CRSAPI_TestCatalog/Commands/CRSAPI_EmbeddedCommand/Ext/CommandModule.bsl'
         target=self.working/name;target.parent.mkdir(parents=True,exist_ok=True)
-        target.write_text('// +- LME aliferov.av (#TASK-123) (17.11.2026) Тест недоступного исходного модуля\n',encoding='utf-8')
+        target.write_text('// Тест недоступного исходного модуля\n',encoding='utf-8')
         tree=E.fromstring((self.working/self.model.name).read_bytes());q=self.model.inline.q
         command=next(row for row in tree[0].find(q+'ChildObjects') if row.tag==q+'Command' and row.findtext(q+'Properties/'+q+'Name')=='CRSAPI_EmbeddedCommand')
         return owner,command.get('uuid')+'.2',target
@@ -1099,16 +1230,15 @@ class ObjectLifecycleTests(unittest.TestCase):
             if module_edit:
                 module=layout[:-4]+'/Module.bsl';target=self.working/module;target.parent.mkdir(parents=True,exist_ok=True)
                 # Explicit task template in an isolated BSL test fixture.
-                target.write_text('// +- LME aliferov.av (#TASK-123) (17.11.2026) Тест смешанной группы форм\n',encoding='utf-8')
+                target.write_text('// Тест смешанной группы форм\n',encoding='utf-8')
                 modules.append(module)
             layouts.append(layout)
         return forms,layouts,modules
 
     def test_metadata_and_managed_form_group_uses_one_overlay_and_packet(self):
         import packet_builder
-        forms,layouts,_=self.metadata_form_group(module_edit=False);commands=[];execute=ibcmd_backend.Compiler.execute;self.calls.clear()
-        def compile(driver,*args):commands.append(args[:2]);return execute(driver,*args)
-        with mock.patch.object(ibcmd_backend.Compiler,'execute',compile), \
+        forms,layouts,_=self.metadata_form_group(module_edit=False);commands=[];self.calls.clear()
+        with record_compiler_changes(commands), \
                 mock.patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble, \
                 mock.patch.object(object_lifecycle.Selection,'closure',side_effect=AssertionError('No full bootstrap for forms')):
             dto=self.prepare()
@@ -1116,11 +1246,42 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertEqual(dto['changed_ids'],sorted(forms));self.assertEqual(dto['review']['changed_files'],layouts)
         self.assertEqual({row['name'] for _,streams in self.calls for row in streams},{oid+'.0' for oid in forms})
 
+    def test_metadata_group_rebuilds_form_attribute_and_keeps_configuration_edit(self):
+        import packet_builder
+        from test_settings_storage import set_property
+
+        forms,layouts,_=self.metadata_form_group(layout_edit=False,module_edit=False)
+        form,=forms
+        relative,=layouts
+        path=self.working/relative
+        text=path.read_text(encoding='utf-8-sig')
+        tree,scopes=xml_namespaces.parse(text)
+        q='{http://v8.1c.ru/8.3/xcf/logform}'
+        attributes=tree.find(q+'Attributes')
+        if attributes is None:attributes=E.SubElement(tree,q+'Attributes')
+        attribute=E.SubElement(attributes,q+'Attribute',name='GroupFlag',id='100')
+        E.SubElement(E.SubElement(attribute,q+'Type'),'{'+xml_namespaces.CORE+'}Type').text='xs:boolean'
+        tree.set('xmlns:xs','http://www.w3.org/2001/XMLSchema')
+        authored=xml_namespaces.render(tree,text,scopes).encode('utf-8')
+        path.write_bytes(authored)
+        set_property(self.working/'Configuration.xml','Comment','CRS form attribute and root comment')
+
+        commands=[]
+        with record_compiler_changes(commands),mock.patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble:
+            dto=self.prepare()
+        self.assertLess(commands.index(('cf','overlay')),commands.index(('cf','bootstrap')))
+        self.assertEqual(assemble.call_count,1)
+        self.assertEqual(dto['review']['compiler'],'ibcmd-bootstrap-addressed-lifecycle')
+        self.assertEqual(dto['changed_ids'],sorted([self.oid,form]))
+        self.assertEqual(dto['target_files'][relative],authored)
+        _,body,streams=packet_objects(dto)[form]
+        self.assertEqual(body,self.model.image[form])
+        self.assertEqual(set(streams),{form+'.0'})
+
     def test_two_forms_and_embedded_modules_share_one_overlay_and_indexed_load(self):
         import packet_builder
-        forms,layouts,modules=self.metadata_form_group(two_forms=True);commands=[];execute=ibcmd_backend.Compiler.execute;self.calls.clear()
-        def compile(driver,*args):commands.append(args[:2]);return execute(driver,*args)
-        with mock.patch.object(ibcmd_backend.Compiler,'execute',compile), \
+        forms,layouts,modules=self.metadata_form_group(two_forms=True);commands=[];self.calls.clear()
+        with record_compiler_changes(commands), \
                 mock.patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble, \
                 mock.patch.object(object_lifecycle.Selection,'closure',side_effect=AssertionError('No full bootstrap for forms')):
             dto=self.prepare()
@@ -1131,17 +1292,18 @@ class ObjectLifecycleTests(unittest.TestCase):
             self.assertEqual(body,self.model.image[oid]);self.assertEqual(set(streams),{oid+'.0'})
 
     def test_form_group_module_only_edit_uses_indexed_load_without_overlay(self):
-        forms,_,modules=self.metadata_form_group(layout_edit=False);commands=[];execute=ibcmd_backend.Compiler.execute
-        def compile(driver,*args):commands.append(args[:2]);return execute(driver,*args)
-        with mock.patch.object(ibcmd_backend.Compiler,'execute',compile):dto=self.prepare()
+        forms,_,modules=self.metadata_form_group(layout_edit=False);commands=[]
+        with record_compiler_changes(commands):dto=self.prepare()
         self.assertEqual(commands,[('cf','load')]);self.assertEqual(dto['changed_ids'],forms)
         self.assertEqual(dto['review']['changed_files'],modules)
         self.assertEqual(packet_objects(dto)[forms[0]][1],self.model.image[forms[0]])
 
     def test_unchanged_form_group_does_not_compile(self):
         self.metadata_form_group(layout_edit=False,module_edit=False)
-        with mock.patch.object(ibcmd_backend.Compiler,'execute',side_effect=AssertionError('No compiler for unchanged forms')):
+        commands=[]
+        with record_compiler_changes(commands):
             dto=self.prepare()
+        self.assertEqual(commands,[])
         self.assertFalse(dto['has_changes']);self.assertNotIn('data',dto)
 
     def test_form_group_metadata_only_change_preserves_layout_version(self):
@@ -1192,9 +1354,8 @@ class ObjectLifecycleTests(unittest.TestCase):
         forms,layouts,_=self.metadata_form_group(module_edit=False)
         module=layouts[0][:-4]+'/Module.bsl';raw=(self.root_view.frozen/module).read_bytes()
         path=self.working/module;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(raw)
-        commands=[];execute=ibcmd_backend.Compiler.execute
-        def compile(driver,*args):commands.append(args[:2]);return execute(driver,*args)
-        with mock.patch.object(ibcmd_backend.Compiler,'execute',compile):dto=self.prepare()
+        commands=[]
+        with record_compiler_changes(commands):dto=self.prepare()
         self.assertEqual(commands,[('cf','overlay')]);self.assertEqual(dto['review']['changed_files'],layouts)
         for oid,(_,_,streams) in packet_objects(dto).items():
             self.assertEqual(export_coverage._form_module(streams[oid+'.0']),raw.decode('utf-8-sig'))
@@ -1225,9 +1386,11 @@ class ObjectLifecycleTests(unittest.TestCase):
     def test_metadata_group_noop_does_not_compile_or_build_a_packet(self):
         import packet_builder
         self.metadata_group(root_edit=False,owner_edit=False)
-        with mock.patch.object(ibcmd_backend.Compiler,'execute',side_effect=AssertionError('No compilation for noop')), \
+        commands=[]
+        with record_compiler_changes(commands), \
                 mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('No packet for noop')):
             dto=self.prepare()
+        self.assertEqual(commands,[])
         self.assertFalse(dto['has_changes']);self.assertNotIn('data',dto)
 
     def test_one_unsupported_overlay_property_recompiles_the_whole_group(self):
@@ -1349,7 +1512,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertFalse(any(row['action']==1 for row in dto['externals'] if row['object_id']==form))
         self.assertIn(path.relative_to(self.working).as_posix(),dto['review']['deleted_files'])
 
-    def form_reference_request(self, *, main=False):
+    def form_reference_request(self, *, main=False, explicit_layout=True, type_name=None):
         form=next(key for key,row in self.case.objects.items() if native.val(row[0][2])==metadata_identifiers.class_id('CommonForm'))
         m=self.case.objects[form][0];sources=dict(self.case.sources,description=dict(id=form,class_id=native.val(m[2]),
             parent_id=native.val(m[3]),name=native.val(m[9]),version=int(native.val(m[5])),deleted=False))
@@ -1358,20 +1521,20 @@ class ObjectLifecycleTests(unittest.TestCase):
         directory=self.case.work/('target-'+form);path=directory/'CommonForms/CRSAPI_StartPage/Ext/Form.xml'
         text=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(text)
         q='{http://v8.1c.ru/8.3/xcf/logform}';v8='{http://v8.1c.ru/8.1/data/core}'
-        # Whole target, including the root defaults emitted by ibcmd when
-        # the minimal historical fixture becomes a form with attributes.
-        opening=E.Element(q+'WindowOpeningMode');opening.text='DontBlock';tree.insert(0,opening)
-        group=E.Element(q+'Group');group.text='Vertical';tree.insert(1,group)
+        if explicit_layout:
+            opening=E.Element(q+'WindowOpeningMode');opening.text='DontBlock';tree.insert(0,opening)
+            group=E.Element(q+'Group');group.text='Vertical';tree.insert(1,group)
         attributes=tree.find(q+'Attributes')
         if attributes is None:attributes=E.SubElement(tree,q+'Attributes')
         attribute=E.SubElement(attributes,q+'Attribute',dict(name='AddressedReference',id='100'))
         kind=E.SubElement(attribute,q+'Type')
         category='CatalogObject' if main else 'CatalogRef'
-        E.SubElement(kind,v8+'Type').text='cfg:'+category+'.'+native.val(self.case.objects[self.oid][0][9])
+        E.SubElement(kind,v8+'Type').text=type_name or 'cfg:'+category+'.'+native.val(self.case.objects[self.oid][0][9])
         if main:
             E.SubElement(attribute,q+'MainAttribute').text='true'
             option=E.Element(q+'UseForFoldersAndItems');option.text='Items';tree.insert(2,option)
         tree.set('xmlns:cfg','http://v8.1c.ru/8.1/data/enterprise/current-config')
+        if type_name=='xs:boolean':tree.set('xmlns:xs','http://www.w3.org/2001/XMLSchema')
         path.write_text(xml_namespaces.render(tree,text,scopes),encoding='utf-8')
         return dict(self.request,object_id=form,expected_version=int(native.val(m[5])),sources=sources,directory=str(directory)),form
 
@@ -1379,6 +1542,49 @@ class ObjectLifecycleTests(unittest.TestCase):
         request,form=self.form_reference_request();dto=object_commit.prepare(request,fetcher=self.model.fetch)
         self.assertEqual(dto['changed_ids'],[form]);proof=dto['verification'][0]
         self.assertIn(self.oid,proof['relations']);self.assertEqual([row['name'] for row in dto['externals'] if row['action']==1],[form+'.0'])
+
+    def test_existing_prefixed_form_rebuild_preserves_omitted_layout_properties(self):
+        request,form=self.form_reference_request(explicit_layout=False)
+        dto=object_commit.prepare(request,fetcher=self.model.fetch)
+        self.assertEqual(dto['changed_ids'],[form])
+        self.assertEqual(dto['verification'][0]['relations'][self.oid],1)
+        _,body,streams=packet_objects(dto)[form]
+        self.assertEqual(body,self.model.image[form])
+        self.assertEqual(set(streams),{form+'.0'})
+
+    def test_existing_form_attribute_rebuilds_after_overlay_drops_the_field(self):
+        import packet_builder
+
+        request,form=self.form_reference_request(explicit_layout=False,type_name='xs:boolean')
+        relative='CommonForms/CRSAPI_StartPage/Ext/Form.xml'
+        path=Path(request['directory'])/relative
+        authored=path.read_bytes()
+        commands=[]
+        with record_compiler_changes(commands),mock.patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble:
+            dto=object_commit.prepare(request,fetcher=self.model.fetch)
+        self.assertEqual([command for command in commands if command==('cf','bootstrap')],[('cf','bootstrap')])
+        self.assertLess(commands.index(('cf','overlay')),commands.index(('cf','bootstrap')))
+        self.assertEqual(assemble.call_count,1)
+        self.assertEqual(dto['review']['compiler'],'ibcmd-bootstrap-addressed-lifecycle')
+        self.assertEqual(dto['changed_ids'],[form])
+        self.assertEqual(dto['target_files'][relative],authored)
+        self.assertEqual(path.read_bytes(),authored)
+        _,body,streams=packet_objects(dto)[form]
+        self.assertEqual(body,self.model.image[form])
+        self.assertEqual(set(streams),{form+'.0'})
+
+    def test_existing_form_overlay_keeps_other_reverse_mismatches_as_errors(self):
+        request,_=self.form_reference_request(explicit_layout=False,type_name='xs:boolean')
+        compare=object_commit.matches_addressed_export
+
+        def nonmatching_definition(path,*args,**kwargs):
+            if path.endswith('/CRSAPI_StartPage.xml'):return False
+            return compare(path,*args,**kwargs)
+
+        with mock.patch.object(object_commit,'matches_addressed_export',nonmatching_definition), \
+                mock.patch.object(object_lifecycle,'prepare',side_effect=AssertionError('Unexpected addressed rebuild')):
+            with self.assertRaisesRegex(ValueError,'reverse export differs from whole target files'):
+                object_commit.prepare(request,fetcher=self.model.fetch)
 
     def test_addressed_form_main_type_uses_the_referenced_object(self):
         request,form=self.form_reference_request(main=True)

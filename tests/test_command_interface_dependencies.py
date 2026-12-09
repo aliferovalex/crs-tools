@@ -178,5 +178,5 @@ class CommandInterfaceTests(unittest.TestCase):
         docs[0][11]=[s.atom(2),s.atom(FEATURE+'.a'),s.atom(ROLE),s.atom(FEATURE+'.a'),s.atom(GROUP)]
         raw=base64.b64decode(snapshot(ROOT,docs,b'{0}',{FEATURE+'.a':populated()}))
         for partial in (False,True):
-            with self.subTest(partial=partial),self.assertRaisesRegex(ValueError,'versions/manifest mismatch'):
+            with self.subTest(partial=partial),self.assertRaisesRegex(ValueError,'Invalid or duplicate external stream'):
                 list(external_data.iter_native(raw,{ROOT},partial_externals=partial,stream_filter=lambda *_:False))

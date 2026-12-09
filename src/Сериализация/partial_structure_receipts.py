@@ -1,18 +1,43 @@
 """Authenticate lifecycle receipts and project their exact coverage changes."""
 import copy
+import os
 from pathlib import Path
 
 import commit_artifacts,ibcmd_backend,partial_baseline as partial,partial_compilation
+import object_resources
 import partial_form_files,partial_structure_preparation,repository_baseline as baseline
 import partial_resource_files,partial_vendor_support
+from packet_builder import payload_digest
 import repository_cache,resource_limits as limits
+import repository_metadata
+
+
+def retained_appearance_links(review,coverage,structure,frozen,source,compiled,ordinary):
+    removed={oid for oid in review['removed_ids']
+             if (coverage['objects'][oid]['definition'] or {}).get('kind')=='StyleItem'}
+    added={oid for oid in review['new_ids'] if review['new_objects'][oid]['definition']['kind']=='StyleItem'}
+    if not removed or not added:return {}
+    owners={}
+    for key in review.get('retargeted_streams',{}):
+        entry=coverage['entries'].get(key)
+        if entry is None or entry['owner_id'] in ordinary:continue
+        oid=entry['owner_id']
+        definition=coverage['objects'].get(oid,{}).get('definition')
+        if definition and definition['kind'] in ('CommonTemplate','Template'):owners[key]=oid
+    if not owners:return {}
+    records={oid:partial_structure_preparation.record(coverage,oid,frozen) for oid in removed}
+    declarations={structure['data']['objects'][oid]['definition']['path'] for oid in added|set(owners.values())}
+    targets=object_resources.xml_records({name:structure['files'][name] for name in declarations})
+    keys=owners.keys()|set(owners.values())
+    return partial_resource_files.unchanged_appearance_retargets(records,targets,structure['files'],owners,
+        ibcmd_backend.read_records(source,keys),ibcmd_backend.read_records(compiled,keys),removed,added)
 
 
 def register(request,dto,payload,review):
     import partial_receipts as receipts
     directory=Path(request['compilation_directory']).resolve()
     if (review.get('has_changes') is not True or dto['review']['compilation_sha256']!=request['review_sha256']
-            or dto['review']['packet_sha256']!=repository_cache.digest(payload)):
+            or dto['review']['packet_sha256']!=payload_digest(payload)):
         raise ValueError('Stored lifecycle packet differs from reviewed compilation')
     cache=repository_cache.Cache(request['cache_directory'])
     with cache.locked():
@@ -37,6 +62,8 @@ def register(request,dto,payload,review):
         lifecycle=review.get('resource_lifecycle',{})
         wanted={coverage['entries'][key]['owner_id'] for key in changed|lifecycle.get('removed_streams',{}).keys()}|positions|relocated
         wanted.update(row['owner_id'] for row in new_entries.values() if row['owner_id'] not in new)
+        appearance=retained_appearance_links(review,coverage,structure,Path(basis['baseline_directory']),cf,directory/'compiled.cf',wanted)
+        wanted.update(appearance)
         if (set(dto['new_ids'])!=new or set(dto['removed_ids'])!=removed or set(dto['changed_ids'])!=wanted
                 or not positions<=coverage['objects'].keys()):raise ValueError('Stored lifecycle packet scope changed')
         targets=ibcmd_backend.read_records(directory/'compiled.cf',changed|added)
@@ -46,6 +73,9 @@ def register(request,dto,payload,review):
         exchange=structure['plan'].get('standalone_exchange')
         if dto['review'].get('standalone_exchange')!=exchange:
             raise ValueError('Standalone exchange packet differs from reviewed lifecycle')
+        retained_resources=structure['plan'].get('retained_root_resources')
+        if dto['review'].get('retained_root_resources')!=retained_resources:
+            raise ValueError('Retained root resources differ from reviewed lifecycle')
         if support_delta:
             bindings=structure['data']['vendor_support']
             partial_vendor_support.verify_transition(coverage,dict(bindings=bindings,delta=support_delta),rows,targets,
@@ -59,14 +89,20 @@ def register(request,dto,payload,review):
         objects={oid:copy.deepcopy(state['objects'][oid]) for oid in wanted}
         proofs={row['id']:row for row in dto['verification']};descriptions={row['id']:row for row in dto['descriptions']}
         if proofs.keys()!=wanted|new or descriptions.keys()!=wanted|new:raise ValueError('Stored lifecycle receipt proof coverage changed')
+        for oid,pairs in appearance.items():
+            links=proofs[oid]['relations']
+            if pairs.keys() & links.keys() or any(links.get(new)!=0 for new in pairs.values()):
+                raise ValueError('Stored appearance receipt differs from the verified style links')
+        packed=dto.get('source_metadata_revision')==6
         for oid,row in descriptions.items():
+            version=repository_metadata.cached_version(row['local'],packed=packed)
             if oid in new:
                 identity=review['new_objects'][oid]
                 if row['parent_id']!=identity['parent_id'] or identity['class_id'] not in (None,row['class_id']):raise ValueError('New stored lifecycle identity changed')
-                objects[oid]=dict(class_id=row['class_id'],parent_id=row['parent_id'],local=receipts.guid(row['local']),externals={})
+                objects[oid]=dict(class_id=row['class_id'],parent_id=row['parent_id'],local=version,externals={})
             else:
                 if (row['class_id'],row['parent_id'])!=(objects[oid]['class_id'],objects[oid]['parent_id']):raise ValueError('Stored lifecycle source identity changed')
-                objects[oid]['local']=receipts.guid(row['local'])
+                objects[oid]['local']=version
                 for key,route in lifecycle.get('removed_streams',{}).items():
                     if route['owner_id']==oid:
                         if key not in objects[oid]['externals']:raise ValueError('Deleted resource was not in source stream inventory')
@@ -76,7 +112,8 @@ def register(request,dto,payload,review):
         for row in dto['externals']:
             oid=row['object_id'];key=row['name'];action=row['action']
             if oid not in objects or action not in (0,1) or key in stream_names[oid]:raise ValueError('Invalid stored lifecycle stream proof')
-            stream_names[oid].add(key);versions=objects[oid]['externals'];value=receipts.guid(row['version'])
+            stream_names[oid].add(key);versions=objects[oid]['externals']
+            value=repository_metadata.cached_version(row['version'],packed=packed)
             if action==0 and versions.get(key)!=value:raise ValueError('Preserved stored lifecycle stream version changed')
             if action==1:
                 if key in replacement and versions.get(key)==value:
@@ -91,16 +128,40 @@ def register(request,dto,payload,review):
             new_objects={oid:dict(review['new_objects'][oid],class_id=objects[oid]['class_id'],local_version=objects[oid]['local'],
                 entries=sorted([oid,*objects[oid]['externals']])) for oid in new},deleted_files=review['deleted_files'])
         if review.get('root_registrations'):delta['root_registrations']=review['root_registrations']
+        for property_edit in ('root_default_roles','root_default_language','root_properties'):
+            if review.get(property_edit):
+                if dto['review'].get(property_edit)!=review[property_edit]:
+                    raise ValueError('Root property packet differs from the reviewed native root plan: '+property_edit)
+                delta[property_edit]=review[property_edit]
         if review.get('root_resource_removals'):delta['root_resource_removals']=review['root_resource_removals']
+        if review.get('module_removals'):delta['module_removals']=review['module_removals']
         if exchange:delta['standalone_exchange']=exchange
+        if retained_resources:delta['retained_root_resources']=retained_resources
         if review.get('resource_entries'):delta['resource_entries']=review['resource_entries']
         if lifecycle:delta['resource_lifecycle']=lifecycle
+        if review.get('empty_template_moves'):delta['empty_template_moves']=review['empty_template_moves']
         if support_delta:
             delta['vendor_support_delta']=support_delta
             delta['vendor_support_bindings']=bindings
         if review.get('relocated_objects'):
             delta.update(relocated_objects=review['relocated_objects'],renamed_paths=review['renamed_paths'],relocated_entries=review['relocated_entries'])
         elif review.get('renamed_paths'):delta['renamed_paths']=review['renamed_paths']
+        # A copied obsolete file under the new owner has no row in the old
+        # workspace manifest. Bind it to the old bytes for guarded cleanup.
+        obsolete=set(structure['plan'].get('removed_resource_files',()))
+        if obsolete and lifecycle.get('replacement_streams') and delta.get('renamed_paths'):
+            tracked={os.path.normcase(name) for name in coverage['files']}
+            copies={}
+            for key,route in lifecycle['replacement_streams'].items():
+                if route['codec']!='Template':continue
+                for name in coverage['entries'][key]['outputs']:
+                    target=delta['renamed_paths'].get(name)
+                    if target in obsolete and target not in rows and os.path.normcase(target) not in tracked:
+                        copies[target]=coverage['files'][name]['sha256']
+            if copies:delta['obsolete_workspace_files']=copies
+        if structure['plan'].get('retire_resource_control'):
+            name=partial_resource_files.ROOT_RESOURCE_PLAN
+            delta.setdefault('obsolete_workspace_files',{})[name]=review['submitted_files'][name]['sha256']
         return receipts.store(request,dto,payload,review,rows,state,basis,cache,expected,objects,structure=delta)
 
 
@@ -127,6 +188,8 @@ def reference(old,receipt):
     result['files']={name:row for name,row in result['files'].items() if not removed&set(row['owner_ids']) and name not in delta['deleted_files']}
     if delta.get('renamed_paths'):
         paths=delta['renamed_paths'];result['files']={paths.get(name,name):row for name,row in result['files'].items()}
+    empty_routes={route['path']:route['owner_id'] for key,route in delta.get('empty_template_moves',{}).items()
+                  if key not in result['entries']}
     for name,row in receipt['submitted_files'].items():
         if name not in result['files']:
             owner=row['owner_ids']
@@ -137,7 +200,8 @@ def reference(old,receipt):
                 created_or_relocated=len(owner)==1 and owner[0] in set(delta['new_ids'])|delta.get('relocated_objects',{}).keys()
                 cleared=any(route.get('path')==name and owner==[route['owner_id']] and not route.get('reason')
                     for route in delta.get('resource_lifecycle',{}).get('removed_streams',{}).values())
-                if not represented and not created_or_relocated and not cleared:
+                empty_template=name in empty_routes and owner==[empty_routes[name]] and row['bytes']==0
+                if not represented and not created_or_relocated and not cleared and not empty_template:
                     # Existing optional form modules retain their native owner.
                     partial_form_files.apply_submission(result,{name:row})
         result['files'][name]=copy.deepcopy(row)

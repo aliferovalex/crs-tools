@@ -1,6 +1,7 @@
 """Read native configuration common properties and contained type UUIDs."""
 import uuid
 import metadata_identifiers as identifiers
+import native_object_reader
 import platform_profiles as platforms
 from native_metadata import Atom, ZERO, val
 
@@ -12,15 +13,27 @@ BASIC_FEATURE = "b3b0b503-7bab-411e-bf30-7a7c0925a441"
 
 
 PROPERTY_SLOTS = {'NamePrefix': 42, 'Vendor': 14, 'Version': 15, 'UpdateCatalogAddress': 16}
+# ibcmd-rs 0.7.0 writes NamePrefix to slot 2 in a temporary Configuration.
+COMPILER_NAME_PREFIX_SLOT = 2
+TEXT_PROPERTY_NAMES = frozenset(PROPERTY_SLOTS) | {'Comment'}
+DEFAULT_LANGUAGE_SLOT = 10
+DEFAULT_ROLE_SLOT = 12
+DEFAULT_ROLES_SLOT = 39
+SETTINGS_STORAGE_SLOTS = {
+    'CommonSettingsStorage': 22,
+    'ReportsUserSettingsStorage': 23,
+    'FormDataSettingsStorage': 25,
+}
+DYNAMIC_LIST_SETTINGS_STORAGE_SLOT = 34
 
 
 ROOT_FEATURE_CLASS = identifiers.group_id('General')
 
 
-def stored_collections(documents,object_id,platform):
+def stored_collections(documents,object_id,platform,*,include_extension=False):
     """Read schema-declared class/count/UUID collections without fixed slots."""
     import metadata_structure
-    structural_common_properties(documents,object_id,platform)
+    structural_common_properties(documents,object_id,platform,include_extension=include_extension)
     classes={row['item_class_id'] for row in metadata_structure.profile('Configuration')['collections']
              if row['storage']=='stored_name' and row.get('item_class_id')}
     result={};seen=set()
@@ -43,9 +56,9 @@ def stored_collections(documents,object_id,platform):
     return result
 
 
-def contained_objects(documents,object_id,platform):
+def contained_objects(documents,object_id,platform,*,include_extension=False):
     """Read actual contained feature UUIDs from the verified root body."""
-    common=structural_common_properties(documents,object_id,platform)
+    common=structural_common_properties(documents,object_id,platform,include_extension=include_extension)
     result={ROOT_FEATURE_CLASS:val(common[1][2]).lower()}
     def ids(node):
         found=[]
@@ -64,7 +77,21 @@ def contained_objects(documents,object_id,platform):
     return result
 
 
-def common_properties(node, object_id, platform='8.5.4.1878'):
+def extension_registrations(common):
+    """Recognize the counted UUID/value list before the extension terminator."""
+    return native_object_reader.extension_registration_target(common)==ZERO
+
+
+def _legacy_common_layout(common, *, include_extension):
+    # A counted registration block is also nine fields long when the count is zero.
+    if len(common) == 9:
+        marker = common[5]
+        if not isinstance(marker, Atom) or val(marker) != '1':
+            return True
+    return include_extension and extension_registrations(common)
+
+
+def common_properties(node, object_id, platform='8.5.4.1878', *, include_extension=False):
     # Configuration stores common properties under its feature ID, not root UUID.
     if (len(node) != 1 or not isinstance(node[0], list) or len(node[0]) < 2
             or val(node[0][0]) != "2" or not isinstance(node[0][1], list)
@@ -76,7 +103,8 @@ def common_properties(node, object_id, platform='8.5.4.1878'):
         if not isinstance(wrapper, list) or len(wrapper) != 2 or val(wrapper[0]) != '0':
             raise ValueError('Unsupported 8.5.1 common properties wrapper')
         common = wrapper[1]
-        if (not isinstance(common, list) or len(common) != 9 or val(common[0]) != '3'
+        if (not isinstance(common,list) or not _legacy_common_layout(common,include_extension=include_extension)
+                or not isinstance(common[0],Atom) or val(common[0])!='3'
                 or not isinstance(common[1], list) or len(common[1]) != 3
                 or [val(v) for v in common[1][:2]] != ['1', '0']
                 or not isinstance(common[4], Atom) or not common[4].quoted):
@@ -120,8 +148,103 @@ def configuration_properties(documents, platform='8.5.4.1878'):
     return props
 
 
-def retained_properties(documents,object_id):
-    """Recognize the 68/61 envelope and verify its common identity."""
+def reference_properties(documents, object_id, platform, *, include_extension=False):
+    props = retained_properties(documents,object_id,include_extension=include_extension)
+    return props if props is not None else configuration_properties(documents, platform)
+
+
+def settings_storage_assignments(documents, object_id, platform):
+    """Read settings storage references in the measured Configuration envelope."""
+    structural_common_properties(documents, object_id, platform)
+    props = reference_properties(documents, object_id, platform)
+    if len(props) != 77 or val(props[0]) != '76':
+        return {}
+    return {name: reference_identity(props[index], 'Invalid native Configuration '+name)
+            for name, index in SETTINGS_STORAGE_SLOTS.items()}
+
+
+def dynamic_list_settings_storage_field(documents, object_id, platform):
+    """Return the independently verified assignment slot in revision 76."""
+    structural_common_properties(documents, object_id, platform)
+    props = reference_properties(documents, object_id, platform)
+    if len(props) != 77 or val(props[0]) != '76':
+        return None
+    field = props[DYNAMIC_LIST_SETTINGS_STORAGE_SLOT]
+    reference_identity(field, 'Invalid native DynamicListsUserSettingsStorage')
+    return field
+
+
+def normalize_text_property(value):
+    return value.replace('\r\n', '\n').replace('\r', '\n')
+
+
+def text_property_fields(documents, object_id, platform, *, compiler_projection=False, include_extension=False):
+    """Return quoted atoms for the measured editable root text properties."""
+    if not platforms.legacy(platform):
+        return {}
+    props = reference_properties(documents,object_id,platform,include_extension=include_extension)
+    common = structural_common_properties(documents,object_id,platform,include_extension=include_extension)
+    fields = {name: props[slot] for name, slot in PROPERTY_SLOTS.items()}
+    if compiler_projection:
+        fields['NamePrefix'] = props[COMPILER_NAME_PREFIX_SLOT]
+    fields['Comment'] = common[4]
+    return {name: node for name, node in fields.items() if isinstance(node, Atom) and node.quoted}
+
+
+def reference_identity(node, error):
+    if not isinstance(node, Atom) or node.quoted:
+        raise ValueError(error)
+    try:
+        result = str(uuid.UUID(val(node)))
+    except ValueError:
+        raise ValueError(error) from None
+    if result != val(node).lower():
+        raise ValueError(error)
+    return result
+
+
+def default_language_field(documents, object_id, platform, *, include_extension=False):
+    """Return the nullable language UUID and the native scalar that encodes it."""
+    node = reference_properties(documents,object_id,platform,include_extension=include_extension)[DEFAULT_LANGUAGE_SLOT]
+    language = reference_identity(node, 'Invalid native Configuration DefaultLanguage')
+    return (None if language == ZERO else language), node
+
+
+def default_roles(documents, object_id, platform):
+    """Read the ordered typed role references and verify their legacy scalar."""
+    return default_role_fields(documents, object_id, platform)[0]
+
+
+def default_role_fields(documents, object_id, platform):
+    """Return validated role identities with the exact native fields that encode them."""
+    props = reference_properties(documents, object_id, platform)
+    roles = props[DEFAULT_ROLES_SLOT]
+    reference_type = identifiers.value_type_id('MDObjectRef')
+    error = 'Invalid native Configuration DefaultRoles'
+
+    def plain(node, value):
+        return isinstance(node, Atom) and not node.quoted and val(node) == value
+
+    if (not isinstance(roles, list) or len(roles) < 2 or not plain(roles[0], '0')
+            or not plain(roles[1], str(len(roles) - 2))):
+        raise ValueError(error)
+    result = []
+    for role in roles[2:]:
+        if (not isinstance(role, list) or len(role) != 3 or not isinstance(role[0], Atom)
+                or not role[0].quoted or val(role[0]) != '#'
+                or reference_identity(role[1], error) != reference_type or not isinstance(role[2], list)
+                or len(role[2]) != 2 or not plain(role[2][0], '1')):
+            raise ValueError(error)
+        result.append(reference_identity(role[2][1], error))
+    if ZERO in result or len(set(result)) != len(result):
+        raise ValueError(error)
+    if reference_identity(props[DEFAULT_ROLE_SLOT], error) != (result[0] if result else ZERO):
+        raise ValueError('Native Configuration default role scalar differs from DefaultRoles')
+    return tuple(result), props[DEFAULT_ROLE_SLOT], roles
+
+
+def retained_properties(documents,object_id,*,include_extension=False):
+    """Verify the common identity in the known retained root envelopes."""
     if (len(documents)!=1 or not isinstance(documents[0],list) or len(documents[0])<4
             or not isinstance(documents[0][0],Atom) or val(documents[0][0])!='2'
             or not isinstance(documents[0][1],list) or len(documents[0][1])!=1
@@ -135,13 +258,21 @@ def retained_properties(documents,object_id):
             or val(outer[0])!='1' or not isinstance(outer[1],list)):
         raise ValueError('Unsupported Configuration feature wrapper')
     props=outer[1]
+    common_size=0
     if len(props)==61 and isinstance(props[0],Atom) and val(props[0])=='68':
+        common_size=9
+    elif include_extension and len(props)==60 and isinstance(props[0],Atom) and val(props[0])=='67':
+        common_size=31
+    if common_size:
         wrapper=props[1]
         if (not isinstance(wrapper,list) or len(wrapper)!=2 or not isinstance(wrapper[0],Atom)
                 or val(wrapper[0])!='0' or not isinstance(wrapper[1],list)):
             raise ValueError('Invalid retained Configuration common wrapper')
         common=wrapper[1]
-        if (len(common)!=9 or not isinstance(common[0],Atom) or val(common[0])!='3'
+        valid_layout = (_legacy_common_layout(common, include_extension=include_extension)
+                        if common_size == 9 else len(common) == common_size)
+        if (not valid_layout
+                or not isinstance(common[0],Atom) or val(common[0])!='3'
                 or not isinstance(common[1],list) or len(common[1])!=3
                 or not all(isinstance(value,Atom) for value in common[1])
                 or [val(v) for v in common[1][:2]]!=['1','0']
@@ -152,19 +283,19 @@ def retained_properties(documents,object_id):
     return None
 
 
-def structural_common_properties(documents,object_id,platform):
+def structural_common_properties(documents,object_id,platform,*,include_extension=False):
     """Read the common identity for structural checks of older roots."""
     if platforms.legacy(platform):
-        retained=retained_properties(documents,object_id)
+        retained=retained_properties(documents,object_id,include_extension=include_extension)
         if retained is not None:return retained[1][1]
-    return common_properties(documents,object_id,platform)
+    return common_properties(documents,object_id,platform,include_extension=include_extension)
 
 
 def configuration_version(documents,object_id,platform):
     """Read the version also in retained roots whose property tail is opaque."""
-    props=retained_properties(documents,object_id)
+    props=retained_properties(documents,object_id,include_extension=True)
     if props is None:
-        common_properties(documents,object_id,platform)
+        common_properties(documents,object_id,platform,include_extension=True)
         props=configuration_properties(documents,platform)
     value=props[PROPERTY_SLOTS['Version']]
     if not isinstance(value,Atom) or not value.quoted:raise ValueError('Configuration Version is not a string')

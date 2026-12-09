@@ -1,0 +1,49 @@
+"""Rebuild one verified archived repository version as a local CF."""
+
+import os
+from pathlib import Path
+import tempfile
+
+import external_data
+from file_exchange import storage_decoder
+import ibcmd_backend
+from native_storage_file import FileStorage, publish_new
+from repository_cache import _inventory, version_image
+from repository_history import HistoryStateError, version_identities
+from repository_objects import GET_VERSION, _value
+import resource_limits
+
+
+def export(history, number, output_file, *, expected_version_id=None):
+    target = Path(output_file)
+    if target.suffix.lower() != '.cf' or os.path.lexists(target) or not target.parent.is_dir():
+        raise ValueError('Historical CF output must be a new .cf file in an existing directory')
+    target = target.parent.resolve() / target.name
+    rows = history.versions(number, include_file=False)
+    versions = version_identities(rows, first=number, last=number)
+    if expected_version_id is not None and versions.get(number) != expected_version_id:
+        raise HistoryStateError('The selected version no longer matches expected_version_id')
+    if not versions:
+        raise ValueError('Historical repository version was not found')
+    row = rows[0]
+    version_id = versions[number]
+    with tempfile.TemporaryDirectory(prefix='crs-export-', dir=target.parent) as folder:
+        working = Path(folder)
+        archive = working / 'version.bin'
+        with storage_decoder(archive, expected_version=(number, version_id)) as (write, receipt):
+            history.repository.session.receive(GET_VERSION, write, lambda p: _value(p, 'verNum', number),
+                                               automatic_size=True)
+        index = external_data.version_index(FileStorage(archive))
+        metadata = ((oid, docs) for oid, docs, _, _ in
+                    external_data.iter_native(index, stream_filter=lambda *_: False))
+        root, records, objects = _inventory(metadata, compact=True)
+        if root != receipt['root_id']:
+            raise ValueError('Historical archive root differs from its receipt')
+        image, packed_streams = version_image(index, root, records, objects, row['platform'])
+        candidate = working / 'archive.cf'
+        ibcmd_backend.write_cf(candidate, image, file_backed=True, packed_members=packed_streams)
+        result = dict(file=str(target), sha256=resource_limits.file_digest(candidate), bytes=candidate.stat().st_size,
+                      version=number, repository_version=version_id, root_id=root, objects=len(objects))
+        history.check_version_identities(versions, first=number, last=number)
+        publish_new(candidate, target)
+        return result

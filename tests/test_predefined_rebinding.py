@@ -46,10 +46,39 @@ class PredefinedRebindingTests(unittest.TestCase):
         self.assertEqual(result['review']['retargeted_values']['changes'][ref]['after'],new)
         self.native_preserved={'Catalogs/CycleA.xml':before}
 
-    def test_unsubmitted_consumer_cannot_retain_the_old_predefined_uuid(self):
-        self.replace_value();self.graph.paths['CycleA'].unlink()
+    def test_addressed_replacement_reads_unsubmitted_consumer_declaration(self):
+        provider,consumer,old,new=self.replace_value()
+        declaration=self.graph.paths['CycleA']
+        declaration.unlink()
+        self.life.calls.clear()
+        result=self.life.prepare()
+        self.assert_default(result,consumer,old,new)
+        packet=packet_objects(result)
+        self.assertCountEqual(result['changed_ids'],(provider,consumer))
+        self.assertEqual(set(packet[provider][2]),{provider+'.1c'})
+        self.assertEqual(packet[consumer][2],{})
+        name='Catalogs/CycleA.xml'
+        self.assertEqual(result['target_files'][name],result['source_files'][name])
+        self.assertFalse(declaration.exists())
+        self.assertEqual(result['review']['retargeted_values']['bodies'][consumer],
+                         ['Catalog.CycleB.'+self.graph.predefined_name])
+        self.assertTrue(any(consumer in owners for owners,_ in self.life.calls))
+        self.assertFalse(any(row['owner_id']==consumer for _,streams in self.life.calls for row in streams))
+
+        resource=self.graph.paths['CycleB'].with_suffix('')/'Ext/Predefined.xml'
+        raw=resource.read_text(encoding='utf-8-sig')
+        tree,scopes=xml_namespaces.parse(raw)
+        tree.remove(next(item for item in tree if item.get('id')==new))
+        resource.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
         with mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('Dangling predefined reference reached packet')):
             with self.assertRaisesRegex(ValueError,'references retired predefined values'):self.life.prepare()
+
+        declaration.write_bytes(result['source_files'][name])
+        self.graph.default_value('Catalog.CycleB.EmptyRef')
+        cleared=self.life.prepare()
+        self.assertCountEqual(cleared['changed_ids'],(provider,consumer))
+        body=packet_objects(cleared)[consumer][1]
+        self.assertNotIn(old,compiled_graph.atoms(native.Parser(body.decode('utf-8-sig')).documents()))
 
     def partial_working(self,owner,consumer,*,omit_consumer=False):
         self.case=partial_fixture.PartialResourceFamilyTests();self.case.life=self.life
@@ -61,10 +90,64 @@ class PredefinedRebindingTests(unittest.TestCase):
         name=self.case.coverage['objects'][consumer]['definition']['path']
         if not omit_consumer:(self.case.working/name).write_bytes((Path(self.case.basis['baseline_directory'])/name).read_bytes())
 
-    def test_partial_unsubmitted_consumer_cannot_retain_the_old_predefined_uuid(self):
-        owner,consumer,_,_=self.replace_value();self.partial_working(owner,consumer,omit_consumer=True)
-        with mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('Dangling predefined reference reached packet')):
-            with self.assertRaisesRegex(ValueError,'references retired predefined values'):self.case.prepare(stored=True)
+    def test_partial_replacement_infers_unmaterialized_consumer_declaration(self):
+        import ibcmd_backend
+
+        provider,consumer,old,new=self.replace_value()
+        self.partial_working(provider,consumer,omit_consumer=True)
+        settings=dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
+                      executable=self.life.request['executable'])
+        name='Catalogs/CycleA.xml'
+        provider_stream=provider+'.1c'
+        plan=repository_baseline.run(dict(settings,mode='plan_partial',object_ids=[provider]))
+        self.assertCountEqual(plan['object_ids'],(provider,consumer))
+        self.assertIn(consumer,plan['snapshot_ids'])
+        self.assertNotIn(consumer,plan['external_snapshot_ids'])
+        self.assertIn(dict(name=consumer,owner_id=consumer,path=name,option='--metadata-xml'),plan['routed_records'])
+        compiled=repository_baseline.run(dict(settings,mode='compile_partial',object_ids=[provider],
+            output_directory=str(self.life.case.work/'inferred-predefined-partial')))
+        self.assertCountEqual(compiled['changed_records'],(provider_stream,consumer))
+        self.assertFalse((self.case.working/name).exists())
+        before,_=ibcmd_backend.record_fingerprints(self.case.cache.load_state()[1])
+        after,_=ibcmd_backend.record_fingerprints(compiled['compiled_cf'])
+        self.assertEqual(set(before),set(after))
+        self.assertEqual({key for key,raw in before.items() if after[key]!=raw},{consumer,provider_stream,'versions'})
+        review=Path(compiled['review_file'])
+        self.assertEqual((review.parent/'submitted'/name).read_bytes(),
+                         (Path(self.case.basis['baseline_directory'])/name).read_bytes())
+        request=dict(cache_directory=settings['cache_directory'],compilation_directory=str(review.parent),
+                     review_sha256=compiled['review_sha256'],repository_id=self.case.state['repository_id'],repository='fixture',
+                     platform=self.case.state['platform'],repository_version=self.case.state['repository_version'],
+                     repository_version_after=self.case.state['repository_version'],context=self.case.ctx,snapshots=self.case.snapshots)
+        result=partial_preparation.prepare(request)
+        self.assertCountEqual(result['changed_ids'],(provider,consumer))
+        self.assert_default(result,consumer,old,new)
+
+        saved=review.read_bytes()
+        altered=json.loads(saved)
+        altered.pop('predefined_body_retargets')
+        review.write_text(json.dumps(altered),encoding='utf-8')
+        with self.assertRaisesRegex(ValueError,'review differs'):
+            partial_preparation.prepare(dict(request,review_sha256=repository_cache.digest(review.read_bytes())))
+        review.write_bytes(saved)
+
+        path=self.case.working/'Catalogs/CycleB/Ext/Predefined.xml'
+        raw=path.read_text(encoding='utf-8-sig')
+        tree,scopes=xml_namespaces.parse(raw)
+        tree.remove(next(item for item in tree if item.get('id')==new))
+        path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
+        with self.assertRaisesRegex(ValueError,'references retired predefined values'):
+            repository_baseline.run(dict(settings,mode='plan_partial'))
+
+        self.graph.default_value('Catalog.CycleB.EmptyRef')
+        (self.case.working/name).write_bytes(self.graph.paths['CycleA'].read_bytes())
+        cleared=repository_baseline.run(dict(settings,mode='compile_partial',
+            output_directory=str(self.life.case.work/'cleared-predefined-partial')))
+        result=partial_preparation.prepare(dict(request,compilation_directory=str(Path(cleared['review_file']).parent),
+                                               review_sha256=cleared['review_sha256']))
+        self.assertCountEqual(result['changed_ids'],(provider,consumer))
+        body=packet_objects(result)[consumer][1]
+        self.assertNotIn(old,compiled_graph.atoms(native.Parser(body.decode('utf-8-sig')).documents()))
 
     def test_partial_changed_predefined_uuid_rebinds_the_unchanged_default_value(self):
         owner,consumer,old,new=self.replace_value();self.partial_working(owner,consumer)
@@ -124,6 +207,22 @@ class ScopedValueReaderTests(unittest.TestCase):
             lambda _:self.fail('Unexpected source read'),rows={consumer:row},state=state)
         with self.assertRaisesRegex(ValueError,'references retired predefined values'):
             predefined_rebinding.check_retained(values,{consumer:docs},{consumer:('{0,'+typ+','+value+'}').encode()})
+
+    def test_retired_subkonto_uses_its_native_provider_scope(self):
+        import extension_image
+
+        fixture=Path(__file__).with_name('fixtures')/'cfe_account_predefined_851'/'with-items.cfe'
+        provider='e337c69a-8c44-4e1e-b0e0-d00ccedc4a50'
+        account='8276477d-3856-4c77-8ae0-3b6ab75fabe3'
+        retired=dict(owner_id=provider,type_id='871bcd04-21a5-49bb-b202-e1a13cc136eb',
+                     before='201f7092-93eb-45c8-b012-f9b29fa5f357',retired=True)
+        values=dict(changes={'ChartOfCharacteristicTypes.Provider.First':retired})
+        options=dict(created={account:'ChartOfAccounts'},platform='8.5.1.1529')
+        with extension_image.open_records(fixture,extension_image.read(fixture)) as records:
+            with self.assertRaisesRegex(ValueError,'references retired predefined values: '+account):
+                predefined_rebinding.check_retained(values,{},records,**options)
+            retired['owner_id']='ed17a769-7159-5234-b058-dc74cb3b5e28'
+            predefined_rebinding.check_retained(values,{},records,**options)
 
 
 if __name__=='__main__':unittest.main()

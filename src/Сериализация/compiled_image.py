@@ -1,9 +1,82 @@
 """Classify the complete native CF difference independently of XML properties."""
+from collections.abc import Mapping
 from dataclasses import dataclass
 import native_metadata as s
 import native_streams
 
 SERVICE_RECORDS=frozenset(('root','version','versions'))
+
+
+class ImageEdits(Mapping):
+    """Keep record references for retained members and bytes for new members."""
+    def __init__(self, base):
+        self.base = base
+        self.retained = {}
+        self.updated = {}
+        self.removed = set()
+
+    def __iter__(self):
+        yield from (name for name in self.base if name not in self.removed)
+        yield from sorted((self.updated.keys() | self.retained.keys()) - self.base.keys())
+
+    def __len__(self):
+        return len(self.base) - len(self.removed) + len((self.updated.keys() | self.retained.keys()) - self.base.keys())
+
+    def __contains__(self, name):
+        return name in self.updated or name in self.retained or name in self.base and name not in self.removed
+
+    def __getitem__(self, name):
+        if name in self.removed:
+            raise KeyError(name)
+        if name in self.updated:
+            return self.updated[name]
+        return self.retained.get(name, self.base)[name]
+
+    def __setitem__(self, name, raw):
+        self.removed.discard(name)
+        self.retained.pop(name, None)
+        self.updated[name] = raw
+
+    def discard(self, name):
+        if name in self.base:
+            self.removed.add(name)
+        self.updated.pop(name, None)
+        self.retained.pop(name, None)
+
+    def retain(self, name, image):
+        self.removed.discard(name)
+        self.updated.pop(name, None)
+        self.retained[name] = image
+
+    def record_size(self, name):
+        source = self.retained.get(name, self.base)
+        if name in self.updated or name in self.removed or not hasattr(source, 'record_size'):
+            return len(self[name])
+        return source.record_size(name)
+
+    def changes_records(self):
+        return bool(self.removed or self.updated or self.retained)
+
+
+def install_versioned_streams(image,streams,versions,*,removed=()):
+    """Apply verified record changes without importing other records."""
+    import repository_cache
+
+    current=repository_cache.versions(image['versions'])
+    updates={key:raw for key,raw in streams.items()
+             if current.get(key)!=versions[key] or key not in image or image[key]!=raw}
+    removed=set(removed)
+    if removed&streams.keys():
+        raise ValueError('Cannot install and delete the same native record')
+    if not updates and not any(key in image or key in current for key in removed):return image
+    result=ImageEdits(image)
+    for key in removed:
+        result.discard(key)
+        current.pop(key,None)
+    for key,raw in updates.items():
+        result[key]=raw
+    result['versions']=repository_cache.version_bytes(current|{key:versions[key] for key in updates})
+    return result
 
 
 @dataclass(frozen=True)

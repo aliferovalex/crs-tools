@@ -107,14 +107,16 @@ def check_record_length(length,budget):
         raise ValueError(f'Oversized storage file record: {length} exceeds record_bytes {budget}')
 
 
-def write(path, records, manifest):
+def write(path, records, manifest, *, file_backed=False):
     """Same framing/deduplication as s.storage, with one payload in memory."""
     path = Path(path)
     if path.exists(): raise ValueError('Storage output already exists')
     temporary = path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
-    offsets = {}; budget = limits.get('storage_bytes',s.MAX_STORAGE_BYTES)
+    offsets = {}; budget = limits.get('storage_bytes',s.MAX_STORAGE_BYTES,file_backed=file_backed)
+    space = limits.OutputSpace(path.parent,purpose='native storage') if file_backed else None
     try:
         with temporary.open('x+b') as output:
+            if space:space.consume(12)
             output.write(s.HEADER[:8]+bytes(4))
             def payloads():
                 yield from records
@@ -123,19 +125,22 @@ def write(path, records, manifest):
                 if len(payload) > limits.get('record_bytes',s.MAX_BYTES): raise ValueError('Oversized storage output record')
                 digest = hashlib.sha1(payload).digest()
                 if digest in offsets: continue
+                if budget is not None and output.tell()+len(payload)+8>budget:raise ValueError('Storage output exceeds byte limit')
+                if space:space.consume(len(payload)+8)
                 offsets[digest] = output.tell()
-                output.write(s.record(payload))
-                if output.tell() > budget: raise ValueError('Storage output exceeds byte limit')
+                output.write(struct.pack('<Q',len(payload)))
+                output.write(payload)
             count = len(offsets)
             index = bytes.fromhex('11223344')+struct.pack('<II',2,count)
             index += b''.join(digest+struct.pack('<Q',offset) for digest,offset in sorted(offsets.items()))+bytes(20)
             index += hashlib.sha1(index).digest()
+            if space:space.consume(len(index)+8+64)
             output.write(s.record(index)); output.write(struct.pack('<Q',len(index)+8+64))
             manifest_value=manifest() if callable(manifest) else manifest
             output.write(hashlib.sha1(manifest_value).digest()+s.EOF_MARKER)
             output.seek(8); output.write(struct.pack('<I',count)); output.flush()
         with temporary.open('ab') as output: output.write(bytes.fromhex(limits.file_digest(temporary,'sha1')))
-        if temporary.stat().st_size > budget: raise ValueError('Storage output exceeds byte limit')
+        if budget is not None and temporary.stat().st_size > budget: raise ValueError('Storage output exceeds byte limit')
         FileStorage(temporary)
         publish_new(temporary,path)
     finally:

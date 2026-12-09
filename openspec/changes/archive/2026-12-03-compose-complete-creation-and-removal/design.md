@@ -1,0 +1,7 @@
+Compile scoped edits of existing records against the bound source. Apply verified removals first, preserving the original repository descriptors for verification. Then compile the new branches from the complete target closure and install them into the projected CF. Check new registrations against the surviving native children of each existing owner. The projection preserves unrelated natively stored records.
+
+A removed XML path can remain in the target only when it is declared by a new object. Keep such a path in the creation scope. Reuse the ordinary complete compiler for remaining files and the existing final native and whole-tree checks. No intermediate graph can be published, and stale references or incompatible UUIDs still block the packet.
+
+## Verification
+
+Configurator 8.5.1.1529 independently loaded both the target XML and the assembled CF. Both dumps contained ten equal application files. The packet created a constant, removed the business process, its task and both owned forms, and changed only the planned root and calculation application records among surviving objects. The unchanged managed form and the existing links were preserved. The regression test rejects a retained reference to the removed task. Replacing the created constant under the same XML path with a different UUID and new generated identities passed both the regression test and an independent Configurator load and dump.
