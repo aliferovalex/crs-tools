@@ -1,57 +1,113 @@
-"""Compact preparation context for appending a self-contained processor."""
+"""Compact preparation for root text and closed groups of new members."""
 
-import base64
 from pathlib import PurePosixPath
 from uuid import UUID
 
+import compiled_graph
 import external_data
-import commit_artifacts
 import metadata_context
 import metadata_identifiers
+import metadata_type_references
 import native_metadata as native
+import native_resource_references
+import partial_structure
 import repository_metadata
+import root_registration_edits
 import xml_metadata_references
 
 from configuration_export import Q
 
 
+def _local_references(text, branches):
+    refs, types = xml_metadata_references.read(text)
+    for value, role in refs:
+        if role == "IncludeInCommandCategoriesType" and value in native_resource_references.STANDARD_COMMAND_GROUP_IDS:
+            continue
+        if tuple(value.split(".", 2)[:2]) not in branches:
+            return False
+    return all(metadata_type_references.reference_name(value) in branches for value in types)
+
+
+def _additions(plan):
+    """Only UUID suffixes are new. Allow the untouched rest of the root template."""
+    for row in (plan[key] for key in ("default_language", "default_roles") if key in plan):
+        if not isinstance(row, dict) or row.keys() != {"before", "after"} or row["before"] != row["after"]:
+            return None
+    added = {}
+    seen = set()
+    for kind, row in plan["collections"].items():
+        before, after = row["before"], row["after"]
+        if after[:len(before)] != before or not seen.isdisjoint(after):
+            return None
+        seen.update(after)
+        added.update((oid, kind) for oid in after[len(before):])
+    edits = root_registration_edits.text_edits(plan.get("properties", {}))
+    return added if added or edits else None
+
+
+def _branches(added, documents):
+    """Match every declaration to a root UUID or an explicit child registration."""
+    pending = {}
+    roots = set()
+    identities = set()
+    branches = set()
+    for path, (_, root, _) in documents.items():
+        if root.tag != Q + "MetaDataObject":
+            continue
+        if len(root) != 1:
+            return None
+        node = root[0]
+        oid = compiled_graph.identifier(node.get("uuid", ""))
+        kind = node.tag.removeprefix(Q)
+        name = node.findtext(Q + "Properties/" + Q + "Name")
+        if oid != node.get("uuid") or oid in identities or node.tag != Q + kind or not name or not name.isidentifier():
+            return None
+        identities.add(oid)
+        if oid in added:
+            if kind != added[oid] or path != partial_structure.stored_path("Configuration", "", kind, name):
+                return None
+            branches.add((kind, name))
+            roots.add(path[:-4])
+        else:
+            pending[path] = (kind, name)
+    if len(roots) != len(added):
+        return None
+    queue = [path + ".xml" for path in roots]
+    while queue:
+        path = queue.pop()
+        for identity, (child, _) in partial_structure.child_paths(documents[path][1][0], path).items():
+            if pending.pop(child, None) != identity:
+                return None
+            queue.append(child)
+    if pending:
+        return None
+    return roots, branches, identities
+
+
 def candidate(file, documents, files):
-    """Keep edits, reorders and external references on the complete context path."""
-    plan = commit_artifacts.decode(file.read_bytes())
-    if not isinstance(plan, dict) or set(plan) != {"schema", "collections"} or type(plan["schema"]) is not int or plan["schema"] != 1:
-        return None
-    collection = plan["collections"]
-    if not isinstance(collection, dict) or set(collection) != {"DataProcessor"}:
-        return None
-    row = collection["DataProcessor"]
-    if not isinstance(row, dict) or set(row) != {"before", "after"}:
-        return None
-    before, after = row["before"], row["after"]
-    if not isinstance(before, list) or not isinstance(after, list) or after[:-1] != before or not after:
-        return None
-    if not all(isinstance(value, str) for value in after) or len(set(after)) != len(after):
-        return None
-    declarations = [root[0] for _, root, _ in documents if root.tag == Q + "MetaDataObject" and len(root) == 1]
-    processors = [node for node in declarations if node.tag == Q + "DataProcessor"]
-    if len(processors) != 1 or processors[0].get("uuid") != after[-1]:
-        return None
-    name = processors[0].findtext(Q + "Properties/" + Q + "Name")
-    if not name or not name.isidentifier():
-        return None
-    path = PurePosixPath("DataProcessors") / name
-    if not all(item == path.with_suffix(".xml").as_posix() or item == file.name
-               or path in PurePosixPath(item).parents for item in files):
-        return None
-    if any(node.tag not in (Q + "DataProcessor", Q + "Form", Q + "Template") for node in declarations):
-        return None
-    branch = "DataProcessor." + name
-    for text, _, _ in documents:
-        refs, types = xml_metadata_references.read(text)
-        if any(value != branch and not value.startswith(branch + ".") for value, _ in refs):
+    """Return new UUIDs (empty for text alone), or None for full context."""
+    try:
+        added = _additions(root_registration_edits.decode_plan(file.read_bytes()))
+        if added is None:
             return None
-        if types - {"cfg:DataProcessorObject." + name}:
+        matched = _branches(added, documents)
+        if not matched:
             return None
-    return after[-1]
+        roots, branches, identities = matched
+        for path in files:
+            if path == file.name:
+                continue
+            parts = PurePosixPath(path).parts
+            if len(parts) == 2 and path.endswith(".xml") and path[:-4] in roots:
+                continue
+            if len(parts) < 3 or "/".join(parts[:2]) not in roots:
+                return None
+        if not all(_local_references(text, branches) for text, _, _ in documents.values()):
+            return None
+        return identities
+    except ValueError:
+        # This is a read optimization. The normal route diagnoses invalid input.
+        return None
 
 
 def compact_inventory(sources, root):
@@ -60,9 +116,12 @@ def compact_inventory(sources, root):
     index = external_data.VersionIndex(snapshot)
     _, docs, _, _ = next(external_data.iter_native(index, {root}, partial_externals=True))
     metadata = docs[0]
-    if (repository_metadata.revision(metadata) != "5" or native.val(metadata[3]) != native.ZERO
-            or native.val(metadata[2]) != metadata_identifiers.class_id("Configuration")):
-        raise ValueError("Compact append requires a revision-5 configuration root")
+    if native.val(metadata[3]) != native.ZERO or native.val(metadata[2]) != metadata_identifiers.class_id("Configuration"):
+        raise ValueError("Compact append requires a configuration root")
+    if repository_metadata.revision(metadata) != "5":
+        from object_bootstrap import ContextRequired
+
+        raise ContextRequired("A packed-version root requires the complete metadata context")
     a = native.atom
     objects = {}
     rows = {}
@@ -70,8 +129,8 @@ def compact_inventory(sources, root):
     descriptions = sources["inventory"]
     for oid in sorted(descriptions, key=lambda value: UUID(value).bytes_le):
         info = descriptions[oid]
-        original, local = (UUID(bytes_le=bytes.fromhex(info[field])[:16]) for field in ("original", "local"))
-        row = dict(local=str(local), original=str(original), class_id=info["class_id"],
+        original, local = (repository_metadata.cached_version(info[field], packed=False) for field in ("original", "local"))
+        row = dict(local=local, original=original, class_id=info["class_id"],
                    parent_id=info["parent_id"], externals={})
         rows[oid] = row
         if oid == root:

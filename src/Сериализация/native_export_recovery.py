@@ -1,7 +1,6 @@
 """Recover verified native exports and retain their original version bindings."""
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
 import configuration_export
@@ -85,10 +84,53 @@ def declaration_projection(raw, oid, kind, *, defined_types=None):
     return replacement, (f'{folder}/{proof[1]}.xml', proof, decoder)
 
 
+def alternate_types(compiler, projection, platform, context, versions, candidates, output, outputs):
+    """Use a small donor image when every requested type is independent."""
+    import cf_records
+    from scoped_cf_export import scoped_members
+
+    bodies = {key: proof.alternate for key, (_, proof, _) in candidates.items()}
+
+    def recover(source):
+        base = source.with_suffix('')
+        report = compiler._stock_export(source, base, platform, allow_partial=True, indexed=False)
+        recovered = {}
+        for row in report['export']['storage']['entries']:
+            key = row['logical_key']
+            if key not in candidates or row['disposition'] != 'supported':
+                continue
+            path, proof, decoder = candidates[key]
+            if row['outputs'] != [path]:
+                continue
+            try:
+                recovered[key] = decoder.assemble_bundle(output, path, outputs[key], proof, output_bytes(base, path))
+            except (ValueError, ET.ParseError):
+                continue
+        return recovered
+
+    if context and all(proof.independent for _, proof, _ in candidates.values()):
+        root, service = context
+        try:
+            scoped = scoped_members(service | bodies, platform, root=root, versions=versions)
+        except ValueError:
+            pass  # The source root layout or its stamps require the original context.
+        else:
+            source = projection.with_name('scoped-types.cf')
+            cf_records.write_cf(source, scoped, file_backed=True)
+            recovered = recover(source)
+            if recovered.keys() == candidates.keys():
+                return recovered
+
+    source = projection.with_name('types.cf')
+    cf_records.replace_records(projection, source, bodies, file_backed=True)
+    return recover(source)
+
+
 def supplement(compiler, source, directory, platform, report, *, indexed):
     from calculation_form_export import replace_index
     from export_snapshot import write_files
-    from ibcmd_backend import open_cf_records, replace_records, root_identity
+    from cf_records import open_cf_records, root_identity
+    from scoped_cf_export import recovery_export
     import characteristic_type_fill_export
     import graphical_template_export
     import spreadsheet_template_export
@@ -190,17 +232,19 @@ def supplement(compiler, source, directory, platform, report, *, indexed):
         if not candidates:
             return
         versions = repository_cache.versions(read('versions')[1])
+        context = None
+        if any(decoder is characteristic_type_fill_export and proof.alternate and proof.independent
+               for _, proof, decoder in candidates.values()):
+            try:
+                identity = read('root')[1]
+                root = str(root_identity(identity))
+                context = root, {'root': identity, 'version': read('version')[1], root: read(root)[1]}
+            except (KeyError, ValueError):
+                pass  # A scoped root is optional for the alternate export.
     if (report.get('command') != 'export' or Path(report.get('input', '')).resolve() != Path(source).resolve()
             or Path(report.get('output_dir', '')).resolve() != directory):
         raise ValueError('Recovery report was exported from another CF or directory')
-    dropped = {key for key in rows if '.' in key and key not in candidates}
-    replacements['versions'] = repository_cache.version_bytes({key: value for key, value in versions.items()
-                                                                if key not in dropped})
-    with TemporaryDirectory(prefix='native-export-recovery-', dir=compiler.work) as temporary:
-        projection, output = Path(temporary)/'source.cf', Path(temporary)/'xml'
-        replace_records(source, projection, replacements, dropped, file_backed=True)
-        generated = compiler._stock_export(projection, output, platform, allow_partial=True, indexed=False)
-        generated_rows = generated['export']['storage']['entries']
+    with recovery_export(compiler, source, platform, rows, versions, replacements) as (projection, output, generated_rows):
         successful = {row['logical_key'] for row in generated_rows if row['disposition']=='supported'}
         constant_proofs={key:proof for key,(_,proof,decoder) in candidates.items()
                          if key in successful and decoder is legacy_constant_export}
@@ -209,30 +253,21 @@ def supplement(compiler, source, directory, platform, report, *, indexed):
                 compiler,output_bytes(output,'Configuration.xml'),platform,constant_proofs) if constant_proofs else {})
         except ValueError:
             rendered_types={}
-        alternate_bodies = {key: proof[2] for key, (_, proof, decoder) in candidates.items() if key in successful
-                            and decoder is characteristic_type_fill_export and proof[2] is not None}
-        alternate_files = {}
-        if alternate_bodies:
-            alternate_cf, alternate_output = Path(temporary)/'types.cf', Path(temporary)/'types'
-            replace_records(projection, alternate_cf, alternate_bodies, file_backed=True)
-            alternate = compiler._stock_export(alternate_cf, alternate_output, platform, allow_partial=True, indexed=False)
-            alternate_files = {row['logical_key']: row['outputs'] for row in alternate['export']['storage']['entries']
-                               if row['logical_key'] in alternate_bodies and row['disposition']=='supported'}
+        alternates = {key: (path, proof, decoder) for key, (path, proof, decoder) in candidates.items()
+                      if key in successful and decoder is characteristic_type_fill_export and proof.alternate is not None}
         physical = {path.relative_to(output).as_posix() for path in configuration_export.export_paths(output)}
         outputs = export_coverage.companion_outputs({row['logical_key']: row['outputs'] for row in generated_rows},
                                                     physical, lambda name: output_bytes(output, name))
+        if alternates:
+            recovered.update(alternate_types(compiler, projection, platform, context, versions,
+                                             alternates, output, outputs))
         for row in generated_rows:
             key = row['logical_key']
-            if key not in candidates or row['disposition'] != 'supported':
+            if key not in candidates or key in alternates or row['disposition'] != 'supported':
                 continue
             path, proof, decoder = candidates[key]
             try:
-                if key in alternate_bodies:
-                    if alternate_files.get(key) != [path]:
-                        continue
-                    recovered[key] = decoder.assemble_bundle(output, path, outputs[key], proof,
-                                                             output_bytes(alternate_output, path))
-                elif key in rendered_types:
+                if key in rendered_types:
                     recovered[key] = decoder.assemble_bundle(output, path, outputs[key], proof,type_xml=rendered_types[key])
                 else:
                     recovered[key] = decoder.assemble_bundle(output, path, outputs[key], proof)

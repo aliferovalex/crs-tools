@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from frozen_inputs import frozen_bytes
 from base64 import b64decode, b64encode
 from collections import ChainMap
 from copy import deepcopy
@@ -554,9 +555,7 @@ def exported_style_colors(directory, rows):
 
 
 def frozen_style_files(data, frozen):
-    from partial_compilation import frozen_file
-
-    return {path:frozen_file(frozen,path,row).read_bytes() for path,row in data['files'].items()
+    return {path:frozen_bytes(frozen,path,row) for path,row in data['files'].items()
             if path.startswith('StyleItems/') and path.count('/')==1 and path.endswith('.xml')}
 
 
@@ -864,7 +863,7 @@ def projection_needed(original, target):
 
 def cf_overlay_rejected(compiler, key, raw, target, platform):
     """Distinguish a known rule failure from an ordinary CF overlay result."""
-    import ibcmd_backend
+    import cf_records, ibcmd_backend
     import module_commit
 
     if not has_verified_rules(raw):
@@ -872,7 +871,7 @@ def cf_overlay_rejected(compiler, key, raw, target, platform):
     with TemporaryDirectory(prefix='cf-form-appearance-',dir=compiler.work) as temporary:
         folder = Path(temporary)
         base, result, layout = folder/'base.cf', folder/'result.cf', folder/'Form.xml'
-        ibcmd_backend.write_fragment(base,module_commit.fragment(key,raw,None))
+        cf_records.write_fragment(base,module_commit.fragment(key,raw,None))
         layout.write_bytes(target)
         try:
             compiler.execute('cf','overlay',base,result,'--platform',platform,'--form-xml',key+'='+str(layout))
@@ -1027,12 +1026,12 @@ def prepare_workspace_edits(compiler, platform, data, frozen, files, bindings, r
 
 def restore_workspace_cf(compiler, platform, candidate, edits):
     """Replace the temporary compiler records with the verified complete form streams."""
-    import ibcmd_backend
+    import cf_records
 
     if not edits:
         return
-    compiled = ibcmd_backend.read_records(candidate,edits)
+    compiled = cf_records.read_records(candidate,edits)
     records = finish_cf_edits(compiler,platform,edits,compiled)
     restored = candidate.with_suffix('.appearance.cf')
-    ibcmd_backend.replace_records(candidate,restored,records,file_backed=True)
+    cf_records.replace_records(candidate,restored,records,file_backed=True)
     restored.replace(candidate)

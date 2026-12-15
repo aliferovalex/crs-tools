@@ -4,6 +4,7 @@ Compiled objects are never represented as repository snapshots or source version
 """
 import uuid
 from dataclasses import dataclass
+from functools import cached_property
 
 import external_data
 import metadata_context
@@ -43,21 +44,19 @@ class Catalog:
         self.targets=metadata_targets.index(self.source) if targets is None else metadata_targets.index(targets)
         self.compiled={}
 
+    @cached_property
+    def original(self):
+        """Share source name resolution across forms in this one preparation."""
+        return Catalog(self.request,source_objects=self.source)
+
     def type_id(self,kind,name,category=None,section=None,*,storage=None):
         import metadata_structure
         kind=metadata_structure.profile(kind)['runtime_name']
-        if section is not None:
-            if category not in ('TabularSection','TabularSectionRow'):raise ValueError('Unsupported generated tabular type category')
-            identity=self.select(kind,name,label='Referenced tabular owner')
-            entry=self.load(identity,storage,label='Tabular reference')
-            values=tabular_generated_types(entry,kind)
-            if section not in values:raise ValueError('Referenced tabular section is missing: '+kind+'.'+name+'.'+section)
-            return values[section][0 if category=='TabularSection' else 2]
         if kind not in native_object_profiles.profiles():
             raise ValueError('Reference type requires a compiled CF index for metadata class: '+kind)
         identity=self.select(kind,name,label='Referenced type')
         entry=self.load(identity,storage,label='Reference type')
-        return reference_type_id(entry,kind,self.request['platform'],category)
+        return reference_type_id(entry,kind,self.request['platform'],category,section)
 
     def select(self,kind,name,label='Reference'):
         import metadata_identifiers as ids
@@ -157,11 +156,19 @@ def generated_layout(body,layout):
     return layout
 
 
-def generated_ids(raw,identity,layout):
-    import native_object_reader as xml
+def generated_body(raw):
     docs=s.Parser(raw.decode('utf-8-sig')).documents()
     if len(docs)!=1:raise ValueError('Unsupported reference type documents')
-    body=docs[0];layout=generated_layout(body,layout)
+    return docs[0]
+
+
+def generated_ids(raw,identity,layout):
+    return owner_ids(generated_body(raw),identity,layout)
+
+
+def owner_ids(body,identity,layout):
+    import native_object_reader as xml
+    layout=generated_layout(body,layout)
     path=xml.common_path(layout)
     try:
         common=xml.at(body,path)
@@ -181,35 +188,48 @@ def generated_ids(raw,identity,layout):
     return result
 
 
-def reference_type_id(entry,kind,platform,category=None):
+def reference_type_id(entry,kind,platform,category=None,section=None):
+    if section is not None:
+        if category not in ('TabularSection','TabularSectionRow'):
+            raise ValueError('Unsupported generated tabular type category')
+        _,tables=generated_groups(entry,kind,platform)
+        if section not in tables:
+            raise ValueError('Referenced tabular section is missing: '+kind+'.'+entry.identity.name+'.'+section)
+        return tables[section][0 if category=='TabularSection' else 2]
     layout=native_object_profiles.layout(kind,platform)
+    generated=generated_ids(entry.body,entry.identity,layout)
+    return owner_type_id(layout,generated,entry.features,category)
+
+
+def owner_type_id(layout,generated,features,category):
     if category is None:category=layout.get('reference_category','Ref')
     categories=layout.get('generated_categories',('Object','Ref','Selection','List','Manager'))
     if category not in categories or len(layout['generated_slots'])!=len(categories)*2:
         raise ValueError('Unsupported generated reference category')
-    generated=generated_ids(entry.body,entry.identity,layout)
-    if entry.features.intersection(generated):raise ValueError('Generated reference type UUID overlaps a feature')
+    if features.intersection(generated):raise ValueError('Generated reference type UUID overlaps a feature')
     return generated[categories.index(category)*2]
 
 
-def tabular_generated_types(entry,kind):
+def generated_groups(entry,kind,platform):
+    """Keep ordered TypeId/ValueId pairs separate from section names."""
     import native_tabular
-    docs=s.Parser(entry.body.decode('utf-8-sig')).documents()
-    if len(docs)!=1:raise ValueError('Unsupported tabular reference type documents')
-    return native_tabular.generated_types(docs[0],kind,entry.identity,entry.features)
-
-
-def known_generated_ids(entry,kind,platform):
-    """Read source identity sets for dependency removal, including tabular types."""
-    import native_tabular
-    result=set()
-    if kind in native_object_profiles.profiles() and native_object_profiles.reference_types(kind):
-        result.update(generated_ids(entry.body,entry.identity,native_object_profiles.layout(kind,platform)))
+    owner=[];tables={}
+    direct=kind in native_object_profiles.profiles() and native_object_profiles.reference_types(kind)
+    if not direct and kind not in native_tabular.kinds():return owner,tables
+    body=generated_body(entry.body)
+    if direct:
+        owner=owner_ids(body,entry.identity,native_object_profiles.layout(kind,platform))
+        if entry.features.intersection(owner):raise ValueError('Generated reference type UUID overlaps a feature')
     if kind in native_tabular.kinds():
-        tabular={value for values in tabular_generated_types(entry,kind).values() for value in values}
-        if result & tabular:raise ValueError('Tabular generated UUID overlaps an owner type')
-        result.update(tabular)
-    return result
+        tables=native_tabular.generated_types(body,kind,entry.identity,entry.features,owner_ids=owner)
+    return owner,tables
+
+
+def known_generated_ids(entry,kind,platform,*,types_only=False):
+    """Read native identities for dependency removal or exact TypeId lookup."""
+    owner,tables=generated_groups(entry,kind,platform)
+    step=2 if types_only else 1
+    return {value for group in (owner,*tables.values()) for value in group[::step]}
 
 
 def catalog(request):

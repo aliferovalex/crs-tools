@@ -1,0 +1,7 @@
+## Approach
+
+Use the repository version recorded in the verified CF cache as the nonzero base of updateInfo, after checking that the UUID exists in the target history. Pin the response to the target revision. Overlay the changed descriptors and explicit removals on the existing inventory, then use the same addressed payload selection and file-backed update as full-context refresh. Reject conflicts and unknown bases before publishing a new generation.
+
+The hypothesis is that a delta gives complete changed descriptors and a separate removal list. Compare the reconstructed metadata and selected request against the live 518 to 519 transition. Failure to bind the target revision, a missing descriptor or a mismatch in a selected snapshot refutes the proposed application.
+
+The read-only KA Test CLI verification used the recorded 518 inventory and its experimental local overlay. The server returned one changed descriptor, one body and one stream. Independent addressed reading of version 519 matched both decoded SHA-256 values. Neither a full graph nor a complete version was requested. Successful RPCs received 550,278 bytes, including 9,628 bytes of version-relative metadata, 159,044 bytes for the addressed snapshot and 379,885 bytes for history used to verify the starting revision. Publication of a standalone CF was checked on a local fixture. No standalone KA Test CF was written because the saved Test baseline was a logical overlay and available disk space could not hold a new CF.

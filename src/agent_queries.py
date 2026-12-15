@@ -158,9 +158,10 @@ def versions(history, session, params):
     last = params.get('to_version', 2**31 - 1)
     date_from = params.get('date_from', '')
     date_to = params.get('date_to', '9999-12-31')
+    oid = params.get('object_id')
 
     def candidates():
-        rows = history.versions(only_labels=label is not None, include_file=False)
+        rows = history.versions(only_labels=label is not None, include_file=False, candidate_object=oid)
         matches = [row for row in rows
                    if first <= row['number'] <= last
                    and date_from <= row['date'][:10] <= date_to
@@ -170,7 +171,6 @@ def versions(history, session, params):
         return sorted(matches, key=lambda row: row['number'], reverse=True)
 
     result = candidates()
-    oid = params.get('object_id')
     if oid is not None and result:
         observed = result
         result = [row for row in observed if any(change['id'] == oid
@@ -262,10 +262,11 @@ def release_preview(repository, object_id, profile):
     return dict(observation, snapshot_sha256=canonical_hash([RELEASE_PREVIEW, 2, observation]))
 
 
-def object_history(history, versions, params):
+def object_history(history, params):
     from repository_history import version_identities
 
     oid = params['object_id']
+    versions = history.versions(include_file=False, candidate_object=oid)
     first = params.get('from_version', 1)
     latest = max((row['number'] for row in versions), default=0)
     last = min(params.get('to_version', latest), latest)
@@ -274,7 +275,7 @@ def object_history(history, versions, params):
             for number in sorted(selected, reverse=True)
             for row in history.objects(number, cache=False) if row['id'] == oid]
     if selected:
-        history.check_version_identities(selected, first=first, last=last)
+        history.check_version_identities(selected, first=first, last=last, candidate_object=oid)
     return page('changes', rows, params, object_id=oid)
 
 
@@ -327,12 +328,12 @@ def comparison(history, versions, params, *, executable=None):
     return result
 
 
-def run(session, folder, action, params, *, profile, executable=None):
+def run(session, folder, action, params, *, profile, executable=None, cache_directory=None):
     from repository_history import History
     from repository_objects import RepositoryObjects
 
     if action == 'objects.root_collections':
-        return root_collections(RepositoryObjects(session, folder))
+        return root_collections(RepositoryObjects(session, folder), cache_directory)
     if action == RELEASE_PREVIEW:
         return release_preview(RepositoryObjects(session, folder), params['object_id'], profile)
     if action == 'locks.list':
@@ -356,25 +357,77 @@ def run(session, folder, action, params, *, profile, executable=None):
     if action == OBJECT_COMPARISON:
         return history.compare_object(params['object_id'], params['before_version'], params['after_version'],
                                       params['format'], executable=executable)
-    version_rows = history.versions(include_file=False)
     if action == 'history.object':
-        return object_history(history, version_rows, params)
-    return comparison(history, version_rows, params, executable=executable)
+        return object_history(history, params)
+    return comparison(history, history.versions(include_file=False), params, executable=executable)
 
 
-def root_collections(repository):
-    import external_data
-    import native_metadata
+def _cached_ownership(directory, depot, version, platform, root):
     import repository_cache
+
+    if directory is None or root is None:
+        return None
+    try:
+        state = repository_cache.Cache(directory).load_index()
+        if (state['repository_id'], state['repository_version'], state['platform'], state['root_id']) != (
+                depot, version, platform, root):
+            return None
+        objects = state['objects']
+        if not isinstance(objects, dict) or root not in objects:
+            return None
+        if not all(isinstance(row, dict) and {'parent_id', 'class_id'} <= row.keys() for row in objects.values()):
+            return None
+        if not all(isinstance(objects[root].get(field), str) for field in ('original', 'local')):
+            return None
+        return objects
+    except (OSError, KeyError, TypeError, ValueError):
+        # A local index is optional. Read current server descriptions instead.
+        return None
+
+
+def _described_root(repository, advertised):
+    import native_metadata
+
+    objects = repository.descriptions()
+    roots = [oid for oid, row in objects.items() if row['parent_id'] == native_metadata.ZERO]
+    if len(roots) != 1 or (advertised is not None and roots[0] != advertised):
+        raise ValueError('Missing or inconsistent configuration root')
+    return objects[roots[0]], objects
+
+
+def root_collections(repository, cache_directory=None):
+    import external_data
+    import metadata_identifiers
+    import native_metadata
+    import repository_metadata
     import root_registration_edits
 
     version = repository.session.version()
-    root, objects, _ = repository_cache.inventory(repository.context_graph(version), compact=True)
-    current = repository.descriptions({root})[root]
+    depot, advertised = repository.depot_identifiers()
+    platform = repository.session.platform
+    cached = _cached_ownership(cache_directory, depot, version, platform, advertised)
+    if cached is not None:
+        current = repository.descriptions({advertised})[advertised]
+    else:
+        current, objects = _described_root(repository, advertised)
+    root = current['id']
+    if current['class_id'] != metadata_identifiers.class_id('Configuration') or current['parent_id'] != native_metadata.ZERO:
+        raise ValueError('Invalid configuration root descriptor')
     snapshot = repository.read_snapshot(current, version, with_streams=False)
-    (_, _, packed, _), = external_data.iter_native(snapshot, {root}, partial_externals=True)
+    (_, docs, packed, _), = external_data.iter_native(snapshot, {root}, partial_externals=True)
+    if cached is not None:
+        packed_tokens = repository_metadata.revision(docs[0]) == '6'
+        if (cached[root]['class_id'] == current['class_id']
+                and [oid for oid, row in cached.items() if row['parent_id'] == native_metadata.ZERO] == [root]
+                and all(cached[root][field] == repository_metadata.cached_version(current[field], packed=packed_tokens)
+                        for field in ('original', 'local'))):
+            objects = cached
+        else:
+            checked, objects = _described_root(repository, root)
+            if checked != current:
+                raise ValueError('Configuration root changed during inventory read')
     plan = root_registration_edits.template_from_body(dict(root_id=root, objects=objects),
-        native_metadata.inflate(packed), repository.session.platform)
+        native_metadata.inflate(packed), platform)
     repository.check_version(version)
     return dict(object_id=root, object_version=current['version'], repository_version=version,
                 file=root_registration_edits.PLAN_FILE, plan=plan)

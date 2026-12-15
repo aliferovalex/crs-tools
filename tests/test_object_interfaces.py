@@ -53,7 +53,7 @@ class ObjectInterfaceTests(unittest.TestCase):
         dto=self.life.prepare();self.assertEqual(dto['changed_ids'],[oid])
 
     def test_addressed_exchange_content_binds_document_when_declaration_is_unavailable(self):
-        import ibcmd_backend
+        import cf_records
         import native_owner_paths
         from native_resource_references import exchange_plan_modes
 
@@ -73,7 +73,7 @@ class ObjectInterfaceTests(unittest.TestCase):
         item.find(q+'AutoRecord').text='Allow'
         path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
         with self.without_participant_xml({document}), \
-                mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('No complete source CF')):
+                mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('No complete source CF')):
             with mock.patch.object(native_owner_paths,'declarations',side_effect=wrong_registration), \
                     mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('No unverified membership')):
                 with self.assertRaisesRegex(ValueError,'differs from its native registration'):
@@ -106,7 +106,7 @@ class ObjectInterfaceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Unresolved compilation-context reference'):self.life.prepare()
 
     def test_addressed_exchange_content_without_plan_declaration(self):
-        import ibcmd_backend
+        import cf_records
         from native_resource_references import exchange_plan_modes
         from test_module_commit import native_module
 
@@ -126,7 +126,7 @@ class ObjectInterfaceTests(unittest.TestCase):
         items['Document'].find(q+'AutoRecord').text='Allow'
         versions=({catalog:1,document:1},{catalog:1},{},{catalog:1,document:1})
         with self.without_participant_xml({oid,catalog,document}), \
-                mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('No complete source CF')):
+                mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('No complete source CF')):
             for modes in versions:
                 tree[:]=[items[kind] for kind,member in (('Catalog',catalog),('Document',document)) if member in modes]
                 path.write_text(xml_namespaces.render(tree,text,scope),encoding='utf-8')
@@ -178,7 +178,7 @@ class ObjectInterfaceTests(unittest.TestCase):
         self.assertEqual(len(exchange_plan_modes(packet_objects(dto)[oid][2][self.stream])),2)
 
     def test_addressed_native_plan_compiles_content_and_modules_together(self):
-        import ibcmd_backend
+        import cf_records
         import module_commit
         from native_resource_references import exchange_plan_modes
         from test_module_commit import native_module
@@ -203,7 +203,7 @@ class ObjectInterfaceTests(unittest.TestCase):
         document=next(key for key,docs in self.life.case.objects.items()
                       if native.val(docs[0][2])==metadata_identifiers.class_id('Document'))
         with self.without_participant_xml({oid,document}), \
-                mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('No complete source CF')):
+                mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('No complete source CF')):
             agent=agent_fixture.AddressedAgentSourceTests()
             agent.life=self.life
             prepared,saved,reads=agent.invoke(mcp_call=True)

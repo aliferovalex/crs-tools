@@ -98,7 +98,7 @@ def restore(raw, load_native):
 
 def supplement(source, directory, report, *, indexed):
     from calculation_form_export import replace_index
-    from ibcmd_backend import open_cf_records
+    from cf_records import open_cf_records
     from root_prefix_projection import source_stamp
 
     entries = report.get('export', {}).get('storage', {}).get('entries', ())

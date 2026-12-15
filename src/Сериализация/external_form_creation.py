@@ -1,4 +1,5 @@
 """Compile managed form changes under external data source owners."""
+from frozen_inputs import frozen_bytes
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -61,10 +62,11 @@ def select(plan, source, target):
     return forms, removed
 
 
-def task_inputs(root_id, root_body, platform, form, files, records, objects, work):
+def task_inputs(root_id, root_body, platform, form, files, records, objects, work, *, include_extension=False):
     """Supply an isolated owner with the same native envelope as an external form."""
     context = dict(root_id=root_id, objects={root_id: {}})
-    _, inputs = bootstrap_context.root_context_inputs(context, root_body, platform, {}, with_dependencies=False)
+    _, inputs = bootstrap_context.root_context_inputs(context,root_body,platform,{},with_dependencies=False,
+                                                       include_extension=include_extension)
     name = 'CRSFormCompilerTask_'+form['id'].replace('-', '')
     task_id = str(uuid4())
     root = ET.fromstring(inputs['Configuration.xml'])
@@ -124,8 +126,9 @@ def dependency_context(records, objects, form, task, name, folder, path):
     return data
 
 
-def compile_form(compiler, root, root_body, platform, form, files, target, objects, *, compile_layout=True):
-    import ibcmd_backend
+def compile_form(compiler, root, root_body, platform, form, files, target, objects, *,
+                 compile_layout=True, include_extension=False):
+    import cf_records
     from export_snapshot import write_files
 
     oid = form['id']
@@ -135,10 +138,11 @@ def compile_form(compiler, root, root_body, platform, form, files, target, objec
     if not compile_layout:
         prefix = form['path'].removesuffix('.xml')+'/Ext/'
         form = dict(form, files=[path for path in form['files'] if path not in {prefix+'Form.xml', prefix+'Form/Module.bsl'}])
-    inputs = task_inputs(root, root_body, platform, form, files, target, objects, compiler.work)
+    inputs = task_inputs(root,root_body,platform,form,files,target,objects,compiler.work,
+                         include_extension=include_extension)
     write_files(directory, inputs, exclusive=True)
     compiler.execute('cf', 'bootstrap', directory, cf, '--platform', platform, '--base-free')
-    with ibcmd_backend.open_compiler_image(cf) as compiled:
+    with cf_records.open_compiler_image(cf) as compiled:
         keys = {key for key in compiled if key == oid or key.startswith(oid+'.')}
         allowed = {oid+suffix for suffix in native_streams.routes('Form')}
         if not required <= keys or keys-{oid}-allowed:
@@ -367,8 +371,6 @@ def compare_owner_xml(path, original, desired, form_names, *, projected=False):
 
 def relocation_properties(data, frozen, structure, oid, relocation):
     """Bind the submitted files of a renamed form to its original records."""
-    from partial_compilation import frozen_file
-
     plan = structure['plan']
     files = structure['files']
     old, new = (relocation[key]['path'] for key in ('before', 'after'))
@@ -401,7 +403,7 @@ def relocation_properties(data, frozen, structure, oid, relocation):
             return None
         stream = dict(key=key, owner_id=oid, kind='Form', path=old_layout, module=old_module,
                       paths=paths, edited_paths=sorted(form_files))
-    before_xml = frozen_file(frozen, old, data['files'][old]).read_bytes()
+    before_xml = frozen_bytes(frozen, old, data['files'][old])
     properties = renamed_form_header(before_xml, files[new], new)
     if properties is None:
         return None
@@ -537,8 +539,6 @@ def partial_plan(data, frozen, structure, *, supplied_forms=(), supplied_removal
         return {}
     if any(target[oid]['parent_id'] != prior[oid]['parent_id'] for oid in renamed):
         return {}
-    from partial_compilation import frozen_file
-
     files = structure['files']
     rebindings = default_form_rebindings(prior,target,files,new,removed)
     for oid in new:
@@ -558,7 +558,7 @@ def partial_plan(data, frozen, structure, *, supplied_forms=(), supplied_removal
     for owner in sorted(owners):
         path = prior[owner]['definition']['path']
         kind = prior[owner]['definition']['kind']
-        source = frozen_file(frozen, path, data['files'][path]).read_bytes()
+        source = frozen_bytes(frozen, path, data['files'][path])
         if owner in explicit:
             edit = default_assignment_changes(path,source,files[path])
             if explicit[owner]!=edit:
@@ -646,7 +646,7 @@ def bind_owner_patch(projected, compiled, owner, changes):
 
 def overlay_headers(compiler, platform, fragment, files, settings):
     """Compile selected headers and prove that every other native byte survived."""
-    import ibcmd_backend
+    import cf_records
 
     edits = {oid: ('--metadata-xml', oid+'.xml') for oid in settings}
     with TemporaryDirectory(prefix='external-owner-edits-',dir=compiler.work) as temporary:
@@ -655,10 +655,10 @@ def overlay_headers(compiler, platform, fragment, files, settings):
             (stage/name).write_bytes(files[settings[oid]['path']])
         base = stage/'projected.cf'
         compiled = stage/'compiled.cf'
-        ibcmd_backend.write_fragment(base, fragment)
+        cf_records.write_fragment(base, fragment)
         if not compiler.overlay_records(stage, base, compiled, platform, edits):
             raise ValueError('Compiler cannot address every changed external owner')
-        patched = ibcmd_backend.read_records(compiled, edits.keys() | {'versions'})
+        patched = cf_records.read_records(compiled, edits.keys() | {'versions'})
     built = repository_cache.versions(patched['versions'])
     return ({oid: bind_owner_patch(fragment[oid], patched[oid], oid, settings[oid]['properties']) for oid in edits},
             {oid: built[oid] for oid in edits})
@@ -693,7 +693,7 @@ def relocated_help(moved, files):
 
 def compile_partial(compiler, source, output, platform, structure, files, frozen, source_data, projection, *, registered,
                     final_root=None, supplied_form_ids=()):
-    import ibcmd_backend
+    import cf_records
 
     data = structure['data']
     root = data['root_id']
@@ -712,7 +712,7 @@ def compile_partial(compiler, source, output, platform, structure, files, frozen
         if owner in records and owner not in structure['plan']['new_ids']:
             records[owner]['files'].extend(path for path in entry['outputs'] if path in files)
     moved = form_moves(projection)
-    updates = ibcmd_backend.read_records(source, {root, 'root', 'version', 'versions'} | projection.keys() | moved.keys())
+    updates = cf_records.read_records(source, {root, 'root', 'version', 'versions'} | projection.keys() | moved.keys())
     original_versions = repository_cache.versions(updates['versions'])
     versions = {key: original_versions[key] for key in moved.keys() | {''}}
     for owner, rule in projection.items():
@@ -750,10 +750,10 @@ def compile_partial(compiler, source, output, platform, structure, files, frozen
         removed = {row['help']['key'] for row in moved.values() if row['help'] and row['help']['removed']}
         compiled_help, names = opaque_help.compile_help(
             compiler,source,work,platform,source_data,frozen,help_targets,help_routes,removed=removed)
-        if ibcmd_backend.root_identity(compiled_help.pop('root')) != ibcmd_backend.root_identity(updates['root']):
+        if cf_records.root_identity(compiled_help.pop('root')) != cf_records.root_identity(updates['root']):
             raise ValueError('Relocated Help compiler changed configuration root')
         built = repository_cache.versions(compiled_help.pop('versions'))
-        original_help = ibcmd_backend.read_records(source, help_routes.keys() & source_data['entries'].keys())
+        original_help = cf_records.read_records(source, help_routes.keys() & source_data['entries'].keys())
         updates.update(compiled_help)
         versions.update((key, original_versions[key] if compiled_help[key] == original_help.get(key) else built[name])
                         for key, name in names.items())
@@ -764,4 +764,4 @@ def compile_partial(compiler, source, output, platform, structure, files, frozen
         updates.update(bodies)
         versions.update(built)
         updates['versions'] = version_bytes(versions)
-    ibcmd_backend.write_fragment(output, updates)
+    cf_records.write_fragment(output, updates)

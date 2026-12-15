@@ -30,6 +30,21 @@ class CompiledGraphTests(unittest.TestCase):
         parent=dict(id=PARENT,kind='Configuration',parent_id=s.ZERO,name='Cfg',node=E.Element(Q+'Configuration',uuid=PARENT))
         return owner,{OID:owner,PARENT:parent},{OID:self.fixtures[kind]['before'].encode()}
 
+    def test_native_form_types_are_scoped_and_do_not_create_declarations(self):
+        index=graph.TypeIndex({}, {}, context={OID:[],PARENT:[]})
+        alias='cfg:CatalogRef.Items'
+        view=index.with_native_types({alias:(UNKNOWN,OID)})
+        self.assertEqual(view.reference(alias),(UNKNOWN,OID))
+        self.assertEqual(view.owner_for_generated(UNKNOWN),OID)
+        self.assertFalse(view.inventory or view.aliases or view.owners)
+        self.assertIsNone(index.owner_for_generated(UNKNOWN))
+        with self.assertRaisesRegex(ValueError,'Unresolved compiled metadata type'):
+            index.reference(alias)
+        for bad in ({alias:(PARENT,OID)}, {alias:(UNKNOWN,FEATURE)},
+                    {alias:(UNKNOWN,OID),'cfg:CatalogObject.Items':(UNKNOWN,OID)}):
+            with self.assertRaisesRegex(ValueError,'Ambiguous native type identity'):
+                index.with_native_types(bad)
+
     def test_same_reader_proves_four_different_native_layouts(self):
         for kind in ('Catalog','Document','DataProcessor','Report'):
             with self.subTest(kind=kind):

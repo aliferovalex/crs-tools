@@ -3,7 +3,7 @@ import copy
 import os
 from pathlib import Path
 
-import commit_artifacts,ibcmd_backend,partial_baseline as partial,partial_compilation
+import commit_artifacts,cf_records,partial_baseline as partial,partial_compilation
 import object_resources
 import partial_form_files,partial_structure_preparation,repository_baseline as baseline
 import partial_resource_files,partial_vendor_support
@@ -30,7 +30,7 @@ def retained_appearance_links(review,coverage,structure,frozen,source,compiled,o
     targets=object_resources.xml_records({name:structure['files'][name] for name in declarations})
     keys=owners.keys()|set(owners.values())
     return partial_resource_files.unchanged_appearance_retargets(records,targets,structure['files'],owners,
-        ibcmd_backend.read_records(source,keys),ibcmd_backend.read_records(compiled,keys),removed,added)
+        cf_records.read_records(source,keys),cf_records.read_records(compiled,keys),removed,added)
 
 
 def register(request,dto,payload,review):
@@ -66,7 +66,7 @@ def register(request,dto,payload,review):
         wanted.update(appearance)
         if (set(dto['new_ids'])!=new or set(dto['removed_ids'])!=removed or set(dto['changed_ids'])!=wanted
                 or not positions<=coverage['objects'].keys()):raise ValueError('Stored lifecycle packet scope changed')
-        targets=ibcmd_backend.read_records(directory/'compiled.cf',changed|added)
+        targets=cf_records.read_records(directory/'compiled.cf',changed|added)
         support_delta=structure['plan'].get('vendor_support_delta')
         if dto['review'].get('vendor_support_delta')!=support_delta:
             raise ValueError('Vendor support packet differs from reviewed lifecycle')
@@ -146,9 +146,14 @@ def register(request,dto,payload,review):
         if review.get('relocated_objects'):
             delta.update(relocated_objects=review['relocated_objects'],renamed_paths=review['renamed_paths'],relocated_entries=review['relocated_entries'])
         elif review.get('renamed_paths'):delta['renamed_paths']=review['renamed_paths']
+        obsolete=set(structure['plan'].get('removed_resource_files',()))
+        # A file list describes physical paths. The old member must also leave
+        # the source inventory when a new member immediately reuses its path.
+        if obsolete and delta.get('renamed_paths'):
+            retired={old for old,new in delta['renamed_paths'].items() if new in obsolete and new not in rows}
+            delta['deleted_files']=sorted(set(delta['deleted_files'])|retired)
         # A copied obsolete file under the new owner has no row in the old
         # workspace manifest. Bind it to the old bytes for guarded cleanup.
-        obsolete=set(structure['plan'].get('removed_resource_files',()))
         if obsolete and lifecycle.get('replacement_streams') and delta.get('renamed_paths'):
             tracked={os.path.normcase(name) for name in coverage['files']}
             copies={}

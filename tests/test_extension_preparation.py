@@ -1,5 +1,6 @@
 """Verify CFE containers independently of the ordinary CF service records."""
 import base64
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -24,7 +25,7 @@ import extension_commit
 import extension_properties
 import compiled_graph
 import external_dependencies
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import metadata_identifiers
 import native_metadata as native
 import resource_limits
@@ -46,11 +47,51 @@ def build(path, *, manifest_records=None, descriptor=None, root_id=ROOT,
     entries=','.join(f'"{name}",'+base64.b64encode(hashlib.sha1(native.compress(raw)).digest()).decode()
                      for name,raw in sorted(checksums.items()))
     manifest=f'{{0,{layout}}},{identity},{{{len(checksums)},{entries}}}'
-    ibcmd_backend.write_container_image(path,{**members,'configinfo':manifest.encode()},{'configinfo'})
+    cf_records.write_container_image(path,{**members,'configinfo':manifest.encode()},{'configinfo'})
     return members
 
 
 class CfeImageTests(unittest.TestCase):
+    def test_command_replacement_requires_both_exports_and_both_lifetime_events(self):
+        import configuration_export
+
+        old,new=(key.partition('.')[0]+'.2' for key in (MODULE,FORM))
+        path='Catalogs/Owner/Commands/Example/Ext/CommandModule.bsl'
+        other=path.replace('Example','Other')
+        files={path:b'same',other:b'same'}
+        modules=configuration_export.CommandModulePaths(reused={path:(old,new)})
+        def report(key,name):
+            return dict(export=dict(storage=dict(entries=[dict(logical_key=key,outputs=[name])])))
+        for previous,current,added,removed in ((other,path,[new],[old]),(path,other,[new],[old]),
+                                               (path,path,[],[old]),(path,path,[new],[])):
+            with self.subTest(previous=previous,current=current,added=added,removed=removed),self.assertRaisesRegex(
+                    ValueError,'native stream'):
+                extension_preparation.verify_command_module_changes(
+                    modules,report(old,previous),files,report(new,current),files,dict(added=added,removed=removed))
+
+    def test_command_path_reuse_rejects_an_extra_claim_and_a_missing_departure(self):
+        old,new,extra=(key.partition('.')[0]+'.2' for key in (ROOT,MODULE,FORM))
+        owner='Catalogs/Owner.xml'
+        path='Catalogs/Owner/Commands/Example/Ext/CommandModule.bsl'
+        before={owner:b'<Old/>',path:b'text'}
+        after={owner:b'<New/>',path:b'text'}
+        bindings={ROOT:[owner],old:[path],new:[path],extra:[path]}
+        for added,removed,reason in (([new,extra],[old],'[Cc]ompeting'),([new],[],'verified transition')):
+            with self.subTest(added=added),self.assertRaisesRegex(ValueError,reason):
+                extension_commit.changed_files(before,after,dict(added=added,removed=removed,changed=[ROOT]),
+                                               bindings,reused_command_modules={path:(old,new)})
+
+    def test_command_move_rejects_mismatched_native_change_or_destination(self):
+        key=ROOT+'.2'
+        old,new=('Catalogs/Owner/Commands/'+name+'/Ext/CommandModule.bsl' for name in ('One','Two'))
+        moves={key:(old,new)}
+        for raw,changed,outputs in ((b'after',[],{}),(b'before',[key],{key:[new]}),(b'after',[key],{key:[old]})):
+            with self.subTest(raw=raw,changed=changed,outputs=outputs),self.assertRaisesRegex(ValueError,'native delta'):
+                owner='Catalogs/Owner.xml'
+                extension_commit.changed_files({owner:b'<Old/>',old:b'before'},{owner:b'<New/>',new:raw},
+                                               dict(added=[],removed=[],changed=[ROOT,*changed]),
+                                               {ROOT:[owner],**outputs},renamed_command_modules=moves)
+
     def setUp(self):
         scratch=TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
@@ -194,7 +235,7 @@ class CfeImageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'identity or format'):
             extension_image.delta(extension_image.read(path),extension_image.read(result))
         with self.assertRaisesRegex(ValueError,'Incomplete CF'):
-            ibcmd_backend.read_cf(path)
+            cf_records.read_cf(path)
 
     def test_declared_checksum_is_for_packed_payload(self):
         path=self.folder/'corrupted.cfe'
@@ -205,7 +246,7 @@ class CfeImageTests(unittest.TestCase):
 
     def test_reads_a_cfe_with_a_format16_preamble(self):
         path=self.folder/'wide.cfe'
-        with patch.object(ibcmd_backend,'FORMAT15_OFFSET_LIMIT',1):
+        with patch.object(cf_records,'FORMAT15_OFFSET_LIMIT',1):
             build(path,**{MODULE:b'module'})
         self.assertEqual(extension_image.read(path).manifest.root_id,ROOT)
 
@@ -216,7 +257,7 @@ class CfeImageTests(unittest.TestCase):
         build(source,descriptor=b'extension',**{MODULE:b'old module',FORM:b'original form'})
         build(candidate,descriptor=b'extension',**{MODULE:b'new module',FORM:b'normalized form'})
         before,after=extension_image.read(source),extension_image.read(candidate)
-        with patch.object(ibcmd_backend,'FORMAT15_OFFSET_LIMIT',1):
+        with patch.object(cf_records,'FORMAT15_OFFSET_LIMIT',1):
             image=extension_image.restore_packed(source,before,candidate,after,{FORM},result)
         self.assertEqual(image.manifest.identity,before.manifest.identity)
         self.assertEqual(image.manifest.entries[FORM],before.manifest.entries[FORM])
@@ -224,7 +265,7 @@ class CfeImageTests(unittest.TestCase):
         self.assertEqual(image.records[FORM],before.records[FORM])
         self.assertEqual(image.records[MODULE],after.records[MODULE])
         with result.open('rb') as handle:
-            self.assertEqual(ibcmd_backend.primary_container_offset(handle),ibcmd_backend.FORMAT16_BASE_OFFSET)
+            self.assertEqual(cf_records.primary_container_offset(handle),cf_records.FORMAT16_BASE_OFFSET)
 
     def test_unlisted_member_and_wrong_root_are_rejected(self):
         path=self.folder/'corrupted.cfe'
@@ -1284,7 +1325,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         new='cc2d4542-7f0d-4c96-98ac-fdf7fb127fb7'
         self.assertTrue((source_xml/embedded).read_bytes())
         with extension_image.open_records(source,before) as original:
-            for mixed in (False,True):
+            for mixed in ('none','standalone','embedded'):
                 with self.subTest(mixed=mixed):
                     self.folder=work/f'rebind-{mixed}'
                     self.folder.mkdir()
@@ -1297,14 +1338,18 @@ class ExtensionPreparationTests(unittest.TestCase):
                     path.write_bytes(raw.replace(old.encode(),new.encode()))
                     owners={provider:'Catalog',form:'CommonForm'}
                     expected={provider+'.1c',form_stream}
-                    if mixed:
+                    if mixed=='standalone':
                         target=self.working/module
                         target.write_bytes(target.read_bytes()+b'\r\n// CRS named value probe\r\n')
                         owners[module_owner]='CommonModule'
                         expected.add(module_stream)
+                    if mixed=='embedded':
+                        target=self.working/embedded
+                        target.write_bytes(target.read_bytes()+b'\r\n// CRS named value probe\r\n')
                     result,plan=self.prepare_and_plan(owners,self.extension_names(),incoming={form:{provider:1}})
                     self.assertEqual(result['plan']['native_records'],dict(added=[],changed=sorted(expected),removed=[]))
-                    self.assertCountEqual(result['plan']['rebound_form_records'],(form_stream,))
+                    if mixed!='embedded':
+                        self.assertCountEqual(result['plan']['rebound_form_records'],(form_stream,))
                     self.assertCountEqual(plan['plan']['capture_ids'],owners)
                     payload=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
                     (_,_,body,streams),=iter_native(payload,{form},partial_externals=True)
@@ -1313,7 +1358,19 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertEqual(set(streams),{form_stream})
                     self.assertIn((ref_type,new),form_value_pairs(updated))
                     self.assertNotIn((ref_type,old),form_value_pairs(updated))
-                    verify_native_substitutions(original[form_stream],updated,{(ref_type,old):new},form=True)
+                    if mixed=='embedded':
+                        from partial_form_files import verify_module_only
+
+                        expected_layout=original[form_stream].replace(old.encode(),new.encode())
+                        verify_module_only(expected_layout,updated,embedded,target.read_bytes())
+                        with self.assertRaisesRegex(ValueError,'changed native layout'):
+                            verify_native_substitutions(original[form_stream],updated+b'\r\n',
+                                {(ref_type,old):new},form=True,module=(embedded,target.read_bytes()))
+                        with self.assertRaisesRegex(ValueError,'differs from whole target'):
+                            verify_native_substitutions(original[form_stream],updated,
+                                {(ref_type,old):new},form=True,module=(embedded,b'wrong'))
+                    else:
+                        verify_native_substitutions(original[form_stream],updated,{(ref_type,old):new},form=True)
 
     def test_stable_predefined_name_keeps_pair_in_cfe_form(self):
         from external_data import VersionIndex,iter_native
@@ -1540,6 +1597,262 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertNotEqual(updated,original[key])
                 actual_values={identity for _,identity in resource_value_pairs('Flowchart',updated)}
                 self.assertEqual(actual_values,set() if edit=='addressing' else {value})
+
+    def test_prepares_common_picture_reference_in_cfe_flowchart(self):
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+        from repository_metadata import stream_versions
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        images={state:fixtures/f'cfe_flowchart_picture_{state}_851.cfe' for state in ('plain','named')}
+        for source,target in (('plain','named'),('named','plain')):
+            with self.subTest(target=target):
+                self.folder=work/target
+                self.folder.mkdir()
+                self.base=images[source]
+                self.working=self.folder/'xml'
+                options=dict(backend='ibcmd',executable=EXE,base_cf=str(self.base))
+                with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                    extension_preparation.reverse_export(compiler,images[target],self.platform,self.working)
+                declaration=self.working/'BusinessProcesses/CRSFormOwnerBusinessProcess.xml'
+                process=ET.parse(declaration).getroot()[0].get('uuid')
+                catalog=ET.parse(self.working/'Catalogs/CRSExtensionCatalog.xml').getroot()[0].get('uuid')
+                task=ET.parse(self.working/'Tasks/CRSFormOwnerTask.xml').getroot()[0].get('uuid')
+                picture_path,=(self.working/'CommonPictures').glob('*.xml')
+                picture=ET.parse(picture_path).getroot()[0].get('uuid')
+                key=process+'.7'
+                flowchart=declaration.with_suffix('')/'Ext/Flowchart.xml'
+                submitted=flowchart.read_bytes()
+                names=self.extension_names()
+                previous={catalog:0,task:0}
+                if source=='named':
+                    previous[picture]=0
+                root=extension_image.read(self.base).manifest.root_id
+                intended={root:1,catalog:0,task:0}
+                if target=='named':
+                    intended[picture]=0
+                result,plan=self.prepare_and_plan({process:'BusinessProcess'},names,incoming={process:previous},
+                                                  relations={process:intended})
+                self.assertEqual(result['plan']['native_records'],dict(added=[],changed=[key],removed=[]))
+                self.assertEqual(result['plan']['verified_flowchart_streams'],[key])
+                self.assertEqual(plan['plan']['capture_ids'],[process])
+                self.assertEqual(flowchart.read_bytes(),submitted)
+
+                storage=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                (_,docs,body,streams),=iter_native(storage,{process},partial_externals=True)
+                self.assertEqual(set(streams),{key})
+                self.assertEqual(stream_versions(docs[0])[key],hashlib.sha1(streams[key]).hexdigest())
+                with extension_image.open_records(self.base,extension_image.read(self.base)) as original:
+                    self.assertEqual(native.inflate(body),original[process])
+                with extension_image.open_records(images[target],extension_image.read(images[target])) as expected:
+                    self.assertEqual(native.inflate(streams[key]),expected[key])
+                self.assertEqual(picture in native.metadata_relations(docs[0][14]),target=='named')
+                if target=='named':
+                    flowchart.write_bytes(submitted.replace(picture_path.stem.encode(),b'MissingPicture'))
+                    rejected=self.folder/'missing.cfe'
+                    with self.assertRaisesRegex(ValueError,'Graphical picture has no verified declaration'):
+                        extension_preparation.prepare(dict(self.request(),output_cfe=str(rejected)))
+                    self.assertFalse(rejected.exists())
+
+    def test_composes_cfe_edits_with_a_retained_graphical_picture(self):
+        work=self.folder
+        cases=(('flowchart','cfe_flowchart_picture','BusinessProcess','Flowchart','.7'),
+               ('template','cfe_adopted_picture','CommonTemplate','Template','.0'))
+        for label,fixture,kind,resource,suffix in cases:
+            with self.subTest(resource=label):
+                self.folder=work/label
+                self.folder.mkdir()
+                self._verify_graphical_picture_composition(fixture,kind,resource,suffix)
+
+    def _verify_graphical_picture_composition(self,fixture,kind,resource,suffix):
+        import configuration_export
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        self.base=fixtures/f'{fixture}_named_851.cfe'
+        options=dict(backend='ibcmd',executable=EXE,base_cf=str(self.base))
+        with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+            original,_=extension_preparation.reverse_export(compiler,self.base,self.platform,work/'named')
+            plain=fixtures/f'{fixture}_plain_851.cfe'
+            empty,_=extension_preparation.reverse_export(compiler,plain,self.platform,work/'plain')
+        _,_,inventory,configuration=configuration_export.inventory(original.base)
+        root=configuration['id']
+        owner,=(oid for oid,row in inventory.items() if row['kind']==kind)
+        picture,=(oid for oid,row in inventory.items() if row['kind']=='CommonPicture')
+        module,=(oid for oid,row in inventory.items() if row['kind']=='CommonModule')
+        key=owner+suffix
+        names={oid:row['name'] for oid,row in inventory.items()}
+        resource_path=inventory[owner]['path'].removesuffix('.xml')+f'/Ext/{resource}.xml'
+        relations={root:1}
+        if kind=='BusinessProcess':
+            relations.update((oid,0) for oid,row in inventory.items() if row['kind'] in ('Task','Catalog'))
+        incoming={owner:{**relations,picture:0}}
+        for operation in ('module','picture-resource','rename','delete','replace','grid'):
+            with self.subTest(operation=operation):
+                self.folder=work/operation
+                self.folder.mkdir()
+                self.working=self.folder/'xml'
+                shutil.copytree(original.base,self.working)
+                target=self.working/resource_path
+                plan_options={}
+                added=set()
+                removed=set()
+                intended_picture=picture
+                if operation=='module':
+                    path=self.working/inventory[module]['path'].removesuffix('.xml')/'Ext/Module.bsl'
+                    path.write_bytes(path.read_bytes()+b'\r\n// Independent module edit\r\n')
+                    owners={module:'CommonModule'}
+                    expected={module+'.0'}
+                elif operation=='picture-resource':
+                    from test_object_resources import ObjectResourceTests
+
+                    path=self.working/inventory[picture]['path']
+                    attachment,=path.with_suffix('').rglob('*.png')
+                    raw=ObjectResourceTests.png((255,131,5))
+                    self.assertNotEqual(attachment.read_bytes(),raw)
+                    attachment.write_bytes(raw)
+                    owners={picture:'CommonPicture'}
+                    expected={picture+'.0'}
+                elif operation=='rename':
+                    previous=inventory[picture]['name']
+                    name=previous+'Renamed'
+                    self.rename_extension_root_declaration(self.working/inventory[picture]['path'],name)
+                    target.write_bytes(target.read_bytes().replace(previous.encode(),name.encode()))
+                    owners={picture:'CommonPicture'}
+                    expected={picture}
+                    plan_options=dict(renamed={picture:name})
+                elif operation=='delete':
+                    path=self.working/inventory[picture]['path']
+                    path.unlink()
+                    shutil.rmtree(path.with_suffix(''))
+                    config=self.working/'Configuration.xml'
+                    registration=f"<CommonPicture>{inventory[picture]['name']}</CommonPicture>".encode()
+                    self.assertIn(registration,config.read_bytes())
+                    config.write_bytes(config.read_bytes().replace(registration,b''))
+                    target.write_bytes(empty[resource_path])
+                    owners={root:'Configuration',picture:'CommonPicture',owner:kind}
+                    expected={root,key}
+                    removed={picture,picture+'.0'}
+                    plan_options=dict(removed=[picture],relations={owner:relations})
+                    intended_picture=None
+                elif operation=='replace':
+                    path=self.working/inventory[picture]['path']
+                    intended_picture=str(uuid.uuid4())
+                    path.write_bytes(path.read_bytes().replace(picture.encode(),intended_picture.encode()))
+                    owners={root:'Configuration',picture:'CommonPicture',owner:kind}
+                    expected={root,key}
+                    added={intended_picture,intended_picture+'.0'}
+                    removed={picture,picture+'.0'}
+                    plan_options=dict(removed=[picture],created={intended_picture},
+                        relations={owner:{**relations,intended_picture:0},intended_picture:{root:1}})
+                else:
+                    old=target.read_bytes()
+                    new=old.replace(b'<GridHorizontalStep>20<',b'<GridHorizontalStep>24<')
+                    self.assertNotEqual(old,new)
+                    target.write_bytes(new)
+                    owners={owner:kind}
+                    expected={key}
+                    if kind=='CommonTemplate':
+                        config=self.working/'Configuration.xml'
+                        raw=config.read_bytes()
+                        changed,n=re.subn(rb'<Version(?:/>|>[^<]*</Version>)',b'<Version>1.2.3.5</Version>',raw)
+                        self.assertEqual(n,1)
+                        self.assertNotEqual(changed,raw)
+                        config.write_bytes(changed)
+                        owners[root]='Configuration'
+                        expected.add(root)
+                result,plan=self.prepare_and_plan(owners,names,incoming=incoming,**plan_options)
+                self.assertEqual(result['plan']['native_records'],
+                                 dict(added=sorted(added),changed=sorted(expected),removed=sorted(removed)))
+                if operation=='replace':
+                    self.assertEqual(result['plan']['retargeted_resource_streams'],{key:{picture:intended_picture}})
+                self.assertCountEqual(plan['plan']['capture_ids'],owners)
+                storage=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                if key in expected:
+                    (_,docs,_,streams),=iter_native(storage,{owner},partial_externals=True)
+                    self.assertEqual(set(streams),{key})
+                    links=native.metadata_relations(docs[0][14])
+                    self.assertEqual(picture in links,intended_picture==picture)
+                    if intended_picture is not None:
+                        self.assertIn(intended_picture,links)
+                        self.assertIn(intended_picture.encode(),native.inflate(streams[key]))
+                else:
+                    self.assertNotIn(owner,storage.entries)
+
+    def test_projects_picture_renames_in_graphical_resources(self):
+        import configuration_export
+        import graphical_picture_references as pictures
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        cases=(('flowchart','cfe_flowchart_picture_named_851.cfe','BusinessProcess','Flowchart','.7'),
+               ('template','cfe_adopted_picture_named_851.cfe','CommonTemplate','Template','.0'))
+        for label,filename,kind,resource,suffix in cases:
+            self.base=fixtures/filename
+            options=dict(backend='ibcmd',executable=EXE,base_cf=str(self.base))
+            with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                original,_=extension_preparation.reverse_export(compiler,self.base,self.platform,work/label)
+            _,_,inventory,configuration=configuration_export.inventory(original.base)
+            owner,=(oid for oid,row in inventory.items() if row['kind']==kind)
+            picture,=(oid for oid,row in inventory.items() if row['kind']=='CommonPicture')
+            old=inventory[picture]['name']
+            renamed=old+'Renamed'
+            reference=f'CommonPicture.{old}'.encode()
+            picture_links={configuration['id']:1}
+            if kind=='BusinessProcess':
+                picture_links.update((oid,0) for oid,row in inventory.items() if row['kind'] in ('Catalog','Task'))
+            incoming={owner:{**picture_links,picture:0}}
+            names={oid:row['name'] for oid,row in inventory.items()}
+            path=inventory[owner]['path'].removesuffix('.xml')+f'/Ext/{resource}.xml'
+            key=owner+suffix
+            for operation in ('unchanged','edit','explicit','remove'):
+                with self.subTest(resource=label,operation=operation):
+                    self.folder=work/f'{label}-{operation}'
+                    self.folder.mkdir()
+                    self.working=self.folder/'xml'
+                    shutil.copytree(original.base,self.working)
+                    self.rename_extension_root_declaration(self.working/inventory[picture]['path'],renamed)
+                    submitted=original[path]
+                    self.assertIn(reference,submitted)
+                    if operation=='edit':
+                        submitted=re.sub(rb'<GridHorizontalStep>\d+</GridHorizontalStep>',
+                                         b'<GridHorizontalStep>42</GridHorizontalStep>',submitted)
+                        self.assertNotEqual(submitted,original[path])
+                    elif operation=='explicit':
+                        submitted=submitted.replace(reference,pictures.PLACEHOLDER_NAME.encode())
+                    elif operation=='remove':
+                        submitted,count=re.subn(rb'<Picture>\s*<[^>]*Ref[^>]*>CommonPicture\.[^<]+</[^>]*Ref>\s*'
+                            rb'<[^>]*LoadTransparent[^>]*>[^<]+</[^>]*LoadTransparent>\s*</Picture>',
+                            b'<Picture/>',submitted)
+                        self.assertEqual(count,1)
+                    (self.working/path).write_bytes(submitted)
+                    owners={picture:'CommonPicture'}
+                    if operation!='unchanged':
+                        owners[owner]=kind
+                    intended=incoming if operation=='edit' else {owner:picture_links}
+                    result,plan=self.prepare_and_plan(owners,names,renamed={picture:renamed},
+                                                      incoming=incoming,relations=intended)
+                    applied={path} if operation in ('unchanged','edit') else set()
+                    self.assertEqual(set(result['plan'].get('projected_picture_files',{})),applied)
+                    changed=[picture] if operation=='unchanged' else sorted((picture,key))
+                    self.assertEqual(result['plan']['native_records'],dict(added=[],changed=changed,removed=[]))
+                    self.assertCountEqual(plan['plan']['capture_ids'],owners)
+                    self.assertEqual((self.working/path).read_bytes(),submitted)
+                    storage=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                    if operation=='unchanged':
+                        self.assertNotIn(owner,storage.entries)
+                        continue
+                    (_,docs,_,streams),=iter_native(storage,{owner},partial_externals=True)
+                    raw=native.inflate(streams[key])
+                    self.assertEqual(picture in native.metadata_relations(docs[0][14]),operation=='edit')
+                    self.assertEqual(picture.encode() in raw,operation=='edit')
+                    if operation=='explicit':
+                        self.assertIn(pictures.PLACEHOLDER_ID.encode(),raw)
 
     def test_removes_and_restores_cfe_flowchart_of_existing_process(self):
         from external_data import VersionIndex,iter_native
@@ -1826,6 +2139,73 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.folder.mkdir()
                     with self.assertRaisesRegex(agent_cli.CLIError,'Task is not a registered Task'):
                         self.prepare_and_plan(owners,names)
+
+    def test_composes_adopted_task_assignment_and_local_form_registration(self):
+        import configuration_export
+        import extension_property_states
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+        from repository_metadata import stream_versions
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        images={name:fixtures/f'cfe_adopted_process_task_form_{name}_851.cfe' for name in ('before','after')}
+        exports={name:work/name for name in images}
+        inventories={}
+        for name,path in images.items():
+            options=dict(backend='ibcmd',executable=EXE,base_cf=str(path))
+            with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                extension_preparation.reverse_export(compiler,path,self.platform,exports[name])
+            inventories[name]=configuration_export.inventory(exports[name])[2]
+        before,after=(inventories[name] for name in ('before','after'))
+        process,=(oid for oid,row in after.items() if row['kind']=='BusinessProcess')
+        task,=(oid for oid,row in after.items() if row['kind']=='Task' and row['name']=='CRSFormOwnerTask')
+        form,=after.keys()-before.keys()
+        self.assertEqual((after[form]['kind'],after[form]['parent_id']),('Form',process))
+        form_kind='BusinessProcessForm'
+        form_class=metadata_identifiers.class_id(form_kind)
+        flowchart=process+'.7'
+        names={oid:row['name'] for oid,row in after.items()}
+
+        for left,right,donor in (('before','after',False),('after','before',False),('before','after',True)):
+            with self.subTest(target=right,donor=donor):
+                self.folder=work/f'prepare-{right}-{donor}'
+                self.folder.mkdir()
+                self.base=images[left]
+                self.working=exports[right]
+                source_image=extension_image.read(self.base)
+                adding=right=='after'
+                created={form:form_kind} if adding else {}
+                removed={} if adding else {form:form_kind}
+                owners={process:'BusinessProcess',**removed}
+                membership=[form] if adding else []
+                relations={process:{source_image.manifest.root_id:1}}
+                if adding:
+                    relations[process].update({task:0,form:1})
+                    relations[form]={process:1}
+                keys=sorted((form,form+'.0'))
+                with extension_image.open_records(images[right],extension_image.read(images[right])) as target:
+                    expected=native.Parser(target[process].decode('utf-8-sig')).documents()
+                    result,planned=self.prepare_and_plan(owners,names,created=created,removed=removed,
+                        collections={process:{form_class:membership}},relations=relations,
+                        incoming=None if adding else {process:{task:0}},expected_bodies={process:expected},
+                        resource_cf=images[right] if donor else None)
+                    self.assertEqual(result['plan']['native_records'],dict(added=keys if adding else [],
+                        removed=[] if adding else keys,changed=[process]))
+                    self.assertCountEqual(planned['plan']['capture_ids'],owners)
+                    package=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                    self.assertEqual(package.entries.keys(),owners.keys()-removed.keys()|created.keys())
+                    (_,meta,packed,streams),=iter_native(package,{process},partial_externals=True)
+                    self.assertEqual(streams,{})
+                    old_flowchart=dict(extension_image.read_packed(self.base,source_image,{flowchart}))[flowchart]
+                    self.assertEqual(stream_versions(meta[0]),{flowchart:hashlib.sha1(old_flowchart).hexdigest()})
+                    docs,_,_,flags=extension_property_states.native_state(native.inflate(packed),process)
+                    self.assertEqual(extension_property_states.native_assignments(docs,process,'BusinessProcess',flags),
+                                     {'Task':task} if adding else {})
+                    if adding:
+                        (_,_,body,blobs),=iter_native(package,{form},partial_externals=True)
+                        self.assertEqual(native.inflate(body),target[form])
+                        self.assertEqual(native.inflate(blobs[form+'.0']),target[form+'.0'])
 
     def test_prepares_addressing_of_an_adopted_task(self):
         import agent_cli
@@ -2440,6 +2820,310 @@ class ExtensionPreparationTests(unittest.TestCase):
             {'AccountingRegister':('.6','.7'),'CalculationRegister':('.1','.2'),
              'InformationRegister':('.1','.2'),'AccumulationRegister':('.1','.2')},first_module='RecordSetModule')
 
+    def test_prepares_first_adopted_register_fields_with_designer_defaults(self):
+        import compiled_graph
+        import configuration_export
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+
+        fixtures=Path(__file__).with_name('fixtures')
+        self.base=fixtures/'cfe_adopted_chart_manager_module_source_851.cfe'
+        donor=fixtures/'cfe_first_adopted_register_fields_851.cfe'
+        self.working=self.folder/'with-adopted-register-fields'
+        options=dict(backend='ibcmd',executable=EXE,base_cf=str(donor))
+        with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+            extension_preparation.reverse_export(compiler,donor,self.platform,self.working)
+        inventory=configuration_export.inventory(self.working)[2]
+        initial=extension_image.read(self.base)
+        root=initial.manifest.root_id
+        owners=inventory.keys()-initial.records.keys()
+        self.assertCountEqual([inventory[oid]['kind'] for oid in owners],
+                              ['AccountingRegister','AccumulationRegister','CalculationRegister','InformationRegister'])
+        result,planned=self.prepare_and_plan({root:'Configuration'},self.extension_names(),created=owners,
+                                             relations={oid:{root:1} for oid in owners})
+        self.assertEqual(result['plan']['native_records'],dict(added=sorted(owners),removed=[],changed=[root]))
+        self.assertEqual(planned['plan']['capture_ids'],[root])
+        packet=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+        with extension_image.open_records(donor,extension_image.read(donor)) as witness:
+            for oid,header,body,streams in iter_native(packet,owners,partial_externals=True):
+                self.assertEqual(streams,{})
+                declared=compiled_graph.features(inventory[oid])
+                self.assertEqual(len(declared),3)
+                self.assertCountEqual([native.val(value) for value in header[0][13][1:]],declared)
+                self.assertEqual(native.inflate(body),witness[oid])
+
+    def test_plans_first_adopted_registers_with_complete_stored_children(self):
+        from agent_cli import CLIError
+        import compiled_graph
+        import configuration_export
+        import extension_lifecycle
+        import module_commit
+        import native_configuration_reader
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        base=fixtures/'cfe_adopted_chart_manager_module_source_851.cfe'
+        witness=fixtures/'cfe_adopted_register_fields_new_forms_after_851.cfe'
+        before,after=map(extension_image.read,(base,witness))
+        root=before.manifest.root_id
+        delta=extension_image.delta(before,after)
+        with_branches=work/'native-target.cfe'
+        # Retain the unrelated common module from the initial extension.
+        extension_image.restore_packed(base,before,witness,after,set(delta['changed'])-{root},with_branches)
+        images={'before':base,'after':with_branches}
+        exports={name:work/name for name in images}
+        inventories={}
+        for name,path in images.items():
+            options=dict(backend='ibcmd',executable=EXE,base_cf=str(path))
+            with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                extension_preparation.reverse_export(compiler,path,self.platform,exports[name])
+            inventories[name]=configuration_export.inventory(exports[name])[2]
+
+        source,target=(inventories[name] for name in ('before','after'))
+        created={oid:configuration_export.runtime_kind(target[oid],target) for oid in target.keys()-source.keys()}
+        registers={oid:kind for oid,kind in created.items() if kind in extension_properties.REGISTER_FIELD_OWNERS}
+        self.assertCountEqual(registers.values(),extension_properties.REGISTER_FIELD_OWNERS)
+        forms=created.keys()-registers.keys()
+        self.assertEqual(len(forms),5)
+        self.assertEqual({target[oid]['parent_id'] for oid in forms},registers.keys())
+        names={oid:row['name'] for oid,row in target.items()}
+        members={oid:extension_lifecycle.collection_order(target,oid,'Form') for oid in registers}
+        collections={oid:{metadata_identifiers.class_id(kind+'Form'):members[oid]} for oid,kind in registers.items()}
+        relations={oid:{root:1,**dict.fromkeys(members[oid],1)} for oid in registers}
+        relations.update({oid:{target[oid]['parent_id']:1} for oid in forms})
+        info_register,=(oid for oid,kind in registers.items() if kind=='InformationRegister')
+        module_path='Ext/RecordSetModule.bsl'
+        module=info_register+module_commit.route('InformationRegister',module_path)['suffix']
+        old_owners={root:'Configuration',**created}
+
+        for left,right,donor in (('before','after',False),('after','before',False),('before','after',True)):
+            with self.subTest(target=right,donor=donor):
+                self.folder=work/f'prepare-{right}-{donor}'
+                self.folder.mkdir()
+                self.base=images[left]
+                self.working=exports[right]
+                adding=right=='after'
+                owners={root:'Configuration'} if adding else old_owners
+                options=dict(created=created,relations=relations,collections=collections) if adding else dict(removed=created)
+                result,planned=self.prepare_and_plan(owners,names,**options,resource_cf=with_branches if donor else None)
+                self.assertEqual(result['plan']['native_records'],dict(added=delta['added'] if adding else [],
+                    removed=[] if adding else delta['added'],changed=[root]))
+                self.assertCountEqual(planned['plan']['capture_ids'],owners)
+                packet=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                wanted={root}|(created.keys() if adding else set())
+                self.assertEqual(packet.entries.keys(),wanted)
+                expected_image=extension_image.read(images[right])
+                with extension_image.open_records(images[right],expected_image) as expected:
+                    for oid,header,body,streams in iter_native(packet,wanted,partial_externals=True):
+                        body=native.inflate(body)
+                        if oid==root:
+                            native_groups=[native_configuration_reader.stored_collections(
+                                native.Parser(raw.decode('utf-8-sig')).documents(),root,self.platform,include_extension=True)
+                                for raw in (body,expected[oid])]
+                            self.assertEqual(*native_groups)
+                            for register,kind in registers.items():
+                                self.assertEqual(native_groups[0].get(metadata_identifiers.class_id(kind),[]),
+                                                 [register] if adding else [])
+                        else:
+                            self.assertEqual(body,expected[oid])
+                            self.assertCountEqual([native.val(value) for value in header[0][13][1:]],
+                                                  compiled_graph.features(target[oid]))
+                        self.assertEqual(streams.keys(),{key for key in delta['added'] if key.startswith(oid+'.')})
+                        for key,raw in streams.items():
+                            body=native.inflate(raw)
+                            if key==module and not donor:
+                                self.assertEqual(*(module_commit.snapshot_module_text(data,module_path).replace('\r\n','\n')
+                                                   for data in (body,expected[key])))
+                            else:
+                                self.assertEqual(body,expected[key])
+
+        common_form=next(iter(self.form)).partition('.')[0]
+        feature=min(compiled_graph.features(target[info_register]))
+        for retained in (min(forms),feature):
+            with self.subTest(retained_reference=retained):
+                self.folder=work/f'retained-reference-{retained}'
+                self.folder.mkdir()
+                self.base=with_branches
+                self.working=exports['before']
+                with self.assertRaisesRegex(CLIError,'Final extension has incoming deletion references'):
+                    self.prepare_and_plan(old_owners,names,removed=created,incoming={common_form:{retained:0}})
+                self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
+    def test_prepares_adopted_register_field_changes_with_retained_module(self):
+        self.verify_retained_register_fields('cfe_adopted_register_fields')
+
+    def test_prepares_adopted_register_field_changes_with_retained_forms(self):
+        self.verify_retained_register_fields('cfe_adopted_register_fields_forms',with_forms=True)
+
+    def verify_retained_register_fields(self,fixture,*,with_forms=False):
+        from agent_cli import CLIError
+        import configuration_export
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        images={name:fixtures/f'{fixture}_{name}_851.cfe' for name in ('before','after')}
+        exports={name:work/name for name in images}
+        inventories={}
+        for name,donor in images.items():
+            options=dict(backend='ibcmd',executable=EXE,base_cf=str(donor))
+            with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                extension_preparation.reverse_export(compiler,donor,self.platform,exports[name])
+            inventories[name]=configuration_export.inventory(exports[name])[2]
+        owners={oid:row['kind'] for oid,row in inventories['after'].items()
+                if row['kind'] in extension_properties.REGISTER_FIELD_OWNERS}
+        self.assertCountEqual(owners.values(),extension_properties.REGISTER_FIELD_OWNERS)
+        forms={oid:row for oid,row in inventories['before'].items() if row['parent_id'] in owners}
+        self.assertCountEqual([row['parent_id'] for row in forms.values()],owners if with_forms else ())
+        for oid,row in forms.items():
+            self.assertEqual(row['name'],'ExtraRegisterForm')
+            self.assertEqual(inventories['after'][oid]['parent_id'],row['parent_id'])
+        if with_forms:
+            import extension_scoped_records
+
+            form=next(iter(forms))
+            replaced=dict(inventories['after'])
+            replaced['55caaf6b-c014-45b7-84be-ff59a841aba0']=replaced.pop(form)
+            register=replaced[forms[form]['parent_id']]
+            before,after=((exports[name]/register['path']).read_bytes() for name in ('before','after'))
+            self.assertIsNone(extension_scoped_records.scoped_adopted_register(
+                before,after,register,inventories['before'],replaced))
+        retained={oid:extension_properties.inline_features(inventories['before'][oid]['node'],('Attribute',))
+                  for oid in owners}
+        self.assertTrue(all(len(features)==1 for features in retained.values()))
+        module_owner,=(oid for oid,kind in owners.items() if kind=='InformationRegister')
+        declaration=Path(inventories['before'][module_owner]['path'])
+        module=declaration.with_suffix('')/'Ext'/'RecordSetModule.bsl'
+        self.assertEqual((exports['before']/module).read_bytes(),(exports['after']/module).read_bytes())
+
+        groups={oid:extension_properties.data_collections(kind) for oid,kind in owners.items()}
+        target_features={}
+        for name,inventory in inventories.items():
+            declared={oid:extension_properties.inline_features(inventory[oid]['node'],groups[oid]) for oid in owners}
+            target_features[name]={oid:list(retained[oid])+[value for value in declared[oid] if value not in retained[oid]]
+                                   for oid in owners}
+            self.assertTrue(all(len(features)==(3 if name=='after' else 1)
+                                for features in target_features[name].values()))
+        for left,right in (('before','after'),('after','before')):
+            with self.subTest(target=right):
+                self.folder=work/f'prepare-{right}'
+                self.folder.mkdir()
+                self.base=images[left]
+                self.working=exports[right]
+                result,planned=self.prepare_and_plan(owners,self.extension_names(),features=target_features[right])
+                self.assertEqual(result['plan']['native_records'],dict(added=[],removed=[],changed=sorted(owners)))
+                self.assertCountEqual(planned['plan']['capture_ids'],owners)
+                packet=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                with extension_image.open_records(images[right],extension_image.read(images[right])) as witness:
+                    for oid,_,body,streams in iter_native(packet,owners,partial_externals=True):
+                        self.assertEqual(streams,{})
+                        self.assertEqual(native.inflate(body),witness[oid])
+
+        if with_forms:
+            form,=(oid for oid,row in forms.items() if row['parent_id']==module_owner)
+            self.folder=work/'change-form-with-register'
+            self.folder.mkdir()
+            self.base=images['before']
+            self.working=self.folder/'xml'
+            shutil.copytree(exports['after'],self.working)
+            layout=self.working/Path(forms[form]['path']).with_suffix('')/'Ext'/'Form.xml'
+            raw=layout.read_bytes()
+            self.assertIn(b'<AutoCommandBar ',raw)
+            compact=raw.replace(b'<AutoCommandBar ',b'<AutoTitle>false</AutoTitle><AutoCommandBar ',1)
+            layout.write_bytes(compact)
+            changed=owners|{form:'InformationRegisterForm'}
+            result,planned=self.prepare_and_plan(changed,self.extension_names(),features=target_features['after'])
+            self.assertEqual(result['plan']['native_records'],dict(added=[],removed=[],changed=sorted(owners.keys()|{form+'.0'})))
+            self.assertCountEqual(planned['plan']['capture_ids'],changed)
+            self.assertEqual(layout.read_bytes(),compact)
+            return
+        self.folder=work/'referenced'
+        self.folder.mkdir()
+        self.base=images['after']
+        self.working=exports['before']
+        field,=extension_properties.inline_features(inventories['after'][module_owner]['node'],('Dimension',))
+        form=next(iter(self.form)).partition('.')[0]
+        with self.assertRaisesRegex(CLIError,'Final extension has incoming deletion references'):
+            self.prepare_and_plan(owners,self.extension_names(),incoming={form:{field:0}})
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
+    def test_composes_adopted_register_fields_and_local_form_registrations(self):
+        from agent_cli import CLIError
+        import configuration_export
+        import extension_lifecycle
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        images={name:fixtures/f'cfe_adopted_register_fields_new_forms_{name}_851.cfe' for name in ('before','after')}
+        exports={name:work/name for name in images}
+        inventories={}
+        for name,donor in images.items():
+            options=dict(backend='ibcmd',executable=EXE,base_cf=str(donor))
+            with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                extension_preparation.reverse_export(compiler,donor,self.platform,exports[name])
+            inventories[name]=configuration_export.inventory(exports[name])[2]
+        before,after=(inventories[name] for name in ('before','after'))
+        owners={oid:row['kind'] for oid,row in after.items() if row['kind'] in extension_properties.REGISTER_FIELD_OWNERS}
+        self.assertCountEqual(owners.values(),extension_properties.REGISTER_FIELD_OWNERS)
+        forms={oid:owners[after[oid]['parent_id']]+'Form' for oid in after.keys()-before.keys()}
+        self.assertCountEqual(forms.values(),[kind+'Form' for kind in owners.values()])
+        names={oid:row['name'] for oid,row in after.items()}
+        native_forms=forms.keys()|{oid+'.0' for oid in forms}
+
+        for left,right in (('before','after'),('after','before')):
+            with self.subTest(target=right):
+                self.folder=work/f'prepare-{right}'
+                self.folder.mkdir()
+                self.base=images[left]
+                self.working=exports[right]
+                target=inventories[right]
+                root=extension_image.read(self.base).manifest.root_id
+                orders={oid:extension_lifecycle.collection_order(target,oid,'Form') for oid in owners}
+                collections={oid:{metadata_identifiers.class_id(kind+'Form'):orders[oid]} for oid,kind in owners.items()}
+                relations={oid:{root:1,**dict.fromkeys(order,1)} for oid,order in orders.items()}
+                features={}
+                for oid,kind in owners.items():
+                    node=target[oid]['node']
+                    retained=extension_properties.inline_features(node,('Attribute',))
+                    declared=extension_properties.inline_features(node,extension_properties.data_collections(kind))
+                    features[oid]=list(retained)+[value for value in declared if value not in retained]
+                adding=right=='after'
+                if adding:
+                    relations.update({oid:{after[oid]['parent_id']:1} for oid in forms})
+                changes=owners if adding else owners|forms
+                with extension_image.open_records(images[right],extension_image.read(images[right])) as witness:
+                    expected={oid:native.Parser(witness[oid].decode('utf-8-sig')).documents() for oid in owners}
+                    result,planned=self.prepare_and_plan(changes,names,created=forms if adding else (),
+                        removed=() if adding else forms,features=features,relations=relations,collections=collections,
+                        expected_bodies=expected)
+                    packet=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                    wanted=owners.keys()|forms.keys() if adding else owners.keys()
+                    observed=set()
+                    for oid,_,body,streams in iter_native(packet,wanted,partial_externals=True):
+                        observed.add(oid)
+                        self.assertEqual(native.inflate(body),witness[oid])
+                        self.assertEqual(streams.keys(),{oid+'.0'} if oid in forms else set())
+                        for key,raw in streams.items():
+                            self.assertEqual(native.inflate(raw),witness[key])
+                    self.assertEqual(observed,wanted)
+                self.assertEqual(result['plan']['native_records'],dict(added=sorted(native_forms) if adding else [],
+                    removed=[] if adding else sorted(native_forms),changed=sorted(owners)))
+                self.assertCountEqual(planned['plan']['capture_ids'],changes)
+
+        self.folder=work/'retained-reference'
+        self.folder.mkdir()
+        self.base=images['after']
+        self.working=exports['before']
+        common_form=next(iter(self.form)).partition('.')[0]
+        with self.assertRaisesRegex(CLIError,'Final extension has incoming deletion references'):
+            self.prepare_and_plan(owners|forms,names,removed=forms,incoming={common_form:{next(iter(forms)):1}})
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
     def test_prepares_modules_of_adopted_charts_and_manager_only_owners(self):
         self.verify_adopted_modules(
             '8.5.1.1529','cfe_adopted_chart_manager_module_source_851.cfe',
@@ -2725,6 +3409,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         seed=fixtures/'cfe_adopted_catalog_and_renamed_document_851.cfe'
         plain=fixtures/'cfe_adopted_service_modules_plain_851.cfe'
         active=fixtures/'cfe_adopted_service_modules_modules_851.cfe'
+        main=fixtures/'cf_adopted_services_main_851.cf'
         http='b0337bb5-adfa-4bf8-853b-362fa243da00'
         services={
             http:('HTTPService','CRSAPI_HTTPService','97bcb64f-fc20-4a1a-884b-ad3668fa4c47'),
@@ -2737,6 +3422,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         cases=(
             ('adopt',seed,active,{root:'Configuration'},
              dict(added=service_records,changed=[root],removed=[]),dict(created=owners,resource_cf=active)),
+            ('adopt-xml-inherited',seed,plain,{root:'Configuration'},
+             dict(added=owners,changed=[root],removed=[]),dict(created=owners,main_cf=main)),
+            ('adopt-xml-module',seed,active,{root:'Configuration'},
+             dict(added=service_records,changed=[root],removed=[]),dict(created=owners,main_cf=main)),
             ('enable',plain,active,owners,
              dict(added=streams,changed=owners,removed=[]),{}),
             ('edit',active,active,{http:owners[http]},
@@ -2776,15 +3465,15 @@ class ExtensionPreparationTests(unittest.TestCase):
                         expected_docs=native.Parser(expected[oid].decode('utf-8-sig')).documents()
                         self.assertEqual([native.render(doc) for doc in docs],
                                          [native.render(doc) for doc in expected_docs])
-                        if label in {'adopt','edit'}:
+                        if label.startswith('adopt') or label=='edit':
                             self.assertEqual(body,expected[oid])
                         self.assertEqual(native.metadata_relations(meta[0][14]),{root:1})
                         self.assertEqual(binding,base_id)
                         role=extension_property_states.STATE_IDS['Module']
-                        self.assertEqual(flags.get(role),None if label=='disable' else '3')
+                        self.assertEqual(flags.get(role),None if target==plain else '3')
                         key=oid+'.0'
                         versions=repository_metadata.stream_versions(meta[0])
-                        if label=='disable':
+                        if target==plain:
                             self.assertEqual((versions,externals),({},{}))
                             continue
                         self.assertEqual(set(externals),{key})
@@ -2794,6 +3483,16 @@ class ExtensionPreparationTests(unittest.TestCase):
                                          bsl.read_text(encoding='utf-8-sig'))
                         if label=='adopt':
                             self.assertEqual(native.inflate(externals[key]),expected[key])
+                        if label=='adopt-xml-module':
+                            module_commit.verify_companions(expected[key],native.inflate(externals[key]))
+
+                if label=='adopt-xml-module':
+                    self.folder=work/'incorrect-main'
+                    self.folder.mkdir()
+                    wrong=fixtures/'cf_adopted_renamed_document_main_851.cf'
+                    with self.assertRaisesRegex(agent_cli.CLIError,'Main CF does not register the adopted (HTTP|Web)Service'):
+                        self.prepare_and_plan(affected,names,created=owners,main_cf=wrong)
+                    self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
                 if label=='enable':
                     raw=http_declaration.read_bytes()
@@ -2834,6 +3533,40 @@ class ExtensionPreparationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'already exists'):
             extension_preparation.prepare(self.request())
         self.assertEqual(self.output.read_bytes(),old)
+
+    def test_prepares_extension_edit_from_equivalently_repacked_source(self):
+        import zlib
+        from test_extension_repository_base import archive_for_cfe
+
+        archive=self.folder/'repository-version.bin'
+        archive_for_cfe(self.base,archive)
+        original_source=self.base
+        original=extension_image.read(original_source)
+        module,=self.module
+        with extension_image.open_records(self.base,original) as records:
+            raw=records[module]
+        compressor=zlib.compressobj(0,zlib.DEFLATED,-15)
+        compressed=compressor.compress(raw)+compressor.flush()
+        self.assertNotEqual(hashlib.sha256(compressed).hexdigest(),original.records[module])
+        with self.base.open('rb') as file:
+            manifest=extension_image.decoded(extension_image.container_at(file).files[extension_image.MANIFEST])
+        rewritten=extension_image.updated_manifest(manifest,{module:hashlib.sha1(compressed).digest()},set())
+        repacked=self.folder/'repacked.cfe'
+        cf_records.replace_records(self.base,repacked,{extension_image.MANIFEST:rewritten},
+            packed_updates={module:compressed},required={extension_image.MANIFEST},file_backed=True)
+
+        self.base=repacked
+        self.edit_form()
+        result=extension_preparation.prepare(dict(self.request(),base_version_storage=str(archive)))
+        self.assertEqual(result['native_records'],dict(added=[],removed=[],changed=list(self.form)))
+        self.assertEqual(set(result['repository_base']['affected_records']),self.form.keys())
+        after=extension_image.read(self.output)
+        self.assertEqual(after.records[module],hashlib.sha256(compressed).hexdigest())
+        form,=self.form
+        owner=form.partition('.')[0]
+        result,planned=self.prepare_and_plan({owner:'CommonForm'},self.extension_names(),archive_source=original_source)
+        self.assertEqual(result['plan']['native_records'],dict(added=[],removed=[],changed=[form]))
+        self.assertEqual(planned['plan']['capture_ids'],[owner])
 
     def test_extension_preserves_conditional_binding_with_a_module_edit(self):
         self.verify_conditional_binding_with_module_edit('native_form_boolean_appearance.json', b'true', b'false')
@@ -3024,6 +3757,73 @@ class ExtensionPreparationTests(unittest.TestCase):
             self.assertEqual(count,1)
             form.write_bytes(raw)
         return oid,old,new,names
+
+    def occupy_previous_form_name(self):
+        declaration,=(self.working/'CommonForms').glob('*.xml')
+        original=declaration.read_bytes()
+        kept,old,moved,_=self.rename_common_form()
+        source=declaration.with_name(moved+'.xml')
+        declaration.write_bytes(original)
+        shutil.copytree(source.with_suffix(''),declaration.with_suffix(''))
+        _,removed=self.replace_extension_declaration_identity(declaration)
+        config=self.working/'Configuration.xml'
+        registration=f'<CommonForm>{moved}</CommonForm>'.encode()
+        config.write_bytes(config.read_bytes().replace(registration,
+            registration+b'\n\t\t\t'+f'<CommonForm>{old}</CommonForm>'.encode()))
+        return kept,removed,declaration,original,source,registration
+
+    def displaced_common_form(self,edit):
+        self.seed_implicit_panels()
+        root=extension_image.read(self.base).manifest.root_id
+        kept,removed,declaration,original,source,registration=self.occupy_previous_form_name()
+        config=self.working/'Configuration.xml'
+        layout=declaration.with_suffix('')/'Ext/Form.xml'
+        before=layout.read_bytes()
+        layout.write_bytes(before.replace(b'<AutoCommandBar',b'<AutoTitle>false</AutoTitle>\n\t<AutoCommandBar',1))
+        self.assertNotEqual(layout.read_bytes(),before)
+        extension_preparation.prepare(self.request())
+        self.base=self.output
+        self.output=self.folder/'retired-form.cfe'
+        names=self.extension_names()
+        declaration.write_bytes(original)
+        if not edit:layout.write_bytes(before)
+        source.unlink()
+        (source.with_suffix('')/'Ext/Form.xml').unlink()
+        config.write_bytes(config.read_bytes().replace(registration+b'\n\t\t\t',b''))
+        return root,kept,removed,names
+
+    def check_extension_move_to_retired_form(self,edit):
+        root,kept,removed,names=self.displaced_common_form(edit)
+        owners={root:'Configuration',kept:'CommonForm',removed:'CommonForm'}
+        result,planned=self.prepare_and_plan(owners,names,removed={removed},renamed={kept:names[removed]})
+        plan=result['plan']
+        self.assertEqual(plan['displaced_declarations'],{removed:kept})
+        self.assertEqual(plan['native_records'],dict(added=[],removed=[removed,removed+'.0'],
+            changed=sorted([root,kept]+([kept+'.0'] if edit else []))))
+        self.assertCountEqual(planned['plan']['capture_ids'],owners)
+        self.assertNotIn('CRSReplace',str(result['files']))
+        for suffix in ('.xml','/Ext/Form.xml'):
+            rows=[row for row in result['files'] if row['path']=='CommonForms/'+names[removed]+suffix]
+            self.assertEqual([row['action'] for row in rows],['delete','rename'])
+            self.assertEqual(rows[1]['previous_path'],'CommonForms/'+names[kept]+suffix)
+        self.assertEqual(rows[1]['content_changed'],edit)
+
+    def test_extension_move_to_retired_form_keeps_original_layout(self):
+        self.check_extension_move_to_retired_form(False)
+
+    def test_extension_move_to_retired_form_detects_edit_equal_to_retired_layout(self):
+        self.check_extension_move_to_retired_form(True)
+
+    def test_extension_move_to_retired_form_rejects_retained_reference(self):
+        from agent_cli import CLIError
+
+        root,kept,removed,names=self.displaced_common_form(False)
+        module=ET.parse(next((self.working/'CommonModules').glob('*.xml'))).getroot()[0].get('uuid')
+        owners={root:'Configuration',kept:'CommonForm',removed:'CommonForm'}
+        with self.assertRaisesRegex(CLIError,'Final extension has incoming deletion references'):
+            self.prepare_and_plan(owners,names,removed={removed},renamed={kept:names[removed]},
+                                  incoming={module:{removed:0}})
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_extension_renames_projected_common_form_without_rewriting_stream(self):
         oid,old,new,names = self.rename_projected_common_form()
@@ -3980,6 +4780,11 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(plan['native_records'],dict(added=[new,new+'.0'],removed=[old,old+'.0'],changed=[root]))
         for suffix in ('','.0'):
             self.assertEqual(plan['record_outputs'][old+suffix],plan['record_outputs'][new+suffix])
+        replaced=sorted(plan['record_outputs'][old]+plan['record_outputs'][old+'.0'])
+        self.assertEqual(plan['replaced_paths'],replaced)
+        self.assertEqual([(row['path'],row['action']) for row in result['files']],
+                         [(path,action) for path in replaced for action in ('delete','create')]+[('Configuration.xml','modify')])
+        self.assertEqual(result['files'][-1]['native_record'],root)
         self.assertCountEqual(planned['plan']['capture_ids'],[root,old])
 
     def test_rejects_replacing_an_extension_common_module_with_a_retained_incoming_link(self):
@@ -4029,6 +4834,9 @@ class ExtensionPreparationTests(unittest.TestCase):
 
     def create_common_form(self):
         self.versioned_source()
+        return self.clone_common_form()
+
+    def clone_common_form(self):
         root=extension_image.read(self.base).manifest.root_id
         configuration=self.working/'Configuration.xml'
         names={root:ET.parse(configuration).findtext('.//{*}Properties/{*}Name')}
@@ -4159,6 +4967,27 @@ class ExtensionPreparationTests(unittest.TestCase):
         owners={root:'Configuration',first:'CommonModule',second:'CommonModule'}
         result,_=self.prepare_and_plan(owners,self.extension_names(),positions={first:1,second:0},collections=collections)
         self.assertEqual(result['plan']['native_records'],dict(added=[],changed=[root],removed=[]))
+
+    def test_new_extension_common_form_binds_report_action(self):
+        root,created,_,layout=self.create_common_form()
+        report,=(self.working/'Reports').glob('*.xml')
+        report_id=ET.parse(report).getroot()[0].get('uuid')
+        self.add_external_command_button(layout,'Report.'+report.stem+'.StandardCommand.Open')
+        result,planned=self.prepare_and_plan({root:'Configuration'},self.extension_names(),created={created},
+                                             relations={created:{root:1,report_id:0}})
+        self.assertCountEqual(result['plan']['native_records']['added'],[created,created+'.0'])
+        self.assertEqual(planned['plan']['capture_ids'],[root])
+
+    def test_new_extension_common_form_binds_inline_form_selectors(self):
+        root,commands,_=self.extension_inline_commands_fixture(existing=True)
+        owner,(_,path,module,command)=next((oid,row) for oid,row in commands.items() if row[0]=='Catalog')
+        _,created,_,layout=self.clone_common_form()
+        name=f'Catalog.{path.stem}.Command.{module.parents[1].name}'
+        self.add_button_and_panel(layout,name,name)
+        result,planned=self.prepare_and_plan({root:'Configuration'},self.extension_names(),created={created},
+                                             relations={created:{root:1,owner:0}})
+        self.assertCountEqual(result['plan']['native_records']['added'],[created,created+'.0'])
+        self.assertEqual(planned['plan']['capture_ids'],[root])
 
     def test_new_extension_common_form_binds_generated_report_type(self):
         root,created,_,layout=self.create_common_form()
@@ -4404,6 +5233,71 @@ class ExtensionPreparationTests(unittest.TestCase):
             'cfe_adopted_register_module_source_851.cfe','cfe_adopted_report_main_composition_851.cfe',
             {'Report','DataProcessor'},templates=4)
 
+    def test_preparation_keeps_one_main_cf_index_and_refuses_a_changed_snapshot(self):
+        import configuration_export
+        from extension_inherited_fields import MainCF
+
+        fixtures=Path(__file__).with_name('fixtures')
+        self.base=fixtures/'cfe_adopted_register_module_source_851.cfe'
+        donor=fixtures/'cfe_first_adopted_report_processor_with_children_851.cfe'
+        main_cf=self.folder/'main.cf'
+        shutil.copyfile(fixtures/'cf_adopted_report_processor_main_851.cf',main_cf)
+        self.working=self.folder/'target'
+        options=dict(backend='ibcmd',executable=EXE,base_cf=str(self.base))
+        with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+            extension_preparation.reverse_export(compiler,donor,self.platform,self.working)
+        objects=configuration_export.inventory(self.working)[2]
+        q=configuration_export.Q
+        expected={row['node'].findtext(q+'Properties/'+q+'ExtendedConfigurationObject')
+                  for row in objects.values() if row['kind'] in {'Report','DataProcessor'}
+                  and row['node'].findtext(q+'Properties/'+q+'ObjectBelonging')=='Adopted'}
+        self.assertEqual(len(expected),2)
+
+        opens=[]
+        open_records=cf_records.open_cf_records
+
+        @contextmanager
+        def track(path,**kwargs):
+            with open_records(path,**kwargs) as read:
+                if Path(path).resolve()!=main_cf:
+                    yield read
+                    return
+                members=[]
+                opens.append(members)
+
+                def read_member(name):
+                    members.append(name)
+                    return read(name)
+
+                yield read_member
+
+        candidate=self.folder/'stable.cfe'
+        with patch.object(cf_records,'open_cf_records',side_effect=track):
+            extension_preparation.prepare(dict(self.request(),main_cf=str(main_cf),output_cfe=str(candidate)))
+        self.assertTrue(candidate.is_file())
+        members,=opens
+        self.assertEqual(members[0],'root')
+        self.assertEqual(len(members),4)
+        self.assertCountEqual(members[2:],expected)
+
+        read=MainCF.body
+        reads=[]
+
+        def change_after_first_read(source,base,kind):
+            body=read(source,base,kind)
+            reads.append(base)
+            if len(reads)==1:
+                info=main_cf.stat()
+                os.utime(main_cf,ns=(info.st_atime_ns,info.st_mtime_ns+2_000_000_000))
+            return body
+
+        rejected=self.folder/'changed.cfe'
+        with patch.object(MainCF,'body',autospec=True,side_effect=change_after_first_read):
+            with self.assertRaisesRegex(ValueError,'CF changed while reading|Main CF changed during preparation'):
+                extension_preparation.prepare(dict(self.request(),main_cf=str(main_cf),output_cfe=str(rejected)))
+        self.assertCountEqual(reads,expected)
+        self.assertFalse(rejected.exists())
+
     def verify_first_adoption_with_owned_resources(self,source_name,donor_name,owner_kinds,*,templates):
         import configuration_export
         import extension_property_states as states
@@ -4435,10 +5329,15 @@ class ExtensionPreparationTests(unittest.TestCase):
         names={oid:row['name'] for oid,row in inventory.items()}
         relations={oid:{owner:1} for oid,owner in children.items()}
         relations.update({owner:{root:1,**{oid:1 for oid in children if children[oid]==owner}} for owner in parents})
-        for label,source,target,added,removed,resource in (
-                ('xml',initial,target_xml,branch,set(),None),
-                ('donor',initial,target_xml,branch,set(),donor),
-                ('remove',donor,initial_xml,set(),branch,None)):
+        scenarios=[
+            ('xml',initial,target_xml,branch,set(),None,None),
+            ('donor',initial,target_xml,branch,set(),donor,None),
+            ('remove',donor,initial_xml,set(),branch,None,None),
+        ]
+        main_cf=fixtures/('cf_adopted_catalog_main_default_form_851.cf' if 'Catalog' in owner_kinds
+                          else 'cf_adopted_report_processor_main_851.cf')
+        scenarios.append(('main',initial,target_xml,branch,set(),None,main_cf))
+        for label,source,target,added,removed,resource,main in scenarios:
             with self.subTest(stage=label):
                 self.folder=scratch/('first-form-owner-'+label)
                 self.folder.mkdir()
@@ -4446,7 +5345,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                 self.working=target
                 owners={root:'Configuration',**{oid:kinds[oid] for oid in removed}}
                 result,plan=self.prepare_and_plan(owners,names,created=added,removed=removed,
-                                                  relations=relations if added else None,resource_cf=resource)
+                                                  relations=relations if added else None,resource_cf=resource,main_cf=main)
                 self.assertEqual(result['plan']['native_records'],dict(
                     added=sorted(added|streams) if added else [],removed=sorted(removed|streams) if removed else [],
                     changed=[root]))
@@ -4462,6 +5361,8 @@ class ExtensionPreparationTests(unittest.TestCase):
                             expected=states.native_state(witness[oid],oid)
                             self.assertEqual((binding,list(flags.items())),(expected[2],list(expected[3].items())))
                             kind=parents[oid]
+                            if main is not None:
+                                self.assertEqual(native.inflate(body),witness[oid])
                             groups=native_object_reader.stored_collections(docs,kind)
                             self.assertEqual(groups,native_object_reader.stored_collections(expected[0],kind))
                             form,=groups[metadata_identifiers.class_id(kind+'Form')]
@@ -4479,6 +5380,31 @@ class ExtensionPreparationTests(unittest.TestCase):
                                 module=module_commit.FORM_MODULE_PATH
                                 self.assertEqual(module_commit.snapshot_module_text(actual,module).replace('\r\n','\n'),
                                                  module_commit.snapshot_module_text(witness[key],module).replace('\r\n','\n'))
+
+        if 'Catalog' in owner_kinds:
+            import extension_inherited_fields
+            import native_object_profiles
+
+            catalog,=(oid for oid,kind in parents.items() if kind=='Catalog')
+            local_form,=(oid for oid in children if children[oid]==catalog and kinds[oid]=='CatalogForm')
+            base=inventory[catalog]['node'].findtext(states.Q+'Properties/'+states.Q+'ExtendedConfigurationObject')
+            main_reader=extension_inherited_fields.MainCF
+            read_main=main_reader.body
+            with main_reader(main_cf,self.platform) as main:
+                native_body=main.body(base,'Catalog')
+                with self.assertRaisesRegex(ValueError,'Main CF does not register the adopted Document'):
+                    main.body(base,'Document')
+            docs=native.Parser(native_body.decode('utf-8-sig')).documents()
+            slot=native_object_profiles.layout('Catalog',self.platform)['child_collections']['Form']['slot']
+            docs[0][slot][2]=native.atom(local_form)
+            self.base=initial
+            self.working=target_xml
+            rejected=scratch/'catalog-form-uuid-overlap.cfe'
+            with patch.object(main_reader,'body',autospec=True,side_effect=lambda source,oid,kind:
+                              native.text_bytes(docs) if oid==base else read_main(source,oid,kind)):
+                with self.assertRaisesRegex(ValueError,'Local Catalog Form UUID already belongs to the main Catalog'):
+                    extension_preparation.prepare(dict(self.request(),main_cf=str(main_cf),output_cfe=str(rejected)))
+            self.assertFalse(rejected.exists())
 
         image=extension_image.read(donor)
         invalid=scratch/'unactivated-adoption.cfe'
@@ -4956,6 +5882,649 @@ class ExtensionPreparationTests(unittest.TestCase):
                 self.assertEqual(storage.entries.keys(),{owner,*added})
                 self.assertIn('DefaultForm',states.verify_assignments(inventory[owner],inventory,expected))
 
+    def test_prepares_inherited_and_overridden_adopted_templates(self):
+        from agent_cli import CLIError
+        import configuration_export
+        import extension_property_states as states
+        import external_data
+        from native_storage_file import FileStorage
+        import repository_metadata
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        images={state:fixtures/f'cfe_adopted_templates_{state}_851.cfe'
+                for state in ('base','inherited','active','edited')}
+        trees={state:work/('xml-'+state) for state in images}
+        inventories={}
+        for state,path in images.items():
+            options=dict(backend='ibcmd',executable=EXE,base_cf=str(path))
+            with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                files,_=extension_preparation.reverse_export(compiler,path,self.platform,trees[state])
+            inventories[state]=configuration_export.inventory(trees[state],files=files)[2]
+
+        inventory=inventories['active']
+        root=extension_image.read(images['base']).manifest.root_id
+        owner,=(oid for oid,row in inventory.items() if row['kind']=='Document')
+        templates={oid:row['kind'] for oid,row in inventory.items() if row['kind'] in states.TEMPLATE_OWNERS}
+        common,=(oid for oid,kind in templates.items() if kind=='CommonTemplate')
+        nested,=(oid for oid,kind in templates.items() if kind=='Template')
+        with extension_image.open_records(images['active'],extension_image.read(images['active'])) as records:
+            with self.assertRaisesRegex(ValueError,'override requires platform 8.5.1 or newer'):
+                states.verify_template_override(inventory[common],records[common],True,'8.3.27.2342')
+        streams={oid+'.0' for oid in templates}
+        parents={root:'Configuration',owner:'Document'}
+        template_links={oid:{inventory[oid]['parent_id']:1} for oid in templates}
+        before_links={owner:{root:1}}
+        after_links={owner:{root:1,nested:1}}
+        present={root:{metadata_identifiers.class_id('CommonTemplate'):[common]},
+                 owner:{metadata_identifiers.class_id('Template'):[nested]}}
+        absent={oid:{cls:[] for cls in groups} for oid,groups in present.items()}
+        all_records=set(templates)|streams
+        cases=(
+            ('base','inherited',templates,(),parents),
+            ('base','active',all_records,(),parents),
+            ('inherited','active',streams,(),templates),
+            ('active','edited',(),(),streams),
+            ('active','inherited',(),streams,templates),
+            ('active','base',(),all_records,parents),
+        )
+        routes=[(case,False) for case in cases]+[(case,True) for case in cases if case[1]!='base']
+        for (source,target,added,removed,changed),compile_text in routes:
+            with self.subTest(source=source,target=target,compile_text=compile_text):
+                self.folder=work/(source+'-to-'+target+('-xml' if compile_text else ''))
+                self.folder.mkdir()
+                self.base=images[source]
+                self.working=trees[target]
+                final=inventories[target]
+                names={oid:row['name'] for oid,row in (inventories[source]|final).items()}
+                owners=templates
+                opts=dict(incoming=template_links,relations=template_links)
+                if source=='base':
+                    owners=parents
+                    opts=dict(created=templates,incoming=before_links,relations={**after_links,**template_links},
+                              retained_collections=present)
+                if target=='base':
+                    owners={**parents,**templates}
+                    opts=dict(removed=templates,incoming={**after_links,**template_links},relations=before_links,
+                              retained_collections=absent)
+                result,planned=self.prepare_and_plan(owners,names,resource_cf=None if compile_text else images[target],**opts)
+                self.assertEqual(result['plan']['native_records'],dict(added=sorted(added),removed=sorted(removed),
+                                                                     changed=sorted(changed)))
+                self.assertCountEqual(planned['plan']['capture_ids'],owners)
+                payload=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                if target=='base':
+                    self.assertTrue(payload.entries.keys().isdisjoint(templates))
+                    continue
+                image=extension_image.read(images[target])
+                with extension_image.open_records(images[target],image) as records:
+                    for oid,header,body,packed in external_data.iter_native(payload,templates):
+                        key=oid+'.0'
+                        raw=native.inflate(body)
+                        self.assertEqual(raw,records[oid])
+                        native_state=states.native_state(raw,oid)
+                        self.assertEqual(native_state[3][states.STATE_IDS['Template']],'0' if target=='inherited' else '3')
+                        if compile_text and target!='inherited':
+                            self.assertEqual({name:native.inflate(blob) for name,blob in packed.items()},{key:records[key]})
+                            self.assertEqual(repository_metadata.stream_versions(header[0]),
+                                             {key:hashlib.sha1(packed[key]).hexdigest()})
+                        else:
+                            self.assertEqual(packed,{key:records.packed(key)} if target!='inherited' else {})
+
+        self.folder=work/'retained-reference'
+        self.folder.mkdir()
+        self.base=images['active']
+        self.working=trees['base']
+        names={oid:row['name'] for oid,row in inventory.items()}
+        form=next(iter(self.form)).partition('.')[0]
+        with self.assertRaisesRegex(CLIError,'Final extension has incoming deletion references'):
+            self.prepare_and_plan({**parents,**templates},names,removed=templates,resource_cf=images['base'],
+                incoming={**after_links,**template_links,form:{nested:0}})
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
+        self.folder=work/'changed-binding'
+        self.folder.mkdir()
+        self.working=self.folder/'xml'
+        shutil.copytree(trees['edited'],self.working)
+        declaration=self.working/inventory[common]['path']
+        text=declaration.read_bytes()
+        changed,count=re.subn(rb'<ExtendedConfigurationObject>[a-f0-9-]+</ExtendedConfigurationObject>',
+            b'<ExtendedConfigurationObject>11111111-2222-4333-8444-555555555555</ExtendedConfigurationObject>',text)
+        self.assertEqual(count,1)
+        declaration.write_bytes(changed)
+        with self.assertRaisesRegex(CLIError,'binding differs from the native declaration'):
+            self.prepare_and_plan(templates,names,incoming=template_links)
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
+    def test_composes_adopted_text_templates_with_other_cfe_edits(self):
+        from dataclasses import replace
+        import configuration_export
+        import configuration_version
+        import extension_scoped_records
+        import external_data
+        from native_storage_file import FileStorage
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        images={state:fixtures/f'cfe_adopted_templates_{state}_851.cfe' for state in ('active','edited','inherited')}
+        cases=(('active','active'),('active','edited'),('inherited','active'),('active','inherited'))
+        for source,target in cases:
+            with self.subTest(source=source,target=target):
+                self.folder=work/(source+'-to-'+target)
+                self.folder.mkdir()
+                self.base=images[source]
+                self.working=self.folder/'target'
+                options=dict(backend='ibcmd',executable=EXE,base_cf=str(self.base))
+                with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                    extension_preparation.reverse_export(compiler,images[target],self.platform,self.working)
+                inventory=configuration_export.inventory(self.working)[2]
+                root=extension_image.read(self.base).manifest.root_id
+                report,=(oid for oid,row in inventory.items() if row['kind']=='Report')
+                templates={oid:row['kind'] for oid,row in inventory.items() if row['kind'] in {'CommonTemplate','Template'}}
+                links={oid:{inventory[oid]['parent_id']:1} for oid in templates}
+                report_xml=self.working/inventory[report]['path']
+                report_xml.write_bytes(report_xml.read_bytes().replace(b'<Comment/>',b'<Comment>Mixed override</Comment>',1))
+                configuration=self.working/'Configuration.xml'
+                old=configuration.read_bytes()
+                new,count=re.subn(rb'<Version\s*/>|<Version>[^<]*</Version>',b'<Version>4.5.6</Version>',old,count=1)
+                configuration.write_bytes(new if count else old.replace(b'</Properties>',
+                    b'<Version>4.5.6</Version></Properties>',1))
+
+                owners={root:'Configuration',report:'Report'}
+                if source!=target:owners.update(templates)
+                changes=dict(added=[],removed=[],changed=sorted(owners))
+                streams={oid+'.0' for oid in templates}
+                if target=='edited':changes['changed']=sorted({root,report}|streams)
+                elif source=='inherited':changes['added']=sorted(streams)
+                elif target=='inherited':changes['removed']=sorted(streams)
+                result,plan=self.prepare_and_plan(owners,self.extension_names(),incoming=links,relations=links)
+                self.assertEqual(result['plan']['native_records'],changes)
+                self.assertCountEqual(plan['plan']['capture_ids'],owners)
+                storage=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                self.assertEqual(storage.entries.keys(),owners.keys())
+                (_,_,body,_),=external_data.iter_native(storage,{root})
+                self.assertEqual(configuration_version.from_body(native.inflate(body),root,self.platform),'4.5.6')
+
+                if source!=target:
+                    with extension_image.open_records(images[target],extension_image.read(images[target])) as native_target:
+                        for oid,_,body,packed in external_data.iter_native(storage,templates):
+                            self.assertEqual(native.inflate(body),native_target[oid])
+                            self.assertEqual({name:native.inflate(blob) for name,blob in packed.items()},
+                                             {oid+'.0':native_target[oid+'.0']} if target!='inherited' else {})
+                else:
+                    prepared=self.folder/'compiled.cfe'
+                    _,after,_=extension_preparation.compile_verified(dict(platform=self.platform,executable=EXE),
+                        self.base,self.working,prepared)
+                    original=extension_image.read(self.base)
+                    self.assertEqual(dict(extension_image.read_packed(self.base,original,templates.keys()|streams)),
+                                     dict(extension_image.read_packed(prepared,after,templates.keys()|streams)))
+
+        compose=extension_scoped_records.compile_with_template_projection
+
+        def unexpected_projection(*args):
+            compile_remainder=args[-1]
+            def unexpected_record(base,xml,output):
+                image=compile_remainder(base,xml,output)
+                key=min(streams)
+                return replace(image,records={**image.records,key:'0'*64})
+            return compose(*args[:-1],unexpected_record)
+
+        rejected=work/'rejected.cfe'
+        with patch.object(extension_scoped_records,'compile_with_template_projection',side_effect=unexpected_projection):
+            with self.assertRaisesRegex(ValueError,'changed a retained projected template record'):
+                extension_preparation.compile_verified(dict(platform=self.platform,executable=EXE),
+                    self.base,self.working,rejected)
+        self.assertFalse(rejected.exists())
+
+    def test_prepares_first_adopted_templates_with_complete_resources(self):
+        import configuration_export
+        import extension_property_states as states
+        import native_collections
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+        from repository_metadata import stream_versions
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        platform=self.platform
+        base=fixtures/'cfe_adopted_templates_base_851.cfe'
+        options=dict(platform=platform,executable=EXE)
+        q=configuration_export.Q
+        cases=(('picture','cfe_adopted_picture_named_851.cfe','CommonPicture'),
+               ('visual','cfe_adopted_visual_active_851.cfe','StyleItem'),
+               ('assets','cfe_adopted_template_assets_active_851.cfe',None),
+               ('schema','cfe_adopted_schema_active_851.cfe','Catalog'),
+               ('schema-native','cfe_adopted_schema_active_851.cfe','Catalog'),
+               ('schema-main','cfe_adopted_schema_active_851.cfe','Catalog'),
+               ('schema-main-default','cfe_adopted_schema_active_851.cfe','Catalog'),
+               ('schema-main-data','cfe_adopted_schema_active_851.cfe','Catalog'))
+        main_inputs={'schema-main':'cf_adopted_catalog_main_851.cf',
+                     'schema-main-default':'cf_adopted_catalog_main_default_form_851.cf',
+                     'schema-main-data':'cf_adopted_catalog_main_data_851.cf'}
+        for label,filename,provider_kind in cases:
+            with self.subTest(case=label):
+                self.folder=work/label
+                self.folder.mkdir()
+                self.base=base
+                self.working=self.folder/'xml'
+                oracle=fixtures/filename
+                oracle_image=extension_image.read(oracle)
+                compiler_options=dict(backend='ibcmd',executable=EXE,base_cf=str(oracle))
+                with ibcmd_backend.Compiler(dict(compiler=compiler_options)) as compiler:
+                    extension_preparation.reverse_export(compiler,oracle,platform,self.working)
+                _,_,inventory,configuration=configuration_export.inventory(self.working)
+                root=configuration['id']
+                if label=='schema':
+                    # Preserve the snapshot's registered type providers while removing the consumer.
+                    seed_xml=self.folder/'seed'
+                    shutil.copytree(self.working,seed_xml)
+                    declaration,=(seed_xml/'CommonTemplates').glob('*.xml')
+                    registration=f'<CommonTemplate>{declaration.stem}</CommonTemplate>'.encode()
+                    cfg=seed_xml/'Configuration.xml'
+                    cfg.write_bytes(cfg.read_bytes().replace(registration,b''))
+                    declaration.unlink()
+                    shutil.rmtree(declaration.with_suffix(''))
+                    self.base=self.folder/'seed.cfe'
+                    extension_preparation.compile_verified(options,oracle,seed_xml,self.base)
+                before=extension_image.read(self.base)
+                added=oracle_image.records.keys()-before.records.keys()
+                created={key for key in added if '.' not in key}
+                templates={oid for oid in created if inventory[oid]['kind'] in states.TEMPLATE_OWNERS}
+                owners={inventory[oid]['parent_id']:inventory[inventory[oid]['parent_id']]['kind'] for oid in templates}
+                relations={oid:{inventory[oid]['parent_id']:1} for oid in created}
+                for oid in templates:
+                    if provider_kind is not None:
+                        provider,=(item for item,row in inventory.items() if row['kind']==provider_kind
+                                   and (provider_kind!='Catalog' or row['name']=='CRSAPI_TestCatalog'))
+                        relations[oid][provider]=0
+                incoming={}
+                for parent in owners.keys()-{root}:
+                    incoming[parent]={root:1}
+                    relations[parent]={root:1,**{oid:1 for oid in templates if inventory[oid]['parent_id']==parent}}
+                names={oid:row['name'] for oid,row in inventory.items()}
+                collections={}
+                with extension_image.open_records(oracle,oracle_image) as expected:
+                    for parent,kind in owners.items():
+                        classes={configuration_export.class_id(inventory[oid],inventory)
+                                 for oid in created if inventory[oid]['parent_id']==parent}
+                        _,registered,_=native_collections.groups(expected[parent],parent,kind,platform,
+                                                                  include_extension=True)
+                        collections[parent]={cls:registered[cls] for cls in classes}
+
+                main_cf=fixtures/main_inputs[label] if label in main_inputs else None
+                result,plan=self.prepare_and_plan(owners,names,created=created,incoming=incoming,relations=relations,
+                    retained_collections=collections,resource_cf=oracle if label=='schema-native' else None,main_cf=main_cf)
+                self.assertEqual(result['plan']['native_records'],dict(added=sorted(added),removed=[],changed=sorted(owners)))
+                self.assertCountEqual(plan['plan']['capture_ids'],owners)
+                storage=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                with extension_image.open_records(oracle,oracle_image) as expected:
+                    for oid,docs,body,streams in iter_native(storage,created,partial_externals=True):
+                        self.assertEqual(native.inflate(body),expected[oid])
+                        if oid not in templates:
+                            continue
+                        key=oid+'.0'
+                        self.assertEqual({name:native.inflate(blob) for name,blob in streams.items()},{key:expected[key]})
+                        self.assertEqual(stream_versions(docs[0]),{key:hashlib.sha1(streams[key]).hexdigest()})
+                        definition=inventory[oid]['node'].findtext(q+'Properties/'+q+'ExtendedConfigurationObject')
+                        self.assertEqual(states.native_state(native.inflate(body),oid)[2],definition)
+                if label=='schema-native':
+                    rejected=self.folder/'without-native-target.cfe'
+                    with self.assertRaisesRegex(ValueError,'Inherited native values of a new adopted Catalog require resource_cf'):
+                        extension_preparation.compile_verified(options,self.base,self.working,rejected)
+                    self.assertFalse(rejected.exists())
+                if label=='schema-main':
+                    import extension_inherited_fields
+
+                    base_id=inventory[provider]['node'].findtext(q+'Properties/'+q+'ExtendedConfigurationObject')
+                    with extension_inherited_fields.MainCF(main_cf,platform) as main:
+                        with self.assertRaisesRegex(ValueError,'Main CF does not register'):
+                            main.body(provider,'Catalog')
+                        original=main.body(base_id,'Catalog')
+                    docs=native.Parser(original.decode('utf-8-sig')).documents()
+                    # A foreign form reference in the main body is outside the verified fields.
+                    docs[0][1][21]=native.atom(str(uuid.uuid4()))
+                    rejected=self.folder/'unknown-inherited-values.cfe'
+                    with patch.object(extension_inherited_fields.MainCF,'body',return_value=native.text_bytes(docs)):
+                        with self.assertRaisesRegex(ValueError,'unsupported inherited Catalog layout or values'):
+                            extension_preparation.prepare(dict(self.request(),main_cf=str(main_cf),output_cfe=str(rejected)))
+                    self.assertFalse(rejected.exists())
+                if label=='schema-main-default':
+                    import extension_inherited_fields
+                    import native_form_roles
+                    import native_object_reader
+
+                    base_id=inventory[provider]['node'].findtext(q+'Properties/'+q+'ExtendedConfigurationObject')
+                    with extension_inherited_fields.MainCF(main_cf,platform) as main:
+                        original=main.body(base_id,'Catalog')
+                    docs=native.Parser(original.decode('utf-8-sig')).documents()
+                    cls=configuration_export.class_id({'kind':'Form','parent_id':provider},inventory)
+                    forms=native_object_reader.stored_collections(docs,'Catalog',{cls})[cls]
+                    assignment=native_form_roles.assignment_atoms(docs,'Catalog',base_id,{'DefaultObjectForm'})
+                    self.assertIn(assignment['DefaultObjectForm'].value,forms)
+                    self.assertTrue(set(forms).isdisjoint(result['plan']['native_records']['added']))
+                    assignment['DefaultObjectForm'].value=provider
+                    rejected=self.folder/'foreign-default-form.cfe'
+                    with patch.object(extension_inherited_fields.MainCF,'body',return_value=native.text_bytes(docs)):
+                        with self.assertRaisesRegex(ValueError,'outside its registered forms: DefaultObjectForm'):
+                            extension_preparation.prepare(dict(self.request(),main_cf=str(main_cf),output_cfe=str(rejected)))
+                    self.assertFalse(rejected.exists())
+                if label=='schema-main-data':
+                    import extension_inherited_fields
+                    import native_features
+
+                    base_id=inventory[provider]['node'].findtext(q+'Properties/'+q+'ExtendedConfigurationObject')
+                    with extension_inherited_fields.MainCF(main_cf,platform) as main:
+                        original=main.body(base_id,'Catalog')
+                    docs=native.Parser(original.decode('utf-8-sig')).documents()
+                    layout=extension_properties.data_layout('Catalog',platform)
+                    features=native_features.scopes(docs[0],layout)
+                    self.assertIn('Attribute',features.values())
+                    section,=(oid for oid,scope in features.items() if scope=='TabularSection')
+                    self.assertIn('TabularSection.'+section,features.values())
+                    slot=layout['tabular_collections']['TabularSection']['slot']
+                    docs[0][slot][1]=native.atom(0)
+                    rejected=self.folder/'invalid-main-collection.cfe'
+                    with patch.object(extension_inherited_fields.MainCF,'body',return_value=native.text_bytes(docs)):
+                        with self.assertRaisesRegex(ValueError,'Invalid native extension inline data collection: TabularSection'):
+                            extension_preparation.prepare(dict(self.request(),main_cf=str(main_cf),output_cfe=str(rejected)))
+                    self.assertFalse(rejected.exists())
+                if label=='picture':
+                    declaration,=(self.working/'CommonTemplates').glob('*.xml')
+                    raw=declaration.read_bytes()
+                    invalid,count=re.subn(rb'<InternalInfo>.*?</InternalInfo>',b'',raw,flags=re.S)
+                    self.assertEqual(count,1)
+                    declaration.write_bytes(invalid)
+                    rejected=self.folder/'invalid-adoption.cfe'
+                    with self.assertRaisesRegex(ValueError,'Adopted template resource state or binding differs'):
+                        extension_preparation.compile_verified(options,self.base,self.working,rejected)
+                    self.assertFalse(rejected.exists())
+
+    def test_native_form_owner_without_marker_rejects_registered_forms(self):
+        import extension_property_states as states
+        import configuration_export
+
+        donor=Path(__file__).with_name('fixtures')/'cfe_first_adopted_form_owners_with_children_851.cfe'
+        options=dict(backend='ibcmd',executable=EXE,base_cf=str(donor))
+        with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+            files,_=extension_preparation.reverse_export(compiler,donor,self.platform,self.folder/'native')
+        inventory=configuration_export.inventory(files.base)[2]
+        oid,=(oid for oid,row in inventory.items() if row['kind']=='Catalog')
+        with extension_image.open_records(donor,extension_image.read(donor)) as records:
+            docs,common,base,flags=states.native_state(records[oid],oid)
+        self.assertIn(states.FORM_OWNER_ADOPTION_STATE,flags)
+        body=states.write_states(docs,common,dict.fromkeys(flags.keys()-{states.BASE_OBJECT_STATE}))
+        with self.assertRaisesRegex(ValueError,'New form owner adoption state differs'):
+            states.new_form_owner_state(body,oid,base,'Catalog',compiled=False)
+
+    def test_prepares_whole_assets_of_retained_adopted_templates(self):
+        import configuration_export
+        import external_data
+        from native_storage_file import FileStorage
+        import repository_metadata
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        images={state:fixtures/f'cfe_adopted_template_assets_{state}_851.cfe'
+                for state in ('inherited','active','edited')}
+        trees={state:work/('xml-'+state) for state in images}
+        for state,path in images.items():
+            options=dict(backend='ibcmd',executable=EXE,base_cf=str(path))
+            with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                extension_preparation.reverse_export(compiler,path,self.platform,trees[state])
+        inventory=configuration_export.inventory(trees['active'])[2]
+        root=extension_image.read(images['active']).manifest.root_id
+        templates={oid:row['kind'] for oid,row in inventory.items() if row['kind'] in {'CommonTemplate','Template'}}
+        types={oid:row['node'].findtext(configuration_export.Q+'Properties/'+configuration_export.Q+'TemplateType')
+               for oid,row in inventory.items() if oid in templates}
+        self.assertCountEqual(types.values(),['BinaryData','HTMLDocument','SpreadsheetDocument'])
+        html,=(oid for oid in templates if types[oid]=='HTMLDocument')
+        definition=inventory[html]['path']
+        html_path=definition.removesuffix('.xml')+'/Ext/Template'
+        attachment=html_path+'/_files/asset.bin'
+        links={oid:{inventory[oid]['parent_id']:1} for oid in templates}
+        streams={oid+'.0' for oid in templates}
+        cases=(('inherited','active','add'),('active','edited','edit'),('active','inherited','clear'),
+               ('active','active','retain'),('active','active','attachment'),('active','active','drop-attachment'))
+        for source,target,action in cases:
+            with self.subTest(action=action):
+                self.folder=work/action
+                self.folder.mkdir()
+                self.base=images[source]
+                self.working=trees[target]
+                owners=templates
+                expected=dict(added=[],removed=[],changed=sorted(streams))
+                if action=='add':
+                    expected.update(added=sorted(streams),changed=sorted(templates))
+                if action=='clear':
+                    expected.update(removed=sorted(streams),changed=sorted(templates))
+                if action=='drop-attachment':
+                    self.working=self.folder/'xml'
+                    shutil.copytree(trees[target],self.working)
+                    (self.working/attachment).unlink()
+                    owners={html:templates[html]}
+                    expected['changed']=[html+'.0']
+                if action in ('retain','attachment'):
+                    self.working=self.folder/'xml'
+                    shutil.copytree(trees[target],self.working)
+                    cfg=self.working/'Configuration.xml'
+                    raw=cfg.read_bytes()
+                    edited,count=re.subn(rb'<Version\s*/>|<Version>[^<]*</Version>',b'<Version>4.5.6</Version>',raw,count=1)
+                    cfg.write_bytes(edited if count else raw.replace(b'</Properties>',
+                        b'<Version>4.5.6</Version></Properties>',1))
+                    owners={root:'Configuration'}
+                    expected['changed']=[root]
+                    if action=='attachment':
+                        (self.working/attachment).write_bytes((trees['edited']/attachment).read_bytes())
+                        owners[html]=templates[html]
+                        expected['changed'].append(html+'.0')
+                result,plan=self.prepare_and_plan(owners,self.extension_names(),incoming=links,relations=links)
+                self.assertEqual(result['plan']['native_records'],expected)
+                self.assertCountEqual(plan['plan']['capture_ids'],owners)
+                storage=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                self.assertEqual(storage.entries.keys(),owners.keys())
+                if action in ('attachment','drop-attachment'):
+                    self.assertIn(attachment,result['plan']['record_outputs'][html+'.0'])
+                elif action=='retain':
+                    output=self.folder/'candidate.cfe'
+                    _,after,_=extension_preparation.compile_verified(dict(platform=self.platform,executable=EXE),
+                        self.base,self.working,output)
+                    original=extension_image.read(self.base)
+                    self.assertEqual(dict(extension_image.read_packed(self.base,original,templates.keys()|streams)),
+                                     dict(extension_image.read_packed(output,after,templates.keys()|streams)))
+                else:
+                    with extension_image.open_records(images[target],extension_image.read(images[target])) as native_target:
+                        for oid,header,body,packed in external_data.iter_native(storage,templates):
+                            self.assertEqual(native.inflate(body),native_target[oid])
+                            self.assertEqual({name:native.inflate(blob) for name,blob in packed.items()},
+                                             {oid+'.0':native_target[oid+'.0']} if action!='clear' else {})
+                            self.assertEqual(repository_metadata.stream_versions(header[0]),
+                                             {key:hashlib.sha1(blob).hexdigest() for key,blob in packed.items()})
+
+        incomplete=work/'missing-primary'
+        shutil.copytree(trees['active'],incomplete)
+        (incomplete/(html_path+'.xml')).unlink()
+        with self.assertRaisesRegex(ValueError,'[Tt]emplate.*(primary resource|resource state)'):
+            extension_preparation.compile_verified(dict(platform=self.platform,executable=EXE),
+                images['active'],incomplete,work/'rejected.cfe')
+        self.assertFalse((work/'rejected.cfe').exists())
+
+    def test_prepares_adopted_schema_with_verified_providers(self):
+        import configuration_export
+        import external_data
+        from native_storage_file import FileStorage
+        import repository_metadata
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        states=('inherited','active','updated','untyped','single')
+        images={state:fixtures/f'cfe_adopted_schema_{state}_851.cfe' for state in states}
+        trees={state:work/('xml-'+state) for state in states}
+        for state,path in images.items():
+            options=dict(backend='ibcmd',executable=EXE,base_cf=str(path))
+            with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                extension_preparation.reverse_export(compiler,path,self.platform,trees[state])
+
+        inventory=configuration_export.inventory(trees['active'])[2]
+        root=extension_image.read(images['active']).manifest.root_id
+        schema,=(oid for oid,row in inventory.items() if row['name']=='CRSBaseSchemaTemplate')
+        borrowed,=(oid for oid,row in inventory.items() if row['name']=='CRSAPI_TestCatalog')
+        own,=(oid for oid,row in inventory.items() if row['name'].endswith('ProbeSchemaCatalog'))
+        stream=schema+'.0'
+        links={state:{root:1} for state in states}
+        for state,provider in (('active',borrowed),('updated',own),('single',borrowed)):
+            links[state][provider]=0
+        cases=(
+            ('inherited','active',[stream],[],[schema]),
+            ('active','updated',[],[],[stream]),
+            ('updated','untyped',[],[],[stream]),
+            ('active','inherited',[],[stream],[schema]),
+            ('single','updated',[own],[],[root,stream]),
+            ('updated','single',[],[own],[root,stream]),
+        )
+        for source,target,added,removed,changed in cases:
+            with self.subTest(source=source,target=target):
+                self.folder=work/(source+'-to-'+target)
+                self.folder.mkdir()
+                self.base=images[source]
+                self.working=trees[target]
+                owners={schema:'CommonTemplate'}
+                if root in changed:
+                    owners[root]='Configuration'
+                if own in removed:
+                    owners[own]='Catalog'
+                names={own:inventory[own]['name'],**self.extension_names()}
+                result,plan=self.prepare_and_plan(
+                    owners,names,created={own:'Catalog'} if own in added else {},
+                    removed={own} if own in removed else (),incoming={schema:links[source],own:{root:1}},
+                    relations={schema:links[target],own:{root:1}},
+                )
+                self.assertEqual(result['plan']['native_records'],dict(added=added,removed=removed,changed=changed))
+                self.assertCountEqual(plan['plan']['capture_ids'],owners)
+                storage=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                (_,header,body,packed),=external_data.iter_native(storage,{schema})
+                with extension_image.open_records(images[target],extension_image.read(images[target])) as expected:
+                    self.assertEqual(native.inflate(body),expected[schema])
+                    self.assertEqual({key:native.inflate(blob) for key,blob in packed.items()},
+                                     {stream:expected[stream]} if stream in expected else {})
+                self.assertEqual(repository_metadata.stream_versions(header[0]),
+                                 {key:hashlib.sha1(blob).hexdigest() for key,blob in packed.items()})
+
+        unchanged=work/'root-only'
+        shutil.copytree(trees['active'],unchanged)
+        cfg=unchanged/'Configuration.xml'
+        raw=cfg.read_bytes()
+        updated,count=re.subn(rb'<Version\s*/>|<Version>[^<]*</Version>',b'<Version>4.5.6</Version>',raw,count=1)
+        cfg.write_bytes(updated if count else raw.replace(b'</Properties>',
+            b'<Version>4.5.6</Version></Properties>',1))
+        candidate=work/'root-only.cfe'
+        plan,after,_=extension_preparation.compile_verified(dict(platform=self.platform,executable=EXE),
+            images['active'],unchanged,candidate)
+        self.assertEqual(plan['native_records'],dict(added=[],removed=[],changed=[root]))
+        before=extension_image.read(images['active'])
+        self.assertEqual(dict(extension_image.read_packed(images['active'],before,{schema,stream})),
+                         dict(extension_image.read_packed(candidate,after,{schema,stream})))
+
+    def test_prepares_adopted_visual_templates_with_verified_styles(self):
+        import configuration_export
+        import external_data
+        from native_storage_file import FileStorage
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        states=('inherited','active','edited','unlinked')
+        images={state:fixtures/f'cfe_adopted_visual_{state}_851.cfe' for state in states}
+        trees={state:work/('xml-'+state) for state in states}
+        for state,path in images.items():
+            options=dict(backend='ibcmd',executable=EXE,base_cf=str(path))
+            with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                extension_preparation.reverse_export(compiler,path,self.platform,trees[state])
+
+        inventory=configuration_export.inventory(trees['active'])[2]
+        root=extension_image.read(images['active']).manifest.root_id
+        templates={oid:row['kind'] for oid,row in inventory.items() if row['name'] in ('CRSBaseAppearance','CRSBaseGraphical')}
+        style,=(oid for oid,row in inventory.items() if row['kind']=='StyleItem')
+        streams={oid+'.0' for oid in templates}
+        linked={oid:{root:1,style:0} for oid in templates}
+        unlinked={oid:{root:1} for oid in templates}
+        cases=(
+            ('inherited','active',streams|{style},set(),templates.keys()|{root}),
+            ('active','edited',set(),set(),streams),
+            ('active','unlinked',set(),{style},streams|{root}),
+            ('active','inherited',set(),streams|{style},templates.keys()|{root}),
+        )
+        for source,target,added,removed,changed in cases:
+            with self.subTest(source=source,target=target):
+                self.folder=work/(source+'-to-'+target)
+                self.folder.mkdir()
+                self.base=images[source]
+                self.working=trees[target]
+                owners=dict(templates)
+                if root in changed:
+                    owners[root]='Configuration'
+                if style in removed:
+                    owners[style]='StyleItem'
+                names={style:inventory[style]['name'],**self.extension_names()}
+                result,plan=self.prepare_and_plan(
+                    owners,names,created={style} if style in added else (),
+                    removed={style} if style in removed else (),
+                    incoming=unlinked if source=='inherited' else linked,
+                    relations=linked if target in ('active','edited') else unlinked,
+                )
+                self.assertEqual(result['plan']['native_records'],
+                    dict(added=sorted(added),removed=sorted(removed),changed=sorted(changed)))
+                self.assertCountEqual(plan['plan']['capture_ids'],owners)
+                storage=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                with extension_image.open_records(images[target],extension_image.read(images[target])) as expected:
+                    for oid,_,body,packed in external_data.iter_native(storage,templates):
+                        self.assertEqual(native.inflate(body),expected[oid])
+                        key=oid+'.0'
+                        self.assertEqual({name:native.inflate(blob) for name,blob in packed.items()},
+                                         {key:expected[key]} if key in expected else {})
+
+    def test_prepares_common_properties_of_retained_adopted_template(self):
+        import configuration_export
+        import external_data
+        from native_storage_file import FileStorage
+        import repository_metadata
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        self.base=fixtures/'cfe_adopted_template_properties_active_851.cfe'
+        original=extension_image.read(self.base)
+        root=original.manifest.root_id
+        for state,resource_edit in (('declaration',False),('edited',True)):
+            with self.subTest(state=state):
+                self.folder=work/state
+                self.folder.mkdir()
+                self.working=self.folder/'target'
+                target=fixtures/f'cfe_adopted_template_properties_{state}_851.cfe'
+                options=dict(backend='ibcmd',executable=EXE,base_cf=str(self.base))
+                with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                    extension_preparation.reverse_export(compiler,target,self.platform,self.working)
+                inventory=configuration_export.inventory(self.working)[2]
+                oid,=(oid for oid,row in inventory.items() if row['name']=='CRSBaseAppearance')
+                style,=(oid for oid,row in inventory.items() if row['kind']=='StyleItem')
+                key=oid+'.0'
+                links={oid:{root:1,style:0}}
+                result,plan=self.prepare_and_plan({oid:'CommonTemplate'},self.extension_names(),
+                                                  incoming=links,relations=links if resource_edit else None)
+                self.assertEqual(result['plan']['native_records'],
+                    dict(added=[],removed=[],changed=[oid,key] if resource_edit else [oid]))
+                self.assertEqual(plan['plan']['capture_ids'],[oid])
+                storage=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                (_,header,body,packed),=external_data.iter_native(storage,{oid},partial_externals=True)
+                with extension_image.open_records(target,extension_image.read(target)) as expected:
+                    self.assertEqual(native.render(native.Parser(native.inflate(body).decode('utf-8-sig')).documents()),
+                                     native.render(native.Parser(expected[oid].decode('utf-8-sig')).documents()))
+                    self.assertEqual({name:native.inflate(blob) for name,blob in packed.items()},
+                                     {key:expected[key]} if resource_edit else {})
+                if not resource_edit:
+                    candidate=self.folder/'candidate.cfe'
+                    _,after,_=extension_preparation.compile_verified(dict(platform=self.platform,executable=EXE),
+                        self.base,self.working,candidate)
+                    _,stream=next(extension_image.read_packed(self.base,original,{key}))
+                    self.assertEqual({key:stream},dict(extension_image.read_packed(candidate,after,{key})))
+                    self.assertEqual(repository_metadata.stream_versions(header[0]),{key:hashlib.sha1(stream).hexdigest()})
+
     def test_creates_extension_templates_with_complete_assets(self):
         import external_data
         from native_storage_file import FileStorage
@@ -5092,6 +6661,88 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(result['plan']['changed_ids'],owners)
         self.assertCountEqual(result['plan']['native_records']['changed'],[oid+'.0' for oid in owners])
         self.assertCountEqual(planned['plan']['capture_ids'],owners)
+
+    def test_switches_extension_template_representations_and_links(self):
+        root,owner,catalog,templates,_,_=self.add_extension_schemas()
+        self.check_extension_template_representation(root,owner,templates,'DataCompositionSchema',catalog)
+
+    def test_switches_extension_template_text_and_binary(self):
+        root,owner,templates=self.add_extension_templates(native_report=True,versioned=False,
+            variants=(('BinaryData','Template.bin',b'\x00\xfforiginal binary'),))
+        self.check_extension_template_representation(root,owner,templates,'BinaryData')
+
+    def test_switches_extension_template_and_clears_main_schema_assignment(self):
+        _,owner,_,templates,_,_=self.add_extension_schemas()
+        (oid,(_,declaration,asset)),=((oid,row) for oid,row in templates.items() if row[0]=='Template')
+        report=declaration.parents[1].with_suffix('.xml')
+        unassigned=report.read_bytes()
+        name=f'Report.{report.stem}.Template.{declaration.stem}'
+        assigned=f'<MainDataCompositionSchema>{name}</MainDataCompositionSchema>'.encode()
+        self.assertIn(b'<MainDataCompositionSchema/>',unassigned)
+        report.write_bytes(unassigned.replace(b'<MainDataCompositionSchema/>',assigned,1))
+        seeded=self.folder/'with-main-schema.cfe'
+        extension_preparation.prepare(dict(self.request(),output_cfe=str(seeded)))
+        self.base=seeded
+
+        report.write_bytes(unassigned)
+        declaration.write_bytes(declaration.read_bytes().replace(
+            b'<TemplateType>DataCompositionSchema</TemplateType>',b'<TemplateType>TextDocument</TemplateType>'))
+        asset.unlink()
+        asset.with_suffix('.txt').write_bytes(b'Text after clearing the main schema assignment')
+        result=extension_preparation.prepare(self.request())
+        self.assertEqual(result['native_records'],dict(added=[],removed=[],changed=sorted([owner,oid,oid+'.0'])))
+
+    def check_extension_template_representation(self,root,owner,templates,original_type,provider=None):
+        import external_data
+        from native_storage_file import FileStorage
+
+        work=self.folder
+        original_xml=work/'original-xml'
+        shutil.copytree(self.working,original_xml)
+        original=work/'extension-original.cfe'
+        extension_preparation.prepare(dict(self.request(),output_cfe=str(original)))
+
+        text_xml=self.working
+        for _,definition,asset in templates.values():
+            definition.write_bytes(definition.read_bytes().replace(
+                f'<TemplateType>{original_type}</TemplateType>'.encode(),b'<TemplateType>TextDocument</TemplateType>'))
+            asset.unlink()
+            asset.with_suffix('.txt').write_bytes(b'Text instead of the original resource')
+        text=work/'extension-text.cfe'
+        extension_preparation.prepare(dict(self.request(),output_cfe=str(text)))
+
+        owners={oid:kind for oid,(kind,_,_) in templates.items()}
+        form=next(iter(self.form)).partition('.')[0]
+        text_links={oid:{root if kind=='CommonTemplate' else owner:1,form:0} for oid,kind in owners.items()}
+        original_links={oid:{**links,provider:0} for oid,links in text_links.items()} if provider else text_links
+        streams={oid+'.0' for oid in owners}
+        for action,source,donor,working,old_links,new_links in (
+                ('text',original,text,text_xml,original_links,text_links),
+                ('original',text,original,original_xml,text_links,original_links)):
+            for mode in ('cfe','xml'):
+                with self.subTest(target=action,source_mode=mode):
+                    self.folder=work/('prepared-'+action+'-'+mode)
+                    self.folder.mkdir()
+                    self.base=source
+                    self.working=working
+                    result,planned=self.prepare_and_plan(owners,self.extension_names(),incoming=old_links,
+                        relations=new_links,resource_cf=donor if mode=='cfe' else None)
+                    self.assertEqual(result['plan']['native_records'],dict(added=[],removed=[],changed=sorted(owners.keys()|streams)))
+                    self.assertCountEqual(planned['plan']['capture_ids'],owners)
+                    edits={row['path']:row['action'] for row in result['files']}
+                    for oid,(_,definition,asset) in templates.items():
+                        declaration=definition.relative_to(text_xml).as_posix()
+                        previous=asset.relative_to(text_xml).as_posix()
+                        txt=asset.with_suffix('.txt').relative_to(text_xml).as_posix()
+                        self.assertEqual(result['plan']['record_outputs'][oid+'.0'],sorted([previous,txt]))
+                        self.assertEqual(edits[declaration],'modify')
+                        self.assertEqual((edits[previous],edits[txt]),('delete','create') if action=='text' else ('create','delete'))
+                    payload=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                    with extension_image.open_records(donor,extension_image.read(donor)) as records:
+                        for oid,_,body,packed in external_data.iter_native(payload,owners):
+                            key=oid+'.0'
+                            self.assertEqual(native.inflate(body),records[oid])
+                            self.assertEqual(packed,{key:records.packed(key)})
 
     def test_removes_extension_schema_templates_and_streams(self):
         root,owner,catalog,templates,_,_=self.add_extension_schemas()
@@ -5397,6 +7048,195 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(result['plan']['native_records']['changed'],[role+'.0'])
         self.assertEqual(planned['plan']['capture_ids'],[role])
 
+    def test_prepares_existing_adopted_role_rights_from_verified_cfe(self):
+        import external_data
+        from native_storage_file import FileStorage
+        import repository_metadata
+        import role_rights_native
+
+        fixtures=Path(__file__).with_name('fixtures')
+        explicit=fixtures/'cfe_adopted_role_explicit_851.cfe'
+        inherited=fixtures/'cfe_adopted_role_inherited_851.cfe'
+        read='1c87578f-9e09-4ec0-a991-5629c87b1588'
+        work=self.folder
+        states={}
+        transitions=(('inherit',explicit,inherited),('allow',inherited,explicit))
+        cases=[(label,source,donor,mode) for label,source,donor in transitions for mode in ('donor','xml','mixed')]
+        for label,source,donor,mode in cases:
+            with self.subTest(target=label,mode=mode):
+                self.folder=work/(label+'-'+mode)
+                self.folder.mkdir()
+                self.base=source
+                self.working=self.folder/'target-xml'
+                subprocess.run([EXE,'cf','export',str(donor),str(self.working),'--platform',self.platform,'--index'],
+                               check=True,capture_output=True)
+                role_xml=ET.parse(self.working/'Roles/RecorderProbeRole.xml').getroot()[0]
+                catalog_xml=ET.parse(self.working/'Catalogs/CRSAPI_TestCatalog.xml').getroot()[0]
+                role,catalog=role_xml.get('uuid'),catalog_xml.get('uuid')
+                root=extension_image.read(source).manifest.root_id
+                links={role:{root:1,catalog:0}}
+                owners={role:'Role'}
+                bodies=[role+'.0']
+                if mode=='mixed':
+                    configuration=self.working/'Configuration.xml'
+                    raw=configuration.read_bytes()
+                    edited,count=re.subn(rb'<Version\s*/>|<Version>[^<]*</Version>',b'<Version>4.5.6</Version>',raw,count=1)
+                    configuration.write_bytes(edited if count else raw.replace(b'</Properties>',
+                        b'<Version>4.5.6</Version></Properties>',1))
+                    owners[root]='Configuration'
+                    bodies.append(root)
+                names=self.extension_names()
+                result,planned=self.prepare_and_plan(owners,names,resource_cf=donor if mode=='donor' else None,
+                                                      incoming=links,relations=links)
+                stream=role+'.0'
+                self.assertEqual(result['plan']['native_records'],dict(added=[],removed=[],changed=sorted(bodies)))
+                self.assertCountEqual(planned['plan']['capture_ids'],owners)
+                storage=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                (_,header,_,packed),=external_data.iter_native(storage,{role})
+                self.assertEqual(repository_metadata.stream_versions(header[0]),{stream:hashlib.sha1(packed[stream]).hexdigest()})
+                with extension_image.open_records(donor,extension_image.read(donor)) as records:
+                    self.assertEqual(native.inflate(packed[stream]),records[stream])
+                docs=native.Parser(native.inflate(packed[stream]).decode('utf-8-sig')).documents()
+                states[label]=dict(role_rights_native.read(docs[0][1][1][1],allow_inherited=True).states)
+
+        self.assertEqual(states['allow'][read],1)
+        self.assertEqual(states['inherit'],dict(states['allow'],**{read:2}))
+
+    def test_updates_restrictions_of_retained_adopted_role_from_xml(self):
+        import external_data
+        from native_storage_file import FileStorage
+        import repository_metadata
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        witness=json.loads((fixtures/'role_rights_adopted_rls_851.json').read_text(encoding='utf-8'))
+        self.assertEqual(self.platform,witness['platform'])
+        stream=witness['stream']
+        role=stream.partition('.')[0]
+        base=fixtures/'cfe_adopted_role_explicit_851.cfe'
+        image=extension_image.read(base)
+        images={'cleared':base}
+        for state,text in witness['rights'].items():
+            images[state]=work/(state+'.cfe')
+            extension_image.install_records(base,image,images[state],{stream:text.encode('utf-8-sig')})
+        trees={state:work/state for state in images}
+        for state,path in images.items():
+            options=dict(backend='ibcmd',executable=EXE,base_cf=str(path))
+            with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                extension_preparation.reverse_export(compiler,path,self.platform,trees[state])
+        catalog=ET.parse(trees['false']/'Catalogs/CRSAPI_TestCatalog.xml').getroot()[0].get('uuid')
+        links={role:{image.manifest.root_id:1,catalog:0}}
+        for source,target in (('cleared','false'),('false','true'),('true','false'),('false','cleared')):
+            with self.subTest(source=source,target=target):
+                self.folder=work/(source+'-to-'+target)
+                self.folder.mkdir()
+                self.base=images[source]
+                self.working=trees[target]
+                result,plan=self.prepare_and_plan({role:'Role'},self.extension_names(),incoming=links,relations=links)
+                self.assertEqual(result['plan']['native_records'],dict(added=[],removed=[],changed=[stream]))
+                self.assertEqual(plan['plan']['capture_ids'],[role])
+                storage=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                (_,header,_,packed),=external_data.iter_native(storage,{role})
+                self.assertEqual(repository_metadata.stream_versions(header[0]),{stream:hashlib.sha1(packed[stream]).hexdigest()})
+                with extension_image.open_records(images[target],extension_image.read(images[target])) as records:
+                    self.assertEqual(native.inflate(packed[stream]),records[stream])
+
+    def test_registers_and_removes_adopted_extension_role(self):
+        from agent_cli import CLIError
+        import external_data
+        from metadata_identifiers import class_id
+        from native_storage_file import FileStorage
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        absent=fixtures/'cfe_adopted_role_absent_851.cfe'
+        explicit=fixtures/'cfe_adopted_role_explicit_851.cfe'
+        without_rights=fixtures/'cfe_adopted_role_without_rights_851.cfe'
+        root=extension_image.read(absent).manifest.root_id
+        role_class=class_id('Role')
+        declaration='Roles/RecorderProbeRole.xml'
+
+        def use(source,donor,case):
+            self.folder=work/case
+            self.folder.mkdir()
+            self.base=source
+            self.working=self.folder/'target-xml'
+            subprocess.run([EXE,'cf','export',str(donor),str(self.working),'--platform',self.platform,'--index'],
+                           check=True,capture_output=True)
+            return self.extension_names()
+
+        for case,donor,has_rights in (('explicit',explicit,True),('without-rights',without_rights,False)):
+            with self.subTest(case=case):
+                names=use(absent,donor,case)
+                role=ET.parse(self.working/declaration).getroot()[0].get('uuid')
+                catalog=ET.parse(self.working/'Catalogs/CRSAPI_TestCatalog.xml').getroot()[0].get('uuid')
+                stream=role+'.0'
+                links={root:1}
+                if has_rights:
+                    links[catalog]=0
+                orders={root:{role_class:[role]}}
+                result,planned=self.prepare_and_plan({root:'Configuration'},names,created=[role],
+                    relations={role:links},collections=orders,retained_collections=orders,resource_cf=donor)
+                expected=[role,stream] if has_rights else [role]
+                self.assertEqual(result['plan']['native_records'],dict(added=expected,removed=[],changed=[root]))
+                self.assertEqual(planned['plan']['capture_ids'],[root])
+                with extension_image.open_records(donor,extension_image.read(donor)) as records:
+                    payload=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                    (_,_,packed,streams),=external_data.iter_native(payload,{role})
+                    self.assertEqual(native.inflate(packed),records[role])
+                    self.assertEqual(streams,{stream:records.packed(stream)} if has_rights else {})
+
+        names=use(explicit,absent,'remove')|{role:Path(declaration).stem}
+        owners={root:'Configuration',role:'Role'}
+        links={role:{root:1,catalog:0}}
+        result,planned=self.prepare_and_plan(owners,names,removed=[role],incoming=links,collections={root:{}},
+            retained_collections={root:{role_class:[]}},resource_cf=absent)
+        self.assertEqual(result['plan']['native_records'],dict(added=[],removed=[role,stream],changed=[root]))
+        self.assertCountEqual(planned['plan']['capture_ids'],[root,role])
+
+        use(explicit,absent,'retained-reference')
+        form=next(iter(self.form)).partition('.')[0]
+        with self.assertRaisesRegex(CLIError,'Final extension has incoming deletion references'):
+            self.prepare_and_plan(owners,names,removed=[role],incoming={**links,form:{role:0}},resource_cf=absent)
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
+    def test_adds_and_removes_rights_stream_of_existing_adopted_extension_role(self):
+        import external_data
+        from native_storage_file import FileStorage
+        import repository_metadata
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        explicit=fixtures/'cfe_adopted_role_explicit_851.cfe'
+        without_rights=fixtures/'cfe_adopted_role_without_rights_851.cfe'
+        for action,source,donor in (('added',without_rights,explicit),('removed',explicit,without_rights)):
+            with self.subTest(action=action):
+                self.folder=work/action
+                self.folder.mkdir()
+                self.base=source
+                self.working=self.folder/'target-xml'
+                subprocess.run([EXE,'cf','export',str(donor),str(self.working),'--platform',self.platform,'--index'],
+                               check=True,capture_output=True)
+                role=ET.parse(self.working/'Roles/RecorderProbeRole.xml').getroot()[0].get('uuid')
+                catalog=ET.parse(self.working/'Catalogs/CRSAPI_TestCatalog.xml').getroot()[0].get('uuid')
+                root=extension_image.read(source).manifest.root_id
+                stream=role+'.0'
+                empty,full={root:1},{root:1,catalog:0}
+                prior,final=(empty,full) if action=='added' else (full,empty)
+                result,planned=self.prepare_and_plan({role:'Role'},self.extension_names(),incoming={role:prior},
+                    relations={role:final},resource_cf=donor)
+                expected=dict(added=[],removed=[],changed=[])
+                expected[action]=[stream]
+                self.assertEqual(result['plan']['native_records'],expected)
+                self.assertEqual(planned['plan']['capture_ids'],[role])
+                with extension_image.open_records(donor,extension_image.read(donor)) as records:
+                    payload=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                    (_,docs,packed,streams),=external_data.iter_native(payload,{role})
+                    self.assertEqual(native.inflate(packed),records[role])
+                    self.assertEqual(repository_metadata.stream_versions(docs[0]),
+                        {stream:hashlib.sha1(records.packed(stream)).hexdigest()} if action=='added' else {})
+                    self.assertEqual(streams,{stream:records.packed(stream)} if action=='added' else {})
+
     def test_renames_extension_role_and_edits_its_rights(self):
         self.versioned_source()
         role,definition,rights,empty = self.add_extension_role()
@@ -5506,6 +7346,83 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(result['plan']['retargeted_resource_streams'],{role+'.0':{old:new}})
         self.assertEqual(result['plan']['native_records'],
                          dict(added=[new,new+'.0'],removed=[old,old+'.0'],changed=sorted([root,role+'.0'])))
+
+    def prepare_form_rights_name_reuse(self,*,retire=False,clear=False):
+        self.seed_implicit_panels()
+        root=extension_image.read(self.base).manifest.root_id
+        role,_,rights,empty=self.add_extension_role()
+        original_xml=rights.read_bytes()
+        if retire:
+            kept,removed,declaration,original,source,registration=self.occupy_previous_form_name()
+        initial=self.folder/'with-form-rights.cfe'
+        extension_preparation.prepare(dict(self.request(),output_cfe=str(initial)))
+        self.base=initial
+        names=self.extension_names()
+        if retire:
+            declaration.write_bytes(original)
+            source.unlink()
+            (source.with_suffix('')/'Ext/Form.xml').unlink()
+            config=self.working/'Configuration.xml'
+            config.write_bytes(config.read_bytes().replace(registration+b'\n\t\t\t',b''))
+            old,new=removed,kept
+            owners={root:'Configuration',role:'Role',old:'CommonForm',new:'CommonForm'}
+            changes=dict(removed={old},renamed={new:names[old]})
+            relations={}
+        else:
+            old,new,_,_,source,_=self.occupy_previous_form_name()
+            names[new]=names[old]
+            owners={root:'Configuration',role:'Role',old:'CommonForm'}
+            changes=dict(created={new},renamed={old:source.stem})
+            relations={new:{root:1}}
+        if clear:rights.write_bytes(empty)
+        relations[role]={root:1} if clear else {root:1,new:0}
+        result,planned=self.prepare_and_plan(owners,names,**changes,
+            incoming={role:{root:1,old:0}},relations=relations)
+        self.assertEqual(rights.read_bytes(),empty if clear else original_xml)
+        self.assertCountEqual(planned['plan']['capture_ids'],owners)
+        path=rights.relative_to(self.working).as_posix()
+        row,=[item for item in result['files'] if item['path']==path]
+        self.assertEqual(row['action'],'modify')
+        if clear:
+            self.assertNotIn('native_record',row)
+            self.assertNotIn('retargeted_resource_streams',result['plan'])
+            self.assertIn('CommonForm.'+names[old],row['diff'])
+            return
+        import external_data,role_rights_native
+        from native_storage_file import FileStorage
+
+        key=role+'.0'
+        self.assertEqual(result['plan']['retargeted_resource_streams'],{key:{old:new}})
+        self.assertEqual(row['native_record'],key)
+        report=Path(result['diff_file']).read_text(encoding='utf-8')
+        self.assertIn('Native record changed: '+path+' ['+key+']',report)
+        self.assertNotIn('CRSReplace',report)
+        payload=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+        (_,_,_,streams),=external_data.iter_native(payload,{role})
+        self.assertEqual(role_rights_native.file_references(native.inflate(streams[key])),{new})
+
+    def test_extension_rights_on_form_moved_to_retired_name(self):
+        self.prepare_form_rights_name_reuse(retire=True)
+
+    def test_extension_rights_on_new_form_at_vacated_name(self):
+        self.prepare_form_rights_name_reuse()
+
+    def test_extension_explicit_rights_edit_at_vacated_name(self):
+        self.prepare_form_rights_name_reuse(clear=True)
+
+    def test_extension_rejects_wrong_rights_target_after_name_projection(self):
+        import extension_resource_relations as resources
+        from agent_cli import CLIError
+
+        verify=resources.verify_reference_substitution
+        def stale(role,key,before,after,pairs):
+            self.assertNotEqual(before,after)
+            verify(role,key,before,before,pairs)
+        with patch.object(resources,'verify_reference_substitution',side_effect=stale) as check:
+            with self.assertRaisesRegex(CLIError,'differs beyond its verified UUID substitutions'):
+                self.prepare_form_rights_name_reuse(retire=True)
+            check.assert_called_once()
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_removes_extension_role_with_its_rights_stream(self):
         self.versioned_source()
@@ -6707,13 +8624,15 @@ class ExtensionPreparationTests(unittest.TestCase):
                 self.assertEqual(stream['name'],command+'.2')
                 self.assertIn(dict(object_id=command,action=0,**stream),packet['externals'])
 
-    def test_prepares_extension_command_parameter_type_from_verified_cfe(self):
+    def test_prepares_extension_command_parameter_type(self):
         import commit_artifacts
         import configuration_export
         import extension_body_relations
         import metadata_type_references
         import native_object_reader
         from extension_scoped_records import write_files
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -6754,20 +8673,44 @@ class ExtensionPreparationTests(unittest.TestCase):
         for label,initial,donor,xml,previous,relations,expected in (
                 ('composite',source,target,edited,plain,typed,bodies[1]),
                 ('clear',target,source,base,typed,plain,bodies[0])):
-            with self.subTest(route=label):
-                self.base=initial
-                self.working=xml.base
-                self.folder=work/label
-                self.folder.mkdir()
-                result,plan=self.prepare_and_plan({command:kind},names,resource_cf=donor,
-                    incoming={command:previous},relations={command:relations},expected_bodies={command:expected})
-                self.assertEqual(result['plan']['native_records'],dict(added=[],removed=[],changed=[command]))
-                self.assertEqual(plan['plan']['capture_ids'],[command])
-                packet=commit_artifacts.artifact(self.folder/'prepared')['packet']
-                proof,=packet['verification']
-                stream,=proof['streams']
-                self.assertEqual(stream['name'],command+'.2')
-                self.assertIn(dict(object_id=command,action=0,**stream),packet['externals'])
+            for use_donor in (True,False):
+                with self.subTest(route=label,use_donor=use_donor):
+                    self.base=initial
+                    self.working=xml.base
+                    self.folder=work/f'{label}-{use_donor}'
+                    self.folder.mkdir()
+                    options=dict(resource_cf=donor) if use_donor else {}
+                    result,plan=self.prepare_and_plan({command:kind},names,**options,
+                        incoming={command:previous},relations={command:relations},expected_bodies={command:expected})
+                    self.assertEqual(result['plan']['native_records'],dict(added=[],removed=[],changed=[command]))
+                    self.assertEqual(plan['plan']['capture_ids'],[command])
+                    packet=commit_artifacts.artifact(self.folder/'prepared')['packet']
+                    proof,=packet['verification']
+                    stream,=proof['streams']
+                    self.assertEqual(stream['name'],command+'.2')
+                    self.assertIn(dict(object_id=command,action=0,**stream),packet['externals'])
+
+        self.base=target
+        self.working=work/'type-and-comment'
+        self.folder=work/'type-and-comment-plan'
+        self.folder.mkdir()
+        write_files(self.working,edited,edited.keys())
+        raw=edited[path]
+        changed=raw.replace(b'<v8:Length>42</v8:Length>',b'<v8:Length>43</v8:Length>',1)
+        self.assertNotEqual(changed,raw)
+        self.assertIn(b'<Comment/>',changed)
+        (self.working/path).write_bytes(changed.replace(b'<Comment/>',b'<Comment>CRS type change</Comment>',1))
+        result,plan=self.prepare_and_plan({command:kind},names,incoming={command:typed},relations={command:typed})
+        self.assertEqual(result['plan']['native_records'],dict(added=[],removed=[],changed=[command]))
+        self.assertEqual(plan['plan']['capture_ids'],[command])
+        packet=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+        (_,_,body,streams),=iter_native(packet,{command},partial_externals=True)
+        docs=native.Parser(native.inflate(body).decode('utf-8-sig')).documents()
+        field=native_object_reader.declaration_type_pattern(docs,command,kind)
+        self.assertEqual(metadata_type_references.type_ids(field),{enum_type})
+        self.assertIn('{"S",43,1}',[native.render(item) for item in field[1:]])
+        self.assertEqual(compiled_graph.common_identity(docs,command,name)[4].value,'CRS type change')
+        self.assertFalse(streams)
 
         self.base=source
         self.working=work/'incorrect-qualifier'
@@ -7773,19 +9716,28 @@ class ExtensionPreparationTests(unittest.TestCase):
         return root,enum,path,ids,values,constant,constant_path,type_ref
 
     def extension_inline_data_fixture(self, *, table=False, existing=False):
-        import zlib
-
         root,branches=self.add_catalog_and_document(form_kinds=())
         enum,values=None,[]
-        folder=Path(__file__).with_name('fixtures')
-        fixture=json.loads((folder/('native_tabular_standard.json' if table else 'compiled_attribute_types.json')).read_bytes())
-        data=json.loads(zlib.decompress(base64.b64decode(fixture['zlib'])))
         if not table:
             enum,_,values,_=self.add_extension_enum()
         if not existing:
             target=self.folder/'with-inline-owners.cfe'
             extension_preparation.prepare(dict(self.request(),output_cfe=str(target)))
             self.base=target
+        before,features=self.add_inline_data(branches,table=table)
+        if existing:
+            target=self.folder/'with-inline-data.cfe'
+            extension_preparation.prepare(dict(self.request(),output_cfe=str(target)))
+            self.base=target
+        return root,enum,values,branches,before,features
+
+    def add_inline_data(self,branches,*,table=False,type_name='cfg:EnumRef.ExtensionState',
+                        default='Enum.ExtensionState.EnumValue.Closed'):
+        import zlib
+
+        folder=Path(__file__).with_name('fixtures')
+        fixture=json.loads((folder/('native_tabular_standard.json' if table else 'compiled_attribute_types.json')).read_bytes())
+        data=json.loads(zlib.decompress(base64.b64decode(fixture['zlib'])))
         before,features={},{}
         for kind,(owner,_,path) in branches.items():
             if table:
@@ -7796,9 +9748,9 @@ class ExtensionPreparationTests(unittest.TestCase):
                 sample=data['stages']['before']['owner_xml']
                 child=re.search(r'<Attribute uuid="[^"]+">.*?</Attribute>',sample,re.S)[0]
                 child=child.replace('CRSAPI_TestAttribute','ExtensionStateAttribute')
-                child=re.sub(r'<Type>.*?</Type>','<Type>\n\t\t\t\t\t\t<v8:Type>cfg:EnumRef.ExtensionState</v8:Type>\n\t\t\t\t\t</Type>',child,flags=re.S)
+                child=re.sub(r'<Type>.*?</Type>',f'<Type>\n\t\t\t\t\t\t<v8:Type>{type_name}</v8:Type>\n\t\t\t\t\t</Type>',child,flags=re.S)
                 child=child.replace('<FillValue xsi:type="xs:string"/>',
-                                    '<FillValue xsi:type="xr:DesignTimeRef">Enum.ExtensionState.EnumValue.Closed</FillValue>')
+                                    f'<FillValue xsi:type="xr:DesignTimeRef">{default}</FillValue>')
                 if kind=='Document':
                     child=re.sub(r'\t+<Use>[^<]+</Use>\n','',child)
             ids={identity:str(uuid.uuid4()) for identity in re.findall(r'uuid="([^"]+)"',child)}
@@ -7809,11 +9761,7 @@ class ExtensionPreparationTests(unittest.TestCase):
             before[owner]=path.read_bytes()
             children=b'<ChildObjects>\r\n\t\t\t'+'\r\n'.join(child.splitlines()).encode()+b'\r\n\t\t</ChildObjects>'
             path.write_bytes(before[owner].replace(b'<ChildObjects/>',children,1))
-        if existing:
-            target=self.folder/'with-inline-data.cfe'
-            extension_preparation.prepare(dict(self.request(),output_cfe=str(target)))
-            self.base=target
-        return root,enum,values,branches,before,features
+        return before,features
 
     def test_adds_enum_attributes_to_own_extension_catalog_and_document(self):
         import external_data
@@ -8029,17 +9977,45 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertEqual(extension_registration_target(common),sources[oid][2])
 
         self.base=fixtures/'cfe_adopted_document_base_851.cfe'
-        self.folder=work/'create-adoptions'
-        self.folder.mkdir()
-        result,planned=self.prepare_and_plan({root:'Configuration'},names,created=owners,relations=relations)
-        self.assertEqual(result['plan']['native_records'],dict(added=sorted(owners),changed=[root],removed=[]))
-        self.assertEqual(planned['plan']['capture_ids'],[root])
-        storage=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
-        for oid,docs,body,_ in iter_native(storage,set(owners),partial_externals=True):
-            self.assertEqual([native.val(value) for value in docs[0][13][1:]],features[oid])
-            documents=native.Parser(native.inflate(body).decode('utf-8-sig')).documents()
-            common=compiled_graph.common_identity(documents,oid,sources[oid][1])
-            self.assertEqual(extension_registration_target(common),sources[oid][2])
+        catalog,=(oid for oid,(kind,_,_) in sources.items() if kind=='Catalog')
+        main_cf=fixtures/'cf_adopted_renamed_document_main_851.cf'
+        for route,main in (('create-adoptions',None),('create-adoptions-with-main',main_cf)):
+            self.folder=work/route
+            self.folder.mkdir()
+            result,planned=self.prepare_and_plan({root:'Configuration'},names,created=owners,relations=relations,main_cf=main)
+            self.assertEqual(result['plan']['native_records'],dict(added=sorted(owners),changed=[root],removed=[]))
+            self.assertEqual(planned['plan']['capture_ids'],[root])
+            storage=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+            with extension_image.open_records(donor,extension_image.read(donor)) as expected:
+                for oid,docs,body,_ in iter_native(storage,set(owners),partial_externals=True):
+                    self.assertEqual([native.val(value) for value in docs[0][13][1:]],features[oid])
+                    definition=native.inflate(body)
+                    documents=native.Parser(definition.decode('utf-8-sig')).documents()
+                    common=compiled_graph.common_identity(documents,oid,sources[oid][1])
+                    self.assertEqual(extension_registration_target(common),sources[oid][2])
+                    if main is not None:
+                        self.assertEqual(definition,expected[oid])
+
+        import extension_inherited_fields
+        import native_features
+
+        base_id=sources[catalog][2]
+        main_reader=extension_inherited_fields.MainCF
+        read_main=main_reader.body
+        with main_reader(main_cf,self.platform) as main:
+            main_body=main.body(base_id,'Catalog')
+        main_docs=native.Parser(main_body.decode('utf-8-sig')).documents()
+        layout=extension_properties.data_layout('Catalog',self.platform)
+        inline_slot=layout['inline_collections']['Attribute']['slot']
+        main_attr,=main_docs[0][inline_slot][2:]
+        attribute=compiled_graph.common_identity(main_attr,native_features.attribute_id(main_attr))
+        attribute[1][2]=native.atom(features[catalog][0])
+        rejected=self.folder/'catalog-feature-collision.cfe'
+        with patch.object(main_reader,'body',autospec=True,side_effect=lambda source,oid,kind:
+                          native.text_bytes(main_docs) if oid==base_id else read_main(source,oid,kind)):
+            with self.assertRaisesRegex(ValueError,'Local Catalog feature UUID already belongs to the main Catalog'):
+                extension_preparation.prepare(dict(self.request(),main_cf=str(main_cf),output_cfe=str(rejected)))
+        self.assertFalse(rejected.exists())
 
         self.base=donor
         self.working=work/'without-data'
@@ -8070,6 +10046,432 @@ class ExtensionPreparationTests(unittest.TestCase):
 
     def test_preserves_adopted_inline_rows_when_adding_and_removing_own_entries(self):
         self.verify_retained_adopted_inline_rows('cfe_mixed_adopted_inline')
+
+    def test_prepares_first_adopted_exchange_plan_from_main_cf(self):
+        import configuration_export
+        import extension_property_states as states
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+
+        fixtures=Path(__file__).with_name('fixtures')
+        self.base=fixtures/'cfe_adopted_register_module_source_851.cfe'
+        donor=fixtures/'cfe_first_adopted_exchange_plan_851.cfe'
+        main_cf=fixtures/'cf_adopted_report_processor_main_851.cf'
+        self.working=self.folder/'native-target'
+        options=dict(backend='ibcmd',executable=EXE,base_cf=str(donor))
+        with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+            extension_preparation.reverse_export(compiler,donor,self.platform,self.working)
+        inventory=configuration_export.inventory(self.working)[2]
+        oid,=(oid for oid,row in inventory.items() if row['kind']=='ExchangePlan')
+        root=extension_image.read(self.base).manifest.root_id
+        row=inventory[oid]
+        features=extension_properties.inline_features(row['node'],('Attribute','TabularSection'))
+        self.assertGreater(len(features),2)
+        result,planned=self.prepare_and_plan({root:'Configuration'},self.extension_names(),created={oid},
+                                             relations={oid:{root:1}},main_cf=main_cf)
+        self.assertEqual(result['plan']['native_records'],dict(added=[oid],removed=[],changed=[root]))
+        self.assertEqual(planned['plan']['capture_ids'],[root])
+        packet=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+        (_,header,body,streams),=iter_native(packet,{oid},partial_externals=True)
+        self.assertEqual(streams,{})
+        self.assertEqual(tuple(native.val(value) for value in header[0][13][1:]),features)
+        actual=native.inflate(body)
+        with extension_image.open_records(donor,extension_image.read(donor)) as expected:
+            self.assertEqual(actual,expected[oid])
+        _,_,base,_=states.native_state(actual,oid)
+
+        definition=self.working/row['path']
+        raw=definition.read_bytes()
+        foreign='bb6dda53-a59f-45e2-b469-898a3f13102b'
+        definition.write_bytes(raw.replace(base.encode('ascii'),foreign.encode('ascii')))
+        rejected=self.folder/'wrong-exchange-plan.cfe'
+        with self.assertRaisesRegex(ValueError,'Main CF does not register the adopted ExchangePlan'):
+            extension_preparation.prepare(dict(self.request(),main_cf=str(main_cf),output_cfe=str(rejected)))
+        self.assertFalse(rejected.exists())
+
+    def test_prepares_first_exchange_plan_adoption_with_adopted_inline_data(self):
+        import configuration_export
+        import extension_lifecycle
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+
+        fixtures=Path(__file__).with_name('fixtures')
+        self.base=fixtures/'cfe_adopted_register_module_source_851.cfe'
+        donor=fixtures/'cfe_first_adopted_exchange_inline_851.cfe'
+        main_cf=fixtures/'cf_adopted_exchange_inline_main_851.cf'
+        self.working=self.folder/'native-target'
+        options=dict(backend='ibcmd',executable=EXE,base_cf=str(donor))
+        with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+            extension_preparation.reverse_export(compiler,donor,self.platform,self.working)
+        inventory=configuration_export.inventory(self.working)[2]
+        oid,row=next((oid,row) for oid,row in inventory.items() if row['kind']=='ExchangePlan')
+        root=extension_image.read(self.base).manifest.root_id
+        features=extension_properties.inline_features(row['node'],('Attribute','TabularSection'))
+        self.assertEqual(len(features),4)
+        bindings=extension_lifecycle.adoption_bindings(row)
+        self.assertEqual(len(bindings),4)
+
+        result,planned=self.prepare_and_plan({root:'Configuration'},self.extension_names(),created={oid},
+                                             relations={oid:{root:1}},main_cf=main_cf)
+        self.assertEqual(result['plan']['native_records'],dict(added=[oid],removed=[],changed=[root]))
+        self.assertEqual(planned['plan']['capture_ids'],[root])
+        packet=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+        (_,header,body,streams),=iter_native(packet,{oid},partial_externals=True)
+        self.assertEqual(streams,{})
+        self.assertEqual(tuple(native.val(value) for value in header[0][13][1:]),features)
+        with extension_image.open_records(donor,extension_image.read(donor)) as expected:
+            self.assertEqual(native.inflate(body),expected[oid])
+
+        field,_,_,column=features
+        definition=self.working/row['path']
+        raw=definition.read_bytes()
+        definition.write_bytes(raw.replace(bindings[column].encode('ascii'),bindings[field].encode('ascii')))
+        rejected=self.folder/'wrong-adopted-column.cfe'
+        with self.assertRaisesRegex(ValueError,'Main CF does not register the adopted Attribute under its declared owner'):
+            extension_preparation.prepare(dict(self.request(),main_cf=str(main_cf),output_cfe=str(rejected)))
+        self.assertFalse(rejected.exists())
+
+    def test_prepares_first_report_and_processor_adoption_with_adopted_inline_data(self):
+        self.verify_first_adoption_with_adopted_inline_data(
+            'report_processor',{'Report','DataProcessor'},(31,31),column_fill=('{"U"}','{"S",""}'))
+
+    def test_prepares_first_catalog_and_document_adoption_with_adopted_inline_data(self):
+        self.verify_first_adoption_with_adopted_inline_data('catalog_document',{'Catalog','Document'},(31,32))
+
+    def test_prepares_first_process_and_task_adoption_with_adopted_inline_data(self):
+        import native_object_reader
+
+        fixtures=Path(__file__).with_name('fixtures')
+        main_cf=fixtures/'cf_adopted_process_task_inline_main_851.cf'
+        self.verify_first_adoption_with_adopted_inline_data(
+            'process_task',{'BusinessProcess','Task'},(31,32),main_cf=main_cf)
+
+        members=cf_records.read_cf(main_cf)
+        process='ae5d11d4-ed34-4889-9052-f5f181d2b13a'
+        documents=native.Parser(members[process].decode('utf-8-sig')).documents()
+        assignment=native_object_reader.declaration_assignment_fields(documents,process,'BusinessProcess')['Task']
+        self.assertEqual(assignment.value,'7477df8f-b2fa-4346-b7ff-362c6135c36c')
+        assignment.value=process
+        members[process]=native.native_body_bytes(documents)
+        invalid=self.folder/'invalid-inherited-task.cf'
+        cf_records.write_cf(invalid,members)
+        rejected=self.folder/'incorrect-inherited-task.cfe'
+        with self.assertRaisesRegex(ValueError,'Main CF BusinessProcess.Task references an unregistered Task'):
+            extension_preparation.prepare(dict(self.request(),main_cf=str(invalid),output_cfe=str(rejected)))
+        self.assertFalse(rejected.exists())
+
+    def test_prepares_first_task_adoption_with_inherited_addressing(self):
+        import extension_task_addressing
+        import native_object_reader
+
+        fixtures=Path(__file__).with_name('fixtures')
+        main_cf=fixtures/'cf_adopted_process_task_addressing_inline_main_851.cf'
+        self.verify_first_adoption_with_adopted_inline_data(
+            'process_task_addressing',{'BusinessProcess','Task'},(31,32),main_cf=main_cf,
+            extra_groups={'Task':('AddressingAttribute',)})
+
+        task='7477df8f-b2fa-4346-b7ff-362c6135c36c'
+        members=cf_records.read_cf(main_cf)
+        original=members[task]
+        for field,message in (
+                ('MainAddressingAttribute','references an unregistered AddressingAttribute'),
+                ('AddressingDimension','addressing dimension is outside its register')):
+            with self.subTest(field=field):
+                docs=native.Parser(original.decode('utf-8-sig')).documents()
+                assignments=native_object_reader.declaration_assignment_fields(docs,task,'Task')
+                row,=extension_task_addressing.native_rows(docs,task).values()
+                atom=row.slot if field=='AddressingDimension' else assignments[field]
+                atom.value=assignments['CurrentPerformer'].value
+                members[task]=native.native_body_bytes(docs)
+                invalid=self.folder/(field+'.cf')
+                cf_records.write_cf(invalid,members)
+                rejected=self.folder/(field+'.cfe')
+                with self.assertRaisesRegex(ValueError,message):
+                    extension_preparation.prepare(dict(self.request(),main_cf=str(invalid),output_cfe=str(rejected)))
+                self.assertFalse(rejected.exists())
+
+    def main_with_inline_data(self,fixture,owners):
+        fixtures=Path(__file__).with_name('fixtures')
+        members=cf_records.read_cf(fixtures/'cf_adopted_report_processor_main_851.cf')
+        inline=cf_records.read_cf(fixtures/f'cf_adopted_{fixture}_inline_main_851.cf')
+        for oid,kind in owners.items():
+            main,=native.Parser(members[oid].decode('utf-8-sig')).documents()
+            fields,=native.Parser(inline[oid].decode('utf-8-sig')).documents()
+            layout=extension_properties.data_layout(kind,self.platform)
+            for group,key in (('inline_collections','Attribute'),('tabular_collections','TabularSection')):
+                slot=layout[group][key]['slot']
+                main[slot]=fields[slot]
+            members[oid]=native.native_body_bytes([main])
+        return members
+
+    def test_prepares_first_adopted_registrar_without_reading_register_bodies(self):
+        import native_object_reader
+
+        document='11742627-ae9d-4462-9aed-402646c0efa8'
+        catalog='87eedb6d-4ab9-4df9-a37c-0d4da8cf7381'
+        members=self.main_with_inline_data('catalog_document',{document:'Document',catalog:'Catalog'})
+        layout=extension_properties.data_layout('Document',self.platform)
+        path=layout['reference_lists']['RegisterRecords']['path']
+        record,=native.Parser(members[document].decode('utf-8-sig')).documents()
+        registrations=native_object_reader.at(record,path)
+        registers=native_object_reader.metadata_reference_list_values(registrations)
+        self.assertEqual(len(registers),3)
+        main_cf=self.folder/'registrar.cf'
+        cf_records.write_cf(main_cf,members)
+
+        open_records=cf_records.open_cf_records
+        read_main=[]
+
+        @contextmanager
+        def track(path,**kwargs):
+            with open_records(path,**kwargs) as read:
+                if Path(path).resolve()!=main_cf:
+                    yield read
+                    return
+
+                def read_member(key):
+                    read_main.append(key)
+                    return read(key)
+
+                yield read_member
+
+        with patch.object(cf_records,'open_cf_records',side_effect=track):
+            self.verify_first_adoption_with_adopted_inline_data(
+                'catalog_document',{'Catalog','Document'},(31,32),main_cf=main_cf)
+        self.assertIn(document,read_main)
+        self.assertFalse(set(registers).intersection(read_main))
+        with open_records(main_cf) as read:
+            self.assertEqual(read(document)[1],members[document])
+
+        item_path=layout['reference_lists']['RegisterRecords']['id_path']
+        native_object_reader.at(registrations[2],item_path).value=catalog
+        members[document]=native.native_body_bytes([record])
+        invalid=self.folder/'invalid-registrar.cf'
+        cf_records.write_cf(invalid,members)
+        rejected=self.folder/'invalid-registrar.cfe'
+        with self.assertRaisesRegex(ValueError,'Main CF RegisterRecords references an unregistered object: '+catalog):
+            extension_preparation.prepare(dict(self.request(),main_cf=str(invalid),output_cfe=str(rejected)))
+        self.assertFalse(rejected.exists())
+
+    def test_preserves_main_reference_types_in_first_adopted_inline_fields(self):
+        import native_features
+        import native_references
+        import native_tabular
+
+        owners={'562772b9-95fe-46cd-a21c-d0ea9d7a3ede':'DataProcessor',
+                'bb6dda53-a59f-45e2-b469-898a3f13102b':'Report'}
+        members=self.main_with_inline_data('report_processor',owners)
+        catalog='87eedb6d-4ab9-4df9-a37c-0d4da8cf7381'
+        identity=SimpleNamespace(object_id=catalog,name='CRSFormOwnerCatalog')
+        layout=extension_properties.data_layout('Catalog',self.platform)
+        reference_type=native_references.generated_ids(members[catalog],identity,layout)[2]
+        for oid,kind in owners.items():
+            documents=native.Parser(members[oid].decode('utf-8-sig')).documents()
+            layout=extension_properties.data_layout(kind,self.platform)
+            groups=extension_properties.verified_data_collections(
+                documents,('Attribute','TabularSection'),None,layout,oid,kind)
+            field,=groups['Attribute'][2:]
+            section,=groups['TabularSection'][2:]
+            column,=native_tabular.attributes(section)
+            native_features.attribute_pattern(field)[1:]=[[native.atom('#',True),native.atom(reference_type)]]
+            native_features.attribute_pattern(column).append([native.atom('#',True),native.atom(reference_type)])
+            members[oid]=native.native_body_bytes(documents)
+        main_cf=self.folder/'referenced-main.cf'
+        cf_records.write_cf(main_cf,members)
+        self.verify_first_adoption_with_adopted_inline_data(
+            'report_processor',set(owners.values()),(31,31),column_fill=('{"U"}','{"S",""}'),
+            main_cf=main_cf,reference_type=reference_type)
+
+    def test_prepares_explicit_types_in_first_adopted_inline_fields(self):
+        fixtures=Path(__file__).with_name('fixtures')
+        main_cf=fixtures/'cf_adopted_report_processor_inline_main_851.cf'
+        definition=self.verify_first_explicit_inline_types(
+            fixtures/'cfe_first_adopted_inline_types_851.cfe',main_cf,catalog_dependency=True)
+        definition.write_bytes(definition.read_bytes().replace(b'<v8:Length>31</v8:Length>',b'<v8:Length>32</v8:Length>'))
+        rejected=self.folder/'incorrect-type-check.cfe'
+        with self.assertRaisesRegex(ValueError,'Adopted inline Type CheckValue differs from the main CF'):
+            extension_preparation.prepare(dict(self.request(),main_cf=str(main_cf),output_cfe=str(rejected)))
+        self.assertFalse(rejected.exists())
+
+    def test_verifies_main_type_ids_added_to_first_adopted_inline_fields(self):
+        import native_features
+        import native_references
+
+        fixtures=Path(__file__).with_name('fixtures')
+        processor='562772b9-95fe-46cd-a21c-d0ea9d7a3ede'
+        report='bb6dda53-a59f-45e2-b469-898a3f13102b'
+        catalog='87eedb6d-4ab9-4df9-a37c-0d4da8cf7381'
+        members=self.main_with_inline_data('report_processor',{processor:'DataProcessor',report:'Report'})
+        identity=SimpleNamespace(object_id=catalog,name='CRSFormOwnerCatalog')
+        layout=extension_properties.data_layout('Catalog',self.platform)
+        type_id,value_id=native_references.generated_ids(members[catalog],identity,layout)[2:4]
+        documents=native.Parser(members[processor].decode('utf-8-sig')).documents()
+        layout=extension_properties.data_layout('DataProcessor',self.platform)
+        slot=layout['inline_collections']['Attribute']['slot']
+        field,=documents[0][slot][2:]
+        native_features.attribute_pattern(field)[1:]=[[native.atom('#',True),native.atom(type_id)]]
+        members[processor]=native.native_body_bytes(documents)
+        main_cf=self.folder/'main-type-ids.cf'
+        cf_records.write_cf(main_cf,members)
+
+        definition=self.verify_first_explicit_inline_types(
+            fixtures/'cfe_first_adopted_inline_main_type_ids_851.cfe',main_cf,catalog_dependency=False)
+        raw=definition.read_bytes()
+        original=b'<v8:TypeId>'+type_id.encode('ascii')+b'</v8:TypeId>'
+        self.assertEqual(raw.count(original),1)
+        for invalid in (value_id,'c086d789-54e6-4158-b128-c34bc239de5e'):
+            with self.subTest(invalid_type_id=invalid):
+                definition.write_bytes(raw.replace(original,b'<v8:TypeId>'+invalid.encode('ascii')+b'</v8:TypeId>'))
+                rejected=self.folder/'incorrect-extension-type.cfe'
+                with self.assertRaisesRegex(ValueError,'Adopted inline Type ExtendValue contains an unverified TypeId: '+invalid):
+                    extension_preparation.prepare(dict(self.request(),main_cf=str(main_cf),output_cfe=str(rejected)))
+                self.assertFalse(rejected.exists())
+
+    def verify_first_explicit_inline_types(self,donor,main_cf,*,catalog_dependency):
+        import configuration_export
+        import extension_member_types
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+
+        fixtures=Path(__file__).with_name('fixtures')
+        self.base=fixtures/'cfe_adopted_register_module_source_851.cfe'
+        self.working=self.folder/'native-target'
+        options=dict(backend='ibcmd',executable=EXE,base_cf=str(donor))
+        with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+            extension_preparation.reverse_export(compiler,donor,self.platform,self.working)
+        inventory=configuration_export.inventory(self.working)[2]
+        initial=extension_image.read(self.base)
+        created={oid:row['kind'] for oid,row in inventory.items() if oid not in initial.records}
+        self.assertCountEqual(created.values(),['Report','DataProcessor','Catalog'])
+        catalog,=(oid for oid,kind in created.items() if kind=='Catalog')
+        report,=(oid for oid,kind in created.items() if kind=='Report')
+        root=initial.manifest.root_id
+        relations={oid:{root:1} for oid in created}
+        if catalog_dependency:
+            relations[report][catalog]=0
+        result,planned=self.prepare_and_plan({root:'Configuration'},self.extension_names(),created=set(created),
+                                             relations=relations,main_cf=main_cf)
+        self.assertEqual(result['plan']['native_records'],dict(added=sorted(created),removed=[],changed=[root]))
+        self.assertEqual(planned['plan']['capture_ids'],[root])
+        packet=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+        with extension_image.open_records(donor,extension_image.read(donor)) as witness:
+            for oid,header,body,streams in iter_native(packet,set(created),partial_externals=True):
+                self.assertEqual(streams,{})
+                self.assertEqual(native.metadata_relations(header[0][14]),relations[oid])
+                kind=created[oid]
+                if kind=='Catalog':
+                    continue
+                features=extension_properties.inline_features(inventory[oid]['node'],('Attribute','TabularSection'))
+                self.assertEqual(tuple(native.val(value) for value in header[0][13][1:]),features)
+                fields=extension_member_types.explicit_types(inventory[oid]['node'])
+                self.assertEqual(len(fields),2 if kind=='Report' else 1)
+                actual,expected=(native.Parser(raw.decode('utf-8-sig')).documents()
+                                 for raw in (native.inflate(body),witness[oid]))
+                for key in fields:
+                    self.assertEqual(native.render(list(extension_member_types.member(actual,kind,self.platform,key))),
+                                     native.render(list(extension_member_types.member(expected,kind,self.platform,key))))
+
+        return self.working/inventory[report]['path']
+
+    def test_extends_type_of_previously_adopted_field_with_a_non_default_main_type(self):
+        import configuration_export
+        import extension_member_types
+
+        fixtures=Path(__file__).with_name('fixtures')
+        self.base=fixtures/'cfe_adopted_register_module_source_851.cfe'
+        main_cf=fixtures/'cf_adopted_report_processor_inline_main_851.cf'
+        inherited=fixtures/'cfe_first_adopted_report_processor_inline_851.cfe'
+        typed=fixtures/'cfe_first_adopted_inline_types_851.cfe'
+        self.working=self.folder/'inherited-xml'
+        target=self.folder/'typed-xml'
+        options=dict(backend='ibcmd',executable=EXE,base_cf=str(self.base))
+        with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+            extension_preparation.reverse_export(compiler,inherited,self.platform,self.working)
+            extension_preparation.reverse_export(compiler,typed,self.platform,target)
+        inventory=configuration_export.inventory(target)[2]
+        catalog=next(row for row in inventory.values() if row['name']=='CRSInlineTypeCatalog')
+        for path in ('Configuration.xml',*catalog['files']):
+            (self.working/path).parent.mkdir(parents=True,exist_ok=True)
+            shutil.copyfile(target/path,self.working/path)
+        baseline=self.folder/'prepared-inherited.cfe'
+        extension_preparation.prepare(dict(self.request(),main_cf=str(main_cf),output_cfe=str(baseline)))
+        self.base=baseline
+        self.working=target
+        result=self.folder/'prepared-type-edit.cfe'
+        extension_preparation.prepare(dict(self.request(),output_cfe=str(result)))
+        expected_records=extension_image.open_records(typed,extension_image.read(typed))
+        with extension_image.open_records(result,extension_image.read(result)) as actual, expected_records as expected:
+            for oid,row in inventory.items():
+                if row['kind'] not in extension_member_types.OWNERS:
+                    continue
+                fields=extension_member_types.explicit_types(row['node'])
+                left,right=(native.Parser(records[oid].decode('utf-8-sig')).documents()
+                            for records in (actual,expected))
+                for key in fields:
+                    self.assertEqual(native.render(list(extension_member_types.member(left,row['kind'],self.platform,key))),
+                                     native.render(list(extension_member_types.member(right,row['kind'],self.platform,key))))
+
+    def verify_first_adoption_with_adopted_inline_data(self,fixture,kinds,lengths,*,column_fill=None,main_cf=None,
+                                                      reference_type=None,extra_groups=None):
+        import configuration_export
+        import native_features
+        import native_tabular
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+
+        fixtures=Path(__file__).with_name('fixtures')
+        self.base=fixtures/'cfe_adopted_register_module_source_851.cfe'
+        donor=fixtures/f'cfe_first_adopted_{fixture}_inline_851.cfe'
+        if main_cf is None:
+            main_cf=fixtures/f'cf_adopted_{fixture}_inline_main_851.cf'
+        self.working=self.folder/'native-target'
+        options=dict(backend='ibcmd',executable=EXE,base_cf=str(donor))
+        with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+            extension_preparation.reverse_export(compiler,donor,self.platform,self.working)
+        inventory=configuration_export.inventory(self.working)[2]
+        initial=extension_image.read(self.base)
+        owners={oid:row['kind'] for oid,row in inventory.items()
+                if oid not in initial.records and row['kind'] in kinds}
+        self.assertCountEqual(owners.values(),kinds)
+        root=initial.manifest.root_id
+        result,planned=self.prepare_and_plan({root:'Configuration'},self.extension_names(),created=set(owners),
+                                             relations={oid:{root:1} for oid in owners},main_cf=main_cf)
+        self.assertEqual(result['plan']['native_records'],dict(added=sorted(owners),removed=[],changed=[root]))
+        self.assertEqual(planned['plan']['capture_ids'],[root])
+        packet=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+        with extension_image.open_records(donor,extension_image.read(donor)) as witness:
+            for oid,header,body,streams in iter_native(packet,set(owners),partial_externals=True):
+                self.assertEqual(streams,{})
+                kind=owners[oid]
+                additional=(extra_groups or {}).get(kind,())
+                groups=('Attribute','TabularSection',*additional)
+                features=extension_properties.inline_features(inventory[oid]['node'],groups)
+                self.assertEqual(len(features),4+len(additional))
+                self.assertEqual(tuple(native.val(value) for value in header[0][13][1:]),features)
+                layout=extension_properties.data_layout(kind,self.platform)
+                actual,expected=(native.Parser(raw.decode('utf-8-sig')).documents()
+                                 for raw in (native.inflate(body),witness[oid]))
+                for documents,(field_length,column_length),fill in (
+                        (actual,lengths,column_fill[0] if column_fill else None),
+                        (expected,(10,10),column_fill[1] if column_fill else None)):
+                    records=extension_properties.verified_data_collections(documents,groups,features,layout,oid,kind)
+                    field,=records['Attribute'][2:]
+                    table,=records['TabularSection'][2:]
+                    inherited_column,_=native_tabular.attributes(table)
+                    for entry,length in ((field,field_length),(inherited_column,column_length)):
+                        arms=['{"S",'+str(length)+',1}']
+                        if documents is actual and reference_type is not None:
+                            if entry is field:
+                                arms=[]
+                            arms.append('{"#",'+reference_type+'}')
+                        pattern=native_features.attribute_pattern(entry)
+                        self.assertEqual(native.render(pattern),'{"Pattern",'+','.join(arms)+'}')
+                        pattern.clear()
+                    # Designer XML import also supplies its own default fill value for the hidden column type.
+                    if fill is not None:
+                        self.assertEqual(native.render(inherited_column[0][1][19]),fill)
+                        inherited_column[0][1][19]=native.atom(0)
+                self.assertEqual(native.render(actual),native.render(expected))
 
     def test_prepares_own_data_in_an_adopted_exchange_plan(self):
         import configuration_export
@@ -8416,6 +10818,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         empty=fixtures/'cfe_adopted_catalog_and_renamed_document_851.cfe'
         own=fixtures/'cfe_first_adopted_integration_service_851.cfe'
         mixed=fixtures/'cfe_adopted_integration_channels_after_851.cfe'
+        provider=fixtures/'cf_adopted_integration_channels_main_851.cf'
         root=extension_image.read(empty).manifest.root_id
         service='c82474d9-f908-40c3-9c7d-85f9877060a5'
         channel='c8f083e6-825a-43fd-930a-6aab71e61144'
@@ -8434,11 +10837,14 @@ class ExtensionPreparationTests(unittest.TestCase):
                 extension_preparation.reverse_export(compiler,target,self.platform,self.working)
             return self.extension_names()
 
-        for label,target,resource,features in (('from-xml',own,None,[channel]),('from-cfe',mixed,mixed,[inherited,channel])):
+        for label,target,resource,main_cf,features in (
+                ('from-xml',own,None,None,[channel]),
+                ('from-cfe',mixed,mixed,None,[inherited,channel]),
+                ('from-xml-with-provider',mixed,None,provider,[inherited,channel])):
             with self.subTest(route=label):
                 names=case(label,empty,target)
                 result,planned=self.prepare_and_plan(
-                    root_owner,names,created={service:'IntegrationService'},resource_cf=resource,
+                    root_owner,names,created={service:'IntegrationService'},resource_cf=resource,main_cf=main_cf,
                     relations={service:{root:1}})
                 self.assertEqual(result['plan']['native_records'],dict(added=[service],removed=[],changed=[root]))
                 self.assertEqual(planned['plan']['capture_ids'],[root])
@@ -8447,9 +10853,26 @@ class ExtensionPreparationTests(unittest.TestCase):
                 self.assertEqual([native.val(value) for value in header[0][13][1:]],features)
                 docs=native.Parser(native.inflate(body).decode('utf-8-sig')).documents()
                 self.assertEqual(extension_registration_target(compiled_graph.common_identity(docs,service)),source_binding)
-                if resource:
+                if inherited in features:
                     self.assertEqual(extension_registration_target(compiled_graph.common_identity(docs,inherited)),
                                      channel_binding)
+                    with extension_image.open_records(mixed,extension_image.read(mixed)) as native_records:
+                        expected=native.Parser(native_records[service].decode('utf-8-sig')).documents()
+                    self.assertEqual(native.render(docs),native.render(expected))
+
+        names=case('wrong-main',empty,mixed)
+        with self.assertRaisesRegex(CLIError,'Main CF does not register the adopted IntegrationService'):
+            self.prepare_and_plan(root_owner,names,created={service:'IntegrationService'},
+                                  main_cf=fixtures/'cf_adopted_renamed_document_main_851.cf')
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
+        names=case('wrong-channel',empty,mixed)
+        declaration=self.working/'IntegrationServices/AddressedChannels.xml'
+        raw=declaration.read_bytes().replace(channel_binding.encode(),b'215f68bf-42e5-4816-b459-0a1c96e1c355',1)
+        declaration.write_bytes(raw)
+        with self.assertRaisesRegex(CLIError,'Main CF does not register the adopted IntegrationServiceChannel'):
+            self.prepare_and_plan(root_owner,names,created={service:'IntegrationService'},main_cf=provider)
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
         image=extension_image.read(mixed)
         with extension_image.open_records(mixed,image) as records:
@@ -8605,6 +11028,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         fixtures=Path(__file__).with_name('fixtures')
         empty=fixtures/'cfe_adopted_catalog_and_renamed_document_851.cfe'
         plain,reference=(fixtures/f'cfe_adopted_characteristic_type_{case}_851.cfe' for case in ('plain','reference'))
+        main=fixtures/'cf_adopted_type_owners_main_851.cf'
         root=extension_image.read(empty).manifest.root_id
         oid='a792130b-c986-4c09-9a05-ce0793cd78c2'
         doc='510a9dc5-dedc-4707-8baa-fa24893395c3'
@@ -8624,6 +11048,7 @@ class ExtensionPreparationTests(unittest.TestCase):
             return self.extension_names()
 
         cases=(('adopt',empty,plain,plain),('adopt-with-type',empty,reference,reference),
+               ('adopt-xml',empty,plain,None),('adopt-xml-with-type',empty,reference,None),
                ('extend-xml',plain,reference,None),('extend-native',plain,reference,reference),
                ('clear-xml',reference,plain,None))
         observed_bodies={}
@@ -8637,7 +11062,8 @@ class ExtensionPreparationTests(unittest.TestCase):
                 incoming={oid:{doc:0}} if base==reference else None
                 relations={root:1,**({doc:0} if target==reference else {})}
                 result,planned=self.prepare_and_plan(
-                    owners,names,created=chart if created else (),resource_cf=resource,incoming=incoming,
+                    owners,names,created=chart if created else (),resource_cf=resource,
+                    main_cf=main if label.startswith('adopt-xml') else None,incoming=incoming,
                     relations={oid:relations})
                 self.assertEqual(result['plan']['native_records'],dict(
                     added=[oid] if created else [],removed=[],changed=list(owners)))
@@ -8656,6 +11082,8 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertEqual(metadata_type_references.type_ids(pattern),{doc_type})
                 else:
                     self.assertIsNone(pattern)
+        self.assertEqual(observed_bodies['adopt-xml'],observed_bodies['adopt'])
+        self.assertEqual(observed_bodies['adopt-xml-with-type'],observed_bodies['adopt-with-type'])
         self.assertEqual(observed_bodies['extend-xml'],observed_bodies['extend-native'])
         self.assertEqual(observed_bodies['clear-xml'],observed_bodies['adopt'])
 
@@ -9313,6 +11741,274 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(result['plan']['native_records'],dict(added=[],removed=[],changed=sorted((table,form+'.0'))))
         self.assertCountEqual(plan['plan']['capture_ids'],owners)
 
+    def test_plans_local_form_on_an_adopted_external_table(self):
+        from agent_cli import CLIError
+        import configuration_export
+        import extension_grouped_properties
+        import external_data
+        from native_storage_file import FileStorage
+        import xml_namespaces
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        without=fixtures/'cfe_adopted_external_table_851.cfe'
+        with_form=fixtures/'cfe_adopted_external_table_form_851.cfe'
+        before,after=work/'xml-before',work/'xml-after'
+        options=dict(backend='ibcmd',executable=EXE,base_cf=str(without))
+        with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+            extension_preparation.reverse_export(compiler,without,self.platform,before)
+            extension_preparation.reverse_export(compiler,with_form,self.platform,after)
+        _,_,inventory,_=configuration_export.inventory(after,file_backed=True)
+        table,=(oid for oid,row in inventory.items() if row['kind']=='Table')
+        provider=inventory[table]['parent_id']
+        form,=(oid for oid,row in inventory.items() if row['kind']=='Form' and row['parent_id']==table)
+        stream=form+'.0'
+        names={oid:row['name'] for oid,row in inventory.items()}
+        with extension_image.open_records(with_form,extension_image.read(with_form)) as records:
+            expected_form,expected_layout=records[form],records[stream]
+
+        for action,base,donor,xml in (('add',without,with_form,after),('remove',with_form,without,before)):
+            with extension_image.open_records(base,extension_image.read(base)) as source, \
+                    extension_image.open_records(donor,extension_image.read(donor)) as target:
+                previous,expected=(native.Parser(records[table].decode('utf-8-sig')).documents()
+                                   for records in (source,target))
+            extension_grouped_properties.align_registration_order(previous,expected,table,names[table],self.platform)
+            adding=action=='add'
+            for mode in ('xml','native'):
+                with self.subTest(action=action,mode=mode):
+                    self.folder=work/(action+'-'+mode)
+                    self.folder.mkdir()
+                    self.base,self.working=base,xml
+                    owners={table:'Table'} if adding else {table:'Table',form:'TableForm'}
+                    relations={table:{provider:1,form:1},form:{table:1}} if adding else {table:{provider:1}}
+                    result,plan=self.prepare_and_plan(owners,names,resource_cf=donor if mode=='native' else None,
+                        created={form:'TableForm'} if adding else (),removed=() if adding else {form},
+                        relations=relations,expected_bodies={table:expected})
+                    self.assertEqual(result['plan']['native_records'],dict(added=[form,stream] if adding else [],
+                        removed=[] if adding else [form,stream],changed=[table]))
+                    self.assertCountEqual(plan['plan']['capture_ids'],owners)
+                    if adding:
+                        index=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                        (_,_,body,packed),=external_data.iter_native(index,{form},partial_externals=True)
+                        self.assertEqual(native.inflate(body),expected_form)
+                        self.assertEqual(native.inflate(packed[stream]),expected_layout)
+
+        self.folder=work/'form-with-field-edit'
+        self.base=without
+        self.working=self.folder/'xml'
+        shutil.copytree(after,self.working)
+        declaration=self.working/inventory[table]['path']
+        text=declaration.read_text(encoding='utf-8-sig')
+        tree,scopes=xml_namespaces.parse(text)
+        q=configuration_export.Q
+        field,=tree[0].findall(q+'ChildObjects/'+q+'Field')
+        comment='A field comment in the same version as the form'
+        field.find(q+'Properties/'+q+'Comment').text=comment
+        declaration.write_text(xml_namespaces.render(tree,text,scopes),encoding='utf-8')
+        with extension_image.open_records(without,extension_image.read(without)) as source, \
+                extension_image.open_records(with_form,extension_image.read(with_form)) as target:
+            previous,expected=(native.Parser(records[table].decode('utf-8-sig')).documents()
+                               for records in (source,target))
+        extension_grouped_properties.align_registration_order(previous,expected,table,names[table],self.platform)
+        compiled_graph.common_identity(expected,field.get('uuid'))[4]=native.atom(comment,True)
+        result,plan=self.prepare_and_plan({table:'Table'},names,created={form:'TableForm'},
+            relations={table:{provider:1,form:1},form:{table:1}},expected_bodies={table:expected})
+        self.assertEqual(result['plan']['native_records'],dict(added=[form,stream],removed=[],changed=[table]))
+        self.assertEqual(plan['plan']['capture_ids'],[table])
+
+        self.folder=work/'changed-provider'
+        self.folder.mkdir()
+        self.working=self.folder/'xml'
+        donor=self.folder/'changed-provider.cfe'
+        image=extension_image.read(with_form)
+        with extension_image.open_records(with_form,image) as records:
+            docs=native.Parser(records[provider].decode('utf-8-sig')).documents()
+        compiled_graph.common_identity(docs,provider)[-2]=native.atom('876c54b1-ef24-4b6c-821a-5947c5a123d4')
+        extension_image.install_records(with_form,image,donor,{provider:native.native_body_bytes(docs)})
+        with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+            extension_preparation.reverse_export(compiler,donor,self.platform,self.working)
+        with self.assertRaisesRegex(CLIError,'Unsupported stored object creation'):
+            self.prepare_and_plan({table:'Table'},names,resource_cf=donor,created={form:'TableForm'})
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
+    def test_recovers_and_plans_adopted_external_table(self):
+        import configuration_export
+        import extension_property_states
+        import xml_compare
+
+        fixtures=Path(__file__).with_name('fixtures')
+        self.base=fixtures/'cfe_adopted_external_table_851.cfe'
+        path='ExternalDataSources/CRSWholeExternalSourceBranch/Tables/CRSNewExternalTable.xml'
+        reference=(fixtures/'cfe_adopted_external_table_designer_851.xml').read_bytes()
+        table='62c37363-bd73-51c8-9dcb-18e2b83569e6'
+        field='fd6be132-1126-5a75-9880-2e2a17302db6'
+        image=extension_image.read(self.base)
+        with extension_image.open_records(self.base,image) as records:
+            body=records[table]
+        options=dict(backend='ibcmd',executable=EXE,base_cf=str(self.base))
+        with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+            files,_=extension_preparation.reverse_export(compiler,self.base,self.platform,self.folder/'original')
+            self.assertTrue(xml_compare.file_equal(path,reference,files[path]))
+            _,_,inventory,_=configuration_export.inventory(files.base,files=files,file_backed=True)
+            self.assertEqual(inventory[table]['path'],path)
+            names={key:row['name'] for key,row in inventory.items()}
+
+            invalid=self.folder/'unknown-state.cfe'
+            docs=native.Parser(body.decode('utf-8-sig')).documents()
+            common=compiled_graph.common_identity(docs,field)
+            updated=extension_property_states.write_states(docs,common,{'ef5456f3-5454-4856-8428-cda3af11e2a0':'3'})
+            extension_image.install_records(self.base,image,invalid,{table:updated})
+            with self.assertRaisesRegex(ibcmd_backend.CompilationRejected,'extension export does not know'):
+                extension_preparation.reverse_export(compiler,invalid,self.platform,self.folder/'rejected')
+            self.assertFalse((self.folder/'rejected'/path).exists())
+
+            donor=self.folder/'with-adopted-table-comment.cfe'
+            docs=native.Parser(body.decode('utf-8-sig')).documents()
+            common=compiled_graph.common_identity(docs,table)
+            common[4]=native.atom('A verified adopted table comment',True)
+            for identity in (common,compiled_graph.common_identity(docs,field)):
+                # Designer can save the same property states in a different order.
+                identity[7:-2]=identity[9:-2]+identity[7:9]
+            extension_image.install_records(self.base,image,donor,{table:native.native_body_bytes(docs)})
+            self.working=self.folder/'working-table'
+            edited,_=extension_preparation.reverse_export(compiler,donor,self.platform,self.working)
+            expected=reference.replace(b'<Comment/>',b'<Comment>A verified adopted table comment</Comment>',1)
+            self.assertTrue(xml_compare.file_equal(path,expected,edited[path]))
+        result,plan=self.prepare_and_plan({table:'Table'},names,resource_cf=donor,expected_bodies={table:docs})
+        self.assertEqual(result['plan']['native_records'],dict(added=[],removed=[],changed=[table]))
+        self.assertEqual(plan['plan']['capture_ids'],[table])
+
+    def test_compiles_adopted_external_table_headers_from_xml(self):
+        from agent_cli import CLIError
+        import configuration_export
+        import xml_namespaces
+
+        work=self.folder
+        self.base=Path(__file__).with_name('fixtures')/'cfe_adopted_external_table_851.cfe'
+        table='62c37363-bd73-51c8-9dcb-18e2b83569e6'
+        original=work/'xml-original'
+        options=dict(backend='ibcmd',executable=EXE,base_cf=str(self.base))
+        with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+            files,_=extension_preparation.reverse_export(compiler,self.base,self.platform,original)
+        _,_,inventory,_=configuration_export.inventory(files.base,files=files,file_backed=True)
+        names={oid:row['name'] for oid,row in inventory.items()}
+        path=inventory[table]['path']
+        module,=(oid for oid,row in inventory.items() if row['kind']=='CommonModule')
+        module_path=inventory[module]['path'][:-4]+'/Ext/Module.bsl'
+        q=configuration_export.Q
+        v8='{'+xml_namespaces.CORE+'}'
+        comment='A comment compiled from XML'
+        synonym='Таблица расширения'
+        text=files[path].decode('utf-8-sig')
+        tree,scopes=xml_namespaces.parse(text)
+        properties=tree[0].find(q+'Properties')
+        properties.find(q+'Comment').text=comment
+        item=ET.SubElement(properties.find(q+'Synonym'),v8+'item')
+        ET.SubElement(item,v8+'lang').text='ru'
+        ET.SubElement(item,v8+'content').text=synonym
+        edited=xml_namespaces.render(tree,text,scopes).encode('utf-8')
+
+        with extension_image.open_records(self.base,extension_image.read(self.base)) as records:
+            expected=native.Parser(records[table].decode('utf-8-sig')).documents()
+        common=compiled_graph.common_identity(expected,table)
+        common[3]=[native.atom(1),native.atom('ru',True),native.atom(synonym,True)]
+        common[4]=native.atom(comment,True)
+
+        for label,table_edit,module_edit in (('header',True,False),('combined',True,True),('retained',False,True)):
+            with self.subTest(case=label):
+                self.folder=work/label
+                self.working=self.folder/'xml'
+                shutil.copytree(original,self.working)
+                owners={}
+                changed=[]
+                if table_edit:
+                    (self.working/path).write_bytes(edited)
+                    owners[table]='Table'
+                    changed.append(table)
+                if module_edit:
+                    bsl=self.working/module_path
+                    bsl.write_bytes(bsl.read_bytes()+b'\r\n// Additional scenario\r\n')
+                    owners[module]='CommonModule'
+                    changed.append(module+'.0')
+                result,plan=self.prepare_and_plan(owners,names,expected_bodies={table:expected} if table_edit else None)
+                self.assertEqual(result['plan']['native_records'],dict(added=[],removed=[],changed=sorted(changed)))
+                self.assertCountEqual(plan['plan']['capture_ids'],owners)
+
+        self.folder=work/'other-properties'
+        self.working=self.folder/'xml'
+        shutil.copytree(original,self.working)
+        field,=tree[0].findall(q+'ChildObjects/'+q+'Field')
+        field.find(q+'Properties/'+q+'ReadOnly').text='true'
+        (self.working/path).write_text(xml_namespaces.render(tree,text,scopes),encoding='utf-8')
+        with self.assertRaisesRegex(CLIError,'ExternalDataSource requires a child codec'):
+            self.prepare_and_plan({table:'Table'},names)
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
+    def test_compiles_adopted_external_field_presentations(self):
+        from agent_cli import CLIError
+        import configuration_export
+        import extension_grouped_properties
+        import xml_namespaces
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        self.base=fixtures/'cfe_adopted_external_table_851.cfe'
+        witness=(fixtures/'cfe_adopted_external_field_presentations_851.txt').read_bytes()
+        table='62c37363-bd73-51c8-9dcb-18e2b83569e6'
+        original=work/'xml-original'
+        options=dict(backend='ibcmd',executable=EXE,base_cf=str(self.base))
+        with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+            files,_=extension_preparation.reverse_export(compiler,self.base,self.platform,original)
+        _,_,inventory,_=configuration_export.inventory(files.base,files=files,file_backed=True)
+        names={oid:row['name'] for oid,row in inventory.items()}
+        path=inventory[table]['path']
+        image=extension_image.read(self.base)
+        with extension_image.open_records(self.base,image) as records:
+            prior=native.Parser(records[table].decode('utf-8-sig')).documents()
+
+        q=configuration_export.Q
+        v8='{'+xml_namespaces.CORE+'}'
+        text=files[path].decode('utf-8-sig')
+        tree,scopes=xml_namespaces.parse(text)
+        field,=tree[0].findall(q+'ChildObjects/'+q+'Field')
+        properties=field.find(q+'Properties')
+        properties.find(q+'Comment').text='Comment on an adopted field'
+        for name,value in {'Synonym':'Имя поля','Format':'ЧГ=0','EditFormat':'ЧДЦ=2','ToolTip':'Подсказка поля'}.items():
+            item=ET.SubElement(properties.find(q+name),v8+'item')
+            ET.SubElement(item,v8+'lang').text='ru'
+            ET.SubElement(item,v8+'content').text=value
+
+        table_comment=tree[0].find(q+'Properties/'+q+'Comment')
+        for label in ('xml','native','combined'):
+            with self.subTest(case=label):
+                self.folder=work/label
+                self.working=self.folder/'xml'
+                shutil.copytree(original,self.working)
+                table_comment.text='Combined table comment' if label=='combined' else None
+                (self.working/path).write_text(xml_namespaces.render(tree,text,scopes),encoding='utf-8')
+                expected=native.Parser(witness.decode('utf-8-sig')).documents()
+                donor=None
+                if label=='native':
+                    donor=self.folder/'native-donor.cfe'
+                    extension_image.install_records(self.base,image,donor,{table:witness})
+                else:
+                    extension_grouped_properties.align_registration_order(prior,expected,table,names[table],self.platform)
+                if label=='combined':
+                    compiled_graph.common_identity(expected,table)[4]=native.atom(table_comment.text,True)
+                result,plan=self.prepare_and_plan({table:'Table'},names,resource_cf=donor,expected_bodies={table:expected})
+                self.assertEqual(result['plan']['native_records'],dict(added=[],removed=[],changed=[table]))
+                self.assertEqual(plan['plan']['capture_ids'],[table])
+
+        self.folder=work/'controlled-field'
+        self.working=self.folder/'xml'
+        shutil.copytree(original,self.working)
+        table_comment.text=None
+        properties.find(q+'ReadOnly').text='true'
+        (self.working/path).write_text(xml_namespaces.render(tree,text,scopes),encoding='utf-8')
+        with self.assertRaisesRegex(CLIError,'ExternalDataSource requires a child codec'):
+            self.prepare_and_plan({table:'Table'},names)
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
     def test_plans_native_extension_tables_under_two_owners(self):
         import configuration_export
 
@@ -9346,6 +12042,73 @@ class ExtensionPreparationTests(unittest.TestCase):
             relations={provider:{root:1,cube:1},cube:{provider:1}})
         self.assertEqual(result['plan']['native_records'],dict(added=[],removed=sorted(tables),changed=sorted(owners)))
         self.assertCountEqual(plan['plan']['capture_ids'],owners|tables)
+
+    def test_adopts_and_removes_extension_external_source_from_native_target(self):
+        from agent_cli import CLIError
+        import compiled_graph
+        import configuration_export
+        import native_configuration_reader
+        import native_object_reader
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        before,after=(fixtures/f'cfe_adopted_external_source_{name}_851.cfe' for name in ('before','after'))
+        original,witness=map(extension_image.read,(before,after))
+        root=original.manifest.root_id
+        target=work/'native-target.cfe'
+        # Both packages retain the pre-existing common module.
+        extension_image.restore_packed(before,original,after,witness,
+            set(extension_image.delta(original,witness)['changed'])-{root},target)
+        images={'before':before,'after':target}
+        exports={name:work/name for name in images}
+        for name,path in images.items():
+            options=dict(backend='ibcmd',executable=EXE,base_cf=str(path))
+            with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                extension_preparation.reverse_export(compiler,path,self.platform,exports[name])
+        inventory=configuration_export.inventory(exports['after'])[2]
+        provider,=(oid for oid,row in inventory.items() if row['kind']=='ExternalDataSource')
+        kind=inventory[provider]['kind']
+        names={oid:row['name'] for oid,row in inventory.items()}
+        field=configuration_export.Q+'Properties/'+configuration_export.Q+'ExtendedConfigurationObject'
+        adopted_id=inventory[provider]['node'].findtext(field)
+        self.assertTrue(adopted_id and adopted_id!=provider)
+
+        for adding in (True,False):
+            self.folder=work/('add' if adding else 'remove')
+            self.folder.mkdir()
+            self.base=before if adding else target
+            self.working=exports['after' if adding else 'before']
+            owners={root:'Configuration'} if adding else {root:'Configuration',provider:kind}
+            options=(dict(created={provider:kind},relations={provider:{root:1}},resource_cf=target)
+                     if adding else dict(removed={provider:kind}))
+            result,planned=self.prepare_and_plan(owners,names,**options)
+            self.assertEqual(result['plan']['native_records'],dict(added=[provider] if adding else [],
+                removed=[] if adding else [provider],changed=[root]))
+            self.assertCountEqual(planned['plan']['capture_ids'],owners)
+            packet=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+            self.assertEqual(packet.entries.keys(),{root,provider} if adding else {root})
+            (_,_,packed,_),=iter_native(packet,{root},partial_externals=True)
+            groups=native_configuration_reader.stored_collections(
+                native.Parser(native.inflate(packed).decode('utf-8-sig')).documents(),root,self.platform,include_extension=True)
+            self.assertEqual(groups.get(metadata_identifiers.class_id(kind),[]),[provider] if adding else [])
+            if adding:
+                (_,_,packed,streams),=iter_native(packet,{provider},partial_externals=True)
+                self.assertEqual(streams,{})
+                body=native.inflate(packed)
+                with extension_image.open_records(after,witness) as records:
+                    self.assertEqual(body,records[provider])
+                docs=native.Parser(body.decode('utf-8-sig')).documents()
+                common=compiled_graph.common_identity(docs,provider)
+                self.assertEqual(native_object_reader.extension_registration_target(common),adopted_id)
+
+        self.folder=work/'retained-reference'
+        self.folder.mkdir()
+        common_form=next(iter(self.form)).partition('.')[0]
+        with self.assertRaisesRegex(CLIError,'Final extension has incoming deletion references'):
+            self.prepare_and_plan(owners,names,removed={provider:kind},incoming={common_form:{provider:0}})
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_plans_extension_external_source_with_inline_functions(self):
         import bootstrap_context
@@ -9413,6 +12176,275 @@ class ExtensionPreparationTests(unittest.TestCase):
         result,planned=self.prepare_and_plan({root:'Configuration',**owner},names,removed=owner)
         self.assertEqual(result['plan']['native_records'],dict(added=[],removed=[oid],changed=[root]))
         self.assertCountEqual(planned['plan']['capture_ids'],[root,oid])
+
+    def test_plans_adopted_xdto_package_with_service_and_optional_schema(self):
+        from agent_cli import CLIError
+        import configuration_export
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        images={name:fixtures/f'cfe_adopted_xdto_{name}_851.cfe' for name in ('before','inherited','with_schema')}
+        original=extension_image.read(images['before'])
+        root=original.manifest.root_id
+        exports={name:work/name for name in images}
+        for name,path in images.items():
+            if name!='before':
+                witness=extension_image.read(path)
+                target=work/f'{name}-target.cfe'
+                unrelated=set(extension_image.delta(original,witness)['changed'])-{root}
+                extension_image.restore_packed(images['before'],original,path,witness,unrelated,target)
+                images[name]=path=target
+            options=dict(backend='ibcmd',executable=EXE,base_cf=str(path))
+            with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                extension_preparation.reverse_export(compiler,path,self.platform,exports[name])
+        inventory=configuration_export.inventory(exports['with_schema'])[2]
+        package,service=(next(oid for oid,row in inventory.items() if row['kind']==kind)
+                         for kind in ('XDTOPackage','WebService'))
+        created={package:'XDTOPackage',service:'WebService'}
+        owners={root:'Configuration',**created}
+        relations={package:{root:1},service:{root:1,package:0}}
+        names={oid:row['name'] for oid,row in inventory.items()}
+        package_stream,service_stream=package+'.0',service+'.0'
+
+        for left,right in (('before','inherited'),('before','with_schema'),('with_schema','before')):
+            with self.subTest(target=right):
+                self.folder=work/f'prepare-{right}'
+                self.folder.mkdir()
+                self.base=images[left]
+                self.working=exports[right]
+                adding=left=='before'
+                active={root:'Configuration'} if adding else owners
+                options=dict(created=created,relations=relations) if adding else dict(removed=created)
+                result,planned=self.prepare_and_plan(active,names,**options,resource_cf=images[right])
+                streams={service_stream,package_stream} if 'with_schema' in (left,right) else {service_stream}
+                keys=sorted(created.keys()|streams)
+                self.assertEqual(result['plan']['native_records'],dict(added=keys if adding else [],
+                    removed=[] if adding else keys,changed=[root]))
+                self.assertCountEqual(planned['plan']['capture_ids'],active)
+                packet=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                self.assertEqual(packet.entries.keys(),owners.keys() if adding else {root})
+                if adding:
+                    with extension_image.open_records(images[right],extension_image.read(images[right])) as target:
+                        for oid,_,body,owned in iter_native(packet,created.keys(),partial_externals=True):
+                            self.assertEqual(native.inflate(body),target[oid])
+                            self.assertEqual(owned.keys(),streams & {oid+'.0'})
+                            for key,raw in owned.items():
+                                self.assertEqual(native.inflate(raw),target[key])
+
+        self.folder=work/'retained-reference'
+        self.folder.mkdir()
+        common_form=next(iter(self.form)).partition('.')[0]
+        with self.assertRaisesRegex(CLIError,'Final extension has incoming deletion references'):
+            self.prepare_and_plan(owners,names,removed=created,resource_cf=images['before'],
+                                  incoming={common_form:{package:0}})
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
+        self.folder=work/'different-namespace'
+        self.folder.mkdir()
+        self.base=images['before']
+        self.working=exports['with_schema']
+        declaration=self.working/inventory[package]['path']
+        original_xml=declaration.read_bytes()
+        changed=original_xml.replace(b'<Namespace>urn:crs:addressed-messages</Namespace>',b'<Namespace>urn:other</Namespace>')
+        self.assertNotEqual(changed,original_xml)
+        declaration.write_bytes(changed)
+        with self.assertRaisesRegex(CLIError,'CFE reverse export differs from target: XDTOPackages'):
+            self.prepare_and_plan({root:'Configuration'},names,created=created,resource_cf=images['with_schema'])
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
+    def test_prepares_first_adopted_xdto_from_xml(self):
+        from agent_cli import CLIError
+        import configuration_export
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        main=fixtures/'cf_adopted_xdto_main_851.cf'
+        self.base=fixtures/'cfe_adopted_xdto_before_851.cfe'
+        root=extension_image.read(self.base).manifest.root_id
+        for variant in ('inherited','with_schema'):
+            with self.subTest(variant=variant):
+                self.folder=work/variant
+                self.folder.mkdir()
+                self.working=self.folder/'target'
+                expected=fixtures/f'cfe_adopted_xdto_{variant}_851.cfe'
+                image=extension_image.read(expected)
+                options=dict(backend='ibcmd',executable=EXE,base_cf=str(expected))
+                with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                    extension_preparation.reverse_export(compiler,expected,self.platform,self.working)
+                inventory=configuration_export.inventory(self.working)[2]
+                package,service=(next(key for key,row in inventory.items() if row['kind']==kind)
+                                 for kind in ('XDTOPackage','WebService'))
+                names={key:row['name'] for key,row in inventory.items()}
+                created={package:'XDTOPackage',service:'WebService'}
+                relations={package:{root:1},service:{root:1,package:0}}
+                result,plan=self.prepare_and_plan({root:'Configuration'},names,created=created,relations=relations,main_cf=main)
+                streams={service+'.0'}
+                if variant=='with_schema':
+                    streams.add(package+'.0')
+                self.assertEqual(result['plan']['native_records'],dict(added=sorted(created.keys()|streams),
+                    removed=[],changed=[root]))
+                self.assertEqual(plan['plan']['capture_ids'],[root])
+                packet=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                self.assertEqual(packet.entries.keys(),created.keys()|{root})
+                (_,_,body,owned),=iter_native(packet,{package},partial_externals=True)
+                with extension_image.open_records(expected,image) as witness:
+                    self.assertEqual(native.inflate(body),witness[package])
+                    self.assertEqual(owned.keys(),streams-{service+'.0'})
+                    for key,data in owned.items():
+                        self.assertEqual(native.inflate(data),witness[key])
+
+        declaration=self.working/inventory[package]['path']
+        content=declaration.read_bytes()
+        binding=b'7c8cfbd2-322f-4954-baa1-612acc492d4a'
+        self.assertIn(binding,content)
+        declaration.write_bytes(content.replace(binding,b'7c8cfbd2-322f-4954-baa1-612acc492d4b'))
+        self.folder=work/'incorrect-binding'
+        self.folder.mkdir()
+        with self.assertRaisesRegex(CLIError,'Main CF does not register the adopted XDTOPackage'):
+            self.prepare_and_plan({root:'Configuration'},names,created=created,main_cf=main)
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+        declaration.write_bytes(content)
+        schema=declaration.with_suffix('')/'Ext/Package.bin'
+        raw=schema.read_bytes()
+        reformatted=raw.replace(b'><valueType',b'>\r\n  <valueType')
+        self.assertNotEqual(reformatted,raw)
+        schema.write_bytes(reformatted)
+        self.folder=work/'reformatted-schema'
+        self.folder.mkdir()
+        self.prepare_and_plan({root:'Configuration'},names,created=created,relations=relations,main_cf=main)
+        packet=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+        (_,_,_,owned),=iter_native(packet,{package},partial_externals=True)
+        self.assertEqual(native.inflate(owned[package+'.0']),reformatted)
+        schema.write_bytes(raw.replace(b'TextValue',b'OtherType'))
+        self.folder=work/'incorrect-schema'
+        self.folder.mkdir()
+        with self.assertRaisesRegex(CLIError,'Local XDTO schema differs from the adopted package in main CF'):
+            self.prepare_and_plan({root:'Configuration'},names,created=created,main_cf=main)
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
+    def test_switches_adopted_xdto_schema_with_retained_service(self):
+        from agent_cli import CLIError
+        import configuration_export
+        import extension_property_states as states
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+        from repository_metadata import stream_versions
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        images={name:fixtures/f'cfe_adopted_xdto_{name}_851.cfe' for name in ('inherited','with_schema')}
+        exports={name:work/name for name in images}
+        for name,path in images.items():
+            options=dict(backend='ibcmd',executable=EXE,base_cf=str(path))
+            with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                extension_preparation.reverse_export(compiler,path,self.platform,exports[name])
+        inventory=configuration_export.inventory(exports['with_schema'])[2]
+        package,=(oid for oid,row in inventory.items() if row['kind']=='XDTOPackage')
+        service,=(oid for oid,row in inventory.items() if row['kind']=='WebService')
+        names={oid:row['name'] for oid,row in inventory.items()}
+        owners={package:'XDTOPackage'}
+        package_stream=package+'.0'
+        path=inventory[package]['path']
+        self.assertEqual((exports['inherited']/path).read_bytes(),(exports['with_schema']/path).read_bytes())
+        root=extension_image.read(images['inherited']).manifest.root_id
+        relations={package:{root:1},service:{root:1,package:0}}
+
+        for left,right in (('inherited','with_schema'),('with_schema','inherited')):
+            for use_donor in (True,False):
+                with self.subTest(target=right,use_donor=use_donor):
+                    self.folder=work/f'prepare-{right}-{use_donor}'
+                    self.folder.mkdir()
+                    self.base=images[left]
+                    self.working=exports[right]
+                    adding=right=='with_schema'
+                    options=dict(resource_cf=images[right]) if use_donor else {}
+                    result,plan=self.prepare_and_plan(owners,names,incoming=relations,**options)
+                    self.assertEqual(result['plan']['native_records'],dict(added=[package_stream] if adding else [],
+                        removed=[] if adding else [package_stream],changed=[package]))
+                    self.assertEqual(result['plan']['verified_xdto_streams'],[package_stream])
+                    self.assertEqual(plan['plan']['capture_ids'],[package])
+                    packet=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                    self.assertEqual(packet.entries.keys(),owners.keys())
+                    (_,header,body,streams),=iter_native(packet,{package},partial_externals=True)
+                    with extension_image.open_records(images[right],extension_image.read(images[right])) as target:
+                        self.assertEqual(native.inflate(body),target[package])
+                        self.assertEqual(streams.keys(),{package_stream} if adding else set())
+                        if adding:
+                            self.assertEqual(native.inflate(streams[package_stream]),target[package_stream])
+                    self.assertEqual(stream_versions(header[0]),{name:hashlib.sha1(raw).hexdigest() for name,raw in streams.items()})
+
+        self.folder=work/'hidden-state-edit'
+        self.folder.mkdir()
+        self.base=images['inherited']
+        self.working=exports['with_schema']
+        target=images['with_schema']
+        target_image=extension_image.read(target)
+        with extension_image.open_records(target,target_image) as records:
+            docs,common,_,flags=states.native_state(records[package],package)
+        self.assertEqual(flags[states.BASE_OBJECT_STATE],'2')
+        changed=states.write_states(docs,common,{states.BASE_OBJECT_STATE:'3'})
+        donor=self.folder/'changed-hidden-state.cfe'
+        extension_image.install_records(target,target_image,donor,{package:changed})
+        with self.assertRaisesRegex(CLIError,'Compiled extension body changed outside verified properties'):
+            self.prepare_and_plan(owners,names,resource_cf=donor)
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
+    def test_compiles_xml_changes_with_retained_adopted_xdto(self):
+        import configuration_export
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+        from repository_metadata import stream_versions
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        for variant,edit_schema in (('inherited',False),('with_schema',False),('with_schema',True)):
+            with self.subTest(variant=variant,edit_schema=edit_schema):
+                self.folder=work/f'{variant}-{edit_schema}'
+                self.folder.mkdir()
+                self.base=fixtures/f'cfe_adopted_xdto_{variant}_851.cfe'
+                self.working=self.folder/'target'
+                options=dict(backend='ibcmd',executable=EXE,base_cf=str(self.base))
+                with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                    extension_preparation.reverse_export(compiler,self.base,self.platform,self.working)
+                inventory=configuration_export.inventory(self.working)[2]
+                package,=(oid for oid,row in inventory.items() if row['kind']=='XDTOPackage')
+                service,=(oid for oid,row in inventory.items() if row['kind']=='WebService')
+                names={oid:row['name'] for oid,row in inventory.items()}
+                image=extension_image.read(self.base)
+                root=image.manifest.root_id
+                relationships={package:{root:1},service:{root:1,package:0}}
+                if edit_schema:
+                    stream=package+'.0'
+                    path=(self.working/inventory[package]['path']).with_suffix('')/'Ext/Package.bin'
+                    expected=path.read_bytes().replace(b'</package>',
+                        b'<valueType name="NewValue" base="xs:string"/></package>')
+                    path.write_bytes(expected)
+                    owners={package:'XDTOPackage'}
+                    changes=[stream]
+                else:
+                    path=self.working/inventory[service]['path']
+                    raw=path.read_bytes()
+                    self.assertIn(b'<Comment/>',raw)
+                    path.write_bytes(raw.replace(b'<Comment/>',b'<Comment>CRS retained XDTO</Comment>',1))
+                    owners={service:'WebService'}
+                    changes=[service]
+                result,plan=self.prepare_and_plan(owners,names,incoming=relationships)
+                self.assertEqual(result['plan']['native_records'],dict(added=[],removed=[],changed=changes))
+                self.assertEqual(plan['plan']['capture_ids'],list(owners))
+                packet=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                self.assertEqual(packet.entries.keys(),owners.keys())
+                (_,header,body,streams),=iter_native(packet,set(owners),partial_externals=True)
+                if edit_schema:
+                    self.assertEqual(result['plan']['verified_xdto_streams'],[stream])
+                    with extension_image.open_records(self.base,image) as source:
+                        self.assertEqual(body,source.packed(package))
+                    self.assertEqual(streams.keys(),{stream})
+                    self.assertEqual(native.inflate(streams[stream]),expected)
+                    self.assertEqual(stream_versions(header[0]),{stream:hashlib.sha1(streams[stream]).hexdigest()})
 
     def test_plans_extension_web_service_and_its_xdto_package(self):
         from configuration_export import Q
@@ -9592,6 +12624,69 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(result['plan']['native_records'], dict(added=[], removed=records, changed=[root]))
         self.assertCountEqual(planned['plan']['capture_ids'], owners)
 
+    def test_extension_swap_review_identifies_changed_streams_at_reused_paths(self):
+        from test_ws_reference import DECLARATION, NAME, RENAMED, OLD_IMPORT, NEW_IMPORT, WSDL, write
+
+        scratch = self.folder
+        self.base = Path(__file__).with_name('fixtures')/'cfe_ws_reference_851.cfe'
+        def export(name):
+            self.working = scratch/name
+            subprocess.run([EXE, 'cf', 'export', str(self.base), str(self.working),
+                            '--platform', self.platform], check=True, capture_output=True)
+            return self.working
+
+        work = export('source')
+        # Keep the canonical headers of the platform fixture for stock CFE load.
+        original = (work/DECLARATION).read_bytes()
+        clone = re.sub(rb'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', lambda _:str(uuid.uuid4()).encode(),
+                       original.replace(NAME.encode(), RENAMED.encode()))
+        first, second = (ET.fromstring(raw)[0].get('uuid') for raw in (original, clone))
+        write(work, DECLARATION.replace(NAME, RENAMED), clone)
+        write(work, WSDL.replace(NAME, RENAMED), (work/WSDL).read_bytes().replace(b'1.xsd', b'2.xsd'))
+        write(work, NEW_IMPORT.replace(NAME, RENAMED), (work/OLD_IMPORT).read_bytes()+b'\n')
+        registration = b'<WSReference>'+NAME.encode()+b'</WSReference>'
+        config = work/'Configuration.xml'
+        config.write_bytes(config.read_bytes().replace(registration, registration+b'\r\n\t\t\t'+
+                           registration.replace(NAME.encode(), RENAMED.encode())))
+        extension_preparation.prepare(self.request())
+        self.base = self.output
+        work = export('pair')
+        names = self.extension_names()
+        owners = {first:'WSReference', second:'WSReference'}
+        renamed = {first:RENAMED, second:NAME}
+        config = work/'Configuration.xml'
+        temporary = self.rename_extension_declaration(config, work/DECLARATION, 'SwapTemporary')
+        self.rename_extension_declaration(config, work/DECLARATION.replace(NAME, RENAMED), NAME)
+        self.rename_extension_declaration(config, temporary, RENAMED)
+        definitions = [WSDL.replace(NAME, RENAMED), WSDL]
+        imports = [OLD_IMPORT.replace(NAME, RENAMED), NEW_IMPORT]
+        bundles = [((work/path).read_bytes(), (work/schema).read_bytes()) for path,schema in zip(definitions,imports)]
+        for edits in range(3):
+            with self.subTest(edits=edits):
+                self.folder = scratch/('plan-'+str(edits))
+                self.folder.mkdir()
+                if edits:
+                    index = edits-1
+                    wsdl, schema = bundles[1-index]
+                    write(work, definitions[index], wsdl)
+                    (work/imports[index]).unlink()
+                    write(work, (NEW_IMPORT.replace(NAME, RENAMED), OLD_IMPORT)[index], schema)
+                result, planned = self.prepare_and_plan(owners, names, renamed=renamed)
+                changed = set(owners) | {oid+'.0' for oid in (first,second)[:edits]}
+                self.assertEqual(result['plan']['native_records'], dict(added=[], removed=[], changed=sorted(changed)))
+                self.assertCountEqual(planned['plan']['capture_ids'], owners)
+                rows = result['files']
+                for index, name in enumerate(definitions):
+                    row, = [item for item in rows if item['path']==name]
+                    self.assertEqual((row['action'], row['previous_path'], row['content_changed']),
+                                     ('rename', definitions[1-index], index < edits))
+                actions = [item['action'] for item in rows if item['path'].endswith('.xsd')]
+                self.assertCountEqual(actions, ['rename']*(2-edits)+['delete','create']*edits)
+                diff = Path(result['diff_file']).read_bytes()
+                self.assertEqual(hashlib.sha256(diff).hexdigest(), result['diff_sha256'])
+                self.assertEqual(diff.count(b'rename from '), 6-edits)
+                self.assertNotIn(b'<xs:schema', diff)
+
     def test_plans_extension_ws_reference_with_owned_imports(self):
         from test_ws_reference import DECLARATION, NAME, NEW_IMPORT, OLD_IMPORT, WSDL
 
@@ -9734,6 +12829,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         empty=fixtures/'cfe_adopted_catalog_and_renamed_document_851.cfe'
         plain,controlled,reference=(fixtures/f'cfe_adopted_common_attribute_{case}_851.cfe'
                                     for case in ('plain','controlled','reference'))
+        main=fixtures/'cf_adopted_type_owners_main_851.cf'
         root=extension_image.read(empty).manifest.root_id
         oid='e162d7bc-2a3a-46a1-a39b-e3b9abcea014'
         doc='510a9dc5-dedc-4707-8baa-fa24893395c3'
@@ -9753,6 +12849,7 @@ class ExtensionPreparationTests(unittest.TestCase):
             return self.extension_names()
 
         cases=(('adopt',empty,plain,plain),('adopt-expanded',empty,reference,reference),
+               ('adopt-xml',empty,plain,None),('adopt-xml-expanded',empty,reference,None),
                ('control-xml',plain,controlled,None),('extend',plain,reference,reference),
                ('extend-xml',plain,reference,None),('extend-with-comment',plain,reference,None),('clear',reference,plain,plain),
                ('clear-xml',reference,plain,None),('mixed',reference,plain,None))
@@ -9777,7 +12874,8 @@ class ExtensionPreparationTests(unittest.TestCase):
                 incoming={oid:{doc:0}} if base==reference else None
                 relations={root:1,**({doc:0} if target==reference else {})}
                 result,planned=self.prepare_and_plan(
-                    owners,names,created=attribute if created else (),resource_cf=resource,incoming=incoming,
+                    owners,names,created=attribute if created else (),resource_cf=resource,
+                    main_cf=main if label.startswith('adopt-xml') else None,incoming=incoming,
                     relations={oid:relations})
                 self.assertEqual(result['plan']['native_records'],dict(
                     added=[oid] if created else [],removed=[],changed=sorted(owners)))
@@ -9799,9 +12897,55 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertEqual(metadata_type_references.type_ids(pattern),{doc_type})
                 else:
                     self.assertIsNone(pattern)
+        self.assertEqual(observed_bodies['adopt-xml'],observed_bodies['adopt'])
+        self.assertEqual(observed_bodies['adopt-xml-expanded'],observed_bodies['adopt-expanded'])
         self.assertEqual(observed_bodies['extend-xml'],observed_bodies['extend'])
         self.assertEqual(observed_bodies['clear-xml'],observed_bodies['clear'])
         self.assertEqual(observed_bodies['mixed'],observed_bodies['clear'])
+
+        names=case('checked-main-type',empty,reference)
+        declaration=self.working/'CommonAttributes/FixtureShared.xml'
+        requested=declaration.read_bytes()
+        control=(b'<xr:CheckValue xsi:type="v8:TypeDescription"><v8:Type>xs:string</v8:Type>'
+                 b'<v8:StringQualifiers><v8:Length>10</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength>'
+                 b'</v8:StringQualifiers></xr:CheckValue>')
+        self.assertIn(b'<xr:ExtendValue',requested)
+        checked=requested.replace(b'<xr:ExtendValue',control+b'<xr:ExtendValue',1)
+        declaration.write_bytes(checked)
+        _,planned=self.prepare_and_plan(root_owner,names,created=attribute,relations={oid:{root:1,doc:0}},main_cf=main)
+        self.assertEqual(planned['plan']['capture_ids'],[root])
+        storage=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+        (_,_,body,_),=iter_native(storage,{oid},partial_externals=True)
+        docs=native.Parser(native.inflate(body).decode('utf-8-sig')).documents()
+        self.assertTrue(extension_adopted_type.registration(compiled_graph.common_identity(docs,oid,name)).checked)
+        self.assertEqual(native.render(declaration_type_pattern(docs,oid,'CommonAttribute')),'{"Pattern",{"S",10,1}}')
+
+        from extension_inherited_fields import MainCF
+
+        with MainCF(main.resolve(),self.platform) as snapshot:
+            provider=native.Parser(snapshot.body(binding,'CommonAttribute').decode('utf-8-sig')).documents()
+        declaration_type_pattern(provider,binding,'CommonAttribute')[1][:]=[native.atom('S',True)]
+        addition=extension_adopted_type.registration(compiled_graph.common_identity(docs,oid,name)).addition
+        with self.assertRaisesRegex(ValueError,'unlimited string cannot add a reference type'):
+            extension_adopted_type.verify_first_adoption(provider,binding,'CommonAttribute',
+                None,addition,ET.fromstring(requested)[0],self.platform)
+
+        self.folder=work/'incorrect-checked-type'
+        self.folder.mkdir()
+        declaration.write_bytes(checked.replace(b'<v8:Length>10</v8:Length>',b'<v8:Length>1</v8:Length>',1))
+        with self.assertRaisesRegex(CLIError,'Controlled Type differs from the original CommonAttribute type'):
+            self.prepare_and_plan(root_owner,names,created=attribute,main_cf=main)
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
+        names=case('wrong-main-separation',empty,controlled)
+        declaration=self.working/'CommonAttributes/FixtureShared.xml'
+        requested=declaration.read_bytes()
+        self.assertIn(b'<DataSeparation>DontUse</DataSeparation>',requested)
+        declaration.write_bytes(requested.replace(b'<DataSeparation>DontUse</DataSeparation>',
+                                                 b'<DataSeparation>Separate</DataSeparation>',1))
+        with self.assertRaisesRegex(CLIError,'Controlled DataSeparation differs from the original common attribute mode'):
+            self.prepare_and_plan(root_owner,names,created=attribute,main_cf=main)
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
         image=extension_image.read(reference)
         with extension_image.open_records(reference,image) as records:
@@ -10920,6 +14064,84 @@ class ExtensionPreparationTests(unittest.TestCase):
             self.base=linked
         return root,document,created,{config:original_root,document_path:original_document}
 
+    def test_prepares_first_adoption_and_removal_of_additional_language(self):
+        from agent_cli import CLIError
+        import configuration_export
+        import extension_property_states as states
+        import native_configuration_reader as configuration
+        from external_data import VersionIndex,iter_native
+        from native_storage_file import FileStorage
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        before,after=(fixtures/f'cfe_adopted_language_{name}_851.cfe' for name in ('before','after'))
+        original,witness=map(extension_image.read,(before,after))
+        root=original.manifest.root_id
+        target=work/'native-target.cfe'
+        extension_image.restore_packed(before,original,after,witness,
+            set(extension_image.delta(original,witness)['changed'])-{root},target)
+        images={'before':before,'after':target}
+        exports={name:work/name for name in images}
+        for name,path in images.items():
+            options=dict(backend='ibcmd',executable=EXE,base_cf=str(path))
+            with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
+                extension_preparation.reverse_export(compiler,path,self.platform,exports[name])
+        inventory=configuration_export.inventory(exports['after'])[2]
+        retained,language=(next(oid for oid,row in inventory.items() if row['kind']=='Language' and row['name']==name)
+                           for name in ('Русский','BaseEnglish'))
+        names={oid:row['name'] for oid,row in inventory.items()}
+        affected={root:'Configuration',language:'Language'}
+        cls=metadata_identifiers.class_id('Language')
+        q=configuration_export.Q
+        binding=inventory[language]['node'].findtext(q+'Properties/'+q+'ExtendedConfigurationObject')
+        self.assertTrue(binding and binding!=language)
+        with extension_image.open_records(after,witness) as records:
+            expected=records[language]
+
+        for left,right,donor in (('before','after',False),('after','before',False),('before','after',True)):
+            with self.subTest(target=right,donor=donor):
+                self.folder=work/f'prepare-{right}-{donor}'
+                self.folder.mkdir()
+                self.base=images[left]
+                self.working=exports[right]
+                adding=right=='after'
+                owners={root:'Configuration'} if adding else affected
+                options=(dict(created={language:'Language'},relations={language:{root:1}}) if adding
+                         else dict(removed={language:'Language'}))
+                result,planned=self.prepare_and_plan(owners,names,**options,resource_cf=target if donor else None)
+                self.assertEqual(result['plan']['native_records'],dict(added=[language] if adding else [],
+                    removed=[] if adding else [language],changed=[root]))
+                self.assertCountEqual(planned['plan']['capture_ids'],owners)
+                packet=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                self.assertEqual(packet.entries.keys(),{root,language} if adding else {root})
+                (_,_,packed,_),=iter_native(packet,{root},partial_externals=True)
+                body=native.Parser(native.inflate(packed).decode('utf-8-sig')).documents()
+                _,default=configuration.default_language_field(body,root,self.platform,include_extension=True)
+                self.assertEqual(native.val(default),retained)
+                groups=configuration.stored_collections(body,root,self.platform,include_extension=True)
+                self.assertEqual(groups[cls],[retained,language] if adding else [retained])
+                if adding:
+                    (_,_,packed,streams),=iter_native(packet,{language},partial_externals=True)
+                    self.assertEqual(streams,{})
+                    actual=native.inflate(packed)
+                    if donor:
+                        self.assertEqual(actual,expected)
+                    normalized=[]
+                    for raw in (actual,expected):
+                        docs,common,base,flags=states.native_state(raw,language)
+                        self.assertEqual(base,binding)
+                        normalized.append((flags,states.write_states(docs,common,dict.fromkeys(flags))))
+                    self.assertEqual(*normalized)
+
+        self.folder=work/'retained-reference'
+        self.folder.mkdir()
+        self.base=target
+        self.working=exports['before']
+        common_form=next(iter(self.form)).partition('.')[0]
+        with self.assertRaisesRegex(CLIError,'Final extension has incoming deletion references'):
+            self.prepare_and_plan(affected,names,removed={language:'Language'},incoming={common_form:{language:0}})
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
     def test_creates_extension_language_and_numerator_with_assignments(self):
         root,document,created,_=self.extension_numbering_fixture()
         language,numerator=(created[kind][0] for kind in ('Language','DocumentNumerator'))
@@ -11299,9 +14521,113 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(native_changes['changed'],changed)
         self.assertEqual(list(result['plan']['renamed_command_modules'][key]),
             [module.relative_to(self.working).as_posix(),target.relative_to(self.working).as_posix()])
+        row, = [item for item in result['files'] if item['path']==target.relative_to(self.working).as_posix()]
+        self.assertEqual((row['action'], row['previous_path'], row['content_changed']),
+                         ('rename', module.relative_to(self.working).as_posix(), edit_module))
         self.assertCountEqual(planned['plan']['capture_ids'],owners)
         if edit_root_mode:
             self.assertEqual((result['plan']['base_storage_format'],result['plan']['storage_format']),(80327,80324))
+
+    def add_second_command(self,path,first,one):
+        raw=path.read_bytes()
+        start=raw.index(f'<Command uuid="{one}">'.encode())
+        end=raw.index(b'</Command>',start)+len(b'</Command>')
+        two=str(uuid.uuid4())
+        name=first.parents[1].name
+        second=first.parents[2]/(name+'Second')/'Ext'/first.name
+        second.parent.mkdir(parents=True)
+        a,b=(f'<Name>{module.parents[1].name}</Name>'.encode() for module in (first,second))
+        clone=raw[start:end].replace(one.encode(),two.encode()).replace(a,b)
+        initial=raw[:end]+b'\n\t\t\t'+clone+raw[end:]
+        path.write_bytes(initial)
+        left=first.read_bytes()
+        right=(self.working/next(iter(self.module.values()))).read_bytes()
+        self.assertNotEqual(left,right)
+        second.write_bytes(right)
+        switched=initial[:end].replace(a,b,1)+initial[end:].replace(b,a,1)
+        return second,two,switched
+
+    def test_reuses_inline_command_module_path_after_creation_deletion_or_replacement(self):
+        root,commands,_=self.extension_inline_commands_fixture(existing=True)
+        owner,(_,path,first,one)=next((oid,row) for oid,row in commands.items() if row[0]=='Catalog')
+        single=self.base
+        raw=path.read_bytes()
+        second,two,switched=self.add_second_command(path,first,one)
+        extension_preparation.prepare(self.request())
+        pair=self.output
+        source=first.read_bytes()
+        first_path,second_path=(file.relative_to(self.working).as_posix() for file in (first,second))
+        old,new=one+'.2',two+'.2'
+        scratch=self.folder
+        for case in ('create','delete','replace'):
+            with self.subTest(case=case):
+                self.folder=scratch/case
+                self.folder.mkdir()
+                self.base=pair if case=='delete' else single
+                expected=dict(changed=[owner],added=[],removed=[])
+                if case=='create':
+                    path.write_bytes(switched)
+                    second.write_bytes(source)
+                    features=[one,two]
+                    expected['added']=[new]
+                    actions=[(first_path,'create'),(second_path,'rename')]
+                elif case=='delete':
+                    a,b=(f'<Name>{module.parents[1].name}</Name>'.encode() for module in (first,second))
+                    path.write_bytes(raw.replace(a,b,1))
+                    first.unlink()
+                    second.write_bytes(source)
+                    features=[one]
+                    expected['removed']=[new]
+                    actions=[(second_path,'delete'),(second_path,'rename')]
+                else:
+                    path.write_bytes(raw.replace(one.encode(),two.encode()))
+                    first.write_bytes(source)
+                    second.unlink(missing_ok=True)
+                    features=[two]
+                    expected.update(added=[new],removed=[old])
+                    actions=[(first_path,'delete'),(first_path,'create')]
+                result,planned=self.prepare_and_plan({owner:'Catalog'},self.extension_names(),
+                    features={owner:features},relations={owner:{root:1}})
+                self.assertEqual(result['plan']['native_records'],expected)
+                self.assertEqual(planned['plan']['capture_ids'],[owner])
+                rows=[row for row in result['files'] if row['path'].endswith('.bsl')]
+                self.assertEqual([(row['path'],row['action']) for row in rows],actions)
+                if case=='replace':
+                    self.assertEqual(result['plan']['replaced_paths'],[first_path])
+                else:
+                    self.assertEqual((rows[1]['previous_path'],rows[1]['content_changed']),(first_path,False))
+
+    def test_swaps_inline_extension_command_names_with_zero_one_or_two_module_edits(self):
+        root,commands,features=self.extension_inline_commands_fixture()
+        owner,(_,path,first,one)=next((oid,row) for oid,row in commands.items() if row[0]=='Catalog')
+        second,two,switched=self.add_second_command(path,first,one)
+        left,right=first.read_bytes(),second.read_bytes()
+        features[owner].append(two)
+        extension_preparation.prepare(self.request())
+        self.base=self.output
+        names=self.extension_names()
+        path.write_bytes(switched)
+        scratch=self.folder
+        paths=[module.relative_to(self.working).as_posix() for module in (first,second)]
+        keys=[one+'.2',two+'.2']
+        for edits in range(3):
+            with self.subTest(edits=edits):
+                self.folder=scratch/str(edits)
+                self.folder.mkdir()
+                # With both edits the two paths contain exactly the original physical bytes.
+                first.write_bytes(left if edits==2 else right)
+                second.write_bytes(right if edits else left)
+                result,planned=self.prepare_and_plan({owner:'Catalog'},names,features={owner:features[owner]},
+                                                     relations={owner:{root:1}})
+                self.assertEqual(result['plan']['native_records'],
+                                 dict(added=[],removed=[],changed=sorted([owner,*keys[:edits]])))
+                self.assertEqual(planned['plan']['capture_ids'],[owner])
+                for index,key in enumerate(keys):
+                    previous,current=paths[index],paths[1-index]
+                    self.assertEqual(list(result['plan']['renamed_command_modules'][key]),[previous,current])
+                    row,=(item for item in result['files'] if item['path']==current)
+                    self.assertEqual((row['action'],row['previous_path'],row['content_changed']),
+                                     ('rename',previous,index<edits))
 
     def test_renames_inline_extension_command_reusing_current_module(self):
         self.assert_inline_extension_command_rename(edit_module=False)
@@ -11314,6 +14640,77 @@ class ExtensionPreparationTests(unittest.TestCase):
 
     def test_renames_and_edits_inline_extension_command_with_compatibility_change(self):
         self.assert_inline_extension_command_rename(edit_module=True,edit_root_mode=True)
+
+    def prepare_reused_command_selectors(self, *, swap=False, explicit=False):
+        import external_data,native_resource_references,role_rights_native
+        from native_storage_file import FileStorage
+
+        root,commands,_=self.extension_inline_commands_fixture(existing=True)
+        owner,(_,path,module,one)=next((oid,row) for oid,row in commands.items() if row[0]=='Catalog')
+        role,_,rights,_=self.add_extension_role()
+        command=f'Catalog.{path.stem}.Command.{module.parents[1].name}'
+        form=next(iter(self.form.values())).split('/')[1]
+        rights.write_bytes(rights.read_bytes().replace(f'CommonForm.{form}'.encode(),command.encode(),1))
+        _,parent,child,_,paths=self.add_extension_subsystems()
+        interface=self.write_extension_command_interface(paths[parent],[command])
+        if swap:
+            second,two,switched=self.add_second_command(path,module,one)
+        seed=self.folder/'with-command-selectors.cfe'
+        extension_preparation.prepare(dict(self.request(),output_cfe=str(seed)))
+        self.base=seed
+        if swap:
+            path.write_bytes(switched)
+            first=module.read_bytes()
+            module.write_bytes(second.read_bytes())
+            second.write_bytes(first)
+        else:
+            two=str(uuid.uuid4())
+            path.write_bytes(path.read_bytes().replace(one.encode(),two.encode()))
+        if explicit:
+            raw=rights.read_bytes()
+            rights.write_bytes(raw.replace(b'<setForNewObjects>false',b'<setForNewObjects>true',1))
+            self.assertNotEqual(rights.read_bytes(),raw)
+        deps={owner:0,next(iter(self.form)).partition('.')[0]:0}
+        owners={owner:'Catalog',role:'Role',parent:'Subsystem'}
+        result,planned=self.prepare_and_plan(owners,self.extension_names(),features={owner:[one,two] if swap else [two]},
+            incoming={parent:deps,role:{root:1,owner:0}},
+            relations={parent:{root:1,child:1,**deps},owner:{root:1},role:{root:1,owner:0}})
+        keys={role+'.0':rights,parent+'.1':interface}
+        implicit={key for key,file in keys.items() if not explicit or file!=rights}
+        self.assertEqual(result['plan']['retargeted_resource_streams'],{key:{one:two} for key in implicit})
+        self.assertCountEqual(result['plan']['native_records']['changed'],[owner,*keys])
+        self.assertCountEqual(planned['plan']['capture_ids'],owners)
+        report=Path(result['diff_file']).read_text(encoding='utf-8')
+        for key in implicit:
+            self.assertIn(f'Native record changed: {keys[key].relative_to(self.working).as_posix()} [{key}]',report)
+        if explicit:
+            self.assertIn('<setForNewObjects>true',report)
+        payload=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+        streams={key:native.inflate(raw) for *_,files in external_data.iter_native(payload,{role,parent})
+                 for key,raw in files.items() if key in keys}
+        self.assertEqual(role_rights_native.file_references(streams[role+'.0']),{two})
+        self.assertEqual(native_resource_references.command_interface_slots(streams[parent+'.1'])[1],{(0,two)})
+
+    def test_extension_selectors_after_inline_command_replacement(self):
+        self.prepare_reused_command_selectors()
+
+    def test_extension_selectors_after_inline_command_name_swap(self):
+        self.prepare_reused_command_selectors(swap=True)
+
+    def test_extension_inline_command_replacement_preserves_explicit_rights_edit(self):
+        self.prepare_reused_command_selectors(explicit=True)
+
+    def test_extension_rejects_stale_rebuilt_inline_command_rights(self):
+        import extension_resource_relations as resources
+        from agent_cli import CLIError
+
+        verify=resources.verify_reference_substitution
+        def stale(role,key,before,after,pairs):
+            return verify(role,key,before,before if role=='rights' else after,pairs)
+        with patch.object(resources,'verify_reference_substitution',side_effect=stale):
+            with self.assertRaisesRegex(CLIError,'differs beyond its verified UUID substitutions'):
+                self.prepare_reused_command_selectors()
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def assert_inline_extension_command_rename_with_rights(self, *, edit_rights):
         import role_rights_native
@@ -11393,6 +14790,282 @@ class ExtensionPreparationTests(unittest.TestCase):
     def test_renames_inline_extension_command_and_edits_interface_visibility(self):
         self.assert_inline_extension_command_rename_with_interface(edit_visibility=True)
 
+    def add_external_command_button(self,layout,original):
+        button=(f'\t\t<Button name="InvokeEmbeddedCommand" id="543">\r\n'
+                f'\t\t\t<Type>UsualButton</Type>\r\n\t\t\t<CommandName>{original}</CommandName>\r\n'
+                '\t\t\t<ExtendedTooltip name="InvokeEmbeddedCommandExtendedTooltip" id="544"/>\r\n\t\t</Button>\r\n').encode()
+        raw=layout.read_bytes()
+        self.assertIn(b'<ChildItems>\r\n',raw)
+        layout.write_bytes(raw.replace(b'<ChildItems>\r\n',b'<ChildItems>\r\n'+button,1))
+
+    def stored_form_selector_fixture(self, *, repeat_namespace=False):
+        root,command,group,definition,group_xml,_=self.extension_common_command_fixture()
+        role,role_xml,_,_=self.add_extension_role()
+        layout=self.working/next(iter(self.form.values()))
+        plain=layout.read_bytes()
+        name='CommonCommand.'+definition.stem
+        self.add_external_command_button(layout,name)
+        panel=(f'<CommandInterface><CommandBar><Item><Command>{name}</Command><Type>Added</Type>'
+               f'<CommandGroup>CommandGroup.{group_xml.stem}</CommandGroup><DefaultVisible>false</DefaultVisible>'
+               f'<Visible><xr:Common>false</xr:Common><xr:Value name="Role.{role_xml.stem}">true</xr:Value>'
+               '</Visible></Item></CommandBar></CommandInterface>').encode()
+        if repeat_namespace:
+            import xml_namespaces
+
+            declaration=f' xmlns:xr="{xml_namespaces.READABLE}"'.encode()
+            self.assertIn(declaration,layout.read_bytes())
+            panel=panel.replace(b'<CommandInterface>',b'<CommandInterface'+declaration+b'>',1)
+        layout.write_bytes(layout.read_bytes().replace(b'</Form>',panel+b'</Form>'))
+        return root,command,group,role,definition,group_xml,role_xml,layout,plain
+
+    def prepare_stored_form_selectors(self, *, missing_link=False, repeat_namespace=False):
+        import external_data,form_layout_properties,native_resource_references
+        from native_storage_file import FileStorage
+
+        root,command,group,role,definition,group_xml,role_xml,layout,_=self.stored_form_selector_fixture(
+            repeat_namespace=repeat_namespace)
+        key,relative=next(iter(self.form.items()))
+        form=key.partition('.')[0]
+        original=layout.read_bytes()
+        seed=self.folder/'with-stored-selectors.cfe'
+        extension_preparation.prepare(dict(self.request(),output_cfe=str(seed)))
+        self.base=seed
+        names=self.extension_names()
+        pairs=dict(self.replace_extension_declaration_identity(file) for file in (definition,group_xml,role_xml))
+        names.update({new:names[old] for old,new in pairs.items()})
+        owners={root:'Configuration',command:'CommonCommand',form:'CommonForm',group:'CommandGroup',role:'Role'}
+        incoming={form:{root:1,command:0,group:0,role:0},command:{root:1,group:0},role:{root:1,form:0}}
+        if missing_link:
+            del incoming[form][role]
+        result,_=self.prepare_and_plan(owners,names,created=set(pairs.values()),removed=set(pairs),incoming=incoming,
+            relations={pairs[command]:{root:1,pairs[group]:0},pairs[group]:{root:1},pairs[role]:{root:1,form:0},
+                       form:{root:1,pairs[command]:0,pairs[group]:0,pairs[role]:0}})
+        self.assertEqual(layout.read_bytes(),original)
+        self.assertEqual(result['plan']['retargeted_resource_streams'],{key:pairs})
+        self.assertCountEqual(result['plan']['native_records']['changed'],[root,key])
+        self.assertIn(f'Native record changed: {relative} [{key}]',Path(result['diff_file']).read_text(encoding='utf-8'))
+        payload=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+        (_,_,_,streams),=external_data.iter_native(payload,{form})
+        body=native.inflate(streams[key])
+        self.assertEqual(form_layout_properties.button_command_slots(body)['543','InvokeEmbeddedCommand'],(0,pairs[command]))
+        self.assertEqual(native_resource_references.form_command_interface_slots(body)['CommandBar'],
+            ({'CommandGroup':{pairs[group]},'Role':{pairs[role]}},{(0,pairs[command])}))
+        with extension_image.open_records(seed,extension_image.read(seed)) as records:
+            expected=records[key]
+            for old,new in pairs.items():
+                expected=expected.replace(old.encode(),new.encode())
+            self.assertEqual(body,expected)
+
+    def test_extension_rebinds_stored_form_selectors_without_xml_changes(self):
+        self.prepare_stored_form_selectors()
+
+    def test_extension_retries_form_with_repeated_namespace_without_editing_source(self):
+        self.prepare_stored_form_selectors(repeat_namespace=True)
+
+    def test_extension_rejects_stored_form_selector_missing_from_graph(self):
+        from agent_cli import CLIError
+
+        with self.assertRaisesRegex(CLIError,'selector differs from its stored dependency'):
+            self.prepare_stored_form_selectors(missing_link=True)
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
+    def verify_edited_form_selectors(self,old,new,button,panel,links=None):
+        import external_data,form_layout_properties,native_resource_references
+        from native_storage_file import FileStorage
+
+        key,relative=next(iter(self.form.items()))
+        form=key.partition('.')[0]
+        result,planned=self.prepare_and_plan({form:'CommonForm'},self.extension_names(),
+            incoming={form:old},relations={form:new})
+        self.assertEqual(planned['plan']['capture_ids'],[form])
+        self.assertEqual(result['plan']['native_records']['changed'],[key])
+        self.assertIn(relative,Path(result['diff_file']).read_text(encoding='utf-8'))
+        payload=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+        (_,_,_,streams),=external_data.iter_native(payload,{form})
+        body=native.inflate(streams[key])
+        self.assertEqual(form_layout_properties.button_command_slots(body).get(('543','InvokeEmbeddedCommand')),button)
+        slots=native_resource_references.form_command_interface_slots(body)['CommandBar']
+        self.assertEqual(slots,(links or {'CommandGroup':set(),'Role':set()},panel))
+
+    def edit_stored_form_selectors(self, *, remove=False, missing=False):
+        root,command,group,role,*_,layout,plain=self.stored_form_selector_fixture()
+        edited=layout.read_bytes()
+        if not remove:
+            layout.write_bytes(plain)
+        seed=self.folder/'explicit-selectors.cfe'
+        extension_preparation.prepare(dict(self.request(),output_cfe=str(seed)))
+        self.base=seed
+        layout.write_bytes(plain if remove else edited)
+        linked={root:1,command:0,group:0,role:0}
+        if missing:
+            del linked[role]
+        if remove:
+            self.verify_edited_form_selectors(linked,{root:1},None,set())
+        else:
+            self.verify_edited_form_selectors({root:1},linked,(0,command),{(0,command)},
+                                              {'CommandGroup':{group},'Role':{role}})
+
+    def test_extension_adds_form_selectors_to_existing_form(self):
+        self.edit_stored_form_selectors()
+
+    def test_extension_removes_last_form_selectors(self):
+        self.edit_stored_form_selectors(remove=True)
+
+    def test_extension_rejects_removing_form_selectors_without_previous_link(self):
+        from agent_cli import CLIError
+
+        with self.assertRaisesRegex(CLIError,'selector differs from its stored dependency'):
+            self.edit_stored_form_selectors(remove=True,missing=True)
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
+    def add_button_and_panel(self,layout,button_name,panel_name):
+        self.add_external_command_button(layout,button_name)
+        panel=(f'<CommandInterface><CommandBar><Item><Command>{panel_name}</Command>'
+               '<Type>Added</Type><DefaultVisible>false</DefaultVisible></Item></CommandBar></CommandInterface>').encode()
+        layout.write_bytes(layout.read_bytes().replace(b'</Form>',panel+b'</Form>'))
+
+    def test_extension_adds_inline_form_selectors_by_owner(self):
+        root,commands,_=self.extension_inline_commands_fixture(existing=True)
+        owner,(_,path,module,command)=next((oid,row) for oid,row in commands.items() if row[0]=='Catalog')
+        name=f'Catalog.{path.stem}.Command.{module.parents[1].name}'
+        layout=self.working/next(iter(self.form.values()))
+        self.add_button_and_panel(layout,name,name)
+        self.verify_edited_form_selectors({root:1},{root:1,owner:0},(0,command),{(0,command)})
+
+    def redirect_standard_form_selectors(self, *, keep_panel, typed=False):
+        root,branches=self.add_catalog_and_document(form_kinds=())
+        old,_,catalog=branches['Catalog']
+        new,_,document=branches['Document']
+        layout=self.working/next(iter(self.form.values()))
+        name='Catalog.'+catalog.stem
+        self.add_button_and_panel(layout,name+'.StandardCommand.Create',name+'.StandardCommand.OpenList')
+        if typed:
+            self.add_typed_form_attribute(layout,'CatalogValue',1,'CatalogRef.'+catalog.stem)
+        seed=self.folder/'redirect-selectors.cfe'
+        extension_preparation.prepare(dict(self.request(),output_cfe=str(seed)))
+        self.base=seed
+        layout.write_bytes(layout.read_bytes().replace(name.encode(),('Document.'+document.stem).encode(),
+                                                       1 if keep_panel else -1))
+        target={root:1,new:0}
+        if keep_panel or typed:
+            target[old]=int(typed)
+        self.verify_edited_form_selectors({root:1,old:int(typed)},target,(1,new),{(0,old if keep_panel else new)})
+
+    def test_extension_redirects_both_standard_form_selectors(self):
+        self.redirect_standard_form_selectors(keep_panel=False)
+
+    def test_extension_preserves_owner_of_remaining_form_selector(self):
+        self.redirect_standard_form_selectors(keep_panel=True)
+
+    def test_extension_preserves_strong_type_when_redirecting_form_selectors(self):
+        self.redirect_standard_form_selectors(keep_panel=False,typed=True)
+
+    def test_extension_rebinds_standard_form_actions_with_layout_edit(self):
+        import command_name_projection,external_data,form_layout_properties,native_resource_references
+        from native_storage_file import FileStorage
+
+        root,branches=self.add_catalog_and_document(form_kinds=())
+        old,_,definition=branches['Catalog']
+        key,relative=next(iter(self.form.items()))
+        form=key.partition('.')[0]
+        layout=self.working/relative
+        name='Catalog.'+definition.stem
+        self.add_button_and_panel(layout,name+'.StandardCommand.Create',name+'.StandardCommand.OpenList')
+        seed=self.folder/'with-standard-selectors.cfe'
+        extension_preparation.prepare(dict(self.request(),output_cfe=str(seed)))
+        self.base=seed
+        names=self.extension_names()
+        _,new=self.renew_extension_owner_identity(definition)
+        names[new]=names[old]
+        with extension_image.open_records(seed,extension_image.read(seed)) as records:
+            wrong=layout.read_bytes().replace(b'.StandardCommand.Create<',b'.StandardCommand.OpenList<')
+            with self.assertRaisesRegex(ValueError,'native field or action'):
+                command_name_projection.form_command_substitutions(relative,wrong,records[key],{old:(new,name)})
+        self.edit_form()
+        result,_=self.prepare_and_plan({root:'Configuration',old:'Catalog',form:'CommonForm'},names,
+            created={new},removed={old},incoming={form:{root:1,old:0}},relations={new:{root:1},form:{root:1,new:0}})
+        self.assertEqual(result['plan']['retargeted_resource_streams'],{key:{old:new}})
+        self.assertIn('ShowCommandBar',Path(result['diff_file']).read_text(encoding='utf-8'))
+        payload=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+        (_,_,_,streams),=external_data.iter_native(payload,{form})
+        body=native.inflate(streams[key])
+        self.assertEqual(form_layout_properties.button_command_slots(body)['543','InvokeEmbeddedCommand'],(1,new))
+        self.assertEqual(native_resource_references.form_command_interface_slots(body)['CommandBar'][1],{(0,new)})
+
+    def prepare_form_command_substitution(self, *, edit=None, swap=False):
+        import external_data,form_layout_properties,native_form_reader,native_resource_references
+        from native_storage_file import FileStorage
+
+        root,commands,_=self.extension_inline_commands_fixture(existing=True)
+        owner,(_,path,module,one)=next((oid,row) for oid,row in commands.items() if row[0]=='Catalog')
+        key,relative=next(iter(self.form.items()))
+        form=key.partition('.')[0]
+        layout=self.working/relative
+        name=f'Catalog.{path.stem}.Command.{module.parents[1].name}'
+        self.add_button_and_panel(layout,name,name)
+        bsl=layout.with_suffix('')/'Module.bsl'
+        bsl.write_bytes(bsl.read_bytes()+f'\r\nFunction TestMarker()\r\nReturn "{one}";\r\nEndFunction\r\n'.encode())
+        if swap:
+            second,two,switched=self.add_second_command(path,module,one)
+        seed=self.folder/'with-command-form.cfe'
+        extension_preparation.prepare(dict(self.request(),output_cfe=str(seed)))
+        self.base=seed
+        if swap:
+            path.write_bytes(switched)
+            first=module.read_bytes()
+            module.write_bytes(second.read_bytes())
+            second.write_bytes(first)
+        else:
+            two=str(uuid.uuid4())
+            path.write_bytes(path.read_bytes().replace(one.encode(),two.encode()))
+        if edit=='layout':
+            self.edit_form()
+        if edit=='module':
+            bsl.write_bytes(bsl.read_bytes().replace(b'TestMarker()',b'EditedMarker()'))
+        owners={owner:'Catalog',form:'CommonForm'}
+        result,planned=self.prepare_and_plan(owners,self.extension_names(),features={owner:[one,two] if swap else [two]},
+            incoming={form:{root:1,owner:0}},relations={owner:{root:1},form:{root:1,owner:0}})
+        self.assertCountEqual(planned['plan']['capture_ids'],owners)
+        self.assertCountEqual(result['plan']['native_records']['changed'],[owner,key])
+        self.assertEqual(result['plan']['retargeted_resource_streams'],{key:{one:two}})
+        report=Path(result['diff_file']).read_text(encoding='utf-8')
+        self.assertIn({None:'Native record changed: '+relative,'layout':'ShowCommandBar','module':'EditedMarker()'}[edit],report)
+        payload=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+        (_,_,_,streams),=external_data.iter_native(payload,{form})
+        body=native.inflate(streams[key])
+        self.assertEqual(form_layout_properties.button_command_slots(body)['543','InvokeEmbeddedCommand'],(0,two))
+        self.assertEqual(native_resource_references.form_command_interface_slots(body)['CommandBar'][1],{(0,two)})
+        text=native.val(native_form_reader.bundle(body)[2])
+        self.assertIn(one,text)
+        self.assertNotIn(two,text)
+        self.assertIn('EditedMarker()' if edit=='module' else 'TestMarker()',text)
+
+    def test_extension_inline_command_replacement_in_button_and_panel(self):
+        self.prepare_form_command_substitution()
+
+    def test_extension_inline_command_swap_with_form_module_edit(self):
+        self.prepare_form_command_substitution(swap=True,edit='module')
+
+    def test_extension_inline_command_replacement_with_layout_edit(self):
+        self.prepare_form_command_substitution(edit='layout')
+
+    def test_extension_rejects_unrequested_module_change_during_command_recovery(self):
+        import extension_scoped_records
+        from agent_cli import CLIError
+
+        bootstrap=extension_scoped_records.open_bootstrapped_records
+        @contextmanager
+        def altered(*args,**kwargs):
+            with bootstrap(*args,**kwargs) as records:
+                key=next(iter(self.form))
+                raw=records[key].replace(b'TestMarker()',b'LostMarker()')
+                self.assertNotEqual(raw,records[key])
+                yield {key:raw}
+        with patch.object(extension_scoped_records,'open_bootstrapped_records',altered):
+            with self.assertRaisesRegex(CLIError,'beyond its verified command'):
+                self.prepare_form_command_substitution()
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
     def assert_inline_extension_command_rename_with_form(self, *, edit_layout):
         import form_layout_properties
 
@@ -11402,12 +15075,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         form=key.partition('.')[0]
         layout=self.working/relative
         original=f'Catalog.{path.stem}.Command.{module.parents[1].name}'
-        button=(f'\t\t<Button name="InvokeEmbeddedCommand" id="543">\r\n'
-                f'\t\t\t<Type>UsualButton</Type>\r\n\t\t\t<CommandName>{original}</CommandName>\r\n'
-                '\t\t\t<ExtendedTooltip name="InvokeEmbeddedCommandExtendedTooltip" id="544"/>\r\n\t\t</Button>\r\n').encode()
-        raw=layout.read_bytes()
-        self.assertIn(b'<ChildItems>\r\n',raw)
-        layout.write_bytes(raw.replace(b'<ChildItems>\r\n',b'<ChildItems>\r\n'+button,1))
+        self.add_external_command_button(layout,original)
         seed=self.folder/'with-command-form.cfe'
         extension_preparation.prepare(dict(self.request(),output_cfe=str(seed)))
         self.base=seed
@@ -12124,6 +15792,103 @@ class ExtensionPreparationTests(unittest.TestCase):
         layout.write_bytes(updated)
         return current
 
+    def test_prepares_adopted_common_and_nested_managed_forms(self):
+        from agent_cli import CLIError
+        import configuration_export
+        from extension_lifecycle import collection_order
+        import external_data
+        import native_form_reader
+        from native_storage_file import FileStorage
+
+        work=self.folder
+        fixtures=Path(__file__).with_name('fixtures')
+        images={state:fixtures/f'cfe_adopted_forms_{state}_851.cfe' for state in ('base','plain','typed')}
+
+        def export(path,label):
+            folder=work/('xml-'+label)
+            subprocess.run([EXE,'cf','export',str(path),str(folder),'--platform',self.platform],
+                           check=True,capture_output=True)
+            return folder
+
+        trees={state:export(path,state) for state,path in images.items()}
+        inventories={state:configuration_export.inventory(tree)[2] for state,tree in trees.items()}
+        inventory=inventories['typed']
+        root=extension_image.read(images['base']).manifest.root_id
+        owner,=(oid for oid,row in inventory.items() if row['kind']=='Document')
+        report,=(oid for oid,row in inventory.items() if row['kind']=='Report')
+        forms={oid:configuration_export.runtime_kind(row,inventory) for oid,row in inventory.items()
+               if row['kind'] in ('CommonForm','Form') and row['id'] not in inventories['base']}
+        nested,=(oid for oid,kind in forms.items() if kind=='DocumentForm')
+        stream_ids={oid+'.0' for oid in forms}
+        form_records=forms.keys()|stream_ids
+        parents={root:'Configuration',owner:'Document'}
+        form_links={oid:{inventory[oid]['parent_id']:1} for oid in forms}
+        typed_links={oid:{**links,report:1} for oid,links in form_links.items()}
+        before_links={owner:{root:1}}
+        after_links={owner:{root:1,nested:1}}
+        cases=(('base','plain',None),('base','typed',images['typed']),('plain','typed',None),
+               ('typed','plain',images['plain']),('typed','base',images['base']))
+        for source,target,donor in cases:
+            with self.subTest(source=source,target=target,compiled=donor is None):
+                self.folder=work/(source+'-to-'+target)
+                self.folder.mkdir()
+                self.base=images[source]
+                self.working=trees[target]
+                final=inventories[target]
+                names={oid:row['name'] for oid,row in (inventories[source]|final).items()}
+                collections={root:{metadata_identifiers.class_id('CommonForm'):collection_order(final,root,'CommonForm')},
+                             owner:{metadata_identifiers.class_id('DocumentForm'):collection_order(final,owner,'Form')}}
+                owners=forms
+                opts=dict(incoming=typed_links if source=='typed' else form_links,
+                          relations=typed_links if target=='typed' else form_links)
+                expected=dict(added=[],removed=[],changed=sorted(stream_ids))
+                if source=='base':
+                    owners=parents
+                    opts=dict(created=forms,incoming=before_links,
+                              relations={**after_links,**(typed_links if target=='typed' else form_links)},
+                              retained_collections=collections)
+                    expected=dict(added=sorted(form_records),removed=[],changed=sorted(parents))
+                if target=='base':
+                    owners={**parents,**forms}
+                    opts=dict(removed=forms,incoming={**after_links,**typed_links},relations=before_links,
+                              retained_collections=collections)
+                    expected=dict(added=[],removed=sorted(form_records),changed=sorted(parents))
+                result,planned=self.prepare_and_plan(owners,names,resource_cf=donor,**opts)
+                self.assertEqual(result['plan']['native_records'],expected)
+                self.assertCountEqual(planned['plan']['capture_ids'],owners)
+                payload=external_data.VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
+                if target=='base':
+                    self.assertTrue(payload.entries.keys().isdisjoint(forms))
+                    continue
+                with extension_image.open_records(images[target],extension_image.read(images[target])) as records:
+                    for oid,_,body,packed in external_data.iter_native(payload,forms):
+                        key=oid+'.0'
+                        _,inherited=native_form_reader.adopted_layout(native.inflate(packed[key]))
+                        if source!='base' or donor is not None:
+                            self.assertEqual(inherited,native_form_reader.adopted_layout(records[key])[1])
+                        if donor is not None:
+                            self.assertEqual(native.inflate(body),records[oid])
+                            self.assertEqual(packed[key],records.packed(key))
+
+        self.folder=work/'altered-base'
+        self.folder.mkdir()
+        self.base=images['plain']
+        key=nested+'.0'
+        image=extension_image.read(images['typed'])
+        with extension_image.open_records(images['typed'],image) as records:
+            full=records[key]
+            text=full.decode('utf-8-sig')
+            base=native_form_reader.bundle(full)[9]
+            changed=text[base.start:base.end].replace('"BaseText"','"AlteredBaseText"')
+            self.assertNotEqual(changed,text[base.start:base.end])
+            altered=(text[:base.start]+changed+text[base.end:]).encode('utf-8-sig')
+        tampered=work/'altered-base.cfe'
+        extension_image.install_records(images['typed'],image,tampered,{key:altered})
+        self.working=export(tampered,'altered-base')
+        with self.assertRaisesRegex(CLIError,'Extension form edit changed its inherited layout or adoption binding'):
+            self.prepare_and_plan(forms,self.extension_names(),incoming=form_links,resource_cf=tampered)
+        self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
+
     def test_existing_owned_extension_forms_reconcile_generated_types(self):
         _,branches=self.add_catalog_and_document()
         module=next(iter(self.module)).partition('.')[0]
@@ -12448,7 +16213,8 @@ class ExtensionPreparationTests(unittest.TestCase):
 
     def prepare_and_plan(self,owners,names,*,created=(),removed=(),incoming=None,positions=None,relations=None,collections=None,
                          features=None,requested_only=(),source_positions=None,renamed=None,resource_cf=None,
-                         retained_collections=None,retained_assignments=None,repacked_modules=(),expected_bodies=None):
+                         retained_collections=None,retained_assignments=None,repacked_modules=(),expected_bodies=None,
+                         archive_source=None,main_cf=None):
         import agent_cli
         import commit_artifacts
         import commit_inspection
@@ -12475,7 +16241,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         expected_bodies=expected_bodies or {}
         archive=self.folder/'repository-version.bin'
         form_id=next(iter(self.form)).partition('.')[0]
-        archive_for_cfe(self.base,archive,kinds={form_id:'CommonForm',**owners},names=names,incoming=incoming,
+        archive_for_cfe(archive_source or self.base,archive,kinds={form_id:'CommonForm',**owners},names=names,incoming=incoming,
                         positions=source_positions)
         index=external_data.VersionIndex(FileStorage(archive))
         originals={}
@@ -12556,6 +16322,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         params=dict(base_cfe=str(self.base),directory=str(self.working),output_directory=str(output))
         if resource_cf is not None:
             params['resource_cf']=str(resource_cf)
+        if main_cf is not None:
+            params['main_cf']=str(main_cf)
         request=agent_cli.validate(dict(schema=1,profile='lab',action='changes.prepare',params=params))
         output.mkdir()
 
@@ -12644,8 +16412,21 @@ class ExtensionPreparationTests(unittest.TestCase):
                                  dict(status='mismatch',object_id=changed_language,field='version'))
                 with self.assertRaises(commit_inspection.NativeReadbackMismatch):
                     commit_inspection.verify_native_readback(Readback(),artifact['packet'],NEW,current)
+            def graph_path(oid):
+                row = graph_descriptors[oid]
+                parent = native.val(row[2])
+                if parent == native.ZERO:
+                    return ''
+                return graph_path(parent) + native.val(row[1]) + '.' + native.val(row[3])
+
             for record in packet_objects:
                 observed=repository_metadata.documents(record.metadata,record.object_id)[0]
+                if renamed:
+                    path = graph_path(record.object_id)
+                    self.assertEqual(native.val(observed[15]), path)
+                    if record.object_id not in created and path != native.val(originals[record.object_id][0][15]):
+                        proof, = (row for row in artifact['packet']['verification'] if row['id'] == record.object_id)
+                        self.assertEqual(proof['descriptor'], path)
                 if record.object_id in relations:
                     expected=relations[record.object_id]
                     self.assertEqual(native.metadata_relations(observed[14]),expected)
@@ -12706,7 +16487,8 @@ class ExtensionPreparationTests(unittest.TestCase):
                             state_ids=(extension_property_states.STATE_IDS[field] for field in assignments)
                             normalized.append(extension_property_states.write_states(docs,common,dict.fromkeys(state_ids)))
                         source,target=normalized
-                    prior,final=(native_collections.groups(raw,record.object_id,kind,self.platform) for raw in (source,target))
+                    prior,final=(native_collections.groups(raw,record.object_id,kind,self.platform,include_extension=True)
+                                 for raw in (source,target))
                     self.assertEqual(final[1],prior[1]|orders)
                     masked=[native_collections.splice(raw,text,[(nodes[cls].start,nodes[cls].end,'') for cls in orders])
                             for raw,(text,_,nodes) in zip((source,target),(prior,final))]
@@ -12715,6 +16497,8 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertEqual(record.body,prepared_records.get(record.object_id,bodies[record.object_id]))
                 slots=(1,2,3,4,9,10,13,14,15,16) if created or removed else (1,2,3,4,9,10,12,13,14,15,16)
                 for slot in slots:
+                    if slot==15 and renamed:
+                        continue  # Checked against the complete target graph above.
                     if slot==9 and record.object_id in renamed:
                         self.assertEqual(native.val(observed[slot]),renamed[record.object_id])
                         continue

@@ -1,4 +1,5 @@
 """Compiler context for native members in addressed ExchangePlan resources."""
+from frozen_inputs import frozen_bytes
 from typing import NamedTuple
 from pathlib import Path
 import copy
@@ -19,16 +20,7 @@ class Resource(NamedTuple):
 
 
 def registered_owner(context,key):
-    data=context.data
-    definition=data['objects'][key]['definition']
-    if not definition:raise ValueError('Exchange plan participant has no canonical metadata path: '+key)
-    chain=native_owner_paths.owner_chain(data,key)
-    path=definition['path']
-    actual=list(native_owner_paths.declarations(data,lambda oid:(None,context.read({oid})[oid]),
-        context.request['platform'],[chain],{path},label='Addressed exchange plan'))
-    if actual!=[(key,definition['kind'],definition['name'],path)]:
-        raise ValueError('Addressed exchange participant differs from its native registration: '+path)
-    return '.'.join(kind+'.'+data['objects'][oid]['definition']['name'] for oid,kind,_ in chain)
+    return native_owner_paths.registered_owners(context,{key},label='Addressed exchange plan')[key]
 
 
 class Participants:
@@ -144,8 +136,7 @@ def member_ids(context,names,old):
     needed=set(old)|set(selected.values())
     if not needed<=data['objects'].keys():
         raise ValueError('Native exchange plan content names a participant outside the pinned graph')
-    context.load_bodies(needed)
-    registered={oid:registered_owner(context,oid) for oid in sorted(needed)}
+    registered=native_owner_paths.registered_owners(context,needed,label='Addressed exchange plan')
     if any(registered[oid]!=name for name,oid in selected.items()):
         raise ValueError('Exchange plan participant differs from its pinned native name')
     return selected,registered
@@ -210,9 +201,7 @@ def prepare_native_owner(request,context,working,snapshot,work,route):
     import object_commit
     from object_lifecycle import Selection
     import partial_baseline
-    import partial_compilation
     import partial_dependencies
-    import resource_limits as limits
     import xml_compare
 
     oid=context.oid
@@ -226,11 +215,10 @@ def prepare_native_owner(request,context,working,snapshot,work,route):
     definition=context.data['objects'][oid]['definition']
     modules={name:row for name,row in module_routes(oid,definition).items() if row['path'] in snapshot}
     routes={key:route,**modules}
-    target={name:partial_compilation.frozen_file(working,name,row).read_bytes() for name,row in snapshot.items()}
+    target={name:frozen_bytes(working,name,row) for name,row in snapshot.items()}
     for row in modules.values():
         raw=target[row['path']]
-        if len(raw)>limits.get('module_bytes'):raise ValueError('Addressed BSL exceeds module_bytes')
-        module_commit.text(raw.decode('utf-8-sig'))
+        module_commit.addressed_text(raw)
     requested=content.members(path,target[path])
     if requested is None or any(value not in content.MODES for value in requested.values()):
         raise ValueError('Unsupported whole exchange plan Content.xml')

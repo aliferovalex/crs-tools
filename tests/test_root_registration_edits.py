@@ -17,7 +17,7 @@ class RootRegistrationEditTests(unittest.TestCase):
         self.data=dict(root_id=OID,objects={OID:dict(parent_id=native.ZERO,definition=None),
             CHILD:dict(parent_id=OID,class_id=CLASS)})
         image={OID:native.text_bytes(body())}
-        reader=mock.patch.object(registrations.ibcmd_backend,'read_records',return_value=image)
+        reader=mock.patch.object(registrations.cf_records,'read_records',return_value=image)
         reader.start();self.addCleanup(reader.stop)
 
     def read(self,left,right):
@@ -59,14 +59,14 @@ class RootRegistrationEditTests(unittest.TestCase):
         bodies={OID:native.text_bytes(body(children=(CHILD,OTHER))),
                 CHILD:record(CHILD,'CatalogOld'),OTHER:record(OTHER,'CatalogHidden')}
         targets={CHILD:dict(before=dict(name='CatalogOld'),after=dict(name='cataloghidden'))}
-        with mock.patch.object(registrations.ibcmd_backend,'read_records',side_effect=lambda _,ids:{oid:bodies[oid] for oid in ids}):
+        with mock.patch.object(registrations.cf_records,'read_records',side_effect=lambda _,ids:{oid:bodies[oid] for oid in ids}):
             with self.assertRaisesRegex(ValueError,'Root member name collides'):
                 registrations.prove_renames(self.data,self.source,self.platform,targets,{},{})
             targets[CHILD]['after']['name']='CatalogRenamed'
             proof=registrations.prove_renames(self.data,self.source,self.platform,targets,{},{})
         self.assertEqual(proof[CHILD],dict(class_id=CLASS,position=0,before='CatalogOld',after='CatalogRenamed'))
         read=mock.Mock(side_effect=lambda ids:{oid:bodies[oid] for oid in ids})
-        with mock.patch.object(registrations.ibcmd_backend,'read_records',side_effect=AssertionError('No source CF')):
+        with mock.patch.object(registrations.cf_records,'read_records',side_effect=AssertionError('No source CF')):
             self.assertEqual(registrations.prove_renames(self.data,None,self.platform,targets,{},{},read_source=read),proof)
             targets[CHILD]['after']['name']='cataloghidden'
             with self.assertRaisesRegex(ValueError,'Root member name collides'):

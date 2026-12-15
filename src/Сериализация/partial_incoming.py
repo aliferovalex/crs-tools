@@ -3,11 +3,12 @@
 The submitted objects remain immutable. Other objects may be added, removed or
 renamed; retained UUIDs cannot change class or parent. No metadata is synthesized.
 """
+from frozen_inputs import frozen_bytes, frozen_file
 from pathlib import PurePosixPath
 
 import compiled_graph
 import configuration_export as export
-import ibcmd_backend
+import cf_records
 import native_configuration_reader
 import metadata_identifiers
 import native_collections
@@ -124,7 +125,7 @@ def homepage_names(state,cf,identities):
         if oid==root or oid in needed:continue
         if oid not in objects:raise ValueError('Incoming home page references an unknown object: '+oid)
         needed.add(oid);pending.append(objects[oid]['parent_id'])
-    records=ibcmd_backend.read_records(cf,needed)
+    records=cf_records.read_records(cf,needed)
     names={root:''}
     def name(oid,seen=()):
         if oid not in names:
@@ -176,8 +177,8 @@ def verify_root_changes(reference,receipt,state,source_cf,received_cf,*,stream_s
     if any(key not in routes or routes[key]['codec'] not in ROOT_STREAM_CODECS for key in changed):
         raise ValueError('Unsupported opaque stream changed' if opaque_root else 'Unsupported root stream changed')
     if len({routes[key]['path'] for key in changed})!=len(changed):raise ValueError('Ambiguous incoming root resource path')
-    before=ibcmd_backend.read_records(source_cf,(changed-added)|{root})
-    after=ibcmd_backend.read_records(received_cf,(changed-removed)|{root})
+    before=cf_records.read_records(source_cf,(changed-added)|{root})
+    after=cf_records.read_records(received_cf,(changed-removed)|{root})
     if any(repository_cache.digest(raw)!=expected[key] for key,raw in before.items()) or any(
             repository_cache.digest(raw)!=current[key] for key,raw in after.items()):
         raise ValueError('Root body or stream differs from its verified generation')
@@ -246,7 +247,7 @@ def verify_help_export(current,received,cf,key,proof,folder):
     for path in names:
         row=current['files'][path]
         if row['owner_ids']!=[root]:raise ValueError('Incoming root help file owner changed: '+path)
-        files[path]=compilation.frozen_file(received,path,row).read_bytes()
+        files[path]=frozen_bytes(received,path,row)
     tag='{'+EXTERNAL+'}'
     pages=[]
     if name in files:
@@ -257,7 +258,7 @@ def verify_help_export(current,received,cf,key,proof,folder):
         pages=[native_streams.asset_component(node.text) for node in index]
         if len(pages)!=len(set(pages)):raise ValueError('Incoming root help has duplicate pages: '+name)
     if cf is None:raise ValueError('Incoming root help requires its confirmed native stream')
-    raw=ibcmd_backend.read_records(cf,{key})[key]
+    raw=cf_records.read_records(cf,{key})[key]
     if repository_cache.digest(raw)!=proof['sha256']:raise ValueError('Incoming root help native stream changed: '+key)
     matched=set()
     def require(path):
@@ -282,7 +283,7 @@ def verify_compiled_root_exports(current,received,cf,streams,compiler,platform):
     from xml_metadata_references import EXTERNAL,read
 
     root=current['root_id'];files={};rebuild={};empty=set();standalone={}
-    native_rows=ibcmd_backend.read_records(cf,set(streams)|{root})
+    native_rows=cf_records.read_records(cf,set(streams)|{root})
     for key,proof in streams.items():
         codec=proof['codec'];name=proof['path'];entry=current['entries'].get(key,{})
         label=BOOTSTRAP_CODECS[codec]
@@ -298,7 +299,7 @@ def verify_compiled_root_exports(current,received,cf,streams,compiler,platform):
         if (row is None or row['owner_ids']!=[root] or entry['status']!='supported'
                 or entry['outputs']!=[name] or producers!={key}):
             raise ValueError(f'Incoming root {label} lacks its canonical export: {name}')
-        raw=compilation.frozen_file(received,name,row).read_bytes()
+        raw=frozen_bytes(received,name,row)
         namespace='http://v8.1c.ru/8.2/managed-application/core' if codec=='ClientApplicationInterface' else EXTERNAL
         if file_document(name,raw)[0]!='{'+namespace+'}'+codec:
             raise ValueError(f'Incoming root {label} has an invalid XML type: {name}')
@@ -322,7 +323,7 @@ def verify_compiled_root_exports(current,received,cf,streams,compiler,platform):
             with_dependencies=bool(codecs-{'ClientApplicationInterface'}),
             project_subsystems=bool(codecs&{'CommandInterface','StandaloneContent'}),source=cf)
         compiler.execute('cf','bootstrap',inputs,candidate,'--platform',platform,'--base-free')
-        compiled=ibcmd_backend.read_records(candidate,rebuild)
+        compiled=cf_records.read_records(candidate,rebuild)
         for key,(proof,label) in rebuild.items():
             if key in standalone:
                 _,settings=standalone[key];restored=standalone_exchange.install(compiled[key],settings)
@@ -336,7 +337,7 @@ def verify_compiled_root_exports(current,received,cf,streams,compiler,platform):
         size=len(canonical);total=sum(item['bytes'] for item in current['files'].values())
         if size>limits.get('export_file_bytes') or total-row['bytes']+size>limits.get('export_total_bytes'):
             raise ValueError('Restored standalone export exceeds XML limits')
-        compilation.frozen_file(received,name,row).write_bytes(canonical)
+        frozen_file(received,name,row).write_bytes(canonical)
         row.update(bytes=size,sha256=sha)
     return empty
 
@@ -377,7 +378,7 @@ def verify_root_exports(current,received,streams,*,cf=None,compiler=None,platfor
         producers={oid for oid,row in current['entries'].items() if name in row['outputs']}
         if route is None or (route['path'],route['codec'])!=(name,proof['codec']) or producers!={key}:
             raise ValueError('Incoming root resource lacks its complete canonical export: '+key)
-        raw=compilation.frozen_file(received,name,current['files'][name]).read_bytes()
+        raw=frozen_bytes(received,name,current['files'][name])
         if current['files'][name]['owner_ids']!=[root]:raise ValueError('Incoming root resource owner changed: '+name)
         if proof['codec']=='Module':
             text=raw.decode('utf-8-sig')
@@ -390,7 +391,7 @@ def verify_root_exports(current,received,streams,*,cf=None,compiler=None,platfor
             if (owners!={key} or set(current['entries'][key]['outputs'])!={name,binary}
                     or row is None or row['owner_ids']!=[root]):
                 raise ValueError('Incoming root picture lacks its complete owned binary file: '+name)
-            compilation.frozen_file(received,binary,row)
+            frozen_file(received,binary,row)
             expected=proof['picture']
             if dict(sha256=row['sha256'],transparent=transparent,pixel=point)!=expected:
                 raise ValueError('Incoming root picture export differs from native payload or transparency: '+name)
@@ -435,15 +436,15 @@ def inspect(reference,current,state,receipt,cf,received,source,source_folder,*,v
         if oid not in definitions:
             row=new[oid]['definition']
             if row is None:raise ValueError('Incoming structural declaration is unavailable: '+oid)
-            path=compilation.frozen_file(received,row['path'],current['files'][row['path']])
-            definitions[oid]=partial.metadata(path,oid)
+            raw=frozen_bytes(received,row['path'],current['files'][row['path']])
+            definitions[oid]=partial.metadata_xml(raw,oid)
         return definitions[oid]
     def child_paths(oid):
         if oid not in registrations:
             registrations[oid]=partial_structure.child_paths(declaration(oid),new[oid]['definition']['path'])
         return registrations[oid]
     def native_body(oid):
-        if oid not in image:image.update(ibcmd_backend.read_records(cf,{oid}))
+        if oid not in image:image.update(cf_records.read_records(cf,{oid}))
         return native.Parser(image[oid].decode('utf-8-sig')).documents()
     def kind_of(oid):
         row=new[oid]
@@ -490,8 +491,8 @@ def inspect(reference,current,state,receipt,cf,received,source,source_folder,*,v
     for oid in shared-receipt['expected_objects'].keys():
         before=source['objects'].get(oid,{}).get('definition')
         if before and new[oid]['definition'] and state['entries'][oid]!=receipt['expected_entries'].get(oid):
-            path=compilation.frozen_file(source_folder/'xml',before['path'],source['files'][before['path']])
-            if compilation.topology(partial.metadata(path,oid))!=compilation.topology(declaration(oid)):
+            raw=frozen_bytes(source_folder/'xml',before['path'],source['files'][before['path']])
+            if compilation.topology(partial.metadata_xml(raw,oid))!=compilation.topology(declaration(oid)):
                 structural=True;altered.add(oid)
     for oid in altered | (new.keys()-old.keys()):
         row=new[oid];definition=row['definition']
@@ -515,7 +516,7 @@ def inspect(reference,current,state,receipt,cf,received,source,source_folder,*,v
     checked={oid for oid,row in new.items() if structural and row['definition'] and
              (oid not in old or state['entries'][oid]!=receipt['expected_entries'].get(oid)
               or oid in altered)}
-    if checked-image.keys():image.update(ibcmd_backend.read_records(cf,checked-image.keys()))
+    if checked-image.keys():image.update(cf_records.read_records(cf,checked-image.keys()))
     for oid in checked:
         node=declaration(oid);definition=new[oid]['definition']
         body=native_body(oid);common=oid

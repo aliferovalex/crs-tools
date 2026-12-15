@@ -230,6 +230,7 @@ class TypeIndex:
         self.include_extension=include_extension
         self.native_group_root=native_group_root;self._native_type_groups=None
         self.aliases={};self.owners={};self.feature_owners={};self._facts={}
+        self.native_types={};self.native_type_owners={}
         for oid,record in inventory.items():
             for value in features(record):
                 if value in self.feature_owners:raise ValueError('Feature identity belongs to multiple objects')
@@ -250,6 +251,30 @@ class TypeIndex:
             self._facts[oid]=facts
         return self._facts[oid]
 
+    def with_native_types(self,types,*,links=None):
+        """A per-input view. A verified TypeId grants no field or declaration access."""
+        from copy import copy
+
+        if not types and not links:return self
+        view=copy(self)
+        view.native_field_links=links or {}
+        for (main,value),(oid,_) in view.native_field_links.items():
+            if (main not in self.inventory or self.context is None or oid not in self.context
+                    or value in self.context or value in self.feature_owners or value in self.owners):
+                raise ValueError('Ambiguous native field reference identity: '+value)
+        view.native_types={};view.native_type_owners={}
+        for alias,(value,owner) in types.items():
+            if owner in self.inventory or alias in self.aliases:
+                if self.reference(alias)!=(value,owner):
+                    raise ValueError('Native type differs from compiled declaration: '+alias)
+                continue
+            if (self.context is None or owner not in self.context or value in self.context
+                    or value in self.owners or value in self.feature_owners or value in view.native_type_owners):
+                raise ValueError('Ambiguous native type identity: '+alias)
+            view.native_types[alias]=(value,owner)
+            view.native_type_owners[value]=owner
+        return view
+
     def reference(self,value):
         import metadata_type_sets,metadata_identifiers
         if value in metadata_type_sets.profile():
@@ -265,6 +290,7 @@ class TypeIndex:
             entries=[node.findtext(XR+'ObjectId') for node in self.inventory[root]['node'].iter(XR+'ContainedObject') if node.findtext(XR+'ClassId')==cls]
             if len(entries)!=1:raise ValueError('Missing compiled type group feature')
             return native,entries[0]
+        if value in self.native_types:return self.native_types[value]
         if value not in self.aliases:raise ValueError('Unresolved compiled metadata type: '+value)
         native,owner=self.aliases[value];self.facts(owner)
         return native,owner
@@ -319,6 +345,7 @@ class TypeIndex:
         return '.'.join(parts)
 
     def owner_for_generated(self,value):
+        if value in self.native_type_owners:return self.native_type_owners[value]
         owner=self.owners.get(value)
         if owner is not None:self.facts(owner)
         return owner

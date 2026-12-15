@@ -81,7 +81,7 @@ def run(session, action, params):
 
     try:
         write_user(session, operation, identifier, after, digest)
-        actual = verify_user(read_users(session), identifier, after, digest if changing_password else None)
+        actual = verify_user(read_users(session), identifier, after, digest)
     except (ValueError, OSError, HTTPException, KeyError):
         raise UserOperationError('outcome_unknown', 'User write could not be verified. Inspect state before retrying.') from None
     return dict(operation=operation, user=actual, executed=True, password_changed=changing_password)

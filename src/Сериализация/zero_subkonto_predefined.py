@@ -127,7 +127,7 @@ def donor_name(oid):
 def compiler_donor(compiler, work, platform, root=None, root_body=None, *, configuration_xml=None):
     """Compile a disposable chart of characteristic types for stock account export."""
     from export_snapshot import write_files
-    from ibcmd_backend import read_records
+    from cf_records import read_records
 
     oid = str(uuid4())
     kind = native_object_profiles.xml_kind(DONOR_KIND)
@@ -170,7 +170,7 @@ def compiler_donor(compiler, work, platform, root=None, root_body=None, *, confi
 
 def normalize_compiled(inputs, output, platform, *, base=None):
     """Keep the platform's Undefined cell in a stock-compiled zero-subkonto stream."""
-    from ibcmd_backend import open_cf_records, replace_records
+    from cf_records import open_cf_records, replace_records
 
     folder = Path(inputs)/configuration_export.folder(KIND)
     if not platform_profiles.legacy(platform) or not folder.is_dir():
@@ -304,7 +304,8 @@ def restore_projected_owner(projected, original, donor):
 
 def supplement(compiler, source, directory, platform, report, *, indexed):
     from export_snapshot import write_files
-    from ibcmd_backend import open_cf_records, replace_records, root_identity, updated_record_versions
+    from cf_records import open_cf_records, replace_records, root_identity
+    from ibcmd_backend import updated_record_versions
 
     if not platform_profiles.legacy(platform):
         return report

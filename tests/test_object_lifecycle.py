@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 from xml.etree import ElementTree as E
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import ibcmd_backend,metadata_identifiers,native_metadata as native,object_commit,object_lifecycle
+import cf_records, ibcmd_backend,metadata_identifiers,native_metadata as native,object_commit,object_lifecycle
 import partial_baseline as partial,metadata_structure,repository_cache,xml_namespaces
 import test_object_bootstrap as fixtures
 import object_resources
@@ -252,16 +252,22 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.calls.clear()
 
     def add_catalog(self):
-        root=self.root_source();source=self.case.original[self.model.name].decode('utf-8-sig');q=self.model.inline.q
+        root=self.root_source()
+        return self.add_root_member(root,self.case.original[self.model.name],'AddressedCatalog')
+
+    def add_root_member(self,root,raw,name):
+        from configuration_export import folder
+        source=raw.decode('utf-8-sig');q=self.model.inline.q
         tree,scopes=xml_namespaces.parse(source);old=tree[0].findtext(q+'Properties/'+q+'Name')
+        kind=tree[0].tag.removeprefix(q)
         identities={node.get('uuid') for node in tree[0].iter() if node.get('uuid')}
         xr='{http://v8.1c.ru/8.3/xcf/readable}'
         for node in tree[0].iter(xr+'GeneratedType'):identities.update(child.text for child in node)
         for value in identities:source=source.replace(value,str(uuid.uuid4()))
-        source=source.replace(old,'AddressedCatalog');tree,scopes=xml_namespaces.parse(source);oid=tree[0].get('uuid')
-        path=self.working/'Catalogs/AddressedCatalog.xml';path.parent.mkdir(parents=True,exist_ok=True);path.write_text(source,encoding='utf-8')
+        source=source.replace(old,name);tree,scopes=xml_namespaces.parse(source);oid=tree[0].get('uuid')
+        path=self.working/folder(kind)/(name+'.xml');path.parent.mkdir(parents=True,exist_ok=True);path.write_text(source,encoding='utf-8')
         text=root.read_text(encoding='utf-8-sig');node,scope=xml_namespaces.parse(text)
-        children=node[0].find(q+'ChildObjects');E.SubElement(children,q+'Catalog').text='AddressedCatalog'
+        children=node[0].find(q+'ChildObjects');E.SubElement(children,q+kind).text=name
         order=[row['xml_name'] for row in metadata_structure.profile('Configuration')['collections']]
         children[:]=sorted(children,key=lambda child:order.index(child.tag.removeprefix(q)))
         root.write_text(xml_namespaces.render(node,text,scope),encoding='utf-8')
@@ -352,7 +358,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         root.write_text(xml_namespaces.render(tree,text,scopes),encoding='utf-8')
         self.calls.clear()
         with mock.patch.object(object_lifecycle.Selection,'closure',side_effect=AssertionError('Unrelated declarations must not be compiled')), \
-                mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('A complete CF must not be read')):
+                mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('A complete CF must not be read')):
             dto=self.prepare()
         self.assertEqual(dto['changed_ids'],[self.oid])
         self.assertFalse(dto['new_ids'] or dto['removed_ids']);self.assertTrue(dto['version_code_resolved'])
@@ -391,7 +397,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         raw=(self.root_view.frozen/exchange.PATH).read_text(encoding='utf-8-sig')
         plan_id,path=self.write_standalone_settings(raw)
         self.calls.clear()
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
             dto=self.prepare()
         self.assertEqual(dto['changed_ids'],[root]);self.assertFalse(dto['new_ids'] or dto['removed_ids'])
         self.assertFalse(dto['review']['complete_cf_required'])
@@ -402,7 +408,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertEqual(exchange.native_settings(standalone_layout(sent[root][2][key])),[plan_id,'0','600','1500','0','30'])
         self.assertEqual(dto['target_files'][exchange.PATH],path.read_bytes())
         self.promote_locally(dto)
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
             self.assertFalse(self.prepare()['has_changes'])
 
     def test_public_root_read_restores_standalone_and_can_prepare_its_files(self):
@@ -615,7 +621,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.case.sources['context']=self.case.fixture['context']
         self.calls.clear()
         plan_id,_=self.write_standalone_settings('<StandaloneContent xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.21"/>')
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
             dto=self.prepare()
         self.assertFalse(any(row['name']==key for _,streams in self.calls for row in streams))
         self.assertEqual(dto['changed_ids'],[root]);self.assertFalse(dto['review']['complete_cf_required'])
@@ -644,7 +650,7 @@ class ObjectLifecycleTests(unittest.TestCase):
             self.prepare()
         target.write_bytes(original)
 
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
             dto=self.prepare()
         self.assertEqual(dto['changed_ids'],[root]);self.assertFalse(dto['removed_ids'])
         self.assertEqual(dto['review']['root_resource_removals'],{standalone:versions[key]})
@@ -688,7 +694,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         with mock.patch.object(ibcmd_backend.Compiler,'execute',rework_plan):
             with self.assertRaisesRegex(ValueError,'inputs changed during preparation'):self.prepare()
         control.write_bytes(original_plan)
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
             dto=self.prepare()
         self.assertEqual(partial.scan(self.working),inputs)
         self.assertEqual(dto['changed_ids'],[root]);self.assertFalse(dto['removed_ids'])
@@ -729,7 +735,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         def verify(*, changed_root=False, deleted=()):
             frozen = partial.scan(self.working)
             with mock.patch.object(packet_builder, 'assemble', wraps=packet_builder.assemble) as assemble, \
-                    mock.patch.object(ibcmd_backend, 'read_cf', side_effect=AssertionError('Complete source CF decoded')):
+                    mock.patch.object(cf_records, 'read_cf', side_effect=AssertionError('Complete source CF decoded')):
                 dto = self.prepare()
             self.assertEqual(assemble.call_count, 1)
             self.assertEqual(partial.scan(self.working), frozen)
@@ -806,7 +812,7 @@ class ObjectLifecycleTests(unittest.TestCase):
             self.prepare()
         extra.unlink()
 
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
             dto=self.prepare()
         self.assertEqual(dto['changed_ids'],[root]);self.assertEqual(dto['target_files'],{})
         self.assertEqual(dto['review']['deleted_files'],[PATH])
@@ -1695,7 +1701,7 @@ class ObjectLifecycleTests(unittest.TestCase):
             calls.append(params);self.assertIn('snapshot_ids',params)
             self.assertFalse(params['streams']);self.assertLessEqual(set(params['snapshot_ids']),allowed)
             return self.model.fetch(params['snapshot_ids'],params['streams'])
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('A complete CF must not be read')):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('A complete CF must not be read')):
             result=agent_object.prepare(dict(object_id=self.oid,expected_version=self.request['expected_version'],directory=str(self.working),output_directory=str(output)),
                 dict(platform=self.request['platform'],ibcmd=self.request['executable'],url='tcp://127.0.0.1:1/fixture'),read,lambda _:check)
         saved=commit_artifacts.artifact(output)
@@ -1726,7 +1732,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         def read(params):
             streams.extend(row['name'] for row in params['streams'])
             return self.model.fetch(params['snapshot_ids'],params['streams'])
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('No complete source CF')):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('No complete source CF')):
             result=agent_object.prepare(dict(object_id=self.oid,expected_version=self.request['expected_version'],directory=str(self.working),output_directory=str(output)),
                 dict(platform=self.request['platform'],ibcmd=self.request['executable'],url='tcp://127.0.0.1:1/fixture'),read,lambda _:check)
         saved=commit_artifacts.artifact(output)
@@ -1741,7 +1747,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         def read(params):
             streams.extend(row['name'] for row in params['streams'])
             return self.model.fetch(params['snapshot_ids'],params['streams'])
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('No complete source CF')):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('No complete source CF')):
             result=agent_object.prepare(dict(object_id=self.oid,expected_version=self.request['expected_version'],directory=str(self.working),output_directory=str(output)),
                 dict(platform=self.request['platform'],ibcmd=self.request['executable'],url='tcp://127.0.0.1:1/fixture'),read,lambda _:check)
         saved=commit_artifacts.artifact(output)

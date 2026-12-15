@@ -3,49 +3,34 @@
 Repository identities, dependencies and versions remain owned by CRS. The
 compiler supplies only verified bodies/streams before the single final pack.
 """
-import base64
 from collections import ChainMap
-from collections.abc import Mapping
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
 import errno
 import json
 import os
 import re
 import shutil
 import subprocess
-import struct
 import tempfile
-import zlib
-import hashlib
-import mmap
 import uuid
 from pathlib import Path
-from typing import Callable
 from xml.etree import ElementTree as E
 
 import compiled_image
 import compiled_graph
 import ibcmd_runtime
-import external_data
 import xml_compare
 import xml_qnames
 import native_metadata as s
 import export_xml
 import serialization_context
 import repository_metadata
-import cf_container
+import cf_records
 import compiled_metadata
 import resource_limits as limits
 import configuration_export
 import native_object_profiles
 import standalone_exchange
-
-MAX_CF_BYTES = 256 * 1024 * 1024
-MAX_IMAGE_BYTES = 512 * 1024 * 1024
-FORMAT15_OFFSET_LIMIT = 2**31-1
-CF_IO_CHUNK_BYTES = 1024*1024
-FORMAT16_BASE_OFFSET = 0x1359
 
 
 def write_bootstrap_source(directory,files,*,form_paths=None):
@@ -57,45 +42,11 @@ def write_bootstrap_source(directory,files,*,form_paths=None):
     write_files(directory,staged,exclusive=True)
 
 
-def format16_preamble():
-    """Retain the platform's fixed compatibility envelope, including its marker.
-
-    This service-only Format15 prefix is not the configuration being compiled.
-    Native 1C rejects a placeholder containing absent root/version payloads.
-    The primary storage version is written separately by the container writer.
-    """
-    profile=json.loads(Path(__file__).with_name('cf_format16_envelope.json').read_text(encoding='utf-8'))
-    raw=base64.b64decode(profile['data'],validate=True)
-    if (profile.get('schema')!=1 or profile.get('kind')!='native-format16-compatibility-envelope'
-            or len(raw)!=FORMAT16_BASE_OFFSET or profile['bytes']!=len(raw)
-            or hashlib.sha256(raw).hexdigest()!=profile['sha256']):raise ValueError('Invalid native Format16 compatibility envelope')
-    return raw
-
-
-class _OffsetWriter:
-    """Keep primary-container offsets relative while writing after a preamble."""
-    def __init__(self,stream,offset):self.stream,self.offset=stream,offset
-    def write(self,data):return self.stream.write(data)
-    def tell(self):return self.stream.tell()-self.offset
-    def seek(self,position,whence=0):
-        self.stream.seek(position+self.offset if whence==0 else position,whence)
-        return self.tell()
-
-
-def primary_container_offset(source):
-    source.seek(0);header=source.read(20)
-    if header[:4]==bytes.fromhex('ffffff7f'):
-        # mmap forbids seeking beyond EOF, unlike ordinary file objects.
-        source.seek(0,2)
-        if source.tell()<FORMAT16_BASE_OFFSET+20:return 0
-        source.seek(FORMAT16_BASE_OFFSET);wide=source.read(20)
-        if len(wide)==20 and wide[:8]==bytes.fromhex('ffffffffffffffff'):
-            preamble=cf_container.Container();preamble.allow_absent=True;preamble.read(source)
-            if preamble.size>FORMAT16_BASE_OFFSET:raise ValueError('Overlapping Format16 preamble')
-            for item in preamble.files.values():
-                for _ in item.data:pass
-            return FORMAT16_BASE_OFFSET
-    return 0
+def _export_entries(report):
+    export=report.get('export')
+    storage=export.get('storage') if isinstance(export,dict) else None
+    entries=storage.get('entries') if isinstance(storage,dict) else None
+    return (row for row in entries if isinstance(row,dict)) if isinstance(entries,list) else ()
 
 
 class CompilationRejected(ValueError):
@@ -105,10 +56,15 @@ class CompilationRejected(ValueError):
 
     @classmethod
     def from_report(cls,report):
-        errors=report.get('errors',[])
-        messages='; '.join(str(row.get('message',row)) for row in errors)
-        return cls('ibcmd failed: '+messages[:2000],
-                   [row.get('code') for row in errors if isinstance(row,dict)],report)
+        errors=report.get('errors')
+        errors=errors if isinstance(errors,list) else ()
+        codes=[row.get('code') for row in errors if isinstance(row,dict)]
+        messages=[str(row.get('message',row) if isinstance(row,dict) else row) for row in errors]
+        if report.get('command')=='export':
+            dispositions={'failed','opaque'} if 'opaque_export_refused' in codes else {'failed'}
+            messages.extend(row['message'] for row in _export_entries(report) if row.get('disposition') in dispositions
+                            and isinstance(row.get('message'),str) and row['message'].strip())
+        return cls('ibcmd failed: '+'\n'.join(dict.fromkeys(messages))[:2000],codes,report)
 
 
 class ExportMismatch(ValueError):
@@ -117,15 +73,11 @@ class ExportMismatch(ValueError):
 
 def require_export_disk_space(report):
     """Keep local I/O failures distinct from unavailable compiler representations."""
-    export = report.get('export')
-    storage = export.get('storage') if isinstance(export, dict) else None
-    entries = storage.get('entries') if isinstance(storage, dict) else None
     disk_codes = (39, 112) if os.name == 'nt' else (errno.ENOSPC,)
     disk_suffixes = tuple(f'(os error {code})' for code in disk_codes)
     errors = report.get('errors')
     diagnostics = list(errors) if isinstance(errors, list) else []
-    diagnostics.extend(row for row in (entries if isinstance(entries, list) else ())
-                       if isinstance(row, dict) and row.get('disposition') == 'failed')
+    diagnostics.extend(row for row in _export_entries(report) if row.get('disposition') == 'failed')
     for row in diagnostics:
         message = row.get('message') if isinstance(row, dict) else None
         if isinstance(message, str) and message.rstrip().endswith(disk_suffixes):
@@ -228,18 +180,6 @@ def updated_record_versions(before, compiled, names, *, compiled_names=None):
     ]])
 
 
-def read_cf(path):
-    return read_container_image(path, {'root', 'version', 'versions'})
-
-
-def root_identity(raw):
-    docs=s.Parser(raw.decode('utf-8-sig')).documents()
-    if (len(docs)!=1 or not isinstance(docs[0],list) or len(docs[0])!=2 or any(not isinstance(atom,s.Atom) or atom.quoted for atom in docs[0])
-            or s.val(docs[0][0])!='2'):
-        raise ValueError('Invalid canonical CF root record')
-    return uuid.UUID(s.val(docs[0][1]))
-
-
 def normalize_configuration_assets(source,candidate,platform):
     """Bind compiler asset names to the declared common feature, without changing payloads.
 
@@ -259,14 +199,14 @@ def normalize_configuration_assets(source,candidate,platform):
     node=tree[0];oid=str(uuid.UUID(node.get('uuid','')))
     features=[row.findtext(xr+'ObjectId') for row in node.findall(q+'InternalInfo/'+xr+'ContainedObject')
         if row.findtext(xr+'ClassId')==native_configuration_reader.ROOT_FEATURE_CLASS]
-    service=read_records(candidate,{'versions'})['versions'];versions=repository_cache.versions(service)
+    service=cf_records.read_records(candidate,{'versions'})['versions'];versions=repository_cache.versions(service)
     candidates={oid+suffix for suffix in routes if oid+suffix in versions}
     if not candidates:return {}
     if len(features)!=1 or not features[0] or features[0]==oid:raise ValueError('Configuration assets require one distinct declared common feature')
     feature=str(uuid.UUID(features[0]));aliases={name:feature+name[len(oid):] for name in candidates}
-    names,_=record_fingerprints(candidate)
+    names,_=cf_records.record_fingerprints(candidate)
     if set(aliases.values())&names.keys():raise ValueError('Compiler produced ambiguous configuration asset owners')
-    body=read_records(candidate,{oid})[oid]
+    body=cf_records.read_records(candidate,{oid})[oid]
     groups=native_configuration_reader.contained_objects(s.Parser(body.decode('utf-8-sig')).documents(),oid,platform)
     if groups.get(native_configuration_reader.ROOT_FEATURE_CLASS)!=feature:raise ValueError('Compiler configuration asset feature differs from native body')
     version_docs=s.Parser(service.decode('utf-8-sig')).documents()
@@ -274,422 +214,13 @@ def normalize_configuration_assets(source,candidate,platform):
     for index in range(2,len(version_docs[0]),2):
         key=s.val(version_docs[0][index])
         if key in aliases:version_docs[0][index]=s.atom(aliases[key],True)
-    payloads=read_records(candidate,aliases)
+    payloads=cf_records.read_records(candidate,aliases)
     updates={aliases[key]:value for key,value in payloads.items()};updates['versions']=s.text_bytes(version_docs)
     with tempfile.TemporaryDirectory(prefix='crs-asset-names-',dir=Path(candidate).parent) as temporary:
         target=Path(temporary)/'normalized.cf'
-        replace_records(candidate,target,updates,aliases,expected_source=names,file_backed=True)
+        cf_records.replace_records(candidate,target,updates,aliases,expected_source=names,file_backed=True)
         os.replace(target,candidate)
     return aliases
-
-
-def record_fingerprints(path, *, required=compiled_image.SERVICE_RECORDS):
-    """Hash packed members incrementally; decode only three service records.
-
-    The cached source is a complete single primary container. Physical headers
-    may move on overlay; untouched compressed contents must remain identical.
-    """
-    path=Path(path);before=path.stat()
-    cf_budget=limits.get('cf_bytes',file_backed=True)
-    if before.st_size<=0 or cf_budget is not None and before.st_size>cf_budget:raise ValueError('Missing or oversized CF')
-    entries={};service={}
-    with path.open('rb') as backing,mmap.mmap(backing.fileno(),0,access=mmap.ACCESS_READ) as source:
-        offset=primary_container_offset(source);container=cf_container.detect_format(source,offset);container.read(source,offset)
-        for name,item in container.files.items():
-            digest=hashlib.sha256();parts=[];size=0
-            for part in item.data:
-                size+=len(part);digest.update(part)
-                if name in required:
-                    if size>limits.get('record_bytes',s.MAX_BYTES):raise ValueError('Oversized CF service record')
-                    parts.append(part)
-            entries[name]=dict(bytes=size,sha256=digest.hexdigest())
-            if name in required:
-                packed=b''.join(parts)
-                try:service[name]=s.inflate(packed)
-                except (ValueError,zlib.error):service[name]=packed
-    if set(service)!=required:raise ValueError('Incomplete CF service records')
-    after=path.stat()
-    if (before.st_size,before.st_mtime_ns,before.st_ino)!=(after.st_size,after.st_mtime_ns,after.st_ino):
-        raise ValueError('CF changed while hashing records')
-    return entries,service
-
-
-def read_fragment(path):
-    """An explicit compiler fragment is not a complete configuration image."""
-    return read_container_image(path, {'versions'})
-
-
-@contextmanager
-def open_cf_records(path, *, expected_names=None, file_backed=False, required=compiled_image.SERVICE_RECORDS):
-    """Read packed and decoded members through one primary CF index."""
-    path = Path(path)
-    before = path.stat()
-    fingerprint = (before.st_size, before.st_mtime_ns, before.st_ino)
-    cf_budget=limits.get('cf_bytes',file_backed=True)
-    if before.st_size<=0 or cf_budget is not None and before.st_size>cf_budget:
-        raise ValueError('Missing or oversized CF')
-    with path.open('rb') as source:
-        opened = os.fstat(source.fileno())
-        if (opened.st_size, opened.st_mtime_ns, opened.st_ino) != fingerprint:
-            raise ValueError('CF changed while opening selected records')
-        offset = primary_container_offset(source)
-        container = cf_container.detect_format(source, offset)
-        container.read(source, offset)
-        names = container.files.keys()
-        if expected_names is not None and names != set(expected_names):
-            raise ValueError('CF member inventory differs from expected state')
-        if not required <= names:
-            raise ValueError('Selected CF records are absent from complete primary container')
-        total = 0
-        checked = set()
-        image_budget=limits.get('image_bytes',MAX_IMAGE_BYTES,file_backed=file_backed)
-
-        def read(name):
-            nonlocal total
-            if name not in names:
-                raise ValueError('Selected CF records are absent from complete primary container')
-            item = container.files[name]
-            if item.size > limits.get('record_bytes', s.MAX_BYTES):
-                raise ValueError('Oversized selected CF record: '+name)
-            packed = b''.join(item.data)
-            try:
-                raw = s.inflate(packed)
-            except (ValueError, zlib.error):
-                if name not in required:
-                    raise ValueError('Invalid compressed selected CF record: '+name) from None
-                raw = packed
-            if name not in checked:
-                total += len(raw)
-                if image_budget is not None and total>image_budget:
-                    raise ValueError('Oversized selected CF image')
-                checked.add(name)
-            return packed, raw
-
-        yield read
-    after = path.stat()
-    if (after.st_size, after.st_mtime_ns, after.st_ino) != fingerprint:
-        raise ValueError('CF changed while reading selected records')
-
-
-def read_records(path, names, *, expected_names=None):
-    """Decode explicitly selected members of a cached complete primary CF."""
-    with open_cf_records(path, expected_names=expected_names) as read:
-        return {name: read(name)[1] for name in sorted(set(names))}
-
-
-@dataclass(frozen=True)
-class RecordUpdate:
-    size: int
-    sha256: str
-    read: Callable[[], bytes]
-
-    def matches(self, raw):
-        return len(raw)==self.size and hashlib.sha256(raw).hexdigest()==self.sha256
-
-    def load(self, name):
-        raw=self.read()
-        if not self.matches(raw):raise ValueError('CF replacement input changed: '+name)
-        return raw
-
-
-def replace_records(source_path,target_path,updates,removed=(),*,expected_source=None,file_backed=False,
-                    packed_updates=None,required=compiled_image.SERVICE_RECORDS):
-    """Copy packed untouched CF members; encode and verify only replacements.
-
-    Temporary members live on disk. No unchanged application record is decoded
-    or materialized as a complete in-memory compressed payload.
-    Packed replacements are verified and written without decoding.
-    """
-    source_path=Path(source_path).resolve();target_path=Path(target_path);removed=set(removed)
-    if target_path.exists() or target_path.is_symlink() or target_path.resolve()==source_path:
-        raise ValueError('CF replacement output must be new and separate')
-    packed_updates=packed_updates or {}
-    replacements=set(updates)|packed_updates.keys()
-    if replacements&removed:raise ValueError('CF record cannot be both replaced and removed')
-    if set(updates)&packed_updates.keys():raise ValueError('CF record has both decoded and packed replacements')
-    if any(not isinstance(name,str) or not name or '\0' in name for name in replacements|removed):raise ValueError('Invalid CF replacement name')
-    sizes={}
-    for name,value in updates.items():
-        size=len(value) if isinstance(value,bytes) else value.size if isinstance(value,RecordUpdate) else None
-        if type(size) is not int or not 0<=size<=limits.get('record_bytes',s.MAX_BYTES):
-            raise ValueError('Invalid or oversized CF replacement record')
-        sizes[name]=size
-    packed_sizes={}
-    for name,value in packed_updates.items():
-        size=len(value) if isinstance(value,bytes) else value.size if isinstance(value,RecordUpdate) else None
-        if type(size) is not int or not 0<size<=limits.get('record_bytes',s.MAX_BYTES):
-            raise ValueError('Invalid or oversized packed CF replacement')
-        packed_sizes[name]=size
-    image_budget=limits.get('image_bytes',MAX_IMAGE_BYTES,file_backed=file_backed)
-    if image_budget is not None and sum(sizes.values())>image_budget:raise ValueError('Oversized CF replacements')
-    before=source_path.stat()
-    cf_budget=limits.get('cf_bytes',MAX_CF_BYTES,file_backed=file_backed)
-    if before.st_size<=0 or cf_budget is not None and before.st_size>cf_budget:raise ValueError('Missing or oversized CF')
-    space=limits.OutputSpace(target_path.parent,purpose='replacement CF') if file_backed else None
-    expected={}
-    with source_path.open('rb') as backing,mmap.mmap(backing.fileno(),0,access=mmap.ACCESS_READ) as incoming:
-        offset=primary_container_offset(incoming);container=cf_container.detect_format(incoming,offset);container.read(incoming,offset)
-        if expected_source is not None and set(expected_source)!=set(container.files):raise ValueError('Source packed CF inventory changed')
-        if not removed<=container.files.keys():raise ValueError('Cannot remove an absent CF record')
-        names=sorted((container.files.keys()|replacements)-removed)
-        if not required<=set(names):raise ValueError('CF replacement lost service records')
-        estimates={name:entry.size for name,entry in container.files.items()}
-        estimates.update({name:size+size//100 for name,size in sizes.items()})
-        estimates.update(packed_sizes)
-        upper_bound=1024+sum(estimates[name]+2048+len(name.encode('utf-16-le')) for name in names)
-        wide=upper_bound>=FORMAT15_OFFSET_LIMIT
-        with target_path.open('xb') as output:
-            writer=(cf_container.Container64 if wide else cf_container.Container)()
-            if space:space.consume(writer.header_size+writer.index_block_size+writer.block_header_size+(FORMAT16_BASE_OFFSET if wide else 0))
-            if wide:output.write(format16_preamble())
-            writer.file=_OffsetWriter(output,FORMAT16_BASE_OFFSET) if wide else output
-            writer.write_header(len(names))
-            for name in names:
-                checksum=hashlib.sha256()
-                if name in updates:
-                    with tempfile.TemporaryFile(dir=target_path.parent if file_backed else None) as member:
-                        value=updates[name]
-                        _deflate_to_file(member,value.load(name) if isinstance(value,RecordUpdate) else value)
-                        size=cf_container.file_size(member);member.seek(0)
-                        for chunk in iter(lambda:member.read(CF_IO_CHUNK_BYTES),b''):checksum.update(chunk)
-                        _add_cf_member(writer,member,name,space)
-                elif name in packed_updates:
-                    value=packed_updates[name]
-                    packed=value.load(name) if isinstance(value,RecordUpdate) else value
-                    size=packed_sizes[name]
-                    _reserve_cf_member(writer,name,size,space)
-                    checksum.update(packed)
-                    writer.add_packed_file(backing,name,size,(packed,))
-                    del packed
-                else:
-                    entry=container.files[name]
-                    size=entry.size
-                    _reserve_cf_member(writer,name,size,space)
-                    writer.add_packed_file(backing,name,size,_hashed_chunks(entry.data,checksum))
-                expected[name]=dict(bytes=size,sha256=checksum.hexdigest())
-                if name not in replacements and expected_source is not None and expected[name]!=expected_source[name]:
-                    raise ValueError('Source packed CF record changed: '+name)
-                output.seek(0,2)
-                if cf_budget is not None and output.tell()>cf_budget:raise ValueError('Oversized replacement CF')
-            writer.write_table_off_content()
-            if cf_budget is not None and cf_container.file_size(output)>cf_budget:raise ValueError('Oversized replacement CF')
-    after=source_path.stat()
-    if (before.st_size,before.st_mtime_ns,before.st_ino)!=(after.st_size,after.st_mtime_ns,after.st_ino):raise ValueError('Source CF changed during replacement')
-    actual,_=record_fingerprints(target_path,required=required)
-    if actual!=expected:raise ValueError('CF replacement changed packed contents')
-    with open_cf_records(target_path,file_backed=file_backed,required=required) as read:
-        for name,value in updates.items():
-            raw=read(name)[1]
-            matches=value.matches(raw) if isinstance(value,RecordUpdate) else raw==value
-            if not matches:raise ValueError('CF replacement changed decoded contents')
-            del raw
-    return expected
-
-
-def container_indexes(source, size, required):
-    """Walk the primary and optional appended container in effective order."""
-    offset = primary_container_offset(source)
-    for position in range(2):
-        if offset >= size:
-            break
-        source.seek(offset)
-        header = source.read(20)
-        if header[:4] != bytes.fromhex('ffffff7f'):
-            valid = len(header) == 20
-            if valid:
-                _, block, count, reserved = struct.unpack('<Qiii', header)
-                valid = 0 < block <= 65536 and block & (block - 1) == 0 and count >= 0 and reserved == 0
-            if not valid:
-                if position:
-                    break
-                raise ValueError('Unsupported CF container header')
-        container = cf_container.detect_format(source, offset)
-        try:
-            container.read(source, offset)
-        except (BufferError, EOFError, OverflowError) as error:
-            raise ValueError('Invalid CF container: ' + str(error)) from None
-        if not container.size or not required <= container.files.keys():
-            raise ValueError('Incomplete CF configuration image')
-        yield container.files
-        offset += container.size
-
-
-class CompilerImage(Mapping):
-    """Decoded CF records backed by an open file and its container index."""
-    def __init__(self, members, *, file_backed=False):
-        self.members = members
-        self.record_budget = limits.get('record_bytes',s.MAX_BYTES) if file_backed else None
-        self.image_budget = limits.get('image_bytes',MAX_IMAGE_BYTES,file_backed=file_backed)
-        self.sizes = {}
-        self.decoded_bytes = 0
-
-    def __iter__(self):
-        return iter(self.members)
-
-    def __len__(self):
-        return len(self.members)
-
-    def __contains__(self, name):
-        return name in self.members
-
-    def __getitem__(self, name):
-        item = self.members[name]
-        if self.record_budget is not None and item.size > self.record_budget:
-            raise ValueError('Oversized CF record: ' + name)
-        packed = b''.join(item.data)
-        try:
-            raw = s.inflate(packed)
-        except (ValueError, zlib.error) as error:
-            if self.record_budget is not None and isinstance(error,s.OversizedNativeRecord):
-                raise ValueError('Oversized CF record: ' + name) from None
-            if name not in compiled_image.SERVICE_RECORDS:
-                raise ValueError('Invalid compressed CF member: ' + name) from None
-            raw = packed
-        if name not in self.sizes:
-            self.decoded_bytes += len(raw)
-            if self.image_budget is not None and self.decoded_bytes > self.image_budget:
-                raise ValueError('Oversized decoded CF image')
-            self.sizes[name] = len(raw)
-        return raw
-
-    def record_size(self, name):
-        return self.sizes[name] if name in self.sizes else len(self[name])
-
-
-@contextmanager
-def open_compiler_image(path):
-    """Index the effective CF and enforce explicit file-backed budgets."""
-    path = Path(path)
-    before = path.stat()
-    fingerprint = (before.st_size,before.st_mtime_ns,before.st_ino)
-    budget = limits.get('cf_bytes',file_backed=True)
-    if not before.st_size or budget is not None and before.st_size > budget:
-        raise ValueError('Missing or oversized ibcmd base/result CF')
-    with path.open('rb') as source:
-        opened = os.fstat(source.fileno())
-        if (opened.st_size,opened.st_mtime_ns,opened.st_ino) != fingerprint:
-            raise ValueError('CF changed while opening compiler records')
-        image = None
-        for members in container_indexes(source,before.st_size,compiled_image.SERVICE_RECORDS):
-            if image is not None:
-                # Preserve validation of a superseded container without retaining it.
-                for name in image:
-                    image.record_size(name)
-            image = CompilerImage(members,file_backed=True)
-        if image is None:
-            raise ValueError('Incomplete CF configuration image')
-        yield image
-        for name in image:
-            image.record_size(name)
-    after = path.stat()
-    if (after.st_size,after.st_mtime_ns,after.st_ino) != fingerprint:
-        raise ValueError('CF changed while reading compiler records')
-
-
-def read_container_image(path, required):
-    """Materialize the effective image for the in-memory routes."""
-    path = Path(path)
-    if not path.is_file() or not 0 < path.stat().st_size <= limits.get('cf_bytes',MAX_CF_BYTES):
-        raise ValueError('Missing or oversized ibcmd base/result CF')
-    result = {}
-    with path.open('rb') as source:
-        for members in container_indexes(source,path.stat().st_size,required):
-            result = dict(CompilerImage(members))
-    return result
-
-
-def write_cf(path, members, *, file_backed=False, packed_members=None):
-    return write_container_image(path, members, {'root','version','versions'}, file_backed=file_backed,
-                                 packed_members=packed_members)
-
-
-def write_fragment(path, members):
-    return write_container_image(path, members, {'versions'})
-
-
-def _deflate_to_file(output,raw):
-    encoder=zlib.compressobj(wbits=-15)
-    view=memoryview(raw)
-    for start in range(0,len(view),CF_IO_CHUNK_BYTES):
-        output.write(encoder.compress(view[start:start+CF_IO_CHUNK_BYTES]))
-    output.write(encoder.flush())
-
-
-def _hashed_chunks(chunks,checksum):
-    for chunk in chunks:
-        checksum.update(chunk)
-        yield chunk
-
-
-def _reserve_cf_member(writer,name,size,space):
-    if space:
-        space.consume(max(size,writer.default_block_size)+len(name.encode('utf-16-le'))+128)
-
-
-def _add_cf_member(writer,member,name,space):
-    if space:_reserve_cf_member(writer,name,cf_container.file_size(member),space)
-    member.seek(0)
-    writer.add_file(member,name,False)
-
-
-def write_container_image(path, members, required, *, file_backed=False, packed_members=None):
-    """Normalize effective records, using 64-bit offsets for large images."""
-    if not required<=set(members):raise ValueError('Incomplete CF configuration image')
-    packed_members=packed_members or {}
-    if not packed_members.keys()<=members.keys():raise ValueError('Packed CF members are outside the decoded image')
-    packed_sizes={name:value.size if isinstance(value,RecordUpdate) else len(value) for name,value in packed_members.items()}
-    if file_backed and hasattr(members,'record_size'):
-        sizes={name:members.record_size(name) for name in members}
-    else:
-        sizes={name:value.size if isinstance(value,RecordUpdate) else len(value) for name,value in members.items()}
-    image_budget=limits.get('image_bytes',MAX_IMAGE_BYTES,file_backed=file_backed)
-    if image_budget is not None and sum(sizes.values())>image_budget:raise ValueError('Oversized decoded CF image')
-    cf_budget=limits.get('cf_bytes',MAX_CF_BYTES,file_backed=file_backed)
-    folder=Path(path).parent
-    space=limits.OutputSpace(folder,purpose='initial CF') if file_backed else None
-    with Path(path).open('w+b') as output:
-        # Bound deflate expansion plus per-record descriptions, padding and TOC.
-        # Choose before writing: Format15 stores signed 32-bit file offsets.
-        upper_bound=1024+sum(max(size+size//100,packed_sizes.get(name,0))+2048+len(name.encode('utf-16-le'))
-                             for name,size in sizes.items())
-        wide=upper_bound>=FORMAT15_OFFSET_LIMIT
-        writer = (cf_container.Container64 if wide else cf_container.Container)()
-        if space:space.consume(writer.header_size+writer.index_block_size+writer.block_header_size+(FORMAT16_BASE_OFFSET if wide else 0))
-        if wide:output.write(format16_preamble())
-        writer.file = _OffsetWriter(output,FORMAT16_BASE_OFFSET) if wide else output
-        writer.write_header(len(members))
-        for name, value in members.items():
-            if name in packed_members:
-                source=packed_members[name]
-                packed=source.load(name) if isinstance(source,RecordUpdate) else source
-                _reserve_cf_member(writer,name,len(packed),space)
-                writer.add_packed_file(output,name,len(packed),(packed,))
-                del packed
-            else:
-                with tempfile.TemporaryFile(dir=folder if file_backed else None) as item:
-                    _deflate_to_file(item,value.load(name) if isinstance(value,RecordUpdate) else value)
-                    _add_cf_member(writer,item,name,space)
-            output.seek(0,2)
-            if cf_budget is not None and output.tell()>cf_budget:raise ValueError('Oversized ibcmd result CF')
-        writer.write_table_off_content()
-    if cf_budget is not None and Path(path).stat().st_size>cf_budget:raise ValueError('Oversized ibcmd result CF')
-    # Compare one record at a time; a second complete decoded image can exhaust
-    # memory during the first initialization of a large repository.
-    with Path(path).open('rb') as source:
-        offset=primary_container_offset(source)
-        container=cf_container.detect_format(source,offset);container.read(source,offset)
-        if set(container.files)!=set(members):raise ValueError('CF normalization changed member set')
-        for name,item in container.files.items():
-            packed=b''.join(item.data)
-            if name in packed_members:
-                witness=packed_members[name]
-                matches=witness.matches(packed) if isinstance(witness,RecordUpdate) else packed==witness
-                if not matches:raise ValueError('CF normalization changed packed contents: '+name)
-            raw=s.inflate(packed);del packed
-            value=members[name]
-            matches=value.matches(raw) if isinstance(value,RecordUpdate) else raw==value
-            if not matches:raise ValueError('CF normalization changed decoded contents')
-            del raw
 
 
 def canonical(text):
@@ -736,10 +267,11 @@ def require_complete_export(image, records, files):
 def verify_export(target_files,exported,image=None,*,standalone=None,cleared_resources=None,platform=None,changed_register_paths=()):
     """A whole target tree cannot gain or lose an unrequested companion."""
     _,actual_files,records,_=configuration_export.inventory(exported,file_backed=True)
+    verified_bindings={}
     standalone_exchange.restore_configuration_export(image,target_files,actual_files,standalone)
     if image is not None:
         from object_resources import restore_complete_empty_resources
-        require_complete_export(image,records,actual_files)
+        verified_bindings=require_complete_export(image,records,actual_files)
         try:actual_files.update(restore_complete_empty_resources(records,target_files,actual_files,image,cleared=cleared_resources))
         except ValueError as error:raise ExportMismatch(str(error)) from error
     expected_names=set(target_files)-{'ConfigDumpInfo.xml'}
@@ -766,6 +298,7 @@ def verify_export(target_files,exported,image=None,*,standalone=None,cleared_res
                     ((key,row['node']) for key,row in records.items()),image.__getitem__))
         if not equal:
             raise ExportMismatch('ibcmd output differs from target XML/file: '+name)
+    return verified_bindings
 
 
 def retained_asset_targets(target_files,projected_assets,indexed_files,delta):
@@ -884,7 +417,67 @@ def compile_collection_removals(output, before, platform, objects, source, targe
             del versions[name]
     image['versions']=s.text_bytes([[s.atom(1),s.atom(len(versions))]+[
         atom for name,value in sorted(versions.items()) for atom in (s.atom(name,True),s.atom(value))]])
-    write_cf(output,image,file_backed=True)
+    cf_records.write_cf(output,image,file_backed=True)
+
+
+def _complete_sources(request, plan):
+    """Reuse the admitted input pair and apply only verified projection rules."""
+    inputs = request.get('_xml_inputs')
+    if inputs is None:
+        inputs = configuration_export.complete_inputs(request)
+    (_, baseline_files, source_records, _), (_, target_files, target, _) = inputs
+    obsolete = {**plan.get('obsolete_template_files', {}), **plan.get('obsolete_resource_files', {})}
+    target_files, target = configuration_export.without_obsolete_files(target_files, target, obsolete)
+    if aliases := plan.get('equivalent_calculation_search'):
+        target_files = ChainMap({path: baseline_files[path] for path in aliases}, target_files)
+    return baseline_files, source_records, target_files, target
+
+
+class _PredefinedChanges:
+    """Bind the complete XML edit to the resources that must survive compilation."""
+
+    def __init__(self, before, source_records, target, baseline_files, target_files, platform):
+        import calculation_link_retention
+        import object_resources
+        import platform_profiles
+        import predefined_rebinding
+
+        edits = {name: target_files.get(name) for name in baseline_files.keys() | target_files.keys()
+                 if name.endswith('/Ext/Predefined.xml') and baseline_files.get(name) != target_files.get(name)}
+        plans = {oid: row for oid, row in target.items() if row['kind'] == calculation_link_retention.KIND}
+        routes = object_resources.routes(plans, codecs={'Predefined'})
+        self.calculations = {key: row for key, row in routes.items() if edits.get(row['path']) is not None}
+        self.platform = platform if platform_profiles.legacy(platform) else None
+        self.proof = predefined_rebinding.proof(
+            source_records, target, before, target_files, source_records,
+            lambda names: {name: before[name] for name in names}, value_files=edits, platform=self.platform
+        ) if edits else {}
+        streams = self.proof.get('streams', {})
+        changes = self.proof.get('changes', {})
+        self.rebound_calculations = {key: routes[key] for key in streams.keys() & routes.keys()}
+        self.unchanged = {key: row for key, row in self.rebound_calculations.items()
+                          if configuration_export.file_equal(row['path'], baseline_files, target_files)}
+        self.replacements = predefined_rebinding.calculation_replacements(changes)
+        chart_kinds = {'ChartOfAccounts', 'ChartOfCharacteristicTypes'}
+        charts = object_resources.routes(
+            {oid: row for oid, row in target.items() if row['kind'] in chart_kinds},
+            codecs={'Predefined'}) if self.proof else {}
+        accounts = streams.keys() & charts.keys()
+        providers = {changes[ref]['owner_id'] for key in accounts for ref in streams[key]}
+        self.rebound_charts = {key: row for key, row in charts.items()
+                               if key in accounts or row['owner_id'] in providers}
+        self.records = self.proof.get('bodies', {}).keys() | streams.keys()
+        self.created = {oid: target[oid]['kind'] for oid in target.keys() - source_records.keys()} if self.proof else {}
+
+    def verify(self, before, objects, image, removed):
+        import predefined_rebinding
+
+        predefined_rebinding.check_retained(self.proof, objects, image, removed=removed, created=self.created,
+                                            platform=self.platform)
+        for key, row in self.unchanged.items():
+            if key not in image or not predefined_rebinding.verify_calculation_stream_retarget(
+                    before[key], image[key], row['owner_id'], self.replacements):
+                raise ValueError('Missing recompiled calculation links: ' + key)
 
 
 class Compiler:
@@ -989,9 +582,7 @@ class Compiler:
                 raise
             def stage(name, raw):
                 if layout_mismatch and name.endswith('/Ext/Form.xml') and not name.startswith('.ibcmd/'):
-                    ordered = xml_compare.stage_form_order(raw.decode('utf-8')).encode('utf-8')
-                    if xml_compare.file_equal(name,raw,ordered,document_form_defaults=False):
-                        return ordered
+                    return xml_compare.stage_form_layout(name,raw)
                 return xml_compare.stage_metadata_layout(name, raw, xdto_types=True, child_groups=True)
 
             files = configuration_export.index_files(source)
@@ -1059,8 +650,10 @@ class Compiler:
         except subprocess.TimeoutExpired:
             raise ValueError('ibcmd compilation timed out') from None
         try:
-            payload = result.stdout or (result.stderr if result.returncode else b'')
-            report = json.loads(payload.decode('utf-8-sig'))
+            payload = (result.stdout or (result.stderr if result.returncode else b'')).decode('utf-8-sig')
+            if result.returncode and not result.stdout and args[:2] == ['cf', 'export']:
+                payload = re.sub(r'\A(?:model export: [^\r\n]*\r?\n)+', '', payload, count=1)
+            report = json.loads(payload)
         except (UnicodeError, ValueError):
             raise ValueError('ibcmd returned an invalid JSON report') from None
         if not isinstance(report, dict):
@@ -1098,7 +691,7 @@ class Compiler:
         else:
             with tempfile.TemporaryDirectory(prefix='root-export-', dir=self.work) as temporary:
                 projected = Path(temporary)/'source.cf'
-                replace_records(source, projected, {projection.root: projection.body}, file_backed=True)
+                cf_records.replace_records(source, projected, {projection.root: projection.body}, file_backed=True)
                 report = self._stock_export(projected, directory, platform, allow_partial=True, indexed=indexed)
                 masked_xml = root_prefix_projection.bind_export(report, source, projected, directory, projection, indexed=indexed)
                 if root_prefix_projection.source_stamp(source) != projection.stamp:
@@ -1175,8 +768,8 @@ class Compiler:
             if len(command.encode('utf-16-le')) // 2 >= 32767:
                 return False
         self.execute(*args)
-        prior, source_service = record_fingerprints(normalized)
-        current, candidate_service = record_fingerprints(candidate)
+        prior, source_service = cf_records.record_fingerprints(normalized)
+        current, candidate_service = cf_records.record_fingerprints(candidate)
         if (prior.keys() != current.keys() or not edits.keys() <= prior.keys()
                 or any(current[name] != prior[name] for name in prior.keys() - edits.keys() - {'versions'})):
             raise ExportMismatch('Compiler overlay changed unselected native records')
@@ -1184,7 +777,7 @@ class Compiler:
             changed = {oid for oid in edits if current[oid] != prior[oid]}
             versions = updated_record_versions(source_service['versions'], candidate_service['versions'], changed)
             verified = candidate.with_suffix('.versions.cf')
-            replace_records(candidate, verified, {'versions': versions}, expected_source=current, file_backed=True)
+            cf_records.replace_records(candidate, verified, {'versions': versions}, expected_source=current, file_backed=True)
             verified.replace(candidate)
         return True
 
@@ -1267,10 +860,10 @@ class Compiler:
             except CompilationRejected as bootstrap_error:
                 raise CompilationRejected(reason+'; base-free compilation: '+str(bootstrap_error)) from None
             with ExitStack() as base:
-                compiled = base.enter_context(open_compiler_image(candidate))
+                compiled = base.enter_context(cf_records.open_compiler_image(candidate))
                 image=compiled_image.ImageEdits(compiled)
                 if overlaid is not None:
-                    approved = base.enter_context(open_compiler_image(overlaid))
+                    approved = base.enter_context(cf_records.open_compiler_image(overlaid))
                     confirmed.difference_update(external_functions or {})
                     confirmed.difference_update(form_modules)
                     for oid in confirmed:
@@ -1280,14 +873,14 @@ class Compiler:
                     restore_external_source_functions(image,before,external_functions,
                                                       external_function_sources or {},external_function_blocks or {})
                 if image['root']!=before['root']:
-                    try:same_root=root_identity(image['root'])==root_identity(before['root'])
+                    try:same_root=cf_records.root_identity(image['root'])==cf_records.root_identity(before['root'])
                     except ValueError:same_root=False
                     if not same_root:raise ValueError('Base-free compiler changed CF root identity')
                 # The bound source owns the service headers. The rebuilt CF
                 # still has to pass whole-tree export and ownership checks.
                 image.retain('root',before);image.retain('version',before)
                 if assemble is not None:image=assemble(image)
-                write_cf(output,image,file_backed=True)
+                cf_records.write_cf(output,image,file_backed=True)
             self.route='metadata-overlay-bootstrap' if overlaid is not None else 'bootstrap'
             if verify is not None:
                 try:verify(output)
@@ -1323,17 +916,17 @@ class Compiler:
             (indexed/path).write_bytes(raw)
         candidate=self.work/'form-modules-loaded.cf'
         self.execute('cf','load',indexed,candidate,'--base',source,'--platform',platform)
-        prior,before=record_fingerprints(source)
-        current,after=record_fingerprints(candidate)
+        prior,before=cf_records.record_fingerprints(source)
+        current,after=cf_records.record_fingerprints(candidate)
         if prior.keys()!=current.keys() or any(prior[key]!=current[key] for key in prior.keys()-modules.keys()-{'versions'}):
             raise ExportMismatch('Form module compiler changed unselected CF records')
-        for key,raw in read_records(candidate,modules).items():
+        for key,raw in cf_records.read_records(candidate,modules).items():
             path,target=modules[key]
             verify_module_only(image[key],raw,path,target)
         changed={key for key in modules if prior[key]!=current[key]}
         versions=updated_record_versions(before['versions'],after['versions'],changed)
         if versions==after['versions']:candidate.replace(output)
-        else:replace_records(candidate,output,{'versions':versions},expected_source=current,file_backed=True)
+        else:cf_records.replace_records(candidate,output,{'versions':versions},expected_source=current,file_backed=True)
 
     def load_overlay_remainder(self, directory, source, platform, confirmed, form_paths=None, *, form_modules=None):
         result = self.work/'overlay-remainder.cf'
@@ -1342,7 +935,7 @@ class Compiler:
         except CompilationRejected as error:
             if 'no_changes' in error.codes:return source
             raise
-        with open_compiler_image(source) as approved, open_compiler_image(result) as completed:
+        with cf_records.open_compiler_image(source) as approved, cf_records.open_compiler_image(result) as completed:
             form_modules=form_modules or {}
             if any(completed.get(key) != approved[key] for key in confirmed-form_modules.keys()):
                 raise ExportMismatch('Compiler changed a confirmed metadata overlay body')
@@ -1364,9 +957,9 @@ class Compiler:
             try:
                 with ExitStack() as source:
                     if known_members is None:
-                        read_compiled = source.enter_context(open_compiler_image(path)).get
+                        read_compiled = source.enter_context(cf_records.open_compiler_image(path)).get
                     else:
-                        read_record = source.enter_context(open_cf_records(path,expected_names=known_members,file_backed=True))
+                        read_record = source.enter_context(cf_records.open_cf_records(path,expected_names=known_members,file_backed=True))
 
                         def read_compiled(key):
                             return read_record(key)[1] if key in known_members else None
@@ -1381,7 +974,7 @@ class Compiler:
             edits = {key: ('--compiled-asset', blob) for key, blob in updates.items()}
             if not self.overlay_records(work, path, repaired, platform, edits):
                 raise ExportMismatch('Compiler command cannot address every repaired module')
-            with open_cf_records(repaired,file_backed=True) as verified:
+            with cf_records.open_cf_records(repaired,file_backed=True) as verified:
                 if any(verified(key)[1] != s.inflate(blob.read_bytes()) for key, blob in updates.items()):
                     raise ExportMismatch('CF overlay changed a verified module blob')
             repaired.replace(path)
@@ -1457,7 +1050,12 @@ class Compiler:
                     try:text=align_xml(text,export_xml.read(staged))
                     except HeaderAlignmentMismatch:canonical(text)
                 if name.endswith('/Ext/Form.xml'):
-                    text=xml_compare.stage_form_order(text)
+                    if raw==baseline_files.get(name):
+                        text=xml_compare.stage_form_order(text)
+                    elif configuration_export.file_equal(name,indexed_files,target_files,document_form_defaults=False):
+                        continue
+                    else:
+                        text=xml_compare.stage_form_layout(name,text.encode('utf-8')).decode('utf-8')
                 if relative.parent==Path('WebServices') and relative.suffix.lower()=='.xml':
                     text=xml_qnames.webservice_source(text)
                 raw=text.replace('\r\n','\n').replace('\n','\r\n').encode('utf-8')
@@ -1466,62 +1064,33 @@ class Compiler:
             staged.parent.mkdir(parents=True,exist_ok=True);staged.write_bytes(raw)
         return source,projected_assets,indexed_files.select(projected_assets),confirmed,recovered
 
-    def prepare(self, request, plan, changes, objects):
-        self.module_only_forms={}
-        if self.base is None:raise ValueError('Whole-configuration preparation requires a base CF')
-        for name in ('directory','baseline_directory'):
-            if request.get(name):configuration_export.require_complete_directory(request[name])
-        self.object_ids = {row['object_id'] for row in changes}
-        cache_source=request.get('_cache_source')
+    def bind_source(self, request, plan, changes, objects, root, *, cache_source=None):
+        """Keep a verified image open for compilation and final packet construction."""
+        if self.base is None:
+            raise ValueError('Whole-configuration preparation requires a base CF')
+        for name in ('directory', 'baseline_directory'):
+            if request.get(name):
+                configuration_export.require_complete_directory(request[name])
         if cache_source is not None:
-            cache,generation=cache_source
-            # This reader verifies the complete native versions and record hashes.
-            before,request['_version_index']=self.images.enter_context(
-                cache.open_preparation_source(request,objects,self.base,generation))
-        else:
-            before=self.images.enter_context(open_compiler_image(self.base))
-            # Bind a supplied CF to the current source snapshots or stored version.
-            if request.get('cached_version_source'):
-                storage = request['_version_index']
-                for oid, frame in serialization_context.cached_version_frames(request, objects):
-                    if before.get(oid) != s.inflate(frame.data):
-                        raise ValueError('Stale or foreign ibcmd base CF object: '+oid)
-                    for name, packed in storage.stream_records(oid):
-                        if before.get(name) != s.inflate(packed):
-                            raise ValueError('Stale or foreign ibcmd base CF stream: '+name)
-            else:
-                for oid in plan['snapshot_ids']:
-                    frame = serialization_context.complete_frame(request, oid, objects)
-                    if before.get(oid) != s.inflate(frame.data):
-                        raise ValueError('Stale or foreign ibcmd base CF object: ' + oid)
-                # A form's owner need not itself have a changed XML file. Its current
-                # definition is still required to prove the compiler's field bindings.
-                forms=[row for row in changes if row['kind'].endswith('Form')]
-                owners={row['_record']['parent_id'] if row.get('_new') else s.val(objects[row['object_id']][0][3]) for row in forms}&objects.keys()
-                stream_owners={oid for oid in plan['snapshot_ids'] if s.val(objects[oid][0][11][0])!='0'}
-                if stream_owners or forms:
-                    storage=external_data.VersionIndex(serialization_context.storage(request,'Oversized version storage'))
-                    request['_version_index']=storage
-                    for oid,docs,body,streams in external_data.iter_native(storage,stream_owners|owners,
-                            stream_filter=lambda oid,_:oid in stream_owners):
-                        serialization_context.validate_metadata(docs[0],objects[oid][0],oid,'Version storage/context mismatch')
-                        if oid in owners and before.get(oid)!=s.inflate(body):
-                            raise ValueError('Stale or foreign ibcmd form owner CF: '+oid)
-                        for name,packed in streams.items():
-                            if before.get(name)!=s.inflate(packed):
-                                raise ValueError('Stale or foreign ibcmd base CF stream: '+name)
-        self.before=before
-        root = next(oid for oid, docs in objects.items() if s.val(docs[0][3]) == s.ZERO)
-        if root.encode() not in before['root']:
-            raise ValueError('CF root differs from repository configuration')
-        inputs=request.get('_xml_inputs')
-        (_,baseline_files,source_records,_),(_,target_files,target,_)=(
-            configuration_export.complete_inputs(request) if inputs is None else inputs)
-        obsolete=plan.get('obsolete_template_files',{})
-        target_files,target=configuration_export.without_obsolete_files(
-            target_files,target,{**obsolete,**plan.get('obsolete_resource_files',{})})
-        if aliases:=plan.get('equivalent_calculation_search'):
-            target_files=ChainMap({path:baseline_files[path] for path in aliases},target_files)
+            cache, generation = cache_source
+            # The cache verifies all records, versions and the root before yielding.
+            self.before, request['_version_index'] = self.images.enter_context(
+                cache.open_preparation_source(request, objects, self.base, generation))
+            return {}
+
+        image = self.images.enter_context(cf_records.open_compiler_image(self.base))
+        cf_records.require_root(image['root'], root)
+        descriptors = serialization_context.bind_cf_records(
+            request, image, plan['snapshot_ids'], objects, changes)
+        self.before = image
+        return descriptors
+
+    def prepare(self, request, plan, changes, objects, root):
+        self.module_only_forms = {}
+        self.object_ids = {row['object_id'] for row in changes}
+        before = self.before
+        baseline_files, source_records, target_files, target = _complete_sources(request, plan)
+        obsolete = plan.get('obsolete_template_files', {})
         registers={row['path']:row for row in target.values() if row['kind']=='CalculationRegister'}
         changed_register_paths={name for op in plan['operations'] for name in op.get('changed_files',()) if name in registers}
         import calculation_link_retention
@@ -1529,7 +1098,6 @@ class Compiler:
         import object_resources
         import partial_compilation
         import platform_profiles
-        import predefined_rebinding
         import repository_cache
         support=vendor.embedded_bindings(baseline_files,source_records)
         target_support=vendor.embedded_bindings(target_files,target)
@@ -1565,31 +1133,8 @@ class Compiler:
         for name,proof in obsolete.items():
             if bindings.get(proof['source'])!=proof['stream']:
                 raise ValueError('Obsolete template file has no verified native source: '+name)
-        value_files={name:target_files.get(name) for name in baseline_files.keys()|target_files.keys()
-                     if name.endswith('/Ext/Predefined.xml') and baseline_files.get(name)!=target_files.get(name)}
-        calculation_plans={oid:row for oid,row in target.items() if row['kind']==calculation_link_retention.KIND}
-        calculation_routes=object_resources.routes(calculation_plans,codecs={'Predefined'})
-        calculation_resources={key:row for key,row in calculation_routes.items()
-                               if row['path'] in value_files and value_files[row['path']] is not None}
-        legacy_platform=request['platform'] if platform_profiles.legacy(request['platform']) else None
-        value_proof=predefined_rebinding.proof(source_records,target,before,target_files,source_records,
-            lambda names:{name:before[name] for name in names},value_files=value_files,platform=legacy_platform) if value_files else {}
-        calculation_values=value_proof.get('changes',{})
-        rebound_calculations={key:calculation_routes[key] for key in value_proof.get('streams',{}).keys()&calculation_routes.keys()}
-        calculation_owners=calculation_resources|rebound_calculations
-        unchanged_calculations={key:row for key,row in rebound_calculations.items()
-                                if configuration_export.file_equal(row['path'],baseline_files,target_files)}
-        calculation_replacements=predefined_rebinding.calculation_replacements(calculation_values)
-        chart_kinds={'ChartOfAccounts','ChartOfCharacteristicTypes'}
-        chart_resources=object_resources.routes({oid:row for oid,row in target.items() if row['kind'] in chart_kinds},
-                                               codecs={'Predefined'}) if value_proof else {}
-        rebound_accounts=value_proof.get('streams',{}).keys()&chart_resources.keys()
-        rebound_providers={value_proof['changes'][ref]['owner_id'] for key in rebound_accounts
-                           for ref in value_proof['streams'][key]}
-        rebound_resources={key:row for key,row in chart_resources.items()
-                           if key in rebound_accounts or row['owner_id'] in rebound_providers}
-        value_records=value_proof.get('bodies',{}).keys()|value_proof.get('streams',{}).keys()
-        created_kinds={oid:target[oid]['kind'] for oid in target.keys()-source_records.keys()} if value_proof else {}
+        predefined = _PredefinedChanges(before, source_records, target, baseline_files, target_files, request['platform'])
+        calculation_owners = predefined.calculations | predefined.rebound_calculations
         removed=set(plan['removed_ids'])
         changed_bodies={op['object_id'] for op in plan['operations'] if op['object_id'] in source_records and op['object_id'] in target
             and target[op['object_id']]['path'] in op.get('changed_files',())}
@@ -1773,14 +1318,14 @@ class Compiler:
             if members:function_targets[oid]=dict(path=path,raw=raw,members=members)
         if resource_donor is not None:
             resource_stamp=partial_compilation.stamp(resource_donor)
-            for key,route in calculation_resources.items():
+            for key,route in predefined.calculations.items():
                 oid,path=route['owner_id'],route['path']
                 if (oid in source_records and target[oid]['path']==source_records[oid]['path']
                         and key in before and bindings.get(path)==key and key not in explicit_removals
                         and not configuration_export.file_equal(path,baseline_files,target_files)):
                     supplied_resources[key]=route
             created_resources=calculation_link_retention.donor_creations(resource_donor,
-                {key:route for key,route in calculation_resources.items() if route['owner_id'] in new_plans
+                {key:route for key,route in predefined.calculations.items() if route['owner_id'] in new_plans
                  and key==route['owner_id']+calculation_link_retention.SUFFIX})
             selected_resources=supplied_resources|created_resources|supplied_indexes
             supplied_functions={oid:row['members'] for oid,row in function_targets.items()}
@@ -1995,6 +1540,13 @@ class Compiler:
                 donor_files.discard(root_path)
         separate.update(donor_files)
         independent_files.update(donor_files)
+        preserved_moves=object_resources.complete_moved_streams(
+            relocated,source_records,target,baseline_files,target_files,bindings)
+        preserved_moves.difference_update(independent_records,retained_streams,retired_records,predefined.records)
+        if preserved_moves:
+            versions=repository_cache.versions(before['versions'])
+            retained_streams.update((key,before[key]) for key in preserved_moves)
+            retained_versions.update((key,versions[key]) for key in preserved_moves)
         compiler_functions={oid:row for oid,row in external_functions.items() if oid not in branch_members}
         withheld_files=donor_files-{'Configuration.xml'} if root_additions else donor_files
 
@@ -2068,7 +1620,7 @@ class Compiler:
             if (topology or standalone is not None or explicit_removals or prefix is not None
                     or calculation_owners or donor_files or renamed_registrations or retained_streams):
                 replaced=path.with_suffix('.verified.cf')
-                with open_compiler_image(path) as original:
+                with cf_records.open_compiler_image(path) as original:
                     image=original
                     if topology:
                         verify_support(image)
@@ -2128,15 +1680,17 @@ class Compiler:
                         image.retain(root, before)
                         image['versions'] = updated_record_versions(image['versions'], before['versions'], {root})
                     if image is not original and image.changes_records():
-                        write_cf(replaced,image,file_backed=True)
+                        cf_records.write_cf(replaced,image,file_backed=True)
                 if replaced.exists():
                     replaced.replace(path)
             if module_paths:
                 self.restore_compiled_module_info(path, before, module_paths, baseline_files, target_files,
                                                   request['platform'])
-            with open_compiler_image(path) as image:
+            with cf_records.open_compiler_image(path) as image:
                 verify_image(path,image,exported=exported,subsystem_content=subsystem_content)
+        verified_bindings={}
         def verify_image(path,image,*,exported=None,subsystem_content=None):
+            nonlocal verified_bindings
             if explicit_removals.keys()&image.keys():
                 raise ExportMismatch('An explicitly removed resource remains in the CF')
             try:
@@ -2156,12 +1710,7 @@ class Compiler:
                             raise ValueError('Compiler omitted an external data source with verified functions')
                         native_collections.verify_external_functions(
                             image[oid], oid, row['members'], native_collections.external_function_signature(row))
-                predefined_rebinding.check_retained(value_proof,objects,image,removed=removed,created=created_kinds,
-                                                   platform=legacy_platform)
-                for key,row in unchanged_calculations.items():
-                    if key not in image or not predefined_rebinding.verify_calculation_stream_retarget(
-                            before[key],image[key],row['owner_id'],calculation_replacements):
-                        raise ValueError('Missing recompiled calculation links: '+key)
+                predefined.verify(before, objects, image, removed)
             except ValueError as error:
                 raise ExportMismatch(str(error)) from error
             if exported is None:exported=self.work/('exported-'+self.route)
@@ -2172,14 +1721,14 @@ class Compiler:
                 index=compiled_graph.TypeIndex(target,image,request['platform'])
                 delta=compiled_image.Delta(before,image,source_records,target,objects,target_index=index)
                 expected=retained_asset_targets(expected,projected_assets,projected_files,delta)
-            verify_export(expected,exported,image,standalone=self.standalone_exchange,
+            verified_bindings=verify_export(expected,exported,image,standalone=self.standalone_exchange,
                 cleared_resources=cleared_resources,platform=request['platform'],changed_register_paths=changed_register_paths)
         def assemble(candidate):
             if branch_bodies:
                 candidate=install_native_branches(candidate,branch_bodies,branch_versions)
             index=compiled_graph.TypeIndex(target,candidate,request['platform'])
             image=retain_unchanged_objects(regular,candidate,source_records,target,objects,retention_source,target_files,
-                target_index=index,independent_files=independent_files,independent_records=independent_records|value_records,
+                target_index=index,independent_files=independent_files,independent_records=independent_records|predefined.records,
                 rebind=rebind,bindings=bindings)
             if topology:
                 for key in retained_renames & image.keys():
@@ -2206,7 +1755,7 @@ class Compiler:
                     presentation_edits[oid]=edit
         if presentation_edits:
             self.route=owner_presentation_changes.COMPILER
-            entries,_=record_fingerprints(self.base)
+            entries,_=cf_records.record_fingerprints(self.base)
             owner_presentation_changes.compile_cf(self,dict(root_id=root,objects=source_records),
                 request['platform'],self.base,output,entries,presentation_edits)
             verify(output)
@@ -2220,17 +1769,17 @@ class Compiler:
                         else 'standalone' if standalone is not None else 'resource-removal')
             image=compiled_image.install_versioned_streams(
                 regular,retained_streams,retained_versions,removed=retired_records) if retained_streams else regular
-            write_cf(output,image,file_backed=True)
+            cf_records.write_cf(output,image,file_backed=True)
             verify(output)
         else:
             normalized=self.work/'base.cf'
-            write_cf(normalized,regular,file_backed=True)
+            cf_records.write_cf(normalized,regular,file_backed=True)
             unchanged=unchanged_export_owners(source_records,target,baseline_files,target_files)
             unchanged-=configuration_export.changed_child_memberships(source_records,target)
-            unchanged-=value_proof.get('bodies',{}).keys()
-            if value_records:
+            unchanged-=predefined.proof.get('bodies',{}).keys()
+            if predefined.records:
                 unchanged={oid for oid in unchanged
-                           if not any(bindings.get(name) in value_records for name in source_records[oid]['files'])}
+                           if not any(bindings.get(name) in predefined.records for name in source_records[oid]['files'])}
             retained_assets={name:(oid,bindings[name]) for oid in unchanged for name in source_records[oid]['files']
                              if name in bindings and name not in independent_files}
             source,projected_assets,projected_files,_,recovered=self.stage_tree(request,normalized,regular,source_records,
@@ -2279,17 +1828,17 @@ class Compiler:
                             verify_result(candidate)
                             return
                         with Compiler(request) as bootstrap, ExitStack() as scoped:
-                            current=scoped.enter_context(open_compiler_image(module_base)) if module_updates else image
+                            current=scoped.enter_context(cf_records.open_compiler_image(module_base)) if module_updates else image
                             rebuilt,_=complete_creation.compile_projection(bootstrap,current,request['platform'],records,target,
                                 target_files,objects,set(),rebound_streams=form_sources)
-                            write_cf(candidate,rebuilt,file_backed=True)
+                            cf_records.write_cf(candidate,rebuilt,file_backed=True)
                         verify_result(candidate)
 
                     route='scoped-form-bootstrap' if form_sources else 'scoped-form-module-load'
                     fallback=(route,compile_forms)
 
                 def stage_remainder(candidate):
-                    with open_compiler_image(candidate) as overlaid:
+                    with cf_records.open_compiler_image(candidate) as overlaid:
                         directory, _, _, confirmed, paths = compiler.stage_tree(
                             request,candidate,overlaid,records,baseline_files,files,separate,
                             retained_assets,cleared_resources,source=compiler.work/'source-after-overlay',precompiled=applied,
@@ -2310,7 +1859,7 @@ class Compiler:
                 def verify_projected(path):
                     verify(path,exported=compiler.work/('exported-'+compiler.route),subsystem_content=subsystem_content)
 
-                with open_compiler_image(base) as image:
+                with cf_records.open_compiler_image(base) as image:
                     staged, _, _, confirmed, paths = compiler.stage_tree(
                         request,base,image,records,baseline_files,files,separate,retained_assets,
                         cleared_resources,precompiled=precompiled,registers=registers,
@@ -2336,9 +1885,9 @@ class Compiler:
                         self,self.base,candidate,request,objects,declarations,target_files)
                     verify(candidate)
                 local_fallback=('scoped-metadata-bootstrap',scoped_declarations)
-            selected_calculations={key:row for key,row in calculation_resources.items()
+            selected_calculations={key:row for key,row in predefined.calculations.items()
                                    if row['path'] in changed_paths and bindings.get(row['path'])==key}
-            rebound_predefined=rebound_resources|rebound_calculations
+            rebound_predefined=predefined.rebound_charts|predefined.rebound_calculations
             selected_predefined=selected_calculations|rebound_predefined
             predefined_paths={row['path'] for row in selected_predefined.values()}
             changed_paths.update(row['path'] for row in rebound_predefined.values())
@@ -2375,7 +1924,7 @@ class Compiler:
                 import complete_creation
 
                 projected=compiler.work/'created-base.cf'
-                with open_compiler_image(base) as original:
+                with cf_records.open_compiler_image(base) as original:
                     rebound_owners=records.keys()-{root}
                     if supplied_content:
                         rebound_owners-=independent_records
@@ -2390,7 +1939,7 @@ class Compiler:
                         external_functions=compiler_functions,finish_created=finish_created,subsystem_content=supplied_content)
                     if supplied_content:
                         image=install_native_branches(image,branch_bodies,branch_versions)
-                    write_cf(projected,image,file_backed=True)
+                    cf_records.write_cf(projected,image,file_backed=True)
                 records=records|{oid:target[oid] for oid in new}
                 if supplied_content:
                     records={oid:row for oid,row in records.items() if oid not in retired_members}
@@ -2416,9 +1965,9 @@ class Compiler:
                         compile_projected(compiler,base,source_records,candidate,changed_paths,scoped_owners,
                                           precompiled=precompiled)
 
-                if rebound_resources:route='scoped-subkonto-resource' if resource_only else 'scoped-subkonto-resource-compile'
+                if predefined.rebound_charts:route='scoped-subkonto-resource' if resource_only else 'scoped-subkonto-resource-compile'
                 elif resource_only:route='scoped-calculation-resource'
-                elif selected_calculations or rebound_calculations:route='scoped-calculation-resource-compile'
+                elif selected_calculations or predefined.rebound_calculations:route='scoped-calculation-resource-compile'
                 else:route='scoped-configuration-properties'
                 local_fallback=(route,compile_scoped_changes)
             if compiler_removed and not topology:
@@ -2440,7 +1989,7 @@ class Compiler:
                             with ExitStack() as inputs:
                                 before_removal=regular
                                 if precompiled:
-                                    before_removal=inputs.enter_context(open_compiler_image(scoped))
+                                    before_removal=inputs.enter_context(cf_records.open_compiler_image(scoped))
                                     if standalone is not None:
                                         before_removal=standalone_exchange.configure_image(before_removal,standalone,include=False)
                                 compile_collection_removals(base,before_removal,request['platform'],objects,
@@ -2528,7 +2077,7 @@ class Compiler:
                                 projected_paths.update(target[oid]['path'] for oid in parents)
                                 compiled_ids.update(selected)
                                 owners.update(parents)
-                            write_cf(base, image, file_backed=True)
+                            cf_records.write_cf(base, image, file_backed=True)
                             compile_projected(compiler,base,records,candidate,changed_paths,owners,
                                 precompiled=projected_paths,structure=bool(new-compiled_ids or compiler_removed-replaced_forms),
                                 subsystem_content=content)
@@ -2542,7 +2091,7 @@ class Compiler:
             raise ValueError('form_cf changed during complete compilation')
         if resource_donor is not None and partial_compilation.stamp(resource_donor)!=resource_stamp:
             raise ValueError('resource_cf changed during complete compilation')
-        self.after = compiled_image.ImageEdits(self.images.enter_context(open_compiler_image(output)))
+        self.after = compiled_image.ImageEdits(self.images.enter_context(cf_records.open_compiler_image(output)))
         for name,key in support.items():
             if target_support.get(name)==key and target_files.get(name)==baseline_files[name]:
                 self.after.retain(key,before)
@@ -2553,7 +2102,8 @@ class Compiler:
         changed={key for row in self.delta.objects.values() if row.operation=='change' for key in row.changed_streams}
         changed.update(oid for oid,row in self.delta.objects.items() if row.operation=='change' and row.body_changed)
         paths={record['path']:oid for oid,record in target.items() if oid in source_records}
-        paths.update(bindings)
+        # A physical path can keep its bytes but now represent a different UUID.
+        paths.update(verified_bindings)
         self.native_file_changes=object_changes.native_file_changes(paths,changed,
             lambda name:name in baseline_files and name in target_files and configuration_export.file_equal(name,baseline_files,target_files))
 

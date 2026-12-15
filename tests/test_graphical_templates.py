@@ -18,7 +18,7 @@ import compiled_graph
 import configuration_commit
 import graphical_template_compile
 import graphical_template_export as graphical
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import metadata_structure
 import native_collections
 from native_metadata import Parser,metadata_relations,val
@@ -415,7 +415,7 @@ class GraphicalTemplateTests(unittest.TestCase):
                 baseline_id=case.basis['baseline_id'],object_ids=[root_id]))
             working, frozen, coverage = case.working, Path(case.basis['baseline_directory']), case.coverage
             source_cf = case.cache.load_state()[1]
-            old_versions = repository_cache.versions(ibcmd_backend.read_records(source_cf,{'versions'})['versions'])
+            old_versions = repository_cache.versions(cf_records.read_records(source_cf,{'versions'})['versions'])
         else:
             import object_resources
 
@@ -459,7 +459,7 @@ class GraphicalTemplateTests(unittest.TestCase):
             dto, compiled = case.prepare(stored=True)
             review = compiled
         else:
-            with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Addressed preparation needs no complete CF')):
+            with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Addressed preparation needs no complete CF')):
                 dto = self.life.prepare()
             review = dto['review']
         sent = packet_objects(dto)
@@ -485,7 +485,7 @@ class GraphicalTemplateTests(unittest.TestCase):
                 self.assertFalse((working/relative).exists())
         if partial:
             if not edit:
-                records = ibcmd_backend.read_records(compiled['compiled_cf'], original_streams.keys()|{'versions'})
+                records = cf_records.read_records(compiled['compiled_cf'], original_streams.keys()|{'versions'})
                 versions = repository_cache.versions(records.pop('versions'))
                 self.assertEqual(records,original_streams)
                 self.assertEqual({key:versions[key] for key in original_streams},{key:old_versions[key] for key in original_streams})
@@ -625,13 +625,13 @@ class GraphicalTemplateTests(unittest.TestCase):
             baseline, before = compiler.work/'before.cf', compiler.work/'before'
             compiler.execute('cf', 'bootstrap', self.life.working, baseline, '--platform', '8.5.1.1529', '--base-free')
             compiler.export_configuration(baseline, before, '8.5.1.1529')
-            original = ibcmd_backend.read_records(baseline, {key})[key]
+            original = cf_records.read_records(baseline, {key})[key]
             text = original.decode('utf-8-sig')
             shape = Parser(text).documents()[0][4][2][0][9]
             self.assertEqual(shape.value, '0')
             changed = native_collections.splice(original, text, [(shape.start, shape.end, '13')])
             cf, output = compiler.work/'graphical.cf', compiler.work/'xml'
-            ibcmd_backend.replace_records(baseline, cf, {key: changed}, file_backed=True)
+            cf_records.replace_records(baseline, cf, {key: changed}, file_backed=True)
             report = compiler.export_configuration(cf, output, '8.5.1.1529', indexed=True)
             row, = (row for row in report['export']['storage']['entries'] if row['logical_key'] == key)
             path, = row['outputs']

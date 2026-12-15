@@ -15,7 +15,7 @@ import cf_container
 import configuration_commit
 import external_data
 import export_coverage
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import metadata_context
 import metadata_identifiers
 import native_content
@@ -39,6 +39,13 @@ def text(value):
     if not isinstance(value, str) or '\0' in value or len(value.encode('utf-8')) > limits.get('module_bytes',MAX_MODULE_BYTES):
         raise ValueError('Expected BSL text within module byte limit without NUL')
     return value
+
+
+def addressed_text(raw):
+    """Apply the file limit including any BOM, then validate the decoded BSL."""
+    if len(raw)>limits.get('module_bytes'):
+        raise ValueError('Addressed BSL exceeds module_bytes')
+    return text(raw.decode('utf-8-sig'))
 
 
 def source_text(raw):
@@ -281,7 +288,7 @@ def compile_embedded_module(compiler, base, output, image, name, original, targe
     desired = target.encode('utf-8-sig')
     (tree / path).write_bytes(desired)
     compiler.execute('cf', 'load', tree, output, '--base', base, '--platform', platform)
-    after = ibcmd_backend.read_fragment(output)
+    after = cf_records.read_fragment(output)
     verify_fragment_inventory(image, after, name)
     verify_module_only(image[name], after[name], FORM_MODULE_PATH, desired)
     return after
@@ -302,7 +309,7 @@ def edit_embedded_form(compiler,name,path,raw,updated,original,target,platform):
     with TemporaryDirectory(prefix='form-module-',dir=compiler.work) as temporary:
         folder = Path(temporary)
         base = folder/'base.cf'
-        ibcmd_backend.write_fragment(base,records)
+        cf_records.write_fragment(base,records)
         compiled = compile_embedded_module(compiler,base,folder/'compiled.cf',records,name,before,desired,platform)
     return compiled[name]
 
@@ -342,7 +349,7 @@ def prepare(request, *, snapshot_index=None):
         work = Path(temporary)
         base, output, source = work/'fragment.cf', work/'changed.cf', work/'module.bsl'
         image = fragment(name, selected, None if revision6 else versions[name])
-        ibcmd_backend.write_fragment(base, image)
+        cf_records.write_fragment(base, image)
         with ibcmd_backend.Compiler(dict(compiler=dict(options, base_cf=str(base)),
                                          compiler_timeout_seconds=request.get('compiler_timeout_seconds'))) as compiler:
             if embedded:
@@ -351,7 +358,7 @@ def prepare(request, *, snapshot_index=None):
             else:
                 source.write_bytes(target.encode('utf-8-sig'))
                 compiler.execute('cf', 'overlay', base, output, '--platform', compiler_platform, '--module', name+'='+str(source))
-                after = ibcmd_backend.read_fragment(output)
+                after = cf_records.read_fragment(output)
                 try:
                     verify_fragment(image, after, name, target)
                 except ModuleCompanionMismatch:
@@ -359,7 +366,7 @@ def prepare(request, *, snapshot_index=None):
                     recovered = work/'with-source-info.cf'
                     compiler.execute('cf', 'overlay', base, recovered, '--platform', compiler_platform,
                                      '--compiled-asset', name+'='+str(packed))
-                    after = ibcmd_backend.read_fragment(recovered)
+                    after = cf_records.read_fragment(recovered)
                     verify_fragment(image, after, name, target)
     docs = copy.deepcopy(saved)
     content = native_content.compiled_stream_updates(

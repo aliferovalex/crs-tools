@@ -4,15 +4,19 @@ This local artifact is not a repository packet or a promoted baseline. Sparse
 absence never deletes data. ibcmd compiles whole selected files; structural
 changes use a verified bootstrap context and preserve unselected packed rows.
 """
+from frozen_inputs import frozen_bytes, frozen_file, relative as relative_path
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import shutil
 import uuid
 
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import configuration_export as export
 import native_streams
 import partial_vendor_support
 import native_metadata as native
+import partial_cf
 import partial_baseline as partial
 import repository_baseline as baseline
 import repository_cache
@@ -27,6 +31,23 @@ import calculation_register_search
 import native_collections
 import export_coverage
 import commit_json
+
+
+def compilation_destination(output,cache,working):
+    destination=Path(output).resolve()
+    if destination.exists() or destination.is_symlink():
+        raise ValueError('Compilation output directory must be new')
+    for protected in (cache,working):
+        if destination==protected or protected in destination.parents or destination in protected.parents:
+            raise ValueError('Compilation output overlaps cache or working files')
+    return destination
+
+
+def source_inventory(source,data):
+    before,service=cf_records.record_fingerprints(source)
+    if set(before)!=set(data['entries']):
+        raise ValueError('Source CF inventory differs from partial coverage')
+    return before,service
 
 
 def stamp(path):
@@ -49,7 +70,7 @@ def unprojected_files(directory,review):
     if not proofs:return {}
     root=directory/'unprojected'
     if partial.scan(root)!=proofs:raise ValueError('Original projected partial files changed')
-    return {name:frozen_file(root,name,row).read_bytes() for name,row in proofs.items()}
+    return {name:frozen_bytes(root,name,row) for name,row in proofs.items()}
 
 
 def publish(result,output,expected,file_rows,difference,destination,*,attachments=None,unprojected=None):
@@ -61,7 +82,7 @@ def publish(result,output,expected,file_rows,difference,destination,*,attachment
     try:
         shutil.copyfile(output,temporary/'compiled.cf')
         for name,path in (attachments or {}).items():
-            if partial.relative(name)!=name or '/' in name:raise ValueError('Unsafe compilation proof attachment')
+            if relative_path(name)!=name or '/' in name:raise ValueError('Unsafe compilation proof attachment')
             checksum=limits.file_digest(path);shutil.copyfile(path,temporary/name)
             if limits.file_digest(temporary/name)!=checksum:raise ValueError('Compilation proof copy checksum mismatch')
         if limits.file_digest(temporary/'compiled.cf')!=result['compiled_cf_sha256']:raise ValueError('Compiled CF copy checksum mismatch')
@@ -84,14 +105,6 @@ def publish(result,output,expected,file_rows,difference,destination,*,attachment
                 review_sha256=review_sha256,diff_file=str(destination/'changes.diff'))
 
 
-def frozen_file(base,name,row):
-    path=base/partial.relative(name)
-    if path.is_symlink() or base.resolve() not in path.resolve().parents or path.stat().st_size!=row['bytes']:
-        raise ValueError('Missing, changed or unsafe frozen partial file: '+name)
-    if limits.file_digest(path)!=row['sha256']:raise ValueError('Frozen source file was modified: '+name)
-    return path
-
-
 def unchanged_metadata(data,frozen,submitted,selected):
     """Preservation candidates; callers separately check retired native links."""
     result=set()
@@ -99,7 +112,7 @@ def unchanged_metadata(data,frozen,submitted,selected):
         definition=data['objects'].get(oid,{}).get('definition')
         if definition is None:continue
         name=definition['path'];row=data['files'].get(name)
-        if row is not None and name in submitted and xml_compare.file_equal(name,frozen_file(frozen,name,row).read_bytes(),submitted[name]):
+        if row is not None and name in submitted and xml_compare.file_equal(name,frozen_bytes(frozen,name,row),submitted[name]):
             result.add(oid)
     return result
 
@@ -167,8 +180,12 @@ def metadata_overlay_option(kind):
     return '--common-module-xml' if kind=='CommonModule' else '--metadata-xml'
 
 
-def sources(data,frozen,working,wanted,*,snapshot=None,aliases=None,originals=None):
-    """Bind every selected file to the frozen exporter ownership report."""
+def sources(data,frozen,working,wanted,*,snapshot=None,aliases=None,originals=None,verified_targets=None):
+    """Bind files to the frozen exporter ownership report.
+
+    Only artifact binding supplies verified_targets, read from the same manifest
+    in this pass. Working tree inputs always require their own fresh digest.
+    """
     if any(not isinstance(oid,str) for oid in wanted):raise ValueError('Select partial object_ids as UUID strings')
     selected=set(wanted)
     if not selected or len(selected)!=len(wanted) or not selected<=data['objects'].keys():
@@ -182,16 +199,25 @@ def sources(data,frozen,working,wanted,*,snapshot=None,aliases=None,originals=No
     snapshot=partial_vendor_support.editable_snapshot(data,snapshot,working,frozen=frozen)
     aliases=aliases or {}
     originals=originals or {}
-    resources=partial_resource_files.resolve(data,frozen,snapshot)
     opaque_routes=partial_resource_files.opaque_root_routes(data)|help_routes
-    files=resources['files']
+    def needs_comparison(name,proof):
+        return name in snapshot and (name in originals or snapshot[name]['sha256']!=proof.get('sha256'))
+
     records={}
+    compared_sources={}
     for oid in selected:
         definition=data['objects'][oid]['definition']
         if definition is None:continue
         path=definition['path']
-        node=partial.metadata(frozen_file(frozen,path,data['files'][path]),oid,data['files'][path]['sha256'])
-        records[oid]=dict(id=oid,kind=definition['kind'],path=path,node=node)
+        proof=data['files'][path]
+        raw=frozen_bytes(frozen,path,proof)
+        records[oid]=dict(id=oid,**definition,node=partial.metadata_xml(raw,oid))
+        if needs_comparison(path,proof):
+            compared_sources[path]=raw
+    routes=partial_resource_files.source_routes(data,frozen,snapshot,records)
+    resources=partial_resource_files.resolve(data,frozen,snapshot,target_routes=routes)
+    files=resources['files']
+    verified_paths={record['path'] for record in records.values()}
     owners=native_streams.asset_owners(records)
     file_records={}
     for key,entry in data['entries'].items():
@@ -202,8 +228,8 @@ def sources(data,frozen,working,wanted,*,snapshot=None,aliases=None,originals=No
     for name,(_,key) in form_modules.items():
         if name in snapshot and name not in data['files']:file_records[name]=[key]
     companions=partial_form_files.frozen_form_companions(data,frozen,snapshot,selected,form_modules)
-    companions.update(partial_resource_files.frozen_resource_companions(data,frozen,snapshot,selected,files))
-    changed=[];arguments={};expected={}
+    companions.update(partial_resource_files.frozen_resource_companions(data,frozen,snapshot,selected,files,known=records))
+    changed=[];arguments={};expected={};edits={}
     for name,row in files.items():
         # Dump info is a service version map, never submitted application data.
         # A successful baseline promotion leaves working application files alone,
@@ -213,6 +239,7 @@ def sources(data,frozen,working,wanted,*,snapshot=None,aliases=None,originals=No
         if name in aliases:
             if owned & selected:expected[name]=aliases[name]
             continue
+        compare=needs_comparison(name,row)
         if owned & selected:
             if owned-selected or len(owned)!=1:raise ValueError('Selected partial file has shared ownership: '+name)
             if name not in snapshot:
@@ -222,15 +249,18 @@ def sources(data,frozen,working,wanted,*,snapshot=None,aliases=None,originals=No
                 if name in form_modules:
                     raise ValueError('Materialize the existing form module or create an empty Module.bsl to clear it; sparse absence does not delete: '+name)
                 raise ValueError('Materialize every selected owner file before compilation: '+name)
-            if name in data['files']:frozen_file(frozen,name,row)
-            raw=(working/name).read_bytes()
-            if repository_cache.digest(raw)!=snapshot[name]['sha256']:raise ValueError('Partial files changed while staging')
-            expected[name]=raw
-        if name not in snapshot or name not in originals and snapshot[name]['sha256']==row.get('sha256'):continue
-        source=(frozen/name).read_bytes() if name in data['files'] else b'';target=expected.get(name)
-        if target is None:target=(working/name).read_bytes()
-        if (name in data['files'] and repository_cache.digest(source)!=row['sha256']) or repository_cache.digest(target)!=snapshot[name]['sha256']:
-            raise ValueError('Partial files changed while staging')
+            if not compare and name in data['files'] and name not in verified_paths:frozen_file(frozen,name,row)
+        elif not compare:continue
+        if verified_targets is None:
+            target=(working/name).read_bytes()
+            if repository_cache.digest(target)!=snapshot[name]['sha256']:
+                raise ValueError('Partial files changed while staging')
+        else:
+            target=verified_targets[name]
+        if owned & selected:expected[name]=target
+        if not compare:continue
+        source=compared_sources.pop(name,None)
+        if source is None:source=frozen_bytes(frozen,name,row) if name in data['files'] else b''
         if xml_compare.file_equal(name,source,originals.get(name,target)):continue
         if not owned or not owned<=selected:raise ValueError('Changed partial file belongs to an unselected owner: '+name)
         keys=file_records.get(name,[])
@@ -249,10 +279,10 @@ def sources(data,frozen,working,wanted,*,snapshot=None,aliases=None,originals=No
                 required='configuration' if oid==data['root_id'] else 'metadata'
                 raise ValueError('Partial file requires the source '+required+' declaration: '+name)
         elif key==oid and name==definition['path']:
-            node=partial.metadata(working/name,oid,snapshot[name]['sha256'])
+            node=partial.metadata_xml(target,oid)
             if node.tag!=records[oid]['node'].tag:raise ValueError('Partial compilation cannot change metadata class')
-            original=records[oid]['node']
-            inline_changes(original,node)
+            change=inline_changes(records[oid]['node'],node)
+            if any(change.values()):edits[oid]=change
             option=metadata_overlay_option(definition['kind'])
         elif data.get('vendor_support',{}).get(name)==key:
             option='bootstrap-resource'
@@ -282,7 +312,7 @@ def sources(data,frozen,working,wanted,*,snapshot=None,aliases=None,originals=No
         if key not in arguments:
             primary=resources['routes'][key]['path']
             arguments[key]=[(opaque_routes.get(key,{}).get('option','bootstrap-resource'),primary,expected[primary])]
-    return snapshot,arguments,expected,sorted(changed)
+    return snapshot,arguments,expected,sorted(changed),edits
 
 
 def verify_export(report,directory,output,entries,data,selected,expected,routed,*,platform,cleared=None,selected_records=(),root_routes=None,help_routes=None,retained_records=()):
@@ -305,7 +335,7 @@ def verify_export(report,directory,output,entries,data,selected,expected,routed,
                 or status not in counts or not isinstance(paths,list) or len(paths)!=len(set(paths))):
             raise ValueError('Partial compiler export record inventory mismatch')
         for name in paths:
-            partial.relative(name);path=directory/name
+            relative_path(name);path=directory/name
             if path.is_symlink() or directory.resolve() not in path.resolve().parents or not path.is_file():
                 raise ValueError('Missing or unsafe partial compiler output: '+name)
         found[key]=row;counts[status]+=1
@@ -362,7 +392,7 @@ def verify_export(report,directory,output,entries,data,selected,expected,routed,
     registers={definition['path']:(oid,definition['name']) for oid in selected
                if (definition:=data['objects'][oid]['definition']) and definition['kind']=='CalculationRegister'
                and definition['path'] in expected}
-    native_registers=ibcmd_backend.read_records(output,{oid for oid,_ in registers.values()}) if registers else {}
+    native_registers=cf_records.read_records(output,{oid for oid,_ in registers.values()}) if registers else {}
     functions={definition['path']:oid for oid in selected
                if (definition:=data['objects'][oid]['definition']) and definition['kind']=='ExternalDataSource'}
     for name,target in expected.items():
@@ -381,7 +411,7 @@ def verify_export(report,directory,output,entries,data,selected,expected,routed,
             oid=functions[name]
             aliases=report.get('crs_external_function_types',{})
             equal=external_function_types.matches_legacy(name,target,raw,oid,
-                lambda:ibcmd_backend.read_records(output,{oid})[oid],
+                lambda:cf_records.read_records(output,{oid})[oid],
                 lambda keys:{key:aliases[key] for key in keys&aliases.keys()})
         if not equal:
             raise ValueError('Compiled partial owner differs from whole target file: '+name)
@@ -398,7 +428,7 @@ def changed_owners(data,frozen,working,*,snapshot=None,aliases=()):
         if name=='ConfigDumpInfo.xml' or name in aliases:continue
         row=files[name]
         if current['sha256']==row.get('sha256'):continue
-        source=frozen_file(frozen,name,row).read_bytes() if name in data['files'] else b'';target=(working/name).read_bytes()
+        source=frozen_bytes(frozen,name,row) if name in data['files'] else b'';target=(working/name).read_bytes()
         if repository_cache.digest(target)!=current['sha256']:raise ValueError('Partial files changed while selecting owners')
         if xml_compare.file_equal(name,source,target):continue
         owners=row['owner_ids']
@@ -417,11 +447,11 @@ def confirmed_search_aliases(data,frozen,working,snapshot,source,platform):
         oid,=saved['owner_ids']
         definition=data['objects'][oid]['definition']
         if not definition or definition['kind']!='CalculationRegister' or definition['path']!=path:continue
-        before=frozen_file(frozen,path,saved).read_bytes()
-        after=frozen_file(working,path,current).read_bytes()
+        before=frozen_bytes(frozen,path,saved)
+        after=frozen_bytes(working,path,current)
         if calculation_register_search.equivalent_default(path,before,after,oid,definition['name']):
             candidates[oid]=path,definition['name'],before
-    bodies=ibcmd_backend.read_records(source,set(candidates)) if candidates else {}
+    bodies=cf_records.read_records(source,set(candidates)) if candidates else {}
     return {path:before for oid,(path,name,before) in candidates.items()
             if calculation_register_search.from_native(bodies[oid],platform,oid,name)==calculation_register_search.DEFAULT}
 
@@ -443,7 +473,7 @@ def bootstrap_bodies(data,frozen,selected,submitted):
         definition=data['objects'][oid]['definition']
         if definition is None or definition['path'] not in submitted:continue
         name=definition['path']
-        source=frozen_file(frozen,name,data['files'][name]).read_bytes()
+        source=frozen_bytes(frozen,name,data['files'][name])
         if not xml_compare.file_equal(name,source,submitted[name]):result.add(oid)
     return result
 
@@ -477,7 +507,7 @@ def resource_records(data,frozen,names):
     for oid in owners:
         definition=data['objects'][oid]['definition']
         if definition is None:continue
-        path=definition['path'];node=partial.metadata(frozen_file(frozen,path,data['files'][path]),oid)
+        path=definition['path'];node=partial.metadata_xml(frozen_bytes(frozen,path,data['files'][path]),oid)
         records[oid]=dict(id=oid,**definition,node=node)
     assets=native_streams.asset_owners(records);result=set()
     for name in names:
@@ -491,7 +521,7 @@ def install_bootstrap_records(source,output,updates,service,entries,*,compiled_n
     compiled_versions=updates.pop('versions')
     updates['versions']=ibcmd_backend.updated_record_versions(service['versions'],compiled_versions,updates,
                                                              compiled_names=compiled_names)
-    ibcmd_backend.replace_records(source,output,updates,expected_source=entries)
+    cf_records.replace_records(source,output,updates,expected_source=entries)
 
 
 def install_supplied_streams(source,output,streams,supplied_versions,previous_versions,fingerprints,*,compiled=None,form_records=()):
@@ -500,7 +530,7 @@ def install_supplied_streams(source,output,streams,supplied_versions,previous_ve
     if compiled is None:
         compiled=source
     else:
-        compiled_entries,service=ibcmd_backend.record_fingerprints(compiled)
+        compiled_entries,service=cf_records.record_fingerprints(compiled)
         versions=repository_cache.versions(service['versions'])
         if (compiled_entries.keys()!=fingerprints.keys()
                 or any(compiled_entries[key]!=fingerprints[key] or versions.get(key)!=previous_versions[key]
@@ -510,7 +540,7 @@ def install_supplied_streams(source,output,streams,supplied_versions,previous_ve
         fingerprints=compiled_entries
     versions=versions|{key:supplied_versions[key] for key in streams}
     updates=dict(streams,versions=repository_cache.version_bytes(versions))
-    ibcmd_backend.replace_records(compiled,output,updates,expected_source=fingerprints,file_backed=True)
+    cf_records.replace_records(compiled,output,updates,expected_source=fingerprints,file_backed=True)
 
 
 def compile_root_resources(compiler,source,output,platform,data,frozen,keys,expected,entries):
@@ -518,7 +548,7 @@ def compile_root_resources(compiler,source,output,platform,data,frozen,keys,expe
     root=data['root_id']
     routes=partial_resource_files.root_resource_routes(data)
     files={name:raw for name,raw in expected.items() if any(object_resources.matches(routes[key],name) for key in keys)}
-    service=ibcmd_backend.read_records(source,{'root','versions',root})
+    service=cf_records.read_records(source,{'root','versions',root})
     directory=output.parent/'root-resources'
     codecs={routes[key]['codec'] for key in keys}
     with_dependencies=bool(codecs&{'HomePageWorkArea','CommandInterface'})
@@ -527,7 +557,7 @@ def compile_root_resources(compiler,source,output,platform,data,frozen,keys,expe
                                                   project_subsystems='CommandInterface' in codecs,source=source)
     candidate=output.parent/'root-resources.cf'
     compiler.execute('cf','bootstrap',directory,candidate,'--platform',platform,'--base-free')
-    updates=ibcmd_backend.read_records(candidate,keys|{'root','versions'})
+    updates=cf_records.read_records(candidate,keys|{'root','versions'})
     install_bootstrap_records(source,output,updates,service,entries)
 
 
@@ -540,7 +570,7 @@ def bootstrap_inputs(data,frozen,selected,expected,source,platform):
     files,context=bootstrap_context.build_for_cf(data,frozen,bodies,expected,source,platform,owners=selected,
         preserve_children=bodies,external_functions=external_functions)
     if any(value_name_projection.provider_path(path) for path in expected):
-        with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+        with cf_records.open_cf_records(source,file_backed=True) as read:
             files.update(value_name_projection.project_covered(
                 data,data,frozen,files,files,lambda key:read(key)[1],platform))
     return bodies,files,context
@@ -567,7 +597,7 @@ def bootstrap_records(compiler,work,source,platform,names,data,selected,expected
     external_forms=external_form_creation.existing_layout_routes(data,files,names)
     if external_forms and not bodies and set(external_forms)==set(names):
         root=data['root_id']
-        service=ibcmd_backend.read_records(source,{root,'root','versions'})
+        service=cf_records.read_records(source,{root,'root','versions'})
         updates,versions=external_form_creation.compile_context_layouts(
             compiler,data,service[root],platform,external_forms,files)
         updates.update(root=service['root'],versions=repository_cache.version_bytes(
@@ -583,7 +613,7 @@ def bootstrap_records(compiler,work,source,platform,names,data,selected,expected
 
     bindings={path:key for key in names for path in data['entries'][key]['outputs'] if path in form_paths}
     compiler_files, appearance = form_conditional_appearance.prepare_workspace_edits(
-        compiler,platform,data,frozen,compiler_files,bindings,lambda keys:ibcmd_backend.read_records(source,keys))
+        compiler,platform,data,frozen,compiler_files,bindings,lambda keys:cf_records.read_records(source,keys))
     ibcmd_backend.write_bootstrap_source(directory,compiler_files,form_paths=form_paths)
     candidate=work/'inline-built.cf'
     try:
@@ -593,9 +623,9 @@ def bootstrap_records(compiler,work,source,platform,names,data,selected,expected
 
         if not retained_form_attributes.bootstrap(compiler,work,candidate,platform=platform,data=data,frozen=frozen,
                 files=compiler_files,paths=form_paths-{edit.path for edit in appearance.values()},bindings=bindings,
-                read_original=lambda keys:ibcmd_backend.read_records(source,keys)):
+                read_original=lambda keys:cf_records.read_records(source,keys)):
             raise
-    candidate_entries,_=ibcmd_backend.record_fingerprints(candidate)
+    candidate_entries,_=cf_records.record_fingerprints(candidate)
     identities=set(selected)
     for oid in selected:
         definition=data['objects'][oid]['definition']
@@ -605,7 +635,7 @@ def bootstrap_records(compiler,work,source,platform,names,data,selected,expected
         identities.update(node.get('uuid') for node in node.iter() if node.get('uuid'))
     if any(name.split('.',1)[0] in identities for name in candidate_entries.keys()-entries.keys()):
         raise ValueError('Partial inline changes need new native stream inventory preparation')
-    updates=ibcmd_backend.read_records(candidate,set(names)|{'root','versions'})
+    updates=cf_records.read_records(candidate,set(names)|{'root','versions'})
     if appearance:
         updates.update(form_conditional_appearance.finish_cf_edits(compiler,platform,appearance,updates))
     import calculation_link_retention
@@ -613,9 +643,9 @@ def bootstrap_records(compiler,work,source,platform,names,data,selected,expected
     resources=calculation_link_retention.workspace_routes(
         data,{data['entries'][key]['owner_id'] for key in names},expected)
     calculation_link_retention.restore_updates(updates,resources,entries,
-        lambda keys:ibcmd_backend.read_records(source,keys),files=files,
-        read_compiled=lambda keys:ibcmd_backend.read_records(candidate,keys))
-    service=ibcmd_backend.read_records(source,{'root','versions'}|bodies)
+        lambda keys:cf_records.read_records(source,keys),files=files,
+        read_compiled=lambda keys:cf_records.read_records(candidate,keys))
+    service=cf_records.read_records(source,{'root','versions'}|bodies)
     preserved={}
     for oid in sorted(bodies):
         children={key:row['class_id'] for key,row in data['objects'].items() if row['parent_id']==oid}
@@ -623,7 +653,7 @@ def bootstrap_records(compiler,work,source,platform,names,data,selected,expected
             data['objects'][oid]['definition']['kind'],platform,children)
     restore_bootstrap_external_functions(updates,service,context.get('external_source_functions',{}))
     blocks=external_function_compile.compile_declarations(compiler,platform,data['root_id'],
-        lambda key:ibcmd_backend.read_records(source,{key})[key],functions,lambda:object_resources.xml_records(files))
+        lambda key:cf_records.read_records(source,{key})[key],functions,lambda:object_resources.xml_records(files))
     for oid,block in blocks.items():
         updates[oid],_=native_collections.install_external_functions(updates[oid],oid,functions[oid]['members'],block)
     if bodies:context['native_collections']=preserved
@@ -642,7 +672,7 @@ def verify_overlay_external_functions(source, target, data, frozen, selected, ch
     proofs=bootstrap_context.plan_external_functions(data,frozen,selected&changed,submitted,source,
         reference_owners=declaration_context_owners(data,selected))
     if not proofs:return
-    bodies=ibcmd_backend.read_records(target,proofs)
+    bodies=cf_records.read_records(target,proofs)
     for oid,row in proofs.items():
         try:
             native_collections.verify_external_functions(bodies[oid],oid,row['members'],native_collections.external_function_signature(row))
@@ -669,7 +699,7 @@ def compile_complete_declarations(compiler,source,output,request,objects,edits,t
     """Apply the partial constructor to declarations from a verified full CF."""
     frozen=compiler.work/'scoped-declaration-source'
     data=complete_source_coverage(compiler,source,request,objects,frozen)
-    entries,_=ibcmd_backend.record_fingerprints(source)
+    entries,_=cf_records.record_fingerprints(source)
     selected=set(edits)
     submitted={name:target_files[name] for _,name in edits.values()}
     for oid,(_,name) in edits.items():
@@ -683,7 +713,7 @@ def compile_complete_predefined_resources(compiler,source,output,request,objects
     """Compile selected predefined files with their verified plan context."""
     frozen=compiler.work/'scoped-predefined-source'
     data=complete_source_coverage(compiler,source,request,objects,frozen)
-    entries,_=ibcmd_backend.record_fingerprints(source)
+    entries,_=cf_records.record_fingerprints(source)
     selected={row['owner_id'] for row in resources.values()}
     submitted={row['path']:target_files[row['path']] for row in resources.values()}
     compile_bootstrap(compiler,source,output,request['platform'],resources,data,selected,submitted,frozen,entries)
@@ -707,9 +737,9 @@ def compile_records(compiler,source,output,platform,arguments,data,selected,expe
         current=output.parent/'regular-records.cf'
         context=compile_regular_records(compiler,source,current,platform,{key:arguments[key] for key in ordinary},
             data,owners,regular,frozen,entries,bootstrap=bootstrap)
-        entries,service=ibcmd_backend.record_fingerprints(current)
+        entries,service=cf_records.record_fingerprints(current)
     else:
-        service=ibcmd_backend.read_records(source,{'root','versions'})
+        service=cf_records.read_records(source,{'root','versions'})
     updates={}
     versions=service['versions']
     if modules:
@@ -724,7 +754,7 @@ def compile_records(compiler,source,output,platform,arguments,data,selected,expe
         versions=ibcmd_backend.updated_record_versions(versions,help_updates.pop('versions'),help_updates,compiled_names=compiled_names)
         updates.update(help_updates)
     updates['versions']=versions
-    ibcmd_backend.replace_records(current,output,updates,expected_source=entries)
+    cf_records.replace_records(current,output,updates,expected_source=entries)
     return context
 
 
@@ -765,7 +795,7 @@ def compile_regular_records(compiler,source,output,platform,arguments,data,selec
         report=compiler_export(compiler,current,directory,platform,indexed=True)
         previous=dict(expected)
         for name,_ in modules:
-            if name in data['files']:previous[name]=frozen_file(frozen,name,data['files'][name]).read_bytes()
+            if name in data['files']:previous[name]=frozen_bytes(frozen,name,data['files'][name])
             else:previous.pop(name,None)
         verify_export(report,directory,current,entries,data,selected,previous,set(arguments),platform=platform)
         for name,raw in modules:
@@ -775,52 +805,49 @@ def compile_regular_records(compiler,source,output,platform,arguments,data,selec
 
 def compile_xml(request,*,plan_only=False):
     cache=repository_cache.Cache(request['cache_directory'])
-    with cache.locked():
-        basis=baseline.read(cache.directory)
+    with cache.locked(), ExitStack() as scratch:
+        basis,data=baseline.read_with_coverage(cache.directory)
         if basis.get('kind')!='partial' or basis['baseline_id']!=request['baseline_id']:
             raise ValueError('Active partial baseline changed')
-        state,cf=cache.load_state()
+        state,cf=cache.load_state(keyed=True)
         source_stamp=stamp(cf)
         if (state['generation'],state['cf_sha256'])!=(basis['cache_generation'],basis['cf_sha256']):
             raise ValueError('Partial baseline requires its original cache generation')
-        folder=Path(basis['manifest_file']).parent;frozen=folder/'xml';working=Path(basis['working_directory'])
+        folder=Path(basis['manifest_file']).parent;frozen=folder/'xml';working=baseline.editable_directory(basis)
         if (working/partial.MARKER).is_symlink() or (working/partial.MARKER).read_bytes()!=(frozen/partial.MARKER).read_bytes():
             raise ValueError('Working directory belongs to another partial baseline')
-        data=partial.verify(folder,basis)
         import partial_structure,root_registration_edits
         raw_snapshot=partial_resource_files.scan_inputs(data,frozen,working)
         scan_options=dict(source=cf,platform=basis['platform'])
-        ignored=partial_resource_files.empty_new_files(data,frozen,working,raw_snapshot,**scan_options)
+        reader = partial_resource_files.DeclarationPass(data, frozen, working)
+        ignored=partial_resource_files.empty_new_files(data,frozen,working,raw_snapshot,declaration_pass=reader,**scan_options)
         root_file=root_registration_edits.PLAN_FILE;root_edit=None
         if root_file in raw_snapshot:
-            raw=frozen_file(working,root_file,raw_snapshot.pop(root_file)).read_bytes()
+            raw=frozen_bytes(working,root_file,raw_snapshot.pop(root_file))
             root_edit=root_registration_edits.read(data,cf,basis['platform'],raw)
         structure_snapshot={name:row for name,row in raw_snapshot.items() if name not in ignored}
         aliases=confirmed_search_aliases(data,frozen,working,structure_snapshot,cf,basis['platform'])
         external_resource_donor=bool(request.get('resource_cf'))
-        structure=partial_structure.discover(data,frozen,working,structure_snapshot,root_edit=root_edit,source=cf,
-            platform=basis['platform'],unchanged_declarations=aliases,external_resource_donor=external_resource_donor)
-        retarget_snapshot={name:row for name,row in structure_snapshot.items() if name not in aliases} if aliases else structure_snapshot
-        dependent,root_retargets=partial_resource_files.retargeted_owners(data,frozen,working,retarget_snapshot,structure,cf,basis['platform'])
-        if root_retargets or dependent and (structure is None or not dependent<=set(structure['plan']['object_ids'])):
-            structure=partial_structure.discover(data,frozen,working,structure_snapshot,additional_owners=dependent,
-                root_edit=root_edit,root_retargets=root_retargets,source=cf,platform=basis['platform'],
-                unchanged_declarations=aliases,external_resource_donor=external_resource_donor)
+        structure=partial_structure.discover_with_retargets(data,frozen,working,structure_snapshot,
+            root_edit=root_edit,source=cf,platform=basis['platform'],declaration_pass=reader,
+            unchanged_declarations=aliases,external_resource_donor=external_resource_donor)
+        del reader
         if structure is not None:
             import partial_structure_compilation
             if ignored:structure['ignored_empty_files']=sorted(ignored)
+            state['objects']=dict(state['objects'])
             return partial_structure_compilation.run(request,basis,state,cf,data,frozen,working,structure_snapshot,structure,plan_only=plan_only)
         structure_snapshot.pop(partial_resource_files.ROOT_RESOURCE_PLAN,None)
         if 'object_ids' in request:
             wanted=request['object_ids']
             if not isinstance(wanted,list):raise ValueError('Select partial object_ids')
-            snapshot,arguments,expected,changed_files=sources(data,frozen,working,wanted,snapshot=structure_snapshot,aliases=aliases)
+            snapshot,arguments,expected,changed_files,edits=sources(data,frozen,working,wanted,snapshot=structure_snapshot,aliases=aliases)
         else:
             wanted,snapshot=changed_owners(data,frozen,working,snapshot=structure_snapshot,aliases=aliases)
-            arguments={};expected={};changed_files=[]
+            arguments={};expected={};changed_files=[];edits={}
             if wanted:
                 fresh=partial_resource_files.scan_working(data,frozen,working,**scan_options)
-                checked,arguments,expected,changed_files=sources(data,frozen,working,wanted,snapshot=fresh,aliases=aliases)
+                checked,arguments,expected,changed_files,edits=sources(data,frozen,working,wanted,snapshot=fresh,aliases=aliases)
                 if checked!=snapshot:raise ValueError('Partial files changed while selecting owners')
         import reference_name_projection
 
@@ -869,7 +896,7 @@ def compile_xml(request,*,plan_only=False):
                 len(routes)==1 and routes[0][0]=='--metadata-xml' for routes in ordinary.values()):
             presentation_edits=owner_presentation_changes.workspace_plan(data,frozen,ordinary,ordinary_expected)
             if presentation_edits:
-                bodies=ibcmd_backend.read_records(cf,presentation_edits)
+                bodies=cf_records.read_records(cf,presentation_edits)
                 if not all(owner_presentation_changes.supported(bodies[oid],edit) for oid,edit in presentation_edits.items()):
                     presentation_edits={}
         options_used={row[0] for routes in ordinary.values() for row in routes}
@@ -896,16 +923,9 @@ def compile_xml(request,*,plan_only=False):
         missing_modules=partial_form_files.unmaterialized_modules(data,snapshot)
         if missing_modules:result['unmaterialized_form_modules']=missing_modules
         result['source_objects']={oid:state['objects'][oid] for oid in sorted(wanted)}
-        edits={}
-        for oid in wanted:
-            definition=data['objects'][oid]['definition']
-            if definition is None:continue
-            name=definition['path']
-            if name not in changed_files:continue
-            change=inline_changes(partial.metadata(frozen/name,oid),partial.metadata(working/name,oid))
+        for oid,change in edits.items():
             if any(key.split('.',1)[0] in change['removed'] for key in state['objects'][oid]['externals']):
                 raise ValueError('Partial inline deletion needs native stream topology preparation')
-            if any(change.values()):edits[oid]=change
         if edits:result['inline_changes']=edits
         ordinary_edits=edits.keys()-supplied_bodies.keys()
         if ordinary_edits and not resources:result['compiler']='ibcmd-bootstrap-inline'
@@ -928,13 +948,16 @@ def compile_xml(request,*,plan_only=False):
         if plan_only or not arguments:
             if partial_resource_files.scan_working(data,frozen,working,**scan_options)!=snapshot:raise ValueError('Partial working files changed during planning')
             return result
-        destination=Path(request['output_directory']).resolve()
-        if destination.exists() or destination.is_symlink():raise ValueError('Compilation output directory must be new')
-        for protected in (cache.directory,working):
-            if destination==protected or protected in destination.parents or destination in protected.parents:
-                raise ValueError('Compilation output overlaps cache or working files')
-        before,service=ibcmd_backend.record_fingerprints(cf)
-        if set(before)!=set(data['entries']):raise ValueError('Source CF inventory differs from partial coverage')
+        destination=compilation_destination(request['output_directory'],cache.directory,working)
+        full_source=cf
+        if (request.get('minimal_cf') and not (supplied or ordinary_edits or resources or presentation_edits)
+                and partial_cf.eligible(data,owners,ordinary)):
+            folder_cf=Path(scratch.enter_context(TemporaryDirectory(prefix='crs-fragment-')))
+            cf=folder_cf/'base.cf'
+            result['fragment_records']=partial_cf.build(full_source,cf,data,state,owners,ordinary)
+            before,service=cf_records.record_fingerprints(cf)
+        else:
+            before,service=source_inventory(cf,data)
         old_versions=repository_cache.versions(service['versions'])
         donor_streams={};donor_versions={}
         if supplied_forms:
@@ -944,7 +967,7 @@ def compile_xml(request,*,plan_only=False):
             donor_versions.update(form_versions)
         if supplied_resources:
             streams,versions=calculation_link_retention.read_supplied_resources(
-                resource_cf,data['root_id'],supplied_resources,lambda keys:ibcmd_backend.read_records(cf,keys,expected_names=before))
+                resource_cf,data['root_id'],supplied_resources,lambda keys:cf_records.read_records(cf,keys,expected_names=before))
             donor_streams.update(streams)
             donor_versions.update(versions)
         if supplied_indexes:
@@ -954,7 +977,7 @@ def compile_xml(request,*,plan_only=False):
             donor_versions.update(versions)
         if supplied_bodies:
             bodies,versions=external_native_donor.read(resource_cf,data['root_id'],basis['platform'],set(supplied_bodies),
-                state['objects'],lambda keys:ibcmd_backend.read_records(cf,keys,expected_names=before))
+                state['objects'],lambda keys:cf_records.read_records(cf,keys,expected_names=before))
             donor_streams.update(bodies)
             donor_versions.update(versions)
         options=dict(compiler=dict(backend='ibcmd',executable=request['executable'],base_cf=str(cf)),compiler_timeout_seconds=request.get('compiler_timeout_seconds'))
@@ -966,8 +989,8 @@ def compile_xml(request,*,plan_only=False):
         modules={key:(path,path) for key,routes in ordinary.items() for option,path,_ in routes
                  if path in data['files'] and (option=='--module' or key in root_routes
                      and root_routes[key]['codec']=='Module' and path==root_routes[key]['path'])}
-        original_modules=ibcmd_backend.read_records(cf,modules,expected_names=before) if modules else {}
-        module_baseline={path:frozen_file(frozen,path,data['files'][path]).read_bytes() for path,_ in modules.values()}
+        original_modules=cf_records.read_records(cf,modules,expected_names=before) if modules else {}
+        module_baseline={path:frozen_bytes(frozen,path,data['files'][path]) for path,_ in modules.values()}
         with ibcmd_backend.Compiler(options) as compiler:
             first_error=None;retry=None
             for attempt in range(2):
@@ -994,7 +1017,7 @@ def compile_xml(request,*,plan_only=False):
 
                             compiled_streams,compiled_versions=projected_index_compile.compile_streams(
                                 compiler,basis['platform'],data['root_id'],
-                                lambda keys:ibcmd_backend.read_records(regular_cf or cf,keys),compiled_indexes,expected)
+                                lambda keys:cf_records.read_records(regular_cf or cf,keys),compiled_indexes,expected)
                             streams=streams|compiled_streams
                             versions=versions|compiled_versions
                         install_supplied_streams(
@@ -1003,8 +1026,8 @@ def compile_xml(request,*,plan_only=False):
                     if root in routed and 'Configuration.xml' in changed_files:
                         import root_prefix_projection
 
-                        source_root=ibcmd_backend.read_records(cf,{root})[root]
-                        body=ibcmd_backend.read_records(output,{root})[root]
+                        source_root=cf_records.read_records(cf,{root})[root]
+                        body=cf_records.read_records(output,{root})[root]
                         try:
                             restored=root_prefix_projection.restore_xml_body(source_root,body,root,
                                 basis['platform'],expected['Configuration.xml'])
@@ -1012,21 +1035,20 @@ def compile_xml(request,*,plan_only=False):
                             raise ibcmd_backend.ExportMismatch(str(error)) from error
                         if restored!=body:
                             repaired=attempt_dir/'root-prefix.cf'
-                            ibcmd_backend.replace_records(output,repaired,{root:restored},file_backed=True)
+                            cf_records.replace_records(output,repaired,{root:restored},file_backed=True)
                             repaired.replace(output)
-                    after,new_service=ibcmd_backend.record_fingerprints(output)
+                    after,new_service=cf_records.record_fingerprints(output)
                     if set(after)!=set(before):raise ValueError('Compiler changed partial CF record inventory')
                     if modules and compiler.restore_compiled_module_info(output,original_modules,modules,module_baseline,
                             expected,basis['platform'],known_members=after.keys(),allow_default_wrapper=False):
-                        after,new_service=ibcmd_backend.record_fingerprints(output)
+                        after,new_service=cf_records.record_fingerprints(output)
                     output_stamp=stamp(output)
                     changed={name for name in before if before[name]!=after[name]}
                     if changed-set(arguments)-{'versions'}:raise ValueError('Compiler changed unselected native CF records')
                     if context is None:
                         verify_overlay_external_functions(cf,output,data,frozen,set(wanted),changed,expected)
                     new_versions=repository_cache.versions(new_service['versions'])
-                    if set(old_versions)!=set(new_versions) or any(old_versions[k]!=new_versions[k] for k in old_versions.keys()-arguments.keys()-repository_cache.SERVICE-{''}):
-                        raise ValueError('Compiler changed unselected CF versions')
+                    partial_cf.verify_versions(old_versions,new_versions,arguments.keys())
                     exported=attempt_dir/'exported'
                     report=compiler_export(compiler,output,exported,basis['platform'])
                     omitted=verify_export(report,exported,output,after,data,set(wanted),expected,set(arguments),platform=basis['platform'])
@@ -1061,20 +1083,26 @@ def compile_xml(request,*,plan_only=False):
                 elif retry=='metadata':result['compiler']='ibcmd-bootstrap-metadata'
                 break
             if omitted:result['omitted_empty_files']=sorted(omitted)
-            if partial_resource_files.scan_working(data,frozen,working,**scan_options)!=snapshot or limits.file_digest(cf)!=basis['cf_sha256']:
+            if partial_resource_files.scan_working(data,frozen,working,**scan_options)!=snapshot or repository_cache.cf_digest(full_source)!=basis['cf_sha256']:
                 raise ValueError('Partial source or working files changed during compilation')
-            if stamp(cf)!=source_stamp or stamp(output)!=output_stamp:raise ValueError('Partial CF changed during compilation')
+            if stamp(full_source)!=source_stamp or stamp(output)!=output_stamp:raise ValueError('Partial CF changed during compilation')
             if resource_cf is not None and stamp(resource_cf)!=resource_stamp:
                 raise ValueError('resource_cf changed during partial compilation')
+            # Changed inputs are verified on the exact buffer used to build the diff.
+            diff_paths=set(changed_files) if changed-{'versions'} else set()
             for name in expected:
-                if name not in data['files']:continue
-                if limits.file_digest(frozen/name)!=data['files'][name]['sha256']:raise ValueError('Frozen partial source changed')
+                if name in diff_paths or name not in data['files']:continue
+                frozen_file(frozen,name,data['files'][name])
             partial.verify(folder,basis)
             if (working/partial.MARKER).read_bytes()!=(frozen/partial.MARKER).read_bytes():raise ValueError('Partial working marker changed')
             result.update(has_changes=bool(changed-{'versions'}),changed_records=sorted(changed-{'versions'}),
                           preserved_records=len(before)-len(changed),compiled_cf_sha256=limits.file_digest(output))
             if not result['has_changes']:return result
-            difference=''.join(object_changes.file_diff((frozen/name).read_bytes() if name in data['files'] else b'',
-                expected.get(name,b''),name) for name in changed_files)
+            def original_bytes(name):
+                if name not in data['files']:return b''
+                try:return frozen_bytes(frozen,name,data['files'][name])
+                except ValueError as exc:raise ValueError('Frozen partial source changed') from exc
+            difference=''.join(object_changes.file_diff(original_bytes(name),expected.get(name,b''),name)
+                               for name in changed_files)
             return publish(result,output,expected,partial_resource_files.resolve(data,frozen,expected)['files'],
                            difference,destination,unprojected=unprojected)

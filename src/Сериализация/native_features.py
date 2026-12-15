@@ -6,13 +6,21 @@ def attribute_id(entry):
     return s.val(entry[0][1][1][1][1][2])
 
 
+def attribute_pattern(entry):
+    """Return Type from a native attribute or tabular column."""
+    pattern=entry[0][1][1][2]
+    if not isinstance(pattern,list) or not pattern or s.render(pattern[0])!='"Pattern"':
+        raise ValueError('Unsupported native inline Type field: '+attribute_id(entry))
+    return pattern
+
+
 def data_entry_uuid(entry,group,rule=None):
     """Return the direct entry UUID for a native inline collection."""
     if rule is not None:
         import native_inline
 
         return s.val(native_inline.at(entry,rule['id_path']))
-    if group=='Attribute':
+    if group in ('Attribute','Dimension','Resource'):
         return attribute_id(entry)
     if group=='TabularSection':
         import native_tabular

@@ -1,8 +1,9 @@
 """Use verified external object bodies and branches from a native CF."""
+from frozen_inputs import frozen_bytes
 from collections import defaultdict
 from pathlib import PurePosixPath
 
-import ibcmd_backend
+import cf_records
 import metadata_identifiers
 import native_collections
 import repository_cache
@@ -45,8 +46,6 @@ def workspace_bodies(data, owners, changed_files):
 
 def stored_workspace_bodies(data, frozen, structure, owners, changed_files):
     """Bind whole edited declarations by UUID across verified stored paths."""
-    from partial_compilation import frozen_file
-
     bodies={}
     previous=data['objects']
     current=structure['data']['objects']
@@ -54,7 +53,7 @@ def stored_workspace_bodies(data, frozen, structure, owners, changed_files):
     plan=structure['plan']
 
     def original(path):
-        return frozen_file(frozen,path,data['files'][path]).read_bytes()
+        return frozen_bytes(frozen,path,data['files'][path])
 
     for oid in owners&previous.keys()&current.keys():
         old,new=previous[oid],current[oid]
@@ -140,10 +139,8 @@ def provider_orders(source, target, candidates, files, original, new, removed):
 
 def stored_projected_owner_ids(data, frozen, structure, candidates):
     """Find retained owners whose registrations can be projected from the source."""
-    from partial_compilation import frozen_file
-
     def original(path):
-        return frozen_file(frozen,path,data['files'][path]).read_bytes()
+        return frozen_bytes(frozen,path,data['files'][path])
 
     plan=structure['plan']
     source,target=data['objects'],structure['data']['objects']
@@ -240,11 +237,9 @@ def retained_registration_owners(source, target, supplied_bodies, files, origina
 
 
 def stored_registration_owners(data, frozen, structure, supplied_bodies):
-    from partial_compilation import frozen_file
-
     def original(path):
         row=data['files'].get(path)
-        return frozen_file(frozen,path,row).read_bytes() if row is not None else None
+        return frozen_bytes(frozen,path,row) if row is not None else None
 
     return retained_registration_owners(data['objects'],structure['data']['objects'],supplied_bodies,
         structure['files'],original)
@@ -437,11 +432,9 @@ def existing_form_records(routes, files, original, *, retargeted=()):
 
 
 def partial_existing_forms(data, frozen, structure, form_owners):
-    from partial_compilation import frozen_file
-
     def original(path):
         row=data['files'].get(path)
-        return frozen_file(frozen,path,row).read_bytes() if row is not None else None
+        return frozen_bytes(frozen,path,row) if row is not None else None
 
     plan=structure['plan']
     routes=existing_forms(data['objects'],structure['data']['objects'],
@@ -532,7 +525,7 @@ def dependency_owners(data, frozen, structure, members, source, platform):
     virtual,files=structure['data'],structure['files']
     root=data['root_id']
     if virtual['objects'][root]['definition'] is None:
-        body=ibcmd_backend.read_records(source,{root})[root]
+        body=cf_records.read_records(source,{root})[root]
         virtual,files=bootstrap_context.root_context_inputs(virtual,body,platform,files,with_dependencies=False)
     selection=bootstrap_context.Selection(virtual,frozen,(),files,include_root=False)
     for path in sorted(compilation_paths(virtual['objects'],members)):
@@ -629,10 +622,8 @@ def register_lifecycle(before, platform, objects, target, files, additions, remo
 
 
 def register_stored_lifecycle(before, platform, data, frozen, structure, additions, removals, ordered):
-    from partial_compilation import frozen_file
-
     def original(path):
-        return frozen_file(frozen,path,data['files'][path]).read_bytes()
+        return frozen_bytes(frozen,path,data['files'][path])
 
     return register_lifecycle(before,platform,data['objects'],structure['data']['objects'],structure['files'],
         additions,removals,ordered=ordered,original=original)
@@ -686,12 +677,11 @@ def root_compilation_projection(data, frozen, structure, additions, members):
     added={oid for oid,parent in additions.items() if parent==root}
     if not added or data['objects'][root]['definition'] is None:
         return structure
-    import partial_compilation
     import xml_compare
 
     objects=structure['data']['objects']
     path=data['objects'][root]['definition']['path']
-    source=partial_compilation.frozen_file(frozen,path,data['files'][path]).read_bytes()
+    source=frozen_bytes(frozen,path,data['files'][path])
     files=structure['files']
     projected=without_root_registrations(files[path],{objects[oid]['definition']['name'] for oid in added})
     if xml_compare.file_equal(path,source,projected):
@@ -745,14 +735,13 @@ def read(source, root, platform, body_ids, rows, read_source, *, created=(), cre
             row = rows[child]
             parents[child] = (row['parent_id'], row['class_id'])
             child = parents[child][0]
-    bodies = ibcmd_backend.read_records(source, {'root','versions',root} | parents.keys())
+    bodies = cf_records.read_records(source, {'root','versions',root} | parents.keys())
     # Designer writes the root with a final separator. Stock ibcmd emits
     # the same two fields without it.
     root_record = bodies['root'].rstrip()
     if root_record.endswith(b',}'):
         root_record = root_record[:-2]+b'}'
-    if str(ibcmd_backend.root_identity(root_record))!=root:
-        raise ValueError('resource_cf belongs to another configuration root')
+    cf_records.require_resource_root(root_record,root)
     for child, (parent, cls) in parents.items():
         kind = labels[rows[parent]['class_id']]
         _, registrations, _ = native_collections.groups(bodies[parent],parent,kind,platform,{cls})
@@ -763,7 +752,7 @@ def read(source, root, platform, body_ids, rows, read_source, *, created=(), cre
     versions = repository_cache.versions(bodies['versions'])
     streams = {name for name in versions if name.partition('.')[0] in created and '.' in name}
     if removed_records or created:
-        with ibcmd_backend.open_compiler_image(source) as image:
+        with cf_records.open_compiler_image(source) as image:
             if any(key in image or key in versions for key in removed_records):
                 raise ValueError('Supplied external CF retains a removed branch record')
             if created and streams != {name for name in image if name.partition('.')[0] in created and '.' in name}:
@@ -779,7 +768,7 @@ def read(source, root, platform, body_ids, rows, read_source, *, created=(), cre
     streams.update(form_streams)
     records = body_ids | set(created) | set(form_bodies) | streams
     if streams:
-        bodies.update(ibcmd_backend.read_records(source,streams))
+        bodies.update(cf_records.read_records(source,streams))
     return {name:bodies[name] for name in records}, {name:versions[name] for name in records}
 
 

@@ -18,12 +18,14 @@ class ObjectPaths(dict):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
         self.tables=set()
+        self.inline_slots={}
         self.value_lists=set()
         self.list_members={}
         self.list_properties={}
         self.types={}
         self.references={}
         self.aggregates={}
+        self.aggregate_columns={}
         self.main_types={}
         self.main_collections=set()
         self.self_references=set()
@@ -103,6 +105,7 @@ def tabular_paths(owner,kind,paths):
             common=attr[0][1][1][1];column=s.val(common[2]);field=name+'.'+column
             if any(field.casefold()==key.casefold() for key in paths):raise ValueError('Ambiguous tabular attribute form binding')
             paths[field]=s.Parser('{3,{1},{0,'+oid+'},{0,'+s.val(common[1][2])+'}}').documents()[0]
+            paths.aggregate_columns[name+'.Total'+column]=field
             paths.aggregates[name+'.Total'+column]=[s.atom(3),*paths[name][1:],
                                                      [s.atom(aggregates['column_total']),common[1][2]]]
             paths.set_value_type(field,attr[0][1][1][2])
@@ -150,6 +153,69 @@ def bundle(raw):
             or not isinstance(docs[0][2],s.Atom) or not docs[0][2].quoted):
         raise ValueError('Unsupported managed form bundle')
     return docs[0]
+
+
+def adopted_layout(raw):
+    """Expose the local layout and a structural snapshot of the inherited form."""
+    form=bundle(raw)
+    if len(form)!=11:
+        return None
+    base=form[9]
+    if (s.render(form[0])!='4' or s.render(form[8])!='1' or s.render(form[10])!='0'
+            or not isinstance(base,list) or len(base)!=10 or s.render(base[0])!='4'
+            or not isinstance(base[1],list) or not isinstance(base[2],s.Atom) or not base[2].quoted):
+        raise ValueError('Unsupported inherited managed form layout')
+    attribute_entries(base)
+    text=raw.decode('utf-8-sig')
+    separator=text[base.end:].lstrip()
+    if not separator.startswith(','):
+        raise ValueError('Invalid inherited managed form separator')
+    local=(text[:base.start]+separator[1:]).encode('utf-8')
+    return local,s.render(base)
+
+
+def form_event_identities(row):
+    """Return only the UUID atoms from a complete event dispatch table."""
+    if not isinstance(row,list) or not row:
+        return ()
+    size=s.render(row[0])
+    if not size.isascii() or not size.isdecimal() or len(size)>len(str(len(row))):
+        return ()
+    count=int(size)
+    if not count or len(row)<5*count+3:
+        return ()
+    end=1+2*count
+    names=row[1:end:2]
+    handlers=row[2:end:2]
+    if (not all(isinstance(item,s.Atom) and not item.quoted for item in names)
+            or not all(isinstance(item,s.Atom) and item.quoted for item in handlers)
+            or tuple(map(s.render,row[end:end+2]))!=('1','0')):
+        return ()
+    identifiers=[s.val(item) for item in names]
+    try:
+        if len(set(identifiers))!=count or any(str(uuid.UUID(key))!=key or key==s.ZERO for key in identifiers):
+            return ()
+    except ValueError:
+        return ()
+    position=end+2
+    repeated=[]
+    for key in identifiers:
+        if position+3>len(row):
+            return ()
+        event,call_type,number=map(s.render,row[position:position+3])
+        if (event!=key or call_type not in ('0','1','2') or not number.isascii()
+                or not number.isdecimal() or len(number)>len(str(len(row)))):
+            return ()
+        handlers_count=int(number)
+        following=position+3+2*(handlers_count-1)
+        if not handlers_count or following>len(row):
+            return ()
+        for handler,mode in zip(row[position+3:following:2],row[position+4:following:2]):
+            if not isinstance(handler,s.Atom) or not handler.quoted or s.render(mode) not in ('0','1','2'):
+                return ()
+        repeated.append(row[position])
+        position=following
+    return (*names,*repeated) if position==len(row) else ()
 
 
 def interface(raw):

@@ -794,3 +794,28 @@ the corresponding export index.
 - **WHEN** the stock report cannot export a proven index stream
 - **THEN** CRS recovers its XML from the verified owner and native selectors
 - **AND** unrelated export failures remain visible
+
+### Requirement: Read a retained adopted template from addressed snapshots
+
+CRS SHALL export the whole XML declaration and any selected resource of a retained adopted extension template from verified repository snapshots, including known companion files. CRS SHALL verify the template's native parent registration and use the extension compatibility and resolved declaration context from the same repository version.
+
+#### Scenario: An adopted template has a local override
+
+- **WHEN** addressed snapshots provide the selected template, its registered owners and required declaration context
+- **THEN** the complete XML declaration and resource SHALL be exported with ownership matching the selected UUID
+
+#### Scenario: An adopted template inherits its resource
+
+- **WHEN** the verified native template has an inherited resource state and no local stream
+- **THEN** the addressed export SHALL contain the declaration without inventing a local resource
+
+### Requirement: Read an adopted XDTO over addressed extension snapshots
+
+CRS SHALL export the declaration and any selected local schema of a verified
+adopted XDTO from a scoped extension image. It SHALL verify native membership
+and schema presence and preserve the complete selected stream.
+
+#### Scenario: The caller requests declaration only
+
+- **WHEN** an adopted package is read with declaration-only scope
+- **THEN** CRS returns the verified declaration without downloading schema content

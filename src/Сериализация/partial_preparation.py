@@ -3,6 +3,7 @@
 The returned binding is a preparation gate, not a packet or write permission.
 Reference-changing overlays use the shared verified dependency reader.
 """
+from frozen_inputs import frozen_bytes
 from dataclasses import dataclass,field
 from contextlib import contextmanager
 import base64
@@ -11,17 +12,19 @@ from pathlib import Path
 import uuid
 
 import commit_artifacts
+import workspace_index
 import compiled_metadata
 import compiled_graph
 import external_data
 import external_dependencies
-import ibcmd_backend
+import cf_records
 import metadata_context
 import native_metadata as s
 import native_configuration_reader
 import native_object_reader
 import native_streams
 import partial_baseline
+import partial_cf
 import partial_compilation
 import partial_form_files
 import partial_resource_files
@@ -50,6 +53,16 @@ class BoundOverlay:
     features: dict=field(default_factory=dict)
 
 
+def reviewed_resources(review):
+    supplied=review.get('supplied_resource_records',[])
+    indexes=review.get('compiled_information_index_records',[])
+    if not isinstance(supplied,list) or any(not isinstance(key,str) for key in supplied):
+        raise ValueError('Invalid supplied resource record list')
+    if not isinstance(indexes,list) or any(not isinstance(key,str) for key in indexes):
+        raise ValueError('Invalid compiled additional index list')
+    return supplied,indexes
+
+
 @contextmanager
 def verified_artifact(request,kind):
     """Hold the cache fence while authenticating a reviewed CF and its basis."""
@@ -71,16 +84,18 @@ def verified_artifact(request,kind):
         raise ValueError('Repository changed while obtaining partial preparation sources')
     cache=repository_cache.Cache(request['cache_directory'])
     with cache.locked():
-        basis=repository_baseline.read(cache.directory)
+        direct=kind=='partial-compilation'
+        basis,data=repository_baseline.read_with_coverage(cache.directory,keyed=('entries',) if direct else ())
         if (basis['baseline_id']!=review['baseline_id'] or basis.get('kind')!='partial'
                 or basis['cf_sha256']!=review['source_cf_sha256'] or basis['cache_generation']!=review['cache_generation']):
             raise ValueError('Partial compilation baseline changed')
-        folder=Path(basis['manifest_file']).parent
-        data=partial_baseline.verify(folder,basis)
         source=cache.directory/'generations'/review['cache_generation']/'base.cf'
-        if limits.file_digest(source.parent/'repository-state.json')!=review['source_state_sha256']:
+        state_path = source.parent/workspace_index.NATIVE
+        reference, fingerprint = commit_artifacts.read_document(state_path)
+        if fingerprint!=review['source_state_sha256']:
             raise ValueError('Partial compilation source state was modified')
-        state=commit_artifacts.load(source.parent/'repository-state.json')
+        sections=('objects','entries','packed_entries') if direct else ()
+        state=workspace_index.resolve_reference(state_path,reference,keyed=sections)
         if (state['repository_id'],state['platform'],state['root_id'],state['cf_sha256'])!=(review['repository_id'],review['platform'],basis['root_id'],basis['cf_sha256']):
             raise ValueError('Partial compilation source state changed')
         objects_root,rows,objects=repository_cache.inventory(request['context'])
@@ -98,14 +113,9 @@ def bind(request):
         import projected_index_export
         import owner_presentation_changes
 
-        supplied_resources=review.get('supplied_resource_records',[])
         supplied_bodies=external_native_donor.reviewed_bodies(review)
-        compiled_records=review.get('compiled_information_index_records',[])
+        supplied_resources,compiled_records=reviewed_resources(review)
         checked_indexes={}
-        if not isinstance(supplied_resources,list) or any(not isinstance(key,str) for key in supplied_resources):
-            raise ValueError('Invalid supplied resource record list')
-        if not isinstance(compiled_records,list) or any(not isinstance(key,str) for key in compiled_records):
-            raise ValueError('Invalid compiled additional index list')
         regular_records=set(review['changed_records'])-set(supplied_resources)-set(compiled_records)
         submitted={};resources=bool(partial_compilation.resource_records(data,folder/'xml',regular_records))
         metadata=review.get('compiler')=='ibcmd-bootstrap-metadata'
@@ -117,7 +127,7 @@ def bind(request):
         ordinary_ids=review['object_ids']
         ordinary_files=submitted
         if 'submitted_files' in review:
-            submitted={name:partial_compilation.frozen_file(directory/'submitted',name,proof).read_bytes() for name,proof in review['submitted_files'].items()}
+            submitted={name:frozen_bytes(directory/'submitted',name,proof) for name,proof in review['submitted_files'].items()}
             originals=partial_compilation.unprojected_files(directory,review)
             if originals:
                 import reference_name_projection
@@ -126,8 +136,9 @@ def bind(request):
                                                                      review['platform'])
                 if projected!={name:submitted[name] for name in originals}:
                     raise ValueError('Projected partial XML differs from its original submission')
-            _,arguments,_,changed_files=partial_compilation.sources(
-                data,folder/'xml',directory/'submitted',review['object_ids'],snapshot=review['submitted_files'],originals=originals)
+            _,arguments,_,changed_files,_=partial_compilation.sources(
+                data,folder/'xml',directory/'submitted',review['object_ids'],snapshot=review['submitted_files'],
+                originals=originals,verified_targets=submitted)
             ordinary,ordinary_files=arguments,submitted
             checked_indexes=projected_index_export.workspace_routes(data,review['object_ids'],changed_files)
             if compiled_records!=sorted(checked_indexes.keys()-set(supplied_resources)):
@@ -175,8 +186,12 @@ def bind(request):
             # Selected no-op owners are context, not changes to send later.
             changed={oid:names for oid,names in changed.items() if names}
         if not changed:raise ValueError('Partial artifact has no changed native owners')
-        old_entries,_=ibcmd_backend.record_fingerprints(source)
-        new_entries,_=ibcmd_backend.record_fingerprints(directory/'compiled.cf')
+        fragment='fragment_records' in review
+        if fragment:
+            old_entries,new_entries=partial_cf.bind(source,directory/'compiled.cf',data,state,review,arguments)
+        else:
+            old_entries,_=cf_records.record_fingerprints(source)
+            new_entries,_=cf_records.record_fingerprints(directory/'compiled.cf')
         if old_entries.keys()!=new_entries.keys():raise ValueError('Bound partial CF record inventory changed')
         actual={name for name in old_entries if old_entries[name]!=new_entries[name]}-{'versions'}
         if actual!=set(review['changed_records']):raise ValueError('Bound partial CF differs outside reviewed records')
@@ -209,7 +224,7 @@ def bind(request):
             frame=contexts.read(dict(snapshot=snapshots[oid]),oid,context_objects=objects)
             compiled_metadata.validate_graph(frame,oid,objects,allow_bound_dependency=True)
             frames[oid]=frame
-        before=ibcmd_backend.read_records(source,required|{name for names in changed.values() for name in names})
+        before=cf_records.read_records(source,required|{name for names in changed.values() for name in names})
         bound_ids={oid for oid in changed if s.val(frames[oid].metadata[4])!=s.ZERO}
         bound_parents={s.val(frames[oid].metadata[3]) for oid in bound_ids}
         if presentation_mode:
@@ -221,9 +236,11 @@ def bind(request):
         if parent_changed:
             raise ValueError('Root-owned update parent changed; refresh partial basis')
         missing_parents=bound_parents-before.keys()
-        parent_bodies=ibcmd_backend.read_records(source,missing_parents) if missing_parents else {}
+        parent_bodies=cf_records.read_records(source,missing_parents) if missing_parents else {}
         target=directory/'compiled.cf'
-        after=ibcmd_backend.read_records(target,set(before))
+        # A bootstrap may require additional read-only owners for graph checks.
+        # The verified fragment inventory proves which records it can replace.
+        after=before | cf_records.read_records(target,before.keys() & new_entries.keys())
         if supplied_bodies:
             external_native_donor.verify_collections(before,after,review['platform'],set(supplied_bodies),rows)
         if presentation_mode:
@@ -293,9 +310,8 @@ def bind(request):
             owner_assets=assets
             if definition is not None and oid in names:
                 name=definition['path']
-                proof=review.get('submitted_files',{}).get(name)
-                if proof is not None:
-                    node=partial_baseline.metadata(partial_compilation.frozen_file(directory/'submitted',name,proof),oid,proof['sha256'])
+                if name in submitted:
+                    node=partial_baseline.metadata_xml(submitted[name],oid)
                     edits=partial_compilation.inline_changes(owners[oid]['node'],node)
                     if any(edits.values()):
                         inline_edits[oid]=edits;feature_updates[oid]=compiled_graph.features(dict(id=oid,node=node));graph_changes.add(oid)
@@ -392,8 +408,9 @@ def bind(request):
         relations={};dependency_ids=set()
         if graph_changes:
             import partial_dependencies
-            with ibcmd_backend.open_cf_records(source,expected_names=old_entries,file_backed=True) as source_record, \
-                    ibcmd_backend.open_cf_records(target,expected_names=new_entries) as target_record:
+            source_inventory=data['entries'] if fragment else old_entries
+            with cf_records.open_cf_records(source,expected_names=source_inventory,file_backed=True) as source_record, \
+                    cf_records.open_cf_records(target,expected_names=new_entries) as target_record:
                 source_cache=before|parent_bodies;target_cache=dict(after)
 
                 def selected_records(read, cache, names):
@@ -401,10 +418,13 @@ def bind(request):
                         cache[name]=read(name)[1]
                     return {name:cache[name] for name in names}
 
+                def effective_record(key):
+                    return target_record(key) if key in new_entries else source_record(key)
+
                 relations,dependency_ids=partial_dependencies.reconcile(request,review,data,state,objects,rows,frames,
                     {oid:changed[oid] for oid in graph_changes},source,folder,feature_updates=feature_updates,
                     read_source=lambda names:selected_records(source_record,source_cache,names),
-                    read_target=lambda names:selected_records(target_record,target_cache,names),
+                    read_target=lambda names:selected_records(effective_record,target_cache,names),
                     iter_source_bodies=lambda ids:((oid,source_record(oid)[1]) for oid in ids),opaque_forms=opaque_form_graph,
                     native_home_forms=native_home_forms)
             dependency_ids=set(dependency_ids)
@@ -415,7 +435,7 @@ def bind(request):
                 before[root],root_links,source,folder/'xml',native_home_forms=native_home_forms)
             if s.metadata_relations(relation)!=s.metadata_relations(frames[root].metadata[14]):relations[root]=relation
             dependency_ids.update(dependencies)
-        if limits.file_digest(source)!=basis['cf_sha256'] or limits.file_digest(target)!=review['compiled_cf_sha256']:
+        if repository_cache.cf_digest(source)!=basis['cf_sha256'] or limits.file_digest(target)!=review['compiled_cf_sha256']:
             raise ValueError('Partial CF changed during source binding')
         if limits.file_digest(directory/'review.json')!=request['review_sha256'] or limits.file_digest(directory/'changes.diff')!=review['diff_sha256']:
             raise ValueError('Partial artifacts changed during source binding')

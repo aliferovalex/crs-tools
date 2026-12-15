@@ -1,0 +1,90 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:cmi="http://v8.1c.ru/8.2/managed-application/cmi" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:pal="http://v8.1c.ru/8.1/data/ui/colors/palette" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xen="http://v8.1c.ru/8.3/xcf/enums" xmlns:xpr="http://v8.1c.ru/8.3/xcf/predef" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.21">
+	<Table uuid="62c37363-bd73-51c8-9dcb-18e2b83569e6">
+		<InternalInfo>
+			<xr:GeneratedType name="ExternalDataSourceTableManager.CRSWholeExternalSourceBranch.CRSNewExternalTable" category="Manager">
+				<xr:TypeId>750f22dc-f732-5fe9-ab75-744034a3088d</xr:TypeId>
+				<xr:ValueId>e792f4cb-0fb9-5a48-9765-44d182d05cd6</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="ExternalDataSourceTableObject.CRSWholeExternalSourceBranch.CRSNewExternalTable" category="Object">
+				<xr:TypeId>6e3660dc-ad85-5429-9e5f-f858cca6b052</xr:TypeId>
+				<xr:ValueId>8143cb9d-ff11-5106-bf5d-84b1e9a79e04</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="ExternalDataSourceTableRef.CRSWholeExternalSourceBranch.CRSNewExternalTable" category="Ref">
+				<xr:TypeId>448e10c6-f177-5d25-9c00-1d850dc909d2</xr:TypeId>
+				<xr:ValueId>02798b87-b532-5587-b648-06ed10cd6af0</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="ExternalDataSourceTableList.CRSWholeExternalSourceBranch.CRSNewExternalTable" category="List">
+				<xr:TypeId>1be5627c-3db9-54db-8ab6-bd466c920e56</xr:TypeId>
+				<xr:ValueId>9c06f0eb-4b7b-5ac2-954e-990be09637b3</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="ExternalDataSourceTableRecord.CRSWholeExternalSourceBranch.CRSNewExternalTable" category="Record">
+				<xr:TypeId>20a0bc76-28d9-53e1-8b7e-84218b162c73</xr:TypeId>
+				<xr:ValueId>2bc9c453-194b-5f66-8753-c1155fcee519</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="ExternalDataSourceTableRecordSet.CRSWholeExternalSourceBranch.CRSNewExternalTable" category="RecordSet">
+				<xr:TypeId>2e1fafa9-b53a-5035-b594-30179f9ce205</xr:TypeId>
+				<xr:ValueId>93314c56-601f-5f33-9eee-1f670e2b75fb</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="ExternalDataSourceTableRecordKey.CRSWholeExternalSourceBranch.CRSNewExternalTable" category="RecordKey">
+				<xr:TypeId>09c59171-3e31-5a4a-bca8-34af2cca8819</xr:TypeId>
+				<xr:ValueId>4664329d-35de-5ced-8a6e-95996f04a9ec</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="ExternalDataSourceTableRecordManager.CRSWholeExternalSourceBranch.CRSNewExternalTable" category="RecordManager">
+				<xr:TypeId>221760c7-6416-5373-9412-6cdb7ada70de</xr:TypeId>
+				<xr:ValueId>85f61a03-13f1-58b5-99c0-b2a03774f41a</xr:ValueId>
+			</xr:GeneratedType>
+		</InternalInfo>
+		<Properties>
+			<ObjectBelonging>Adopted</ObjectBelonging>
+			<Name>CRSNewExternalTable</Name>
+			<Synonym/>
+			<Comment/>
+			<ExtendedConfigurationObject>427e5b4f-57b4-59c9-9089-18509d40cdb1</ExtendedConfigurationObject>
+			<TableType>Table</TableType>
+			<NameInDataSource>NewExternalProbe</NameInDataSource>
+			<ExpressionInDataSource/>
+			<TableDataType>NonobjectData</TableDataType>
+			<KeyFields/>
+			<PresentationField/>
+			<DefaultObjectForm/>
+			<DefaultRecordForm/>
+			<DefaultListForm/>
+			<DefaultChoiceForm/>
+			<ObjectPresentation/>
+			<ExtendedObjectPresentation/>
+			<RecordPresentation/>
+			<ExtendedRecordPresentation/>
+			<ListPresentation/>
+			<ExtendedListPresentation/>
+			<Explanation/>
+			<ReadOnly>false</ReadOnly>
+		</Properties>
+		<ChildObjects>
+			<Field uuid="fd6be132-1126-5a75-9880-2e2a17302db6">
+				<InternalInfo/>
+				<Properties>
+					<ObjectBelonging>Adopted</ObjectBelonging>
+					<Name>Value</Name>
+					<Synonym/>
+					<Comment/>
+					<ExtendedConfigurationObject>38ab52c3-1616-533a-b059-02d49e0581ba</ExtendedConfigurationObject>
+					<Type>
+						<v8:Type>xs:string</v8:Type>
+						<v8:StringQualifiers>
+							<v8:Length>100</v8:Length>
+							<v8:AllowedLength>Variable</v8:AllowedLength>
+						</v8:StringQualifiers>
+					</Type>
+					<Format/>
+					<EditFormat/>
+					<ToolTip/>
+					<ChoiceForm/>
+					<NameInDataSource>Value</NameInDataSource>
+					<ReadOnly>false</ReadOnly>
+					<AllowNull>true</AllowNull>
+				</Properties>
+			</Field>
+		</ChildObjects>
+	</Table>
+</MetaDataObject>

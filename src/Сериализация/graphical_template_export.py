@@ -8,6 +8,7 @@ import native_streams
 import native_export_recovery
 import xml_namespaces
 from native_metadata import Atom, Group, Parser
+from native_resource_references import flowchart_picture_field
 
 
 Q = '{http://v8.1c.ru/8.3/xcf/scheme}'
@@ -32,7 +33,7 @@ def group(value, size):
     return isinstance(value, Group) and len(value) == size
 
 
-def native_slots(raw):
+def native_slots(raw, *, pictures=False):
     """Return typed shape and line-group fields from the witnessed grammar."""
     text = raw.decode('utf-8-sig')
     if not text.lstrip().startswith('{'):
@@ -48,13 +49,18 @@ def native_slots(raw):
     slots = {}
     for code, row in zip(body[3:-1:2], body[4:-1:2]):
         code = scalar(code)
-        if code == '0' and group(row, 3) and scalar(row[1]) == '2' and group(row[2], 1):
+        if pictures and code in ('0','5'):
+            token = flowchart_picture_field(int(code),row)
+            if token is None:
+                continue
+            kind, tag = ('Decoration' if code=='0' else 'Activity'), 'Picture'
+        elif not pictures and code == '0' and group(row, 3) and scalar(row[1]) == '2' and group(row[2], 1):
             geometry = row[2][0]
             if not group(geometry, 12) or scalar(geometry[1]) != '6':
                 continue
             token = geometry[9]
             kind, tag = 'Decoration', 'Shape'
-        elif code == '1' and group(row, 7) and scalar(row[1]) == '3' and group(row[6], 1):
+        elif not pictures and code == '1' and group(row, 7) and scalar(row[1]) == '3' and group(row[6], 1):
             geometry = row[6][0]
             if not isinstance(geometry, Group) or len(geometry) < 10 or scalar(geometry[1]) != '6':
                 continue
@@ -66,6 +72,10 @@ def native_slots(raw):
         else:
             continue
         head = row[0]
+        if kind == 'Activity':
+            if not group(head,4) or scalar(head[1])!='4' or scalar(head[3])!='0':
+                return None
+            head = head[0]
         if not isinstance(head, Group) or len(head) < 5:
             return None
         item_id, item_name = scalar(head[1]), head[3]
@@ -98,11 +108,15 @@ def project(raw):
     return native_collections.splice(raw, text, patches), properties
 
 
-def restore(raw, properties):
+def parse_template(raw):
     text = raw.decode('utf-8-sig')
-    if '<!DOCTYPE' in text.upper() or '<!ENTITY' in text.upper():
-        raise ValueError('Unsafe graphical template XML')
+    xml_namespaces.check_declarations(text, 'Unsafe graphical template XML')
     root, scopes = xml_namespaces.parse(text)
+    return text, root, scopes
+
+
+def restore(raw, properties):
+    text, root, scopes = parse_template(raw)
     if root.tag != Q+'GraphicalSchema' or len(root.findall(Q+'Items')) != 1:
         raise ValueError('Unexpected graphical template XML')
     items = root.find(Q+'Items')

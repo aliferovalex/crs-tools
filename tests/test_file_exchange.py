@@ -231,13 +231,13 @@ class FileExchangeTests(unittest.TestCase):
             with mock.patch.dict(os.environ,CRS_LIMITS_FILE=str(path)):self.assertEqual(limits.get('message_bytes'),19)
 
     def test_configurable_native_cf_and_export_budgets_are_distinct(self):
-        import ibcmd_backend,configuration_export
+        import cf_records,configuration_export
         with limits.scope(dict(storage_bytes=16)),self.assertRaises(ValueError):s.decode_storage(base64.b64encode(self.binary).decode())
         with limits.scope(dict(record_bytes=3)),self.assertRaises(ValueError):s.inflate(s.compress(b'four'))
         cf=self.work/'base.cf'
-        ibcmd_backend.write_cf(cf,dict(root=b'r',version=b'v',versions=b'vs'))
-        with limits.scope(dict(cf_bytes=1)),self.assertRaises(ValueError):ibcmd_backend.read_cf(cf)
-        with limits.scope(dict(image_bytes=1)),self.assertRaises(ValueError):ibcmd_backend.read_cf(cf)
+        cf_records.write_cf(cf,dict(root=b'r',version=b'v',versions=b'vs'))
+        with limits.scope(dict(cf_bytes=1)),self.assertRaises(ValueError):cf_records.read_cf(cf)
+        with limits.scope(dict(image_bytes=1)),self.assertRaises(ValueError):cf_records.read_cf(cf)
         export=self.work/'export';export.mkdir();(export/'asset.bin').write_bytes(b'oversized')
         with limits.scope(dict(export_file_bytes=1)),mock.patch.object(Path,'read_bytes',side_effect=AssertionError('must reject before reading')),self.assertRaises(ValueError):
             configuration_export.inventory(export)

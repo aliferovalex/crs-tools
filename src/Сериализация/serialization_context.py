@@ -127,3 +127,50 @@ def complete_original(request, oid, metadata):
         from packet_builder import descriptor_version
         return descriptor_version(metadata, 7)
     return bytes.fromhex(original_version(request['originals'][oid], metadata))
+
+
+def _check_cf_record(image, name, packed, kind):
+    if image.get(name) != s.inflate(packed):
+        raise ValueError(f'Stale or foreign ibcmd {kind}: {name}')
+
+
+def _check_cf_streams(image, index, oid):
+    for name, packed in index.stream_records(oid):
+        _check_cf_record(image, name, packed, 'base CF stream')
+
+
+def bind_cf_records(request, image, snapshot_ids, objects, changes):
+    """Verify the complete source before compiling and retain only descriptor paths."""
+    from external_data import iter_native, version_index
+
+    if 'cached_version_source' in request:
+        bind_cached_version(request, objects)
+        for oid, frame in cached_version_frames(request, objects):
+            _check_cf_record(image, oid, frame.data, 'base CF object')
+            _check_cf_streams(image, request['_version_index'], oid)
+        return {}
+
+    descriptors = {}
+    stream_owners = set()
+    for oid in snapshot_ids:
+        frame = complete_frame(request, oid, objects)
+        complete_original(request, oid, frame.metadata)
+        _check_cf_record(image, oid, frame.data, 'base CF object')
+        descriptors[oid] = s.val(frame.saved[0][15])
+        if s.val(frame.metadata[11][0]) != '0':
+            stream_owners.add(oid)
+
+    # A form can depend on an unchanged owner absent from the XML change list.
+    forms = [row for row in changes if row['kind'].endswith('Form')]
+    if forms or stream_owners:
+        owners = {row['_record']['parent_id'] if row.get('_new') else s.val(objects[row['object_id']][0][3])
+                  for row in forms} & objects.keys()
+        index = version_index(storage(request, 'Oversized version storage'))
+        request['_version_index'] = index
+        for oid, docs, body, _ in iter_native(index, stream_owners | owners, stream_filter=lambda *_: False):
+            validate_metadata(docs[0], objects[oid][0], oid, 'Version storage/context mismatch')
+            if oid in owners:
+                _check_cf_record(image, oid, body, 'form owner CF')
+            if oid in stream_owners:
+                _check_cf_streams(image, index, oid)
+    return descriptors

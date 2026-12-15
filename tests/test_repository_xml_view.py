@@ -854,6 +854,15 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
             stored = base64.b64encode(Path(result['packet_file']).read_bytes()).decode()
             sent = packet_objects(dict(data=stored))
             self.assertEqual(set(sent), {owner, form})
+            selected = {owner, form}
+            self.assertTrue(selected < life.case.objects.keys())
+            self.assertEqual({row['id'] for row in artifact['packet']['requested']}, selected)
+            self.assertEqual({row['id'] for row in artifact['packet']['descriptions']}, selected)
+            graph_raw, _ = native.read_record(native.inflate(base64.b64decode(stored)[len(native.SERIALIZER):]), 0)
+            graph, = native.Parser(graph_raw.decode('utf-8-sig')).documents()
+            for section in (0, 3, 4):
+                self.assertEqual(native.val(graph[section][0]), '2')
+                self.assertEqual({native.val(key) for key in graph[section][1::2]}, selected)
             self.assertFalse(sent[owner][2])
             self.assertEqual(sent[owner][1], life.model.image[owner])
             self.assertEqual(native.render(sent[owner][0][0][13]), native.render(life.case.objects[owner][0][13]))
@@ -865,6 +874,8 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
                 prepared_directory=str(output), comment='Verify explicit module removal'))
             self.assertTrue(plan['ok'], plan)
             self.assertTrue(plan['result']['plan']['ready'], plan)
+            self.assertCountEqual(plan['result']['plan']['capture_ids'], selected)
+            self.assertCountEqual([row['id'] for row in plan['result']['plan']['changes']], selected)
 
             control.write_text(json.dumps(dict(schema=1, remove={object_name: str(UUID(int=6601))})), encoding='utf-8')
             rejected = folder/'stale'

@@ -1,12 +1,14 @@
 """Compile whole template assets without replacing their native owners."""
 
+from frozen_inputs import frozen_bytes
 from xml.etree import ElementTree as ET
 
 import bootstrap_context
 import configuration_export as export
 import export_snapshot
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import metadata_identifiers
+import native_metadata as native
 import native_owner_paths
 import native_streams
 import object_resources
@@ -71,7 +73,7 @@ def vacant_binary_routes(data, source, platform, paths):
     if not chains:
         return {}
     routes = {}
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         for oid, kind, name, definition in native_owner_paths.declarations(data,read,platform,chains,names,label='Template'):
             found = native_route(oid,kind,name,definition,read(oid)[1])
             if found is None:
@@ -86,14 +88,12 @@ def vacant_binary_routes(data, source, platform, paths):
 
 
 def binary_input(data, frozen, working, snapshot, route, target):
-    from partial_compilation import frozen_file
-
     original = data['files'].get(route['path'])
     if original and (original['owner_ids']!=[route['owner_id']] or original['bytes']):
         raise ValueError('Binary template has an unverified empty source file: '+route['path'])
     if target not in snapshot:
-        return frozen_file(frozen,route['path'],original).read_bytes()
-    return frozen_file(working,target,snapshot[target]).read_bytes()
+        return frozen_bytes(frozen,route['path'],original)
+    return frozen_bytes(working,target,snapshot[target])
 
 
 def stationary_changes(data, frozen, working, snapshot, source, platform):
@@ -126,7 +126,7 @@ def stationary_changes(data, frozen, working, snapshot, source, platform):
                     raise ValueError('Ambiguous native template resource: '+path)
                 candidates[oid] = (kind,path)
                 exports.update((name,key) for name in entry['outputs'])
-    bodies = ibcmd_backend.read_records(source,candidates) if candidates else {}
+    bodies = cf_records.read_records(source,candidates) if candidates else {}
     templates = {oid:(kind,path.rsplit('/',1)[-1][:-4],path,path,bodies[oid])
                  for oid,(kind,path) in candidates.items()}
     edits = []
@@ -155,8 +155,6 @@ def cleared(route, path, bundle):
 
 
 def whole_bundles(data, frozen, working, snapshot, templates, renamed_paths, exports, *, assets=None):
-    from partial_compilation import frozen_file
-
     origins = {new:old for old,new in renamed_paths.items()}
     working_templates = working_assets(snapshot) if assets is None else assets
     for oid, (kind, name, old_path, new_path, body) in templates.items():
@@ -194,8 +192,8 @@ def whole_bundles(data, frozen, working, snapshot, templates, renamed_paths, exp
             if (exports.get(moved)!=key or data['files'][original]['owner_ids']!=[oid]
                     or not object_resources.matches(destination,moved)):
                 raise ValueError('Template file has an unverified target path: '+original)
-            originals[moved] = frozen_file(frozen, original, data['files'][original]).read_bytes()
-        submitted = {item:frozen_file(working,item,snapshot[item]).read_bytes()
+            originals[moved] = frozen_bytes(frozen, original, data['files'][original])
+        submitted = {item:frozen_bytes(working,item,snapshot[item])
                      for item in candidates if object_resources.matches(destination,item)}
         bundle = submitted if target in submitted else originals|submitted
         yield key, route, bundle, originals
@@ -206,7 +204,7 @@ def source_owners(data, source, platform, routes):
     if not all(chains):
         raise ValueError('Template has no canonical native registration')
     paths = {route['definition'] for route in routes.values()}
-    with ibcmd_backend.open_cf_records(source, file_backed=True) as read:
+    with cf_records.open_cf_records(source, file_backed=True) as read:
         root_body = read(data['root_id'])[1]
         owners = set(native_owner_paths.declarations(data, read, platform, chains, paths,
                                                      root_body=root_body, label='Template'))
@@ -220,8 +218,34 @@ def source_owners(data, source, platform, routes):
     return root_body
 
 
+def compile_common_properties(compiler, work, platform, root, root_body, record):
+    """Compile the two common properties in a plain template declaration."""
+    root_definition=dict(definition=None,parent_id=native.ZERO,
+                         class_id=metadata_identifiers.class_id('Configuration'))
+    _,inputs=bootstrap_context.root_context_inputs(dict(root_id=root,objects={root:root_definition}),
+        root_body,platform,{},with_dependencies=False,include_extension=True)
+    configuration=ET.fromstring(inputs['Configuration.xml'])
+    oid=record['id']
+    name=native_streams.asset_component(record['name'])
+    ET.SubElement(configuration[0].find(export.Q+'ChildObjects'),export.Q+'CommonTemplate').text=name
+    inputs['Configuration.xml']=ET.tostring(configuration,encoding='utf-8')
+    donor=ET.fromstring(declaration(oid,'CommonTemplate',name,'TextDocument',configuration.get('version')))
+    props=donor[0].find(export.Q+'Properties')
+    target=record['node'].find(export.Q+'Properties')
+    for field in ('Synonym','Comment'):
+        tag=export.Q+field
+        value=target.find(tag)
+        if value is not None:
+            props[list(props).index(props.find(tag))]=value
+    inputs['CommonTemplates/'+name+'.xml']=ET.tostring(donor,encoding='utf-8')
+    directory,output=work/'source',work/'compiled.cf'
+    export_snapshot.write_files(directory,inputs,exclusive=True)
+    compiler.execute('cf','bootstrap',directory,output,'--platform',platform,'--base-free')
+    return cf_records.read_records(output,{oid})[oid]
+
+
 def bootstrap(compiler, work, platform, frozen, source, data, root_body, key, route, files, primary,
-              *, original_root, available_files=None):
+              *, original_root, available_files=None, include_extension=False):
     oid = route['owner_id']
     name = 'CompilerTemplate_'+oid.replace('-', '')
     path = 'CommonTemplates/'+name
@@ -229,7 +253,7 @@ def bootstrap(compiler, work, platform, frozen, source, data, root_body, key, ro
     temporary_path = path+'/Ext/'
     source_path = primary.rsplit('/',1)[0]+'/'
     context, inputs = bootstrap_context.root_context_inputs(data, root_body, platform, {},
-        with_dependencies=True, registration_fallback=original_root)
+        with_dependencies=True, registration_fallback=original_root,include_extension=include_extension)
     xml = ET.fromstring(inputs['Configuration.xml'])
     ET.SubElement(xml[0].find(export.Q+'ChildObjects'), export.Q+'CommonTemplate').text = name
     inputs['Configuration.xml'] = ET.tostring(xml, encoding='utf-8')
@@ -239,21 +263,30 @@ def bootstrap(compiler, work, platform, frozen, source, data, root_body, key, ro
         class_id=metadata_identifiers.class_id('CommonTemplate'),definition=dict(path=definition,kind='CommonTemplate',name=name))
     inputs,_ = bootstrap_context.build(context,frozen,set(),inputs,owners={oid},
         available_files=available_files,source=source,platform=platform)
+    pictures={}
+    if route['template_type']=='GraphicalSchema':
+        import graphical_picture_references
+
+        providers={'CommonPicture.'+row['definition']['name']:oid for oid,row in data['objects'].items()
+                   if row.get('definition') and row['definition']['kind']=='CommonPicture'
+                   and row['definition']['path'] in inputs}
+        name=temporary_path+'Template.xml'
+        inputs[name],pictures=graphical_picture_references.project_xml(inputs[name],providers)
     directory = work/'source';output = work/'compiled.cf'
     export_snapshot.write_files(directory,inputs,exclusive=True)
     compiler.execute('cf','bootstrap',directory,output,'--platform',platform,'--base-free')
-    result = ibcmd_backend.read_records(output,{oid,key,'versions'})
+    result = cf_records.read_records(output,{oid,key,'versions'})
     code = native_streams.template_content_code('CommonTemplate',result.pop(oid))
     if native_streams.TEMPLATE_TYPES.get(code)!=route['template_type']:
         raise ValueError('Template compiler changed native content type: '+route['path'])
+    if pictures:
+        result[key]=graphical_picture_references.restore_native(result[key],pictures)
     return result
 
 
 def compile_templates(compiler, source, platform, data, frozen, routes, structure, final_root):
-    from partial_compilation import frozen_file
-
     root = source_owners(data, source, platform, routes)
-    before = ibcmd_backend.read_records(source,(routes.keys() & data['entries'].keys())|{'versions'})
+    before = cf_records.read_records(source,(routes.keys() & data['entries'].keys())|{'versions'})
     versions = before.pop('versions')
     lifecycle = structure['plan'].get('resource_lifecycle',{})
     removed = lifecycle.get('removed_streams',{})
@@ -262,7 +295,7 @@ def compile_templates(compiler, source, platform, data, frozen, routes, structur
     for key, route in routes.items():
         work = compiler.work/('template-'+key)
         if key in before:
-            originals = {name:frozen_file(frozen,name,data['files'][name]).read_bytes()
+            originals = {name:frozen_bytes(frozen,name,data['files'][name])
                          for name in data['entries'][key]['outputs']}
             old = bootstrap(compiler,work/'original',platform,frozen,source,data,root,key,route,originals,route['path'],
                             original_root=root)

@@ -116,11 +116,10 @@ def compile_configuration(request,compiler,*,cache_source=None):
     request=dict(request)
     request.pop('_version_index',None)
     request.pop('_storage_file_reader',None)
-    request.pop('_cache_source',None)
     if cache_source is not None:
         if {'cached_version_source','storage','storage_file','snapshots','originals'} & request.keys():
             raise ValueError('Direct cache source cannot be combined with snapshots or version storage')
-        request.update(cached_version_source=True,_cache_source=cache_source)
+        request['cached_version_source'] = True
     objects=metadata_context.context_objects(request['context']);changed={};externals=[]
     inputs=export.complete_inputs(request)
     request['_xml_inputs']=inputs
@@ -132,18 +131,10 @@ def compile_configuration(request,compiler,*,cache_source=None):
         raise ValueError('Export directories changed after planning')
     removed = set(plan['removed_ids'])
     root_id=next(oid for oid,docs in objects.items() if s.val(docs[0][3])==s.ZERO)
-    source_descriptors={}
-    if cache_source is None:
-        if 'cached_version_source' in request:
-            contexts.bind_cached_version(request, objects)
-        else:
-            for oid in plan['snapshot_ids']:
-                frame=contexts.complete_frame(request, oid, objects)
-                contexts.complete_original(request, oid, frame.metadata)
-                source_descriptors[oid]=s.val(frame.saved[0][15])
+    source_descriptors = compiler.bind_source(request, plan, changes, objects, root_id, cache_source=cache_source)
     records={row['object_id']:row['_record'] for row in changes if not row['_new']}
     projected,renamed_ids=compiled_metadata.project_renames(objects,records,source_descriptors)
-    compiler.prepare(request,plan,changes,objects)
+    compiler.prepare(request, plan, changes, objects, root_id)
     if effective:=compiler.projected_reference_files:
         from partial_baseline import metadata_xml
 
@@ -241,7 +232,7 @@ def compile_configuration(request,compiler,*,cache_source=None):
             docs[0][15:17]=copy.deepcopy(frame.saved[0][15:17]);docs[1]=copy.deepcopy(frame.saved[1])
             original=contexts.complete_original(request, oid, frame.metadata);local=packets.content_version(body)
         if oid in renamed_ids:
-            docs[0][9]=projected[oid][0][9];docs[0][15]=projected[oid][0][15]
+            compiled_metadata.apply_projected_identity(docs[0], projected[oid][0])
         if oid in graph_only:
             import compiled_dependencies
 

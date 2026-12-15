@@ -56,8 +56,8 @@ class RepositoryXMLView:
             raise ValueError('Selected object is absent from repository descriptors')
         self.description = descriptions[self.oid]
         class_id = self.description['class_id']
+        kind = metadata_identifiers.class_labels().get(class_id, '')
         if sources_only and params.get('managed_form_stream_only'):
-            kind = metadata_identifiers.class_labels().get(class_id, '')
             stream_names = [self.oid + suffix for suffix, route in native_streams.routes(kind).items()
                             if route['codec'] == 'ManagedForm']
             if not self.scoped or self.declaration_only:
@@ -70,6 +70,8 @@ class RepositoryXMLView:
             self._add(self.description, with_streams=False, stream_names=stream_names)
         else:
             self._add(self.description, with_streams=not self.declaration_only)
+        adopted=(object_xml_changes.adopted_resource_codec(kind,self.oid,self._parts(self.oid)[1])
+                 if kind.endswith('Template') or kind=='XDTOPackage' else None)
         self.verified_read = not sources_only and (
             class_id in (metadata_identifiers.class_id('FunctionalOption'),
                          metadata_identifiers.class_id('FunctionalOptionsParameter'))
@@ -81,9 +83,104 @@ class RepositoryXMLView:
             scoped_owners=bool(plan.get('feature_references')) or any(
                 group['ids'] and group['tag'] in ('Form','Template') for group in plan['collections'])
             self.verified_read=not sources_only and (self.named_values or scoped_owners)
-            if not self.verified_read:self._collect_scoped(metadata,plan,describe)
+            if not self.verified_read:
+                self._collect_scoped(metadata,plan,describe,picture_context=adopted=='Template' and not self.declaration_only)
         elif not self.verified_read:
             self._collect_full(descriptions,verify_values=not sources_only)
+        if adopted and not (self.verified_read or self.context_unavailable):
+            root,=(oid for oid in self.snapshots if self.names[oid]['parent_id']==native.ZERO)
+            self._collect_extension_language(describe,root)
+            providers=params.get('template_providers')
+            if adopted=='Template' and providers and not self.context_unavailable:
+                self._collect_template_providers(describe,root,providers)
+
+    def _collect_extension_language(self, describe, root):
+        import native_configuration_reader
+
+        _,body,_=self._parts(root)
+        documents=native.Parser(body.decode('utf-8-sig')).documents()
+        language,_=native_configuration_reader.default_language_field(documents,root,self.platform,include_extension=True)
+        if language is None or language in self.snapshots or self._limit_reached():
+            return
+        descriptor=describe({language})[language]
+        if (descriptor['parent_id'],descriptor['class_id'])!=(root,metadata_identifiers.class_id('Language')):
+            raise ValueError('Addressed extension default language has an invalid registration')
+        self._add(descriptor,with_streams=False)
+
+    def _collect_template_providers(self, describe, root, providers):
+        import native_configuration_reader
+        import native_object_reader
+        import repository_metadata
+
+        collections={}
+        scopes={}
+        picture_class=metadata_identifiers.class_id('CommonPicture')
+
+        def members_of(owner, cls):
+            if owner not in collections:
+                _,body,_=self._parts(owner)
+                documents=native.Parser(body.decode('utf-8-sig')).documents()
+                if owner==root:
+                    collections[owner]=native_configuration_reader.stored_collections(
+                        documents,root,self.platform,include_extension=True)
+                else:
+                    owner_kind=metadata_identifiers.class_labels()[self.names[owner]['class_id']]
+                    collections[owner]=native_object_reader.stored_collections(documents,owner_kind)
+            return set(collections[owner].get(cls,()))
+
+        def registry(owner, cls):
+            key=owner,cls
+            if key not in scopes:
+                members=members_of(owner,cls)
+                rows=describe(members) if members else {}
+                if rows.keys()!=members or any((row['id'],row['class_id'],row['parent_id'])!=(oid,cls,owner)
+                                               for oid,row in rows.items()):
+                    raise ValueError('Addressed template provider descriptors differ from their native collection')
+                for oid,row in rows.items():
+                    descriptor=_name(row)
+                    if self.names.setdefault(oid,descriptor)!=descriptor:
+                        raise ValueError('Addressed template provider descriptor changed')
+                scopes[key]=rows
+            return scopes[key]
+
+        def load(descriptor):
+            oid=descriptor['id']
+            picture=descriptor['class_id']==picture_class
+            if oid not in self.snapshots:
+                if self._limit_reached():
+                    return False
+                self._add(descriptor,with_streams=picture)
+            elif picture:
+                docs,_,streams=self._parts(oid)
+                if repository_metadata.stream_versions(docs[0]).keys()!=streams.keys():
+                    self._add(descriptor,with_streams=True)
+            return True
+
+        for path,optional in providers['paths']:
+            owner=root
+            for kind,name in path:
+                cls=metadata_identifiers.class_id(kind)
+                known=[oid for oid in members_of(owner,cls)&self.snapshots.keys()
+                       if self.names[oid]==dict(class_id=cls,parent_id=owner,name=name)]
+                if len(known)==1 and cls!=picture_class:
+                    owner,=known
+                    continue
+                matches=[row for row in registry(owner,cls).values() if row['name']==name]
+                if not matches and optional:
+                    break
+                if len(matches)!=1:
+                    raise ValueError('Missing or ambiguous registered template provider: '+kind+'.'+name)
+                selected,=matches
+                if not load(selected):
+                    return
+                owner=selected['id']
+        if providers['style_ids']:
+            styles=registry(root,metadata_identifiers.class_id('StyleItem'))
+            for oid in providers['style_ids']:
+                if oid not in styles:
+                    raise ValueError('Missing registered template StyleItem: '+oid)
+                if not load(styles[oid]):
+                    return
 
     def _add(self, description, *, with_streams, stream_names=()):
         oid = description['id']
@@ -109,7 +206,7 @@ class RepositoryXMLView:
         self.context_unavailable = True
         return True
 
-    def _collect_scoped(self, metadata, plan, describe):
+    def _collect_scoped(self, metadata, plan, describe, *, picture_context=False):
         parent = self.description['parent_id']
         parents = {parent} - {native.ZERO}
         references = set(plan['references'])
@@ -139,7 +236,9 @@ class RepositoryXMLView:
                 return
             if oid not in descriptions:
                 descriptions.update(describe({oid}))
-            self._add(descriptions[oid], with_streams=False)
+            descriptor=descriptions[oid]
+            picture=picture_context and oid in references and descriptor['class_id']==metadata_identifiers.class_id('CommonPicture')
+            self._add(descriptor,with_streams=picture)
             parent = descriptions[oid]['parent_id']
             if not graph_backed and parent != native.ZERO:
                 pending.append(parent)

@@ -1,9 +1,9 @@
 """Compile a full managed attribute table and retain the original native UI."""
-import ibcmd_backend
+from frozen_inputs import frozen_bytes
+import cf_records, ibcmd_backend
 import native_collections
 import native_form_reader as forms
 import native_metadata as native
-import partial_compilation
 import xml_compare
 import xml_namespaces
 from native_streams import FORM_MODULE_SUFFIX
@@ -104,7 +104,7 @@ def bootstrap(compiler, work, output, *, platform, data, frozen, files, paths, b
                 or source_file['owner_ids'] != [owner] or key != owner + '.0'
                 or entry.get('status') != 'supported' or path not in entry['outputs']):
             continue
-        old = partial_compilation.frozen_file(frozen, path, source_file).read_bytes()
+        old = frozen_bytes(frozen, path, source_file)
         candidate = projection(path, old, files[path])
         if candidate is not None:
             candidates[key] = (path, *candidate)
@@ -117,11 +117,11 @@ def bootstrap(compiler, work, output, *, platform, data, frozen, files, paths, b
     compiled = work / 'attribute-projection.cf'
     ibcmd_backend.write_bootstrap_source(directory, inputs, form_paths=paths)
     compiler.execute('cf', 'bootstrap', directory, compiled, '--platform', platform, '--base-free')
-    records = ibcmd_backend.read_records(compiled, candidates)
+    records = cf_records.read_records(compiled, candidates)
     originals = read_original(candidates)
     updates = {}
     for key, (path, _, before, after) in candidates.items():
         module = files.get(path.removesuffix('/Ext/Form.xml') + FORM_MODULE_SUFFIX)
         updates[key] = retain_layout(originals[key], records[key], path, before, after, module)
-    ibcmd_backend.replace_records(compiled, output, updates, file_backed=True)
+    cf_records.replace_records(compiled, output, updates, file_backed=True)
     return True

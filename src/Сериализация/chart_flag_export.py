@@ -122,7 +122,7 @@ def restore_declaration(raw, root, owner_name, flags):
 
 def supplement(compiler, source, directory, platform, report, *, indexed):
     from export_snapshot import write_files
-    from ibcmd_backend import open_cf_records, replace_records
+    from cf_records import open_cf_records, replace_records
 
     exported = report.get('export', {})
     storage = exported.get('storage', {})

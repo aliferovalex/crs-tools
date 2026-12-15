@@ -198,7 +198,7 @@ def button_offset(row):
     return extra
 
 
-def button_command_slots(raw):
+def button_command_slots(raw, *, command_atoms=None):
     """Return each unambiguous button identity and its native command selector."""
     slots,seen,duplicates={},set(),set()
     for _,row in control_rows(forms.bundle(raw)[1],classes={BUTTON_CLASS}):
@@ -223,6 +223,8 @@ def button_command_slots(raw):
             continue
         if oid!=native.ZERO:
             slots[number,name]=int(code),oid
+            if command_atoms is not None:
+                command_atoms[number,name]=command[1]
     return {key:value for key,value in slots.items() if key[0] not in duplicates}
 
 
@@ -533,7 +535,7 @@ def declaration_stream(raw):
 
 
 def normalize_compiled(inputs, output, platform):
-    from ibcmd_backend import open_cf_records, replace_records
+    from cf_records import open_cf_records, replace_records
 
     if not platform_profiles.legacy(platform):
         return

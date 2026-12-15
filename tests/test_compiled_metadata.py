@@ -29,6 +29,40 @@ def xml(value='AutoFill', extra=''):
 
 
 class ContractTests(unittest.TestCase):
+    def test_extension_and_configuration_project_the_same_paths(self):
+        import extension_identity_projection
+        from test_repository_cache import docs
+
+        root, owner, child = FEATURE, PARENT, OID
+        objects = {root: docs(root, s.ZERO), owner: docs(owner, root), child: docs(child, owner)}
+        owner_class = metadata_identifiers.class_id('Catalog')
+        child_class = metadata_identifiers.class_id('CatalogForm')
+        parent, form = objects[owner][0], objects[child][0]
+        parent[9] = s.atom('Old', True)
+        form[2], form[9] = s.atom(child_class), s.atom('OldForm', True)
+        renames = {owner: dict(old_name='Old', name='New', class_id=owner_class, parent_id=root)}
+        for separator in ('', '.', None):
+            with self.subTest(separator=separator):
+                prefix = owner_class+'.Old' if separator is not None else ''
+                suffix = separator+child_class+'.OldForm' if separator is not None else ''
+                parent[15], form[15] = s.atom(prefix, True), s.atom(prefix+suffix, True)
+                projected = extension_identity_projection.project_descriptors(objects, renames)
+                cf, _ = compiled.project_renames(objects, {**renames, child: {}}, {})
+                self.assertEqual(s.val(projected[child][0][15]), prefix.replace('Old', 'New')+suffix)
+                self.assertEqual(s.val(projected[child][0][15]), s.val(cf[child][0][15]))
+                self.assertEqual(s.val(form[15]), prefix+suffix)
+                self.assertEqual(s.val(parent[9]), 'Old')
+
+        parent[15] = s.atom(owner_class+'.OtherOld', True)
+        with self.assertRaisesRegex(ValueError, 'Unrecognized source descriptor'):
+            extension_identity_projection.project_descriptors(objects, renames)
+        parent[15] = s.atom(owner_class+'.Old', True)
+        form[15] = s.atom(owner_class+'.OldSibling.'+child_class+'.OldForm', True)
+        with self.assertRaisesRegex(ValueError, 'Unrecognized source descriptor prefix'):
+            extension_identity_projection.project_descriptors(objects, renames)
+        with self.assertRaisesRegex(ValueError, 'identity differs'):
+            compiled.apply_projected_identity(parent, form)
+
     def frame(self):
         a = s.atom
         m = [a(5), a(OID), a(GENERATED), a(PARENT), a(s.ZERO), a(1), a(0), a(GENERATED), a(GENERATED),
@@ -131,7 +165,7 @@ class ContractTests(unittest.TestCase):
         frame = self.frame()
         source = ('{1,{40,' + OID + ',' + GENERATED + ',{' + FEATURE + '},0}}').encode()
         target = source[:-3] + b'1}}'  # only a scalar atom changes
-        request = dict(snapshots={OID: 'snapshot'}, originals={OID: uuid.UUID(GENERATED).bytes_le.hex() + '00000000'})
+        request = dict(platform='8.5.1.1529', snapshots={OID: 'snapshot'}, originals={OID: uuid.UUID(GENERATED).bytes_le.hex() + '00000000'})
         objects = {OID: frame.docs, PARENT: frame.docs}
         with mock.patch.object(compiled.serialization_context, 'read', return_value=frame):
             result = compiled.content(request, dict(object_id=OID, kind='Document'), objects, {OID: source}, {OID: target})
@@ -144,7 +178,7 @@ class ContractTests(unittest.TestCase):
         for kind,suffix in [('Catalog','.3'),('Document','.2'),('DataProcessor','.2'),('Report','.2')]:
             with self.subTest(kind=kind):
                 frame=self.frame();source=('{1,{'+OID+','+FEATURE+','+GENERATED+'}}').encode()
-                request=dict(snapshots={OID:'snapshot'},originals={OID:uuid.UUID(GENERATED).bytes_le.hex()+'00000000'})
+                request=dict(platform='8.5.1.1529',snapshots={OID:'snapshot'},originals={OID:uuid.UUID(GENERATED).bytes_le.hex()+'00000000'})
                 before={OID:source};after=dict(before,**{OID+'.0':b'object module',OID+suffix:b'manager module'})
                 with mock.patch.object(compiled.serialization_context,'read',return_value=frame):
                     result=compiled.content(request,dict(object_id=OID,kind=kind),{OID:frame.docs,PARENT:frame.docs},before,after)
@@ -156,7 +190,7 @@ class ContractTests(unittest.TestCase):
         frame = self.frame()
         source = ('{1,{' + OID + ',' + FEATURE + ',' + GENERATED + '}}').encode()
         target = source.replace(FEATURE.encode(), PARENT.encode())
-        request = dict(snapshots={OID: 'snapshot'}, originals={OID: uuid.UUID(GENERATED).bytes_le.hex() + '00000000'})
+        request = dict(platform='8.5.1.1529', snapshots={OID: 'snapshot'}, originals={OID: uuid.UUID(GENERATED).bytes_le.hex() + '00000000'})
         with mock.patch.object(compiled.serialization_context, 'read', return_value=frame):
             with self.assertRaisesRegex(ValueError, 'UUIDs or native references'):
                 compiled.content(request, dict(object_id=OID, kind='Document'), {OID: frame.docs, PARENT: frame.docs}, {OID: source}, {OID: target})

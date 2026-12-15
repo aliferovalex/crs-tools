@@ -17,46 +17,6 @@ PACKET_FIELDS = ('repository_version', 'repository', 'platform', 'version_code',
                  'changed_ids', 'new_ids', 'removed_ids', 'descriptions', 'requested', 'externals', 'verification')
 
 
-class WorkspaceCompilerError(ValueError):
-    """A fresh XML export needs a configured compiler."""
-
-
-def repository_binding(repository):
-    return repository_cache.repository_binding(repository)
-
-
-def refresh_cache(repository, config, *, binding=None):
-    if binding is None:
-        binding = repository_binding(repository)
-    return repository_cache.refresh(repository, config['cache_directory'], binding=binding)
-
-
-def initialize(repository, params, config):
-    cache = repository_cache.Cache(config['cache_directory'])
-    binding = repository_binding(repository)
-    allow_partial = params.get('allow_partial', False)
-    executable = config.get('ibcmd')
-    result = repository_baseline.reuse_current(cache, params['directory'], allow_partial=allow_partial, **binding)
-    if result is None:
-        import ibcmd_runtime
-
-        try:
-            ibcmd_runtime.require(executable or '')
-        except ValueError as error:
-            raise WorkspaceCompilerError(str(error)) from error
-        _, state, _ = refresh_cache(repository, config, binding=binding)
-        options = dict(cache_directory=config['cache_directory'], generation=state['generation'],
-                       executable=executable, working_directory=params['directory'], allow_partial=allow_partial,
-                       compiler_timeout_seconds=config.get('compiler_timeout_seconds'))
-        repository.check_version(binding['repository_version'])
-        result = dict(repository_baseline.initialize(options), reused=False)
-    else:
-        repository.check_version(binding['repository_version'])
-    result['compiler_settings'] = dict(backend='ibcmd', executable=executable,
-                                       cache_directory=config['cache_directory'], use_git=False)
-    return result
-
-
 def publish_packet(output, dto, repository_id, sources, config):
     output = Path(output)
     packet = {key: dto[key] for key in PACKET_FIELDS}
@@ -524,8 +484,7 @@ def prepare_extension(repository, params, config):
     working=configuration_export.complete_directory(params['directory'])
     request=dict(platform=platform,executable=config['ibcmd'],base_version_storage=archive,
                  compiler_timeout_seconds=config.get('compiler_timeout_seconds'))
-    if 'resource_cf' in params:
-        request['resource_cf']=params['resource_cf']
+    request.update({name:params[name] for name in ('resource_cf','main_cf') if name in params})
     with TemporaryDirectory(prefix='crs-extension-',dir=output) as stage:
         work=Path(stage)
         candidate,original_xml=work/'candidate.cfe',work/'original'
@@ -535,29 +494,12 @@ def prepare_extension(repository, params, config):
         plan['compiled_cfe_sha256']=plan.pop('output_sha256')
         before=extension_preparation.extension_files(original_xml)
         after=extension_preparation.extension_files(working)
-        if configuration_export.fingerprint(after)!=plan['target_fingerprint']:
-            raise ValueError('Extension XML changed before generating the review')
-        name_projections=('projected_picture_files','projected_type_name_files','projected_value_name_files')
-        comparison_key='projected_value_comparison_files'
-        value_comparison={}
-        if comparison_key in plan or any(key in plan for key in name_projections):
-            from partial_compilation import projection_proofs
-
-            *projections,value_comparison=extension_identity_projection.project_names(
-                source,binding.image,before,after,plan.get('renamed_declarations',{}),platform)
-            if projection_proofs(value_comparison)!=plan.get(comparison_key,{}):
-                raise ValueError('Extension value comparison changed before generating the review')
-            after=after.select(after.keys())
-            for key,files in zip(name_projections,projections):
-                if projection_proofs(files)!=plan.get(key,{}):
-                    raise ValueError('Extension name projection changed before generating the review: '+key)
-                after.update(files)
+        after,value_comparison=extension_identity_projection.verified_target(
+            source,binding.image,before,after,plan,platform)
         changes=plan['native_records']
         verified_predefined=plan.get('verified_predefined_streams',())
         verified_flowcharts=set(plan.get('verified_flowchart_streams',()))
-        verified_resources=dict.fromkeys(plan.get('verified_help_streams',()),'Help')
-        verified_resources.update(dict.fromkeys(verified_predefined,'Predefined'))
-        verified_resources.update(dict.fromkeys(verified_flowcharts,'Flowchart'))
+        verified_resources=extension_preparation.verified_streams(plan)
         lifecycle=extension_lifecycle.prepare(binding,before,after,changes,plan['record_outputs'],verified_resources=verified_resources)
         object_records=lifecycle.records if lifecycle is not None else ()
         rebound=set(plan.get('rebound_form_records',()))
@@ -572,10 +514,13 @@ def prepare_extension(repository, params, config):
         original_objects=lifecycle.objects if lifecycle is not None else None
         verification_source,verification_binding,verification_before=source,binding,before
         graph_objects=original_objects
+        paths={}
         if renames:
             projected_image=extension_image.read(rename_projection)
             projection_delta=extension_image.delta(binding.image,projected_image)
-            if projection_delta!=dict(added=[],removed=[],changed=sorted(renames)):
+            displaced=plan.get('displaced_declarations',{})
+            if (not displaced.keys()<=set(changes['removed']) or not set(displaced.values())<=renames.keys()
+                    or projection_delta!=dict(added=[],removed=[],changed=sorted(renames.keys()|displaced.keys()))):
                 raise ValueError('Projected rename changed unrelated native records')
             verification_before=extension_preparation.extension_files(rename_projection.with_suffix(''))
             paths=extension_identity_projection.relocated_paths(before,verification_before)
@@ -584,33 +529,40 @@ def prepare_extension(repository, params, config):
             verification_source=rename_projection
             verification_binding=replace(binding,image=projected_image)
             outputs={**outputs,**{key:sorted(paths.get(path,path) for path in outputs[key]) for key in changes['removed']}}
-        form_relations,retargeted_forms,graph_objects=extension_form_relations.prepare(
+            if displaced:
+                # The verification export parks removed objects under temporary names.
+                # Their original files are deletions, not moves to those names.
+                for key in changes['removed']:
+                    for path in plan['record_outputs'][key]:
+                        paths.pop(path,None)
+        form_relations,retargeted_forms,form_commands,graph_objects=extension_form_relations.prepare(
             verification_binding,verification_source,candidate,image,verification_before,after,
             changes['changed'],outputs,platform,objects=graph_objects,rebound=rebound,replacements=replacements)
         if retargeted_forms:
             plan['retargeted_form_types']=retargeted_forms
-        resource_relations,interface_streams,retargeted_streams,graph_objects=extension_resource_relations.prepare(
+        resource_relations,structured_streams,retargeted_streams,graph_objects=extension_resource_relations.prepare(
             verification_binding,verification_source,candidate,image,verification_before,after,
-            changes['changed'],outputs,platform,
+            changes,outputs,platform,
             objects=graph_objects,object_records=object_records,replacements=replacements,
+            reference_origin=(source,binding.image,before) if renames else None,
             verified_predefined=verified_predefined,verified_flowcharts=verified_flowcharts-rebound_flowcharts)
+        retargeted_streams.update(form_commands)
         if retargeted_streams:
             plan['retargeted_resource_streams']=retargeted_streams
         projected_selectors=extension_resource_relations.projected_selector_paths(
             verification_binding,verification_source,image,verification_before,after,changes['changed'],platform)
-        implicit_values={path for path in value_comparison
-            if path in verification_before and not configuration_export.file_equal(path,verification_before,after)
-            and configuration_export.file_equal(path,value_comparison,after)}
+        implicit_values=extension_identity_projection.implicit_value_files(verification_before,after,value_comparison)
         if projected_selectors:
             plan['projected_reference_files']=projected_selectors
         derived_streams=extension_resource_relations.verify_predefined_changes(
             verification_binding,verification_source,candidate,image,verification_before,after,verified_predefined,
             platform=platform,replacements=replacements,flowcharts=rebound_flowcharts)
-        resource_streams={**dict.fromkeys(interface_streams,'CommandInterface'),**verified_resources}
+        resource_streams={**structured_streams,**verified_resources}
         unchanged_source_streams=rebound|retargeted_streams.keys()|retargeted_forms.keys()|derived_streams
         body_files,module_inventory=extension_commit.changed_files(verification_before,after,changes,outputs,
             object_records=object_records,resource_streams=resource_streams,rebound_bodies=rebound_bodies,
             renamed_command_modules=plan.get('renamed_command_modules'),
+            reused_command_modules=plan.get('reused_command_modules'),
             lifecycle_owners=lifecycle.collections if lifecycle is not None else (),
             projected_reference_files=set(projected_selectors)|implicit_values,renames=renames,reference_bodies=reference_bodies,
             unchanged_source_streams=unchanged_source_streams)
@@ -621,7 +573,16 @@ def prepare_extension(repository, params, config):
         retargeted={oid:list(edit.retargeted_fields) for oid,edit in body_edits.items() if edit.retargeted_fields}
         if retargeted:
             plan['retargeted_body_fields']=retargeted
-        diff=agent_reports.complete_diff(output,before,after)
+        if command_moves:=plan.get('renamed_command_modules'):
+            # The command compiler sees names after projecting the owner.
+            origins={new:old for old,new in paths.items()}
+            paths.update((origins.get(old,old),new) for old,new in command_moves.values())
+        replacements=set(plan.get('replaced_paths',()))
+        if replacements:
+            paths={old:new for old,new in paths.items() if new not in replacements}
+        changed_outputs={key:outputs[key] for key in changes['changed']}
+        diff=agent_reports.complete_diff(output,before,after,moves=paths,replacements=replacements & before.keys(),
+                                         native_outputs=changed_outputs)
         if configuration_export.fingerprint(extension_preparation.extension_files(working))!=plan['target_fingerprint']:
             raise ValueError('Extension XML changed while generating the review')
         path=None
@@ -632,7 +593,7 @@ def prepare_extension(repository, params, config):
                 configuration_version=plan['configuration_version'],output=work/'packet.bin',
                 body_files=body_files,module_inventory=module_inventory,lifecycle=lifecycle,
                 stream_relations={**form_relations,**resource_relations},body_edits=body_edits,
-                graph_objects=original_objects if renames else graph_objects,resource_streams=resource_streams,renames=renames)
+                graph_objects=graph_objects,resource_streams=resource_streams,renames=renames)
             current=repository.descriptions(set(dto['changed_ids']+dto['removed_ids']))
             if any(current.get(row['id'])!=row for row in sources):
                 raise ValueError('Extension source descriptor differs from the current repository')
@@ -650,7 +611,7 @@ def prepare_extension(repository, params, config):
 
 
 def prepare_complete(repository, params, config):
-    cache, state, request = refresh_cache(repository, config)
+    cache, state, request = repository_cache.refresh(repository, config['cache_directory'])
     version = request['repository_version']
     basis = repository_baseline.read(cache.directory) if (cache.directory / 'baseline.json').exists() else None
     baseline_directory = params.get('baseline_directory')
@@ -660,7 +621,7 @@ def prepare_complete(repository, params, config):
     if baseline_directory is None:
         if basis is None or basis['repository_version'] != version:
             raise ValueError('A current XML baseline or explicit baseline_directory is required')
-        if Path(basis['working_directory']).resolve() != Path(params['directory']).resolve():
+        if repository_baseline.editable_directory(basis).resolve() != Path(params['directory']).resolve():
             raise ValueError('Working directory differs from the active baseline')
         baseline_directory = basis['baseline_directory']
     request.update(directory=params['directory'], baseline_directory=baseline_directory)

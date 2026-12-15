@@ -4,15 +4,15 @@ ibcmd exports current application data. Only proven unchanged representations
 and the exact submitted owner files replace its outputs. Working-file updates
 are planned before publication and recovered under the baseline marker fence.
 """
+from frozen_inputs import frozen_bytes, frozen_file, relative as relative_path
 import os
 from pathlib import Path
 import stat
 import uuid
 
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import native_streams
 import partial_baseline as partial
-import partial_compilation as compilation
 import repository_cache
 import resource_limits as limits
 import partial_form_files
@@ -58,7 +58,7 @@ def restore_standalone(current,old,received,state,receipt,source):
 def restore_retained_root_resources(current,old,received,cf,receipt,source,platform):
     proofs=receipt.get('structure',{}).get('retained_root_resources',{})
     if not proofs:return
-    partial_resource_files.verify_retained_root_resources(proofs,lambda keys:ibcmd_backend.read_records(cf,keys),
+    partial_resource_files.verify_retained_root_resources(proofs,lambda keys:cf_records.read_records(cf,keys),
         {key:current['entries'].get(key,{}).get('version') for key in proofs},platform)
     total=sum(row['bytes'] for row in current['files'].values())
     for key,proof in proofs.items():
@@ -71,8 +71,8 @@ def restore_retained_root_resources(current,old,received,cf,receipt,source,platf
             found=current['files'][name]
             if entry['outputs']!=[name] or found['owner_ids']!=row['owner_ids']:
                 raise ValueError('Incoming root resource output changed ownership: '+name)
-            original=compilation.frozen_file(source,name,row).read_bytes()
-            exported=compilation.frozen_file(received,name,found).read_bytes()
+            original=frozen_bytes(source,name,row)
+            exported=frozen_bytes(received,name,found)
             if not xml_compare.file_equal(name,original,exported):
                 raise ValueError('Incoming retained root resource differs from its verified XML: '+name)
             continue
@@ -115,16 +115,16 @@ def freeze(request,receipt,state,cf,folder,old,source_folder,pending,*,native_ro
         delta.update(structural=True,**native_root_changes)
     if exchange:
         key=exchange['key']
-        standalone_exchange.verify(ibcmd_backend.read_records(cf,{key})[key],exchange,version=current['entries'][key]['version'])
+        standalone_exchange.verify(cf_records.read_records(cf,{key})[key],exchange,version=current['entries'][key]['version'])
     for name,row in receipt['submitted_files'].items():
         found=current['files'].get(name)
         if found is None or found['owner_ids']!=row['owner_ids']:
             raise ValueError('Incoming structure changed submitted file ownership: '+name)
         projected=exchange and name==standalone_exchange.PATH
         if delta['structural'] or projected or name in receipt.get('projected_reference_files',{}):
-            before=compilation.frozen_file(pending/'submitted',name,row).read_bytes()
+            before=frozen_bytes(pending/'submitted',name,row)
             if projected:before=standalone_exchange.project(before,exchange)
-            after=compilation.frozen_file(received,name,found).read_bytes()
+            after=frozen_bytes(received,name,found)
             if not xml_compare.file_equal(name,before,after):
                 raise ValueError('Incoming structure changed submitted representation: '+name)
     producers={name:set() for name in current['files']}
@@ -134,15 +134,15 @@ def freeze(request,receipt,state,cf,folder,old,source_folder,pending,*,native_ro
     retained=[];incoming=[]
     for name,row in current['files'].items():
         prior=reference['files'].get(name)
-        if name in old['files']:compilation.frozen_file(source_folder/'xml',name,old['files'][name])
+        if name in old['files']:frozen_file(source_folder/'xml',name,old['files'][name])
         can_retain=(prior is not None and row['owner_ids']==prior['owner_ids']
             and name!='ConfigDumpInfo.xml' and producers[name] and not producers[name]&repository_cache.SERVICE
             and all(state['entries'][key]==receipt['expected_entries'].get(key)
                     and current['entries'][key]['outputs']==reference['entries'][key]['outputs'] for key in producers[name]))
         if (can_retain and name not in receipt['submitted_files'] and name.endswith('.xml')
                 and (receipt.get('refresh_representations') or delta['structural'])):
-            before=compilation.frozen_file(source_folder/'xml',name,prior).read_bytes()
-            after=compilation.frozen_file(received,name,row).read_bytes()
+            before=frozen_bytes(source_folder/'xml',name,prior)
+            after=frozen_bytes(received,name,row)
             can_retain=xml_compare.file_equal(name,before,after)
         if name in receipt['submitted_files']:
             source=pending/'submitted';selected=receipt['submitted_files'][name]
@@ -158,7 +158,7 @@ def freeze(request,receipt,state,cf,folder,old,source_folder,pending,*,native_ro
 
 
 def working_file(working,name):
-    partial.relative(name);path=working/name
+    relative_path(name);path=working/name
     if working.is_symlink() or path.is_symlink() or working.resolve()!=working or working not in path.resolve().parents:
         raise ValueError('Unsafe partial workspace path: '+name)
     if path.exists() and not path.is_file():raise ValueError('Partial workspace file is not regular: '+name)
@@ -169,7 +169,7 @@ def working_file(working,name):
     return path
 
 
-def plan(working,old,current,selected,*,obsolete_files=None,projected=None):
+def plan(working,old,current,selected,*,obsolete_files=None,projected=None,include_dump=False):
     """Sparse absence stays sparse. Divergent local files are never overwritten."""
     result=[];conflicts=[]
     # Inspect the sparse folder once rather than resolving every path in a
@@ -185,7 +185,7 @@ def plan(working,old,current,selected,*,obsolete_files=None,projected=None):
         materialized.update(current['files'].get(name,{}).get('owner_ids',[]))
     projected=projected or {}
     for name,row in current['files'].items():
-        if name=='ConfigDumpInfo.xml' or name in selected and name not in projected:continue
+        if (name=='ConfigDumpInfo.xml' and not include_dump) or name in selected and name not in projected:continue
         if name in current.get('vendor_support',{}) and os.path.normcase(name) not in local_aliases:continue
         prior=projected.get(name) or old['files'].get(aliases.get(os.path.normcase(name),name))
         if prior is not None and row['sha256']==prior['sha256']:continue
@@ -213,7 +213,7 @@ def plan(working,old,current,selected,*,obsolete_files=None,projected=None):
     return result
 
 
-def apply(working,frozen,updates,*,resolved=None):
+def apply(working,frozen,updates,*,resolved=None,applied=None):
     """The caller keeps the old workspace marker until all updates finish.
 
     A retry accepts old or new bytes. A concurrent third version is a conflict,
@@ -232,13 +232,14 @@ def apply(working,frozen,updates,*,resolved=None):
             working_file(working,row['path'])
             if (limits.file_digest(path) if path.is_file() else None)!=row['before_sha256']:raise WorkspaceConflict([row['path']])
             path.unlink()
+            if applied is not None:applied.append(row)
             continue
         name=row['path'];root=frozen
         if row.get('source','frozen')=='resolved':
             if resolved is None:raise ValueError('Missing resolved partial file directory')
             root=resolved
         elif row.get('source','frozen')!='frozen':raise ValueError('Invalid partial update source')
-        source=compilation.frozen_file(root,name,dict(bytes=row['bytes'],sha256=row['after_sha256']))
+        source=frozen_file(root,name,dict(bytes=row['bytes'],sha256=row['after_sha256']))
         path.parent.mkdir(parents=True,exist_ok=True);working_file(working,name)
         temporary=path.parent/('.crs-workspace-'+uuid.uuid4().hex+'.tmp')
         try:
@@ -250,5 +251,6 @@ def apply(working,frozen,updates,*,resolved=None):
             before=limits.file_digest(path) if path.is_file() else None
             if before!=row['before_sha256']:raise WorkspaceConflict([name])
             os.replace(str(temporary),str(path))
+            if applied is not None:applied.append(row)
         finally:
             if temporary.exists():temporary.unlink()

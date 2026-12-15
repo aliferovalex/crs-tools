@@ -16,7 +16,7 @@ from native_metadata import ZERO
 def compile_projection(compiler, before, platform, source, target, files, objects, new, *, removed=(), rebound=(),
                        rebound_streams=None, retired=frozenset(), withheld_files=(), external_functions=None,
                        finish_created=None, subsystem_content=None):
-    import ibcmd_backend
+    import cf_records, ibcmd_backend
     import external_form_creation
 
     rebound_streams=rebound_streams or {}
@@ -70,7 +70,7 @@ def compile_projection(compiler, before, platform, source, target, files, object
     def existing_children(oid):
         return {key:kind for key,kind in metadata_context.children(objects[oid][0]) if key not in removed}
 
-    with ibcmd_backend.open_compiler_image(candidate) as compiled:
+    with cf_records.open_compiler_image(candidate) as compiled:
         if finish_created is not None:compiled=finish_created(compiled,external_ids)
         if not new<=compiled.keys():raise ValueError('Scoped compiler omitted a new declaration')
         if set(rebound)-compiled.keys():raise ValueError('Scoped compiler omitted a declaration that requires rebinding')

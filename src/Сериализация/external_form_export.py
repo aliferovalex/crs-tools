@@ -46,12 +46,12 @@ class RegisteredForm:
 
 def registered_forms(source, directory, platform, rows):
     """Resolve form paths by matching the CF UUIDs and the full owner tree."""
-    import ibcmd_backend
+    import cf_records
 
-    with ibcmd_backend.open_compiler_image(source) as image:
+    with cf_records.open_compiler_image(source) as image:
         if set(image) != rows.keys():
             raise ValueError('External source export report does not cover the source CF')
-        root = str(ibcmd_backend.root_identity(image['root']))
+        root = str(cf_records.root_identity(image['root']))
         return registered_form_paths(image, root, directory, platform, rows)
 
 
@@ -151,7 +151,7 @@ def subsystem_references(read_body, rows, files, references):
 def isolated_form_export(compiler, source, platform, form, peers):
     """Export a colliding form using its original UUID, owner and bytes."""
     import compiled_image
-    import ibcmd_backend
+    import cf_records, ibcmd_backend
     import native_collections
     import repository_cache
 
@@ -159,7 +159,7 @@ def isolated_form_export(compiler, source, platform, form, peers):
     blocked={peer.object_id for peer in peers}
     with TemporaryDirectory(prefix='external-form-',dir=compiler.work) as temporary:
         scope, output=Path(temporary)/'source.cf',Path(temporary)/'xml'
-        with ibcmd_backend.open_compiler_image(source) as image:
+        with cf_records.open_compiler_image(source) as image:
             projected=compiled_image.ImageEdits(image)
             for name in image:
                 if name in blocked or '.' in name and name.partition('.')[0]!=oid:
@@ -171,7 +171,7 @@ def isolated_form_export(compiler, source, platform, form, peers):
             projected['versions']=repository_cache.version_bytes(
                 {name:version for name,version in versions.items() if not name or name in available})
             selected={name for name in available if name.partition('.')[0]==oid}
-            ibcmd_backend.write_cf(scope,projected,file_backed=True)
+            cf_records.write_cf(scope,projected,file_backed=True)
         try:
             report=compiler.execute('cf','export',scope,output,'--platform',platform)
         except ibcmd_backend.CompilationRejected as error:
@@ -473,9 +473,9 @@ def recover(source, directory, platform, report, *, allow_partial=False, compile
     if source_stamp(source)!=stamp:
         raise ValueError('The source CF changed during external form export')
     verify_recovered_files(directory,rows,recovered,occupied)
-    import ibcmd_backend
+    import cf_records
 
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         content=subsystem_references(lambda oid:read(oid)[1],rows,files,
                                      {form.object_id:form.qualified for form in forms+missing})
     relocate_form_files(directory,rows,moves)

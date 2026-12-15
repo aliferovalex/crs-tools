@@ -10,6 +10,7 @@ import extension_adopted_type
 import extension_assignments
 import extension_body_relations
 import extension_image
+import extension_member_types
 import extension_property_states
 import extension_properties
 import extension_resource_relations
@@ -17,6 +18,7 @@ import extension_task_addressing
 import external_data
 import external_dependencies
 from external_native_donor import CREATION_OWNERS, EDITABLE_KINDS
+import command_name_projection
 import extension_form_relations
 import metadata_context
 import metadata_references
@@ -24,6 +26,7 @@ import metadata_structure
 import module_commit
 import native_collections
 import native_commands
+import native_form_reader
 import native_form_roles
 import native_metadata as native
 import native_object_profiles
@@ -47,15 +50,16 @@ STORED_ROOT_KINDS = ({'CommonModule','CommonForm','CommonTemplate','CommonPictur
                      | extension_body_relations.HANDLER_FIELDS.keys() | extension_assignments.TARGET_KINDS
                      | extension_image.ROOT_COLLECTION_FEATURES.keys())
 FORMS = {'CommonForm','Form'}
-TEMPLATES = {'CommonTemplate','Template'}
-ADOPTABLE_ROOT_KINDS = extension_property_states.OWNER_ROUTES.keys()|{'IntegrationService','Subsystem','Task'}|extension_adopted_type.TYPE_OWNERS
+TEMPLATES = extension_property_states.TEMPLATE_OWNERS
+ADOPTABLE_ROOT_KINDS = (extension_property_states.OWNER_ROUTES.keys()|extension_adopted_type.TYPE_OWNERS
+                        |{'CommonForm','CommonTemplate','ExternalDataSource','IntegrationService','Language','Role',
+                          'Subsystem','Task','XDTOPackage'})
 COMPOUND_RESOURCE_CODECS = {'Catalog':'Predefined','ChartOfCharacteristicTypes':'Predefined','ChartOfAccounts':'Predefined',
                             'ChartOfCalculationTypes':'Predefined',
                             'CommonPicture':'Picture','WSReference':'WSDefinition','BusinessProcess':'Flowchart'}
 STORED_CHILD_KINDS = {'Form','Subsystem','Template','Recalculation'}
 ADOPTED_OWNER_CHILD_KINDS = {'Form','Subsystem','Template'}
-ADOPTED_BRANCH_OWNERS = extension_property_states.FORM_OWNER_ADOPTION_KINDS|{'Subsystem'}
-TEMPLATE_TYPES = {'TextDocument','BinaryData','SpreadsheetDocument','HTMLDocument'} | extension_resource_relations.TEMPLATE_TYPES
+ADOPTABLE_CHILD_KINDS = {'Form','Template'}
 
 
 @dataclass(frozen=True)
@@ -86,6 +90,12 @@ class CollectionEdit:
                                                   keep_source_body=True,reviewing=False)
         if self.kind=='Subsystem':
             body=extension_property_states.transfer_subsystem_content(body,compiled,oid)
+        if self.roles and self.kind in EDITABLE_KINDS:
+            documents=native.Parser(compiled.decode('utf-8-sig')).documents()
+            expected={role:after for role,(_,after) in self.roles.items()}
+            if read_form_roles(oid,self.kind,documents,self.roles,platform)!=expected:
+                raise ValueError('Compiled external form assignments differ from the verified target: '+oid)
+            body=native_form_roles.rebind_default_forms(body,self.kind,oid,self.roles)
         return body,source
 
     def apply(self, old, target, metadata):
@@ -129,10 +139,10 @@ class Lifecycle:
     retired_inline_types: set
     retired_enum_values: set
 
-    def creations(self, ids, packed, root_body, platform, candidate, image, *, renames=None):
+    def creations(self, ids, packed, root_body, platform, candidate, image, *, renames=None, projected=None):
         if ids:
             request=dict(platform=platform,renames=renames)
-            available=dict(self.objects)
+            available=dict(self.objects if projected is None else projected)
             with extension_image.open_records(candidate,image) as records:
                 for oid in ids:
                     content=self.create(oid,packed,root_body,request,records,available)
@@ -163,7 +173,9 @@ class Lifecycle:
         resource=self.resource_xml.get(oid)
         if kind in TEMPLATES:
             template_type=verify_template_body(kind,body)
-            if (template_type in extension_resource_relations.TEMPLATE_TYPES)!=(resource is not None):
+            has_stream=oid+'.0' in streams
+            extension_property_states.verify_template_override(record,body,has_stream,request['platform'])
+            if (has_stream and template_type in extension_resource_relations.STRUCTURED_TEMPLATES)!=(resource is not None):
                 raise ValueError('New extension template type differs from its verified declaration: '+oid)
         parent_body=root_body if parent==self.root else records[parent]
         image = {parent:parent_body, oid:body, **{key:native.inflate(raw) for key,raw in streams.items()}}
@@ -172,13 +184,20 @@ class Lifecycle:
         own=set(compiled_graph.features(record))|compiled_graph.generated(record)
         other=self.other_identities-{self.root,parent,oid}-children-own
         bindings=self.adopted.get(oid,{})
+        typed_members=({key for _,key in extension_member_types.explicit_types(record['node'])}
+                       if bindings and kind in extension_member_types.OWNERS else set())
         for identity,external in bindings.items():
             common=compiled_graph.common_identity(docs,identity)
-            target=(extension_adopted_type.registration(common).binding if kind in extension_adopted_type.TYPE_OWNERS and identity==oid
+            typed=identity in typed_members or kind in extension_adopted_type.TYPE_OWNERS and identity==oid
+            target=(extension_adopted_type.registration(common).binding if typed
                     else native_object_reader.extension_registration_target(common))
             if ([native.render(value) for value in (common[0],*common[1][:2])]!=['3','1','0']
                     or target!=external):
                 raise ValueError('New extension '+kind+' has an invalid native adoption binding: '+identity)
+        if kind=='Role' and bindings:
+            extension_resource_relations.adopted_role_target(record,body)
+            if (resource is not None)!=(oid+'.0' in streams):
+                raise ValueError('Adopted role rights file and native stream differ: '+oid)
         other.difference_update(bindings.values())
         links=compiled_graph.atoms(docs) & other
         if kind=='BusinessProcess':
@@ -188,6 +207,10 @@ class Lifecycle:
         if links and kind not in FORM_OWNERS|COMMAND_KINDS|extension_body_relations.BODY_RELATION_KINDS|{'Recalculation','WebService'} and resource is None:
             raise ValueError('New extension '+kind+' has unresolved repository dependencies: '+oid)
         change = dict(kind=configuration_export.runtime_kind(record,self.target),object_id=oid,_record=record)
+        if kind in FORMS and bindings:
+            local_xml,local_layout,_=extension_form_relations.adopted_form(
+                record,body,native_form_reader.adopted_layout(image[oid+'.0']),self.form_xml[oid])
+            change.update(form_xml=local_xml,_form_layout=local_layout)
         content=compiled_creation.allocate(request,change,available,image,
                                            self.objects[self.root],self.target,packed_streams=streams)
         if children and kind in FORM_OWNERS|EDITABLE_KINDS:
@@ -209,7 +232,7 @@ class Lifecycle:
             index=request['_compiled_types']
             if resource is not None:
                 route=extension_resource_relations.resource_route(kind)
-                extension_resource_relations.verify(index,record,body,image[oid+route['suffix']],resource)
+                extension_resource_relations.verify(index,record,body,image[oid+route['suffix']],resource,creating=True)
             change['object_xml']=configuration_export.object_xml(record)
             if kind in extension_body_relations.BODY_RELATION_KINDS or extension_adopted_type.matches(record):
                 extension_body_relations.verify_fields(index,record,body,change['object_xml'].encode('utf-8'),
@@ -222,9 +245,10 @@ class Lifecycle:
                     compiled_dependencies.identity_owner(index,key) not in relations for key in links):
                 raise ValueError('New extension '+kind+' has unresolved repository dependencies: '+oid)
         if kind in FORMS:
-            links=external_dependencies.form_ids(image[oid+'.0']) & other
-            if links or parent!=self.root:
-                change['form_xml']=self.form_xml[oid]
+            local_layout=change.get('_form_layout',image[oid+'.0'])
+            links=external_dependencies.form_ids(local_layout) & other
+            if links or parent!=self.root or bindings:
+                change.setdefault('form_xml',self.form_xml[oid])
                 self.bind_form_relations(change,content,request,records,available,links)
         return content
 
@@ -236,13 +260,18 @@ class Lifecycle:
         if parent!=self.root:
             request['_native_references'].register(parent,records[parent],native_references.feature_ids(available[parent][0]))
         oid=change['object_id']
-        extension_form_relations.named_value_bindings(change['form_xml'],records[oid+'.0'],request)
-        compiled_creation.finalize(request,change,content)
+        layout=change.get('_form_layout',records[oid+'.0'])
+        extension_form_relations.named_value_bindings(change['form_xml'],layout,request)
+        selectors={}
+        if '_form_layout' not in change:
+            path=self.target[oid]['path'][:-4]+'/Ext/Form.xml'
+            selectors=command_name_projection.selector_dependencies(request,path,change['form_xml'],layout)
+        compiled_creation.finalize(request,change,content,weak_owners=set(selectors.values())-{oid})
         relations=native.metadata_relations(content.docs[0][14])
         values=metadata_references.resolve(change['form_xml'],request)
         references={value for resolved in values.values()
                     for value in (resolved if isinstance(resolved,tuple) else (resolved,))}
-        if self.unresolved_relations(request['_compiled_types'],relations) or links-(references|relations.keys()):
+        if self.unresolved_relations(request['_compiled_types'],relations) or links-(references|relations.keys()|selectors.keys()):
             raise ValueError('New extension form has unresolved repository dependencies: '+change['object_id'])
 
     def unresolved_relations(self,index,relations):
@@ -424,7 +453,7 @@ def record_paths(key,record,files,*,verified_resources):
         return sorted([layout,module] if module in files else [layout])
     if record['kind'] in TEMPLATES and route and route['codec']=='Template':
         template=object_resources.routes({record['id']:record},codecs={'Template'}).get(key)
-        if template is not None and template['template_type'] in TEMPLATE_TYPES:
+        if template is not None and template['template_type'] in extension_resource_relations.TEMPLATE_TYPES:
             return sorted(path for path in files if object_resources.matches(template,path))
     if route and compound_stream_route(record['kind'],route):
         codec=route['codec']
@@ -444,7 +473,7 @@ def command_module_path(key,asset):
 
 def verify_template_body(kind, body):
     template_type=native_streams.TEMPLATE_TYPES.get(native_streams.template_content_code(kind,body))
-    if template_type not in TEMPLATE_TYPES:
+    if template_type not in extension_resource_relations.TEMPLATE_TYPES:
         raise ValueError('Unsupported extension template content type: '+str(template_type))
     return template_type
 
@@ -496,17 +525,28 @@ def allows_stored_child(row, current, other, root, other_absent):
     if parent==root:
         return kind in STORED_ROOT_KINDS
     if is_own_child_owner(current,parent,root,kind):
-        return other_absent or is_own_child_owner(other,parent,root,kind)
-    if kind not in ADOPTED_OWNER_CHILD_KINDS or not is_own(row):
+        return (kind not in ADOPTABLE_CHILD_KINDS or is_own(row)) and (
+            other_absent or is_own_child_owner(other,parent,root,kind))
+    if kind not in ADOPTED_OWNER_CHILD_KINDS or (kind not in ADOPTABLE_CHILD_KINDS and not is_own(row)):
         return False
-    if other_absent:
-        owner=current[parent]
-        return (owner['kind'] in ADOPTED_BRANCH_OWNERS and owner['parent_id']==root
-                and supports_child_registration(owner,root,kind))
-    owner,previous=current[parent],other[parent]
-    return (owner['kind']==previous['kind'] and supports_child_registration(owner,root,kind)
-            and all(record['parent_id']==root and not is_own(record) for record in (owner,previous))
-            and adoption_bindings(owner)[parent]==adoption_bindings(previous)[parent])
+    scope=adopted_owner_scope(current,parent,root,kind)
+    return bool(scope and (len(scope)==1 or is_own(row)) and (
+        other_absent or scope==adopted_owner_scope(other,parent,root,kind)))
+
+
+def adopted_owner_scope(inventory,oid,root,child_kind):
+    """Verify the adopted owner and, for an external table, its provider."""
+    row=inventory.get(oid)
+    if row is None or is_own(row) or not supports_child_registration(row,root,child_kind):
+        return ()
+    identity=(oid,row['kind'],adoption_bindings(row)[oid])
+    if row['parent_id']==root and row['kind'] in ADOPTABLE_ROOT_KINDS:
+        return (identity,)
+    if child_kind=='Form' and row['kind']=='Table':
+        provider=adopted_owner_scope(inventory,row['parent_id'],root,row['kind'])
+        if provider:
+            return (*provider,identity)
+    return ()
 
 
 def verify_removed_branches(binding, source, objects, removed):
@@ -564,7 +604,11 @@ def form_assignment_edits(source, target, changed, root):
     edits={}
     for oid in changed & source.keys() & target.keys():
         if not all(is_own_child_owner(inventory,oid,root,'Form') for inventory in (source,target)):
-            continue
+            if target[oid]['kind']!='Table':
+                continue
+            scopes=tuple(adopted_owner_scope(inventory,oid,root,'Form') for inventory in (source,target))
+            if not scopes[0] or scopes[0]!=scopes[1]:
+                continue
         old,new=(owner_form_roles(inventory[oid],inventory) for inventory in (source,target))
         roles={name:(old.get(name,native.ZERO),new.get(name,native.ZERO)) for name in sorted(old.keys()|new.keys())
                if old.get(name)!=new.get(name)}
@@ -645,7 +689,7 @@ def prepare(binding, before_files, after_files, delta, bindings, *, verified_res
         parent=row['parent_id']
         kind=row['kind']
         valid=allows_stored_child(row,source,target,root,parent in removed)
-        if not valid or (kind in own_removals-ADOPTABLE_ROOT_KINDS and not is_own(row)):
+        if not valid or (kind in own_removals-ADOPTABLE_ROOT_KINDS-ADOPTABLE_CHILD_KINDS and not is_own(row)):
             raise ValueError('Unsupported stored object removal in the extension: '+oid)
     adopted={}
     for oid in created:
@@ -656,7 +700,7 @@ def prepare(binding, before_files, after_files, delta, bindings, *, verified_res
         if not valid:
             raise ValueError('Unsupported stored object creation in the extension: '+oid)
         if not is_own(row):
-            if kind not in ADOPTABLE_ROOT_KINDS or parent!=root:
+            if not (kind in ADOPTABLE_ROOT_KINDS and parent==root or kind in ADOPTABLE_CHILD_KINDS and parent!=root):
                 raise ValueError('New extension object requires an own declaration or a verified adoption: '+oid)
             adopted[oid]=adoption_bindings(row)
 
@@ -722,7 +766,9 @@ def prepare(binding, before_files, after_files, delta, bindings, *, verified_res
                  or compound_stream_route(kind,route)}
         if kind in native_commands.owner_profiles():
             allowed.update(key for key in streams if command_module_path(key,created_assets.get(key.partition('.')[0])) is not None)
-        if not streams<=allowed or (kind in FORMS|TEMPLATES|{'CommonPicture','Role','XDTOPackage'} and oid+'.0' not in streams):
+        requires_primary_stream=(kind in FORMS|{'CommonPicture'}
+                                 or kind in TEMPLATES|{'Role','XDTOPackage'} and oid not in adopted)
+        if not streams<=allowed or (requires_primary_stream and oid+'.0' not in streams):
             raise ValueError('New extension '+kind+' has an invalid stream set: '+oid)
     new_records=created|{key for streams in new_streams.values() for key in streams}
     for selected,inventory,files,assets in ((old_records,source,before_files,removed_assets),

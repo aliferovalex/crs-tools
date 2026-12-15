@@ -13,7 +13,7 @@ from xml.etree import ElementTree as ET
 import zlib
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import metadata_context
 import native_metadata as native
 import native_form_reader
@@ -40,7 +40,7 @@ class Fixture:
         _,_,self.objects=repository_cache.inventory(data['context'])
         cf=work/'native.cf'
         cf.write_bytes(base64.b64decode(data['source_cf']))
-        self.image=ibcmd_backend.read_cf(cf)
+        self.image=cf_records.read_cf(cf)
         ids={native.val(docs[0][9]):key for key,docs in self.objects.items()}
         self.catalog=ids['CRSAPI_TestCatalog']
         self.form=ids['CRSAPI_TestCatalogForm']
@@ -128,7 +128,7 @@ class AddressedBoundFormTests(unittest.TestCase):
             self.assertNotIn(help_name,{native.val(value) for value in row[11][1::2]})
             row[11]=[native.atom(int(native.val(row[11][0]))+1),*row[11][1:],
                      native.atom(help_name,True),native.atom(help_version)]
-            root=str(ibcmd_backend.root_identity(fixture.image['root']))
+            root=str(cf_records.root_identity(fixture.image['root']))
             metadata={key:fixture.objects[key][0] for key in (oid,fixture.catalog,root)}
             descriptions={key:dict(class_id=native.val(header[2]),parent_id=native.val(header[3]),name=native.val(header[9]))
                           for key,header in metadata.items()}
@@ -152,7 +152,7 @@ class AddressedBoundFormTests(unittest.TestCase):
                     old,old,original,module.read_bytes(),fixture.platform)
             donor=work/'donor.cf'
             foreign_root=native.text_bytes([[native.atom(2),native.atom(str(uuid.uuid4()))]])
-            ibcmd_backend.replace_records(base,donor,{stream:updated,'root':foreign_root})
+            cf_records.replace_records(base,donor,{stream:updated,'root':foreign_root})
             request=dict(fixture.request,object_id=oid,expected_version=source['description']['version'],sources=source,
                          directory=str(target),form_cf=str(donor),_scoped_form_donor=True)
             with mock.patch.object(object_bootstrap.Context,'__init__',side_effect=AssertionError('Full graph requested')):
@@ -168,7 +168,7 @@ class AddressedBoundFormTests(unittest.TestCase):
             with self.subTest(version=number), tempfile.TemporaryDirectory() as work:
                 fixture=Fixture(Path(work),number)
                 added=fixture.change(path)
-                with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('No complete source CF')), \
+                with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('No complete source CF')), \
                         mock.patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble:
                     dto=object_commit.prepare(fixture.request,fetcher=fixture.fetch)
                 assemble.assert_called_once()

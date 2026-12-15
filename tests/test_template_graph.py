@@ -5,7 +5,7 @@ from xml.etree import ElementTree as E
 import test_owned_templates as fixtures
 import test_template_resources as templates
 import test_partial_resources as partial_fixtures
-import ibcmd_backend,metadata_identifiers,metadata_structure,native_metadata as native,object_view_context,object_xml_changes,packet_builder,partial_baseline,xml_namespaces
+import cf_records, ibcmd_backend,metadata_identifiers,metadata_structure,native_metadata as native,object_view_context,object_xml_changes,packet_builder,partial_baseline,xml_namespaces
 from test_partial_structure_preparation import packet_objects
 
 
@@ -28,7 +28,7 @@ class TemplateGraphTests(unittest.TestCase):
         node.text='Report.TemplateOwnerReport.Template.'+name if name else None
         owner.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
 
-    @patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete CF read is forbidden'))
+    @patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete CF read is forbidden'))
     def test_new_report_and_two_schemas_with_main_schema_use_one_package(self,_read_cf):
         with patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble:parent,schemas,dto=self.create_report()
         self.assertEqual(assemble.call_count,1);self.assertEqual(dto['new_ids'],sorted([parent,*schemas.values()]))

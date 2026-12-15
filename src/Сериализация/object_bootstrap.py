@@ -1,4 +1,6 @@
 """Lazy real snapshot declarations and resources for shared compilation."""
+from frozen_inputs import relative as relative_path
+import hashlib
 from pathlib import Path,PurePosixPath
 
 import bootstrap_context,compiled_metadata,configuration_export as export
@@ -34,6 +36,7 @@ class Context:
             self.root,self.rows,self.objects=repository_cache.inventory(supplied['context'])
         self.image={};self.frames={};self.encoded={};self.exported=set();self.full=set();self.resource_codecs=set();self.source_dependencies={};self.active=set();self.native_bytes=0
         self.snapshot_descriptors={}
+        self.packed_digests={}
         self.body_batch_limit=None
         self.folder=folder;self.frozen=folder/'xml';self.frozen.mkdir(parents=True)
         self.data=dict(objects={},files={},entries={})
@@ -86,6 +89,8 @@ class Context:
         if key in self.image and self.image[key]!=body:raise ValueError('Addressed context body changed')
         self.remember(key,body);self.frames[key]=frame;self.encoded[key]=encoded
         for name,raw in streams.items():
+            if native.val(frame.saved[0][0])=='6':
+                self.packed_digests[name]=hashlib.sha1(raw).hexdigest()
             value=native.inflate(raw)
             if name in self.image and self.image[name]!=value:raise ValueError('Addressed context stream changed')
             self.remember(name,value)
@@ -176,7 +181,11 @@ class Context:
             class_id=native.val(docs[0][2]),parent_id=native.val(docs[0][3]),name=native.val(docs[0][9])) for key,docs in self.objects.items()})
 
     def prerequisites(self,key):
-        pending={key}-self.active
+        self.load_prerequisites({key})
+
+    def load_prerequisites(self,keys,*,include_extension=False):
+        """Load declarations referenced by the selection, without their external payloads."""
+        pending=set(keys)-self.active
         labels=metadata_identifiers.class_labels()
         while pending:
             self.load_bodies(pending)
@@ -186,7 +195,8 @@ class Context:
                 kind=labels.get(self.rows[oid]['class_id'])
                 if kind is None:raise ValueError('Unknown addressed bootstrap context class')
                 dependencies=native.metadata_relations(self.objects[oid][0][14])
-                plan=object_view_context.plan(self.image[oid],oid,kind,self.request['platform'],relations=dependencies)
+                plan=object_view_context.plan(self.image[oid],oid,kind,self.request['platform'],relations=dependencies,
+                                              include_extension=include_extension)
                 values=set(plan['references'])
                 references=values & self.objects.keys()
                 if plan.get('feature_references'):
@@ -208,7 +218,7 @@ class Context:
         definition=self.data['objects'][key]['definition']
         bindings=dict(bindings or {definition['path']:key})
         for name,raw in files.items():
-            partial.relative(name);path=self.frozen/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(raw)
+            relative_path(name);path=self.frozen/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(raw)
             self.data['files'][name]=dict(bytes=len(raw),sha256=repository_cache.digest(raw),owner_ids=[key])
             record=bindings.get(name)
             if record:
@@ -267,12 +277,11 @@ class Context:
         import native_predefined_reader
 
         kind=metadata_identifiers.class_labels().get(self.rows[key]['class_id'])
-        if (kind in ('ChartOfAccounts','ChartOfCalculationTypes')
-                and key+native_predefined_reader.FAMILIES[kind][1] in self.image):
-            if kind=='ChartOfAccounts':
-                metadata_references.account_predefined_context(key,self.objects,self.image,self.request['platform'],self.read)
-            else:
-                metadata_references.calculation_predefined_context(key,self.objects,self.image,self.read)
+        if kind in native_predefined_reader.FAMILIES:
+            stream=key+native_predefined_reader.FAMILIES[kind][1]
+            if stream in self.image:
+                metadata_references.resource_predefined_context(key,kind,'Predefined',stream,self.objects,self.image,
+                                                               self.request['platform'],self.read)
         files=object_xml_changes.export(Path(self.request['executable']),self.request['platform'],self.sources(),key,
             self.folder/('resources-'+key),verify_form_owner=True)
         self.declaration(key);self.store_assets(key,files,self.rows[key]['externals'])

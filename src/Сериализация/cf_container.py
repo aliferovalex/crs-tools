@@ -72,7 +72,7 @@ class Container:
         self.toc = []
         self.allow_absent = False
 
-    def read(self, file, offset=0):
+    def read(self, file, offset=0, *, index_only=False):
         self.offset = offset
         self.size = 0
         header = self.read_header(file)
@@ -82,7 +82,7 @@ class Container:
         self.file = file
         self.first_empty_block_offset = header.first_empty_block_offset
         self.default_block_size = header.default_block_size
-        self.files = self.read_files(self.file)
+        self.files = self.read_files(self.file, index_only=index_only)
 
     def read_header(self, file):
         file.seek(0 + self.offset)
@@ -99,7 +99,7 @@ class Container:
         except OverflowError:
             return datetime(9999, 12, 31, 23, 59, 59)
 
-    def read_files(self, file):
+    def read_files(self, file, *, index_only=False):
         doc = Document(self)
         doc_data = doc.read(file, self.header_size, self.index_block_size)
         row_size = calcsize('<3' + self.index_fmt)
@@ -112,7 +112,7 @@ class Container:
                 raise ValueError('Invalid CF table marker')
             table_of_contents.append((description, data))
         self.size += self.header_size + doc.full_size
-        files = collections.OrderedDict()
+        files = {} if index_only else collections.OrderedDict()
         for (file_description_offset, file_data_offset) in table_of_contents:
             doc = Document(self)
             doc_data = doc.read(file, file_description_offset)
@@ -132,8 +132,12 @@ class Container:
             else:
                 # The first iterator step reads the header and records the member size.
                 doc.read_chunk(file,file_data_offset,self.default_block_size)
-                file_data=MemberData(self,file,file_data_offset)
+                if not index_only:
+                    file_data=MemberData(self,file,file_data_offset)
             self.size += doc.full_size
+            if index_only:
+                files[name] = (doc.data_size, file_data_offset)
+                continue
             inner_file = File(name, doc.data_size, self.parse_datetime(file_description[0]), self.parse_datetime(file_description[1]), file_data)
             files[inner_file.name] = inner_file
         return files

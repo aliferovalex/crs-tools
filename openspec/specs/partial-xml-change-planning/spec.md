@@ -4946,3 +4946,145 @@ the stream when independent edits are absent.
 
 - **WHEN** the original selector refers to the same UUID in the target declaration
 - **THEN** preparation verifies the current name and keeps the original native index selector
+
+### Requirement: Retired source streams release verified destinations
+
+CRS SHALL allow a surviving resource to occupy the path of a verified retired stream under the same owner without losing the source identity of the incoming stream. The addressed and partial reviews SHALL distinguish logical stream changes from physical file cleanup.
+
+#### Scenario: An existing module moves over a removed module
+- **WHEN** the declaration removes one command and renames a surviving command to its name with the complete target BSL
+- **THEN** the packet removes the retired stream, keeps the survivor's identity and updates its bytes only if edited
+- **AND** the review shows the logical deletion and the incoming move while the target remains after advancement
+
+#### Scenario: A new command occupies a retired path
+- **WHEN** a new command UUID reuses the same path and module text
+- **THEN** the review shows deletion and creation and does not report a modification of the retired key
+
+#### Scenario: No verified retirement
+- **WHEN** two active streams compete for a target path
+- **THEN** preparation refuses to choose a source by iteration order
+
+#### Scenario: An agent inspects the preparation result
+- **WHEN** an addressed or partial preparation is returned through CLI or MCP
+- **THEN** the file actions match the logical changes in the sealed diff, including the previous path and content change flag for a move
+
+#### Scenario: An unchanged module is omitted from sparse input
+- **WHEN** the verified target declaration moves a surviving stream onto a retired stream's path and its original outputs are available in the frozen basis
+- **THEN** preparation can retain the original module without a submitted BSL file, and local advancement preserves the sparse working selection
+
+### Requirement: Stage managed form XML during partial structural bootstrap
+CRS SHALL apply the existing equivalent XML staging to changed or projected managed layouts included in ordinary partial structural bootstrap, independently of conditional appearance edits.
+
+#### Scenario: An external command rename accompanies a layout edit
+- **WHEN** a partial structural change projects a renamed command onto a managed form with omitted layout properties
+- **THEN** the compiler receives the equivalent staged whole XML with the independent user edit
+- **AND** reverse export must match the complete target including its selectors without changing the submitted files
+
+#### Scenario: The form is delivered by a separate verified stream
+- **WHEN** a supplied form is excluded from ordinary bootstrap
+- **THEN** staging SHALL NOT reintroduce the excluded files
+
+### Requirement: Минимальный CF для адресного изменения существующих записей
+
+CRS SHALL применять проверенный локальный CF-фрагмент для обычной адресной правки существующих объектов частичной XML-основы при достаточном контексте.
+
+#### Scenario: Правка модуля, формы или метаданных
+
+- **WHEN** выбранные нативные записи известны и принадлежность подтверждена
+- **THEN** компилятор получает владельцев, их записи, необходимый контекст и служебные записи без посторонних потоков
+- **AND** результат проверяется обратной выгрузкой и привязывается к полной версии основы
+- **AND** только подтверждённые изменения могут войти в пакет
+
+#### Scenario: Проверка области фрагмента
+
+- **WHEN** в проверяемом фрагменте пропущен ожидаемый объект, подменена неизменяемая запись, её версия или добавлена посторонняя запись
+- **THEN** CRS останавливает подготовку до захвата
+- **AND** отсутствие записей вне области не трактуется как удаление
+
+### Requirement: Повторное использование проверенной основы внутри подготовки
+
+CRS SHALL проверять исходный CF при каждой подготовке и ограничивать срок жизни декодированных данных основы одним вызовом. Между вызовами разрешено повторное использование только подтверждённого SHA-256 неизменённого поколения.
+
+#### Scenario: Общая основа для этапов
+
+- **WHEN** адресная подготовка проходит компиляцию, проверку фрагмента и регистрацию квитанции на одной основе
+- **THEN** полный хеш исходного CF вычисляется не более одного раза за операцию
+- **AND** подтверждённые данные покрытия доступны повторно без повторной полной декодировки
+- **AND** пакет и diff эквивалентны раздельным проверкам
+
+#### Scenario: Подтверждение неизменности
+
+- **WHEN** локальное подтверждение полного SHA-256 соответствует поколению, файлу и его текущей версии на NTFS и файл защищён от записи
+- **THEN** подготовка не вычисляет полный SHA-256 повторно
+- **AND** CRS проверяет записи минимального CF по доступным контрольным суммам нативного индекса
+
+#### Scenario: Нет пригодного подтверждения
+
+- **WHEN** подтверждение отсутствует, недействительно или система не позволяет подтвердить неизменность файла
+- **THEN** CRS проверяет полный SHA-256 до доверенного использования CF
+- **AND** несовпадение блокирует подготовку
+
+#### Scenario: Смена входа
+
+- **WHEN** в ходе подготовки изменяется файл CF, привязка основы или проверяемый индекс
+- **THEN** подготовка останавливается до публикации пакета
+- **AND** следующая операция самостоятельно проверяет источник
+
+### Requirement: Карта модулей форм одной подготовки
+
+CRS SHALL строить карту путей модулей управляемых форм для одного неизменного проверенного покрытия не более одного раза за вызов подготовки.
+
+#### Scenario: Повторные запросы на исходной основе
+
+- **WHEN** несколько этапов адресной подготовки используют одно проверенное покрытие с теми же файлами, записями и владельцами
+- **THEN** повторные запросы используют уже вычисленную карту модулей
+- **AND** отсутствие файла в рабочей выборке проверяется по текущему составу без неявного удаления
+- **AND** пакет и diff эквивалентны независимому построению карты
+
+#### Scenario: Другой состав или новая операция
+
+- **WHEN** изменено представление файлов, владельцев или записей либо начата другая подготовка
+- **THEN** прежняя карта не используется для этого представления
+- **AND** неоднозначная привязка остаётся ошибкой
+
+### Requirement: Проверка источника минимального CF по адресным снимкам
+
+При экспериментальной проверке замены полного CF адресными снимками CRS SHALL сопоставить снимки с проверенным индексом одной версии и отделять эквивалентность содержимого от равенства пакета целиком.
+
+#### Scenario: Правка существующего объекта без изменения регистрации
+
+- **WHEN** эксперимент получает исходные тела и потоки из хранилища для известного владельца по SQLite
+- **THEN** проверка учитывает запросы, трафик, время подготовки, состав записей, diff и байты пакета при одинаковых служебных UUID
+- **AND** обращение к полному графу или исходному полному CF исключает успешный результат
+
+#### Scenario: Неподтверждённая основа
+
+- **WHEN** версия, идентификатор хранилища либо контрольные суммы требуемых исходных записей расходятся с индексом
+- **THEN** эксперимент останавливает подготовку без записи в хранилище
+
+### Requirement: Адресный источник нативных записей по SQLite
+
+Для поддерживаемой правки CRS SHALL автоматически выбирать источник нативных записей из проверенного покрытия и адресных снимков одной версии без публичного параметра выбора, полного графа и обязательного полного CF.
+
+#### Scenario: Повторная правка на той же версии
+
+- **WHEN** рабочие файлы принадлежат существующим объектам и проверенная SQLite содержит необходимые записи и заголовки
+- **THEN** CRS читает тела и потоки локально после проверки принадлежности и актуальности версии
+- **AND** подготовка временного фрагмента не продвигает полную основу
+
+#### Scenario: Правка нескольких объектов
+
+- **WHEN** выбранным объектам с прежней регистрацией нужны связанные описания
+- **THEN** CRS включает необходимые родительские записи и зависимости в локальный фрагмент
+- **AND** в список изменённых объектов попадают только фактические правки
+
+#### Scenario: Старый индекс
+
+- **WHEN** для подготовки не хватает проверенного заголовка или потока
+- **THEN** CRS получает недостающие данные адресно и сохраняет проверенные данные в SQLite для текущего поколения
+
+#### Scenario: Изменившаяся или недостаточная основа
+
+- **WHEN** расходятся источник, версия, тело, поток, регистрация или состав необходимого контекста
+- **THEN** CRS проверяет расхождения и не публикует пакет по устаревшей основе
+- **AND** нарушение проверки не вызывает повторную попытку с полным графом

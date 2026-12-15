@@ -6,6 +6,7 @@ from xml.etree import ElementTree as ET
 
 import native_metadata as native
 from native_inline import at
+from native_resource_references import picture_field_uuid
 import native_streams
 import xml_compare
 
@@ -95,17 +96,9 @@ def uuid_reference(documents,kind):
     if kind not in DECLARATION_SLOTS:
         return None
     try:
-        field=declaration_field(documents,kind)
-        address=field[2]
-        token=address[1]
-        oid=native.val(token)
-        flag=native.val(field[6])
-        if (oid==native.ZERO or str(UUID(oid))!=oid or flag not in ('0','1')
-                or native.render(field)!=f'{{4,1,{{0,{oid}}},"",-1,-1,{flag},0,""}}'):
-            return None
-    except (ValueError,TypeError,IndexError):
+        return picture_field_uuid(declaration_field(documents,kind))
+    except ValueError:
         return None
-    return oid,token
 
 
 def standard_address(address, metadata_owner):

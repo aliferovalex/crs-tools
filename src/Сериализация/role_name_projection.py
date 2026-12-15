@@ -1,4 +1,5 @@
 """Use verified metadata names in existing role object and field selectors."""
+from frozen_inputs import frozen_bytes
 from functools import lru_cache
 
 import compiled_graph
@@ -234,8 +235,6 @@ def partial_records(data):
 def covered_names(data, target, frozen, expected, read, platform):
     import partial_baseline
     import repository_cache
-    from partial_compilation import frozen_file
-
     old, new = partial_records(data), partial_records(target)
     changed = set()
     inline = inline_owners()
@@ -248,7 +247,7 @@ def covered_names(data, target, frozen, expected, read, platform):
         if old_path == new_path and (old[oid]['kind'] not in inline
                                      or prior['sha256'] == repository_cache.digest(raw)):
             continue
-        old[oid]['node'] = partial_baseline.metadata(frozen_file(frozen, old_path, prior), oid)
+        old[oid]['node'] = partial_baseline.metadata_xml(frozen_bytes(frozen, old_path, prior),oid)
         new[oid]['node'] = partial_baseline.metadata_xml(raw, oid)
         if new[oid]['node'].tag != old[oid]['node'].tag:
             raise ValueError('Reference projection changed metadata class: ' + new_path)
@@ -258,7 +257,6 @@ def covered_names(data, target, frozen, expected, read, platform):
 
 def project_covered(names, data, target, frozen, raw_rights, read):
     """Project against a verified file inventory and the caller's pinned native records."""
-    from partial_compilation import frozen_file
     from partial_role_rights import RIGHTS_STREAM
 
     rights = {name: raw for name, raw in raw_rights.items() if xml_compare.is_role_rights_file(name)}
@@ -281,7 +279,7 @@ def project_covered(names, data, target, frozen, raw_rights, read):
         file = data['files'][old_path]
         if file['owner_ids'] != [owner] or current['owner_id'] != owner:
             raise ValueError('Unverified role resource ownership: ' + path)
-        original = frozen_file(frozen, old_path, file).read_bytes()
+        original = frozen_bytes(frozen, old_path, file)
         raw = rights[path]
         native_ids = renamed_native_links(names, read(key))
         if native_ids is None:

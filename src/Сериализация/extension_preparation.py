@@ -1,5 +1,8 @@
 """Compile and verify offline CFE changes with the common Python compiler."""
 from collections import Counter
+from contextlib import ExitStack
+from dataclasses import dataclass
+from typing import Optional
 import os
 import re
 import shutil
@@ -12,6 +15,7 @@ import calculation_base_plans
 import calculation_predefined_export as calculations
 import configuration_export
 import extension_adopted_type
+import extension_grouped_properties
 import extension_assignments
 import extension_predefined
 import extension_external_functions
@@ -22,6 +26,7 @@ import extension_lifecycle
 import extension_property_states
 import extension_properties
 import extension_repository_base
+import extension_resource_relations
 import extension_scoped_records
 import export_coverage
 import external_form_export
@@ -60,7 +65,7 @@ def extension_files(directory):
 def retained_projection_context(files,image,platform):
     from value_name_projection import provider_path
 
-    if any(provider_path(path) for path in files):
+    if any(provider_path(path) or inline_module_owner(path) for path in files):
         return True
     charts=calculations.FOLDER+'/'
     accounts=zero_accounts.FOLDER+'/'
@@ -105,6 +110,7 @@ def reverse_export(compiler,candidate,platform,output):
 def recover_projected_records(compiler, source, platform, output, error):
     """Recover verified records after a strict export of a temporary CFE."""
     import form_conditional_appearance as conditional
+    import graphical_picture_references
     import legacy_constant_export as constant_export
     from legacy_form_visual_export import FAILED_LAYOUT, managed_layout_paths, project_implicit_panels, verified_attributes
 
@@ -122,11 +128,28 @@ def recover_projected_records(compiler, source, platform, output, error):
     layouts = managed_layout_paths(rows, output)
     adoption_errors={}
     for key in failed-layouts.keys():
-        for handler in (extension_property_states,extension_adopted_type):
+        for handler in (extension_property_states,extension_adopted_type,extension_grouped_properties):
             rejected=handler.rejected_property(key,rows[key])
             if rejected is not None:
                 adoption_errors[key]=handler,rejected
                 break
+    picture_failures={}
+    graphical_exports={'0':('Template','graphical scheme'),'7':('Flowchart','business process flowchart')}
+    for key in failed-layouts.keys()-adoption_errors.keys():
+        owner,_,suffix=key.partition('.')
+        if suffix not in graphical_exports:
+            continue
+        rejection=adoption_errors.get(owner)
+        outputs=rows.get(owner,{}).get('outputs',())
+        declaration=rejection[1][0] if rejection else outputs[0] if len(outputs)==1 else None
+        if not declaration or not declaration.endswith('.xml'):
+            continue
+        resource,description=graphical_exports[suffix]
+        if resource=='Flowchart' and not declaration.startswith('BusinessProcesses/'):
+            continue
+        path=declaration.removesuffix('.xml')+'/Ext/'+resource+'.xml'
+        if rows[key].get('message','').replace('\\','/')==f'failed to extract {description} from source asset {path}':
+            picture_failures[key]=path
     opaque = {key for key, row in rows.items() if row['disposition'] == 'opaque'}
     task_owners={key for key in opaque if extension_property_states.opaque_task(rows[key])}
     constants = {key for key in opaque if '.' not in key and not rows[key]['outputs'] and rows[key].get('part_count') == 1
@@ -135,7 +158,7 @@ def recover_projected_records(compiler, source, platform, output, error):
                           and rows[key].get('part_count')==1 and rows[key]['logical_name']==key
                           and 'metadata_source.chartofcalculationtypes.unknown.legacy_option_none' in (rows[key].get('message') or '')}
     account_entries=zero_accounts.opaque_accounts(rows) if platform_profiles.legacy(platform) else {}
-    if not (failed or opaque) or failed-layouts.keys()!=adoption_errors.keys():
+    if not (failed or opaque) or failed-layouts.keys()-picture_failures.keys()!=adoption_errors.keys():
         return None
     image = extension_image.read(source)
     projections = {}
@@ -143,13 +166,22 @@ def recover_projected_records(compiler, source, platform, output, error):
     replacements = {}
     constant_proofs = {}
     adoption_proofs = {}
+    picture_proofs={}
     with extension_image.open_records(source, image) as native:
+        inherited_templates={key for key,(handler,rejected) in adoption_errors.items()
+                             if handler is extension_property_states and rejected==(None,handler.STATE_IDS['Template'])}
+        template_owners={}
         try:
+            if inherited_templates:
+                paths,template_owners=extension_property_states.inherited_template_paths(
+                    native,image.manifest.root_id,inherited_templates,rows)
+                for key,path in paths.items():
+                    adoption_errors[key]=extension_property_states,(path,extension_property_states.STATE_IDS['Template'])
             calculation_decls,updates=calculation_base_plans.export_projections(native,image.manifest.root_id,calculation_owners,platform)
         except (ValueError,KeyError):
             return None
         calculation_entries = calculations.opaque_calculation_entries(rows,calculation_decls)
-        if opaque != constants | calculation_decls.keys() | calculation_entries.keys() | account_entries.keys() | task_owners:
+        if opaque != constants | calculation_decls.keys() | calculation_entries.keys() | account_entries.keys() | task_owners | template_owners.keys():
             return None
         replacements.update(updates)
         calculation_proofs, updates = calculations.projection_inputs(rows, calculation_entries, output, native.__getitem__,calculation_decls)
@@ -169,6 +201,15 @@ def recover_projected_records(compiler, source, platform, output, error):
         for key in sorted(failed|task_owners):
             message = rows[key].get('message','')
             raw = native[key]
+            if key in picture_failures:
+                root=image.manifest.root_id
+                pictures=graphical_picture_references.registered_pictures(raw,native,root,platform)
+                replacement,proof=graphical_picture_references.project_native(raw,pictures)
+                if not proof:
+                    return None
+                replacements[key]=replacement
+                picture_proofs[key]=proof
+                continue
             if key not in layouts:
                 handler,rejected=adoption_errors.get(key,(extension_property_states,(None,None)))
                 proof=handler.projection(key,rejected,raw)
@@ -239,8 +280,19 @@ def recover_projected_records(compiler, source, platform, output, error):
                                                                   constant_proofs)
             if exported_rows.keys() != rows.keys():
                 raise ValueError('Projected CFE export changed native inventory')
+            for key,path in template_owners.items():
+                if exported_rows[key]['disposition']!='supported' or exported_rows[key]['outputs']!=[path]:
+                    raise ValueError('Projected CFE export omitted the confirmed template owner: '+path)
             recovered = {}
             for key in failed|task_owners:
+                if key in picture_proofs:
+                    path=picture_failures[key]
+                    row=exported_rows[key]
+                    if row['disposition']!='supported' or path not in row['outputs'] or path not in files:
+                        raise ValueError('Projected CFE export omitted the confirmed graphical resource: '+path)
+                    files[path]=graphical_picture_references.restore_xml(files[path],picture_proofs[key])
+                    row.update(packed_bytes=rows[key]['packed_bytes'],message='Recovered verified CFE graphical picture')
+                    continue
                 if key in adoption_proofs:
                     handler,proof=adoption_proofs[key]
                     path,xml=handler.restore_xml(files,exported_rows,key,proof)
@@ -290,6 +342,10 @@ def recover_projected_records(compiler, source, platform, output, error):
             extension_scoped_records.write_files(output,files,files.keys()-prior.keys())
     result.update(ok=True,errors=[],input=str(Path(source).resolve()),output_dir=str(output.resolve()),
                   recovered_form_appearance=recovered)
+    grouped_properties={key:proof.path for key,(handler,proof) in adoption_proofs.items()
+                        if handler is extension_grouped_properties}
+    if grouped_properties:
+        result['recovered_grouped_properties']=grouped_properties
     if panels:
         result['recovered_form_panels'] = panels
     if constant_proofs:
@@ -300,6 +356,8 @@ def recover_projected_records(compiler, source, platform, output, error):
         result['recovered_calculation_declarations'] = {key:path for key,(path,_) in calculation_declarations.items()}
     if account_files:
         result['recovered_zero_subkonto']={key:path for key,(path,_) in account_files.items()}
+    if picture_proofs:
+        result['recovered_graphical_pictures']={key:picture_failures[key] for key in picture_proofs}
     return result
 
 
@@ -603,10 +661,11 @@ def compile_projected_forms(compiler, request, source, before, original, report,
 
 
 def compound_resource_definition(files, path):
-    codec=path.rpartition('/')[-1].removesuffix('.xml')
-    if codec not in ('Help','Template','Picture','Predefined','WSDefinition','Flowchart'):
+    filename=path.rpartition('/')[-1]
+    codec='RawBinary' if filename=='Package.bin' else filename.removesuffix('.xml')
+    if codec not in ('Help','Template','Picture','Predefined','WSDefinition','Flowchart','RawBinary'):
         return None
-    suffix='/Ext/'+codec+'.xml'
+    suffix='/Ext/Package.bin' if codec=='RawBinary' else '/Ext/'+codec+'.xml'
     if path=='Ext/Help.xml':
         definition='Configuration.xml'
     elif path.endswith(suffix):
@@ -625,7 +684,9 @@ def compound_resource_definition(files, path):
     node=doc[0]
     kind=node.tag.removeprefix(q)
     template_type=node.findtext(q+'Properties/'+q+'TemplateType')
-    if codec=='WSDefinition':
+    if codec=='RawBinary':
+        valid=kind=='XDTOPackage'
+    elif codec=='WSDefinition':
         valid=kind=='WSReference'
     elif codec=='Flowchart':
         valid=kind=='BusinessProcess'
@@ -658,11 +719,18 @@ def compound_resources(outputs,files):
     return resources
 
 
+VERIFIED_RESOURCE_FIELDS={'Help':'verified_help_streams','Predefined':'verified_predefined_streams',
+                          'Flowchart':'verified_flowchart_streams','RawBinary':'verified_xdto_streams'}
+
+
+def verified_streams(result):
+    return {key:codec for codec,field in VERIFIED_RESOURCE_FIELDS.items() for key in result.get(field,())}
+
+
 def record_verified_resources(result, resources):
-    for codec in ('Help','Predefined','Flowchart'):
+    for codec,field in VERIFIED_RESOURCE_FIELDS.items():
         selected={key for key,record in resources.items() if record['codec']==codec}
         if selected:
-            field='verified_'+codec.lower()+'_streams'
             result[field]=sorted(selected|set(result.get(field,())))
 
 
@@ -718,7 +786,8 @@ def changed_predefined(original,target,required=()):
 
 
 def compile_extension_with_resources(compiler, directory, output, platform, *, original=None, report=None,
-                                     source_image=None, allow_predefined_retry=True, stage_providers=True):
+                                     source_image=None, allow_predefined_retry=True, stage_providers=True,
+                                     allow_graphical_retry=True):
     """Compile a CFE with the verified retries for complete resources."""
     legacy_resources=allow_predefined_retry and platform_profiles.legacy(platform)
     accounts=legacy_resources and (Path(directory)/zero_accounts.FOLDER).is_dir()
@@ -775,6 +844,21 @@ def compile_extension_with_resources(compiler, directory, output, platform, *, o
         retry_predefined=allow_predefined_retry and 'Ext/Predefined.xml' in diagnostic
         reverse_mismatch=diagnostic.startswith('ibcmd failed: the loaded file does not export back to the edited tree')
         missing_predefined=retry_predefined and diagnostic.startswith('ibcmd failed: the compiler wrote no entry for the edited files ')
+        if (allow_graphical_retry and error.codes=={'load_failed'} and reverse_mismatch
+                and 'Ext/Flowchart.xml' in diagnostic and not Path(output).exists()):
+            if original is None:
+                original,report=reverse_export(compiler,compiler.base,platform,compiler.work/'flowchart-source-export')
+            flowcharts={key:path for key,path in (report or {}).get('recovered_graphical_pictures',{}).items()
+                        if key.endswith('.7')}
+            if flowcharts:
+                from functools import partial
+
+                compile_target=partial(compile_extension_with_resources,allow_predefined_retry=allow_predefined_retry,
+                                       stage_providers=stage_providers,allow_graphical_retry=False)
+                extension_scoped_records.compile_with_flowchart_pictures(
+                    compiler,compiler.base,source_image or extension_image.read(compiler.base),original,
+                    extension_files(directory),output,platform,flowcharts,compile_target=compile_target,report=report)
+                return original,report
         if (error.codes!={'load_failed'} or not (retry_help or retry_predefined) or Path(output).exists()
                 or not (reverse_mismatch or missing_predefined)):
             raise
@@ -825,36 +909,47 @@ def recompile_help_streams(compiler, original, report, directory, output, platfo
     return True
 
 
-def command_module_moves(source,target):
-    removed={path for path in source.keys()-target.keys()
-             if path.endswith('/Ext/CommandModule.bsl') and native_streams.module_source_path(path)[2]}
-    added={path for path in target.keys()-source.keys()
-           if path.endswith('/Ext/CommandModule.bsl') and native_streams.module_source_path(path)[2]}
-    if not removed or not added:
-        return {}
-    owners=[native_streams.asset_owners(configuration_export.inventory(files.base,file_backed=True,files=files)[2])
-            for files in (source,target)]
-    (suffix,route),=native_streams.routes('Command').items()
-    moves={}
-    for oid in owners[0].keys() & owners[1].keys():
-        old,new=(rows[oid] for rows in owners)
-        if old['kind']!='Command' or new['kind']!='Command' or old['object_id']!=new['object_id']:
-            continue
-        previous,current=(native_streams.export_path(row,route) for row in (old,new))
-        if (previous in removed and current in added
-                and native_streams.module_source_path(previous)[0]==native_streams.module_source_path(current)[0]):
-            moves[oid+suffix]=previous,current
-    return moves
+def inline_module_owner(path):
+    if path.endswith('/Ext/CommandModule.bsl') and '/Commands/' in path:
+        location=native_streams.module_source_path(path)
+        if location and location[2]:
+            return location[0]
+    return None
 
 
-def compile_command_module_moves(compiler,request,source,source_files,working,candidate,platform,moves):
+def command_module_changes(source,target):
+    owners={owner for path in target if (owner:=inline_module_owner(path))}
+    if not any(path in source and path in target and not configuration_export.file_equal(path,source,target)
+               for path in owners):
+        return configuration_export.CommandModulePaths()
+    before,after=(configuration_export.inventory(files.base,file_backed=True,files=files)[2]
+                  for files in (source,target))
+    return configuration_export.command_module_paths(before,after)
+
+
+def verify_command_module_changes(modules,source_report,source,target_report,target,changes):
+    previous=modules.bindings(target=False)
+    current=modules.bindings(target=True)
+    for report,files,expected in ((source_report,source,previous),(target_report,target,current)):
+        verified=export_bindings(report,files,expected.keys())
+        for key,path in expected.items():
+            if verified[key]!=[path]:
+                raise ValueError('Command module differs from its verified native stream key: '+key)
+    retired=previous.keys()-current.keys()
+    introduced=current.keys()-previous.keys()
+    if retired.difference(changes['removed']) or introduced.difference(changes['added']):
+        raise ValueError('Reused command module path differs from the native stream inventory')
+
+
+def compile_command_module_moves(compiler,request,source,source_files,working,candidate,platform,modules):
     stage=compiler.work/'without-renamed-command-modules'
-    omitted={previous for previous,_ in moves.values()}
+    departures=modules.bindings(target=False)
+    omitted=set(departures.values())
     extension_scoped_records.write_files(stage,source_files,source_files.keys()-omitted)
     intermediate=compiler.work/'without-renamed-command-modules.cfe'
     compiler.compile_extension(stage,intermediate,platform)
     delta=extension_image.delta(extension_image.read(source),extension_image.read(intermediate))
-    if delta['added'] or delta['changed'] or set(delta['removed'])!=moves.keys():
+    if delta['added'] or delta['changed'] or set(delta['removed'])!=departures.keys():
         raise ValueError('Temporary CFE changed more than the renamed command module streams')
     options=dict(request['compiler'],base_cf=str(intermediate))
     with ibcmd_backend.Compiler(dict(request,compiler=options)) as second:
@@ -862,7 +957,7 @@ def compile_command_module_moves(compiler,request,source,source_files,working,ca
 
 
 def compile_command_moves_with_root_edits(compiler,request,source,before,source_files,source_report,target,
-                                         candidate,platform,moves,*,storage_format):
+                                         candidate,platform,modules,*,storage_format):
     root=before.manifest.root_id
     previous,current=(verify_xml_root(files,root) for files in (source_files,target))
     edits=extension_properties.root_scalar_edits(previous,current)
@@ -891,13 +986,19 @@ def compile_command_moves_with_root_edits(compiler,request,source,before,source_
         raise ValueError('Isolated extension root edits changed other native records')
     projected_request=dict(request,compiler=dict(request['compiler'],base_cf=str(projected)))
     with ibcmd_backend.Compiler(projected_request) as second:
-        compile_command_module_moves(second,projected_request,projected,staged,target.base,candidate,platform,moves)
+        compile_command_module_moves(second,projected_request,projected,staged,target.base,candidate,platform,modules)
     return True
 
 
 def assignment_input(path):
     return (path=='Configuration.xml' or path.count('/')==1 and path.endswith('.xml') and
-            path.startswith(('Languages/','DocumentNumerators/','Documents/','ExternalDataSources/','PaletteColors/')))
+            path.startswith(('Languages/','DocumentNumerators/','Documents/','Reports/','ExternalDataSources/','PaletteColors/')))
+
+
+ASSIGNMENT_FALLBACK_FIELDS={
+    **{kind:(field,) for kind,(field,_) in extension_assignments.FIELDS.items()},
+    'Report':tuple(field for field,kind in extension_property_states.REFERENCE_TARGETS['Report'].items() if kind=='Template'),
+}
 
 
 def compile_assignment_fallback(compiler,source,before,source_files,source_report,target,candidate,platform,*,storage_format=None):
@@ -910,10 +1011,10 @@ def compile_assignment_fallback(compiler,source,before,source_files,source_repor
     targets=extension_assignments.TARGET_KINDS|extension_image.ROOT_COLLECTION_FEATURES.keys()|{'ExternalDataSource'}
     changed_targets=any(record['kind'] in targets and record['path'] in changed
                         for inventory in (old,new) for record in inventory.values())
-    changed_assignments=any(record['kind'] in extension_assignments.FIELDS and record['path'] in changed
-                            and extension_assignments.declared(record)!=(
-                                extension_assignments.declared(old[oid]) if oid in old else '')
-                            for oid,record in new.items())
+    changed_assignments=any(extension_assignments.declared(record,field=field)!=(
+                                extension_assignments.declared(old[oid],field=field) if oid in old else '')
+                            for oid,record in new.items() if record['path'] in changed
+                            for field in ASSIGNMENT_FALLBACK_FIELDS.get(record['kind'],()))
     root=before.manifest.root_id
     reordered='Configuration.xml' in changed and extension_lifecycle.stored_permutations(old,new,root)
     root_edits=extension_properties.root_scalar_edits(old[root]['node'],new[root]['node'])
@@ -979,16 +1080,25 @@ def compile_as_creations(compiler, compiler_request, source_files, target, worki
             originals[original['node'].get('uuid')]=original
     declarations={path for path in source_files.keys()&target.keys()
                   if recompiled_declaration_path(path) and not configuration_export.file_equal(path,source_files,target)}
-    if not originals and not declarations:
+    template_declarations={path for path in source_files.keys()&target.keys()
+                           if path.endswith('.xml') and '/Ext/' not in path and native_streams.template_files((path,))
+                           and not configuration_export.file_equal(path,source_files,target)}
+    if not (originals or declarations or template_declarations):
         return False
     _,_,inventory,_=configuration_export.inventory(source_files.base,file_backed=True,files=source_files)
     retained=set()
-    if declarations:
+    if declarations or template_declarations:
         _,_,after,root=configuration_export.inventory(target.base,file_backed=True,files=target)
         q=configuration_export.Q
         for oid,record in inventory.items():
             path,kind=record['path'],record['kind']
             edited=after.get(oid)
+            if path in template_declarations and kind in ('CommonTemplate','Template') and edited is not None:
+                types={row['node'].findtext(q+'Properties/'+q+'TemplateType') for row in (record,edited)}
+                if (len(types)==2 and types<=extension_resource_relations.TEMPLATE_TYPES
+                        and all(edited[field]==record[field] for field in ('path','kind','name','parent_id'))
+                        and all(extension_lifecycle.is_own(row) for row in (record,edited))):
+                    originals[oid]=record
             if (path not in declarations or kind!=CREATION_FALLBACK_KINDS[path.partition('/')[0]] or edited is None
                     or edited['kind']!=kind or edited['name']!=record['name']):
                 continue
@@ -1198,32 +1308,50 @@ def preserved_report_layouts(source,before,candidate,after,changed,files,report,
     return replacements
 
 
-def adopted_registration_updates(source,before,candidate,after,changes,files,platform,*,compiled):
+def adopted_registration_updates(source,before,candidate,after,changes,files,platform,*,compiled,original_export,
+                                 main_cf=None):
     added=set(changes['added'])
     touched=added|set(changes['changed'])
     if not touched:
         return {}
     q=configuration_export.Q
-    folders={configuration_export.folder(kind):kind for kind in extension_lifecycle.ADOPTED_BRANCH_OWNERS}
+    registers=extension_properties.REGISTER_FIELD_OWNERS if compiled and platform_profiles.legacy(platform) else set()
+    state_owners=extension_property_states.FORM_OWNER_ADOPTION_KINDS|registers|{'Subsystem'}
+    folders={configuration_export.folder(kind):kind for kind in state_owners}
     owners={}
     for path in files:
         kind=folders.get(path.partition('/')[0])
-        scope=touched if kind=='Subsystem' else added
+        scope=touched if kind=='Subsystem' or kind in registers else added
         if not scope or kind is None or path.count('/')!=1 or not path.endswith('.xml'):
             continue
         root=ElementTree.fromstring(files[path])
         node=root.find(q+kind)
         if node is not None and node.get('uuid') in scope and node.findtext(
                 q+'Properties/'+q+'ObjectBelonging')=='Adopted':
-            owners[node.get('uuid')]=kind,node
+            owners[node.get('uuid')]=kind,node,path
     if not owners:
         return {}
     updates={}
+    previous_files=None
     with extension_image.open_records(source,before) as original, extension_image.open_records(candidate,after) as records:
-        for key,(kind,node) in owners.items():
+        for key,(kind,node,path) in owners.items():
+            if kind in registers:
+                if key in added:
+                    normalized=extension_property_states.new_register_adoption_defaults(records[key],key,kind,node,platform)
+                else:
+                    if previous_files is None:
+                        previous_files=original_export()
+                    if path not in previous_files:
+                        continue
+                    normalized=extension_property_states.retained_register_adoption(
+                        original[key],records[key],previous_files[path],files[path],key,kind,node,platform)
+                if normalized is not None:
+                    updates[key]=normalized
+                continue
             if kind!='Subsystem':
                 base=node.findtext(q+'Properties/'+q+'ExtendedConfigurationObject')
-                normalized=extension_property_states.new_form_owner_state(records[key],key,base,compiled=compiled)
+                normalized=extension_property_states.new_form_owner_state(records[key],key,base,kind,compiled=compiled,
+                                                                          main_cf=main_cf,platform=platform)
                 if normalized is not None:
                     updates[key]=normalized
                 continue
@@ -1252,6 +1380,40 @@ def recovery_reference_keys(opaque,original,expected,before,after):
     return selected
 
 
+def retained_selector_proofs(source,image,original,requested,expected,old,new,different,unreadable):
+    import command_name_projection
+    from partial_resource_files import resource_retarget_proof
+
+    if not unreadable and not any(path.endswith(('/Ext/Rights.xml','/Ext/CommandInterface.xml','/Ext/Form.xml')) for path in different):
+        return {}
+    names=extension_resource_relations.reused_inline_names(old,new,old.keys() & new.keys())
+    if not names:
+        return {}
+    codecs={'Rights','CommandInterface','ManagedForm'}
+    previous=object_resources.routes(old,codecs=codecs)
+    proofs={}
+    with extension_image.open_records(source,image) as records:
+        for key,route in object_resources.routes(new,codecs=codecs).items():
+            path,owner=route['path'],route['owner_id']
+            if key not in unreadable and path not in different:
+                continue
+            if route['codec']=='CommandInterface' and not extension_resource_relations.is_owned_command_interface(path):
+                continue
+            if (key not in records or previous.get(key)!=route or path not in expected
+                    or not all(extension_lifecycle.is_own(side[owner]) for side in (old,new))
+                    or not all(configuration_export.file_equal(path,original,side) for side in (requested,expected))):
+                continue
+            if route['codec']=='ManagedForm':
+                pairs,edits=command_name_projection.form_command_substitutions(path,expected[path],records[key],names)
+                if pairs:
+                    proofs[key]=dict(path=path,command_edits=edits)
+                continue
+            proof=resource_retarget_proof(native_streams.route_role(route),path,expected[path],names,lambda:records[key])
+            if proof:
+                proofs[key]=proof
+    return proofs
+
+
 def recover_substituted_records(compiler,origin,expected,platform,*,actual=None,opaque=(),failed=(),requested=None):
     source,image,original,replacements=origin
     requested=expected if requested is None else requested
@@ -1268,17 +1430,20 @@ def recover_substituted_records(compiler,origin,expected,platform,*,actual=None,
         original,_=reverse_export(compiler,source,platform,compiler.work/'enum-prior-export')
     old,new=(configuration_export.inventory(files.base,file_backed=True,files=files)[2]
              for files in (original,expected))
-    enum_redirects=extension_properties.enum_redirects(old,new)
-    resource_redirects=enum_redirects|extension_predefined.resource_value_redirects(source,image,original,expected,old,new)
+    redirects=extension_predefined.value_redirects(source,image,original,expected,old,new)
+    selectors=retained_selector_proofs(source,image,original,requested,expected,old,new,
+                                       different or set(),set(opaque)|set(failed))
+    if not redirects and not replacements and not selectors:
+        return {},{}
     routes={row['path']:(key,row['codec']) for key,row in
-            object_resources.routes(new,codecs={'ManagedForm','Flowchart'}).items()} if resource_redirects else {}
-    if enum_redirects:
+            object_resources.routes(new,codecs={'ManagedForm','Flowchart'}).items()} if redirects else {}
+    if redirects:
         routes.update((row['path'],(oid,None)) for oid,row in new.items() if row['kind'] in extension_properties.DATA_XML_OWNERS
                       and extension_lifecycle.is_own(row))
     affected={}
     created={}
     replacement_ids=set(replacements.values())
-    selected=set()
+    selected={proof['path'] for proof in selectors.values()}
     for path,(key,codec) in sorted(routes.items()):
         retained=key in image.records
         if retained:
@@ -1286,7 +1451,6 @@ def recover_substituted_records(compiler,origin,expected,platform,*,actual=None,
                 continue
         elif key not in replacement_ids or different is not None and path not in different:
             continue
-        redirects=resource_redirects if codec is not None else enum_redirects
         xml=expected[path].decode('utf-8-sig')
         refs=metadata_references.required(xml)&redirects.keys() if any(ref in xml for ref in redirects) else set()
         if refs:
@@ -1298,9 +1462,12 @@ def recover_substituted_records(compiler,origin,expected,platform,*,actual=None,
             else:
                 created[key]=values
             selected.add(path)
+    for key,proof in selectors.items():
+        if 'command_edits' in proof and key not in affected:
+            affected[key]=expected[proof['path']].decode('utf-8-sig'),{},'ManagedForm'
     references=recovery_reference_keys(opaque,original,requested,old,new)-affected.keys() if replacements else set()
-    recoverable=affected.keys()|references|created.keys()
-    if (not set(opaque)<=recoverable or not set(failed)<=affected.keys()
+    recoverable=affected.keys()|references|created.keys()|selectors.keys()
+    if (not set(opaque)<=recoverable or not set(failed)<=(affected.keys()|selectors.keys())
             or different is not None and not different<=selected):
         return {},{}
     from compiled_graph import TypeIndex
@@ -1313,21 +1480,35 @@ def recover_substituted_records(compiler,origin,expected,platform,*,actual=None,
         indexes=(TypeIndex(old,original_records,platform,include_extension=True),
                  TypeIndex(new,rebuilt,platform,include_extension=True)) if affected and replacements else ()
         restored={}
+        for key,proof in selectors.items():
+            if key not in rebuilt:
+                raise ValueError('Recompiled extension selector stream is absent: '+key)
+            if key in affected:
+                continue
+            restored[key]=rebuilt[key]
+            extension_resource_relations.verify_reference_substitution(
+                proof['role'],key,original_records[key],restored[key],proof['references'])
         for key,(xml,values,codec) in affected.items():
             types={}
             if indexes:
                 names=metadata_type_references.required(xml,indexes[0])
                 types=metadata_type_references.replacement_types(names,*indexes,replacements)
             restored[key]=rebuilt[key]
+            command_edits=selectors.get(key,{}).get('command_edits',())
+            module=None
+            if command_edits:
+                companion=selectors[key]['path'][:-4]+'/Module.bsl'
+                if companion in expected and not configuration_export.file_equal(companion,original,expected):
+                    module=companion,expected[companion]
             metadata_references.verify_native_substitutions(original_records[key],restored[key],values,
-                                                            form=codec=='ManagedForm',types=types)
+                form=codec=='ManagedForm',types=types,command_edits=command_edits,module=module)
         recompiled={key:rebuilt[key] for key in references}
         for key,values in created.items():
             body=rebuilt[key]
             observed=set(metadata_references.native_value_pairs(native.Parser(body.decode('utf-8-sig')).documents()))
             target={(kind,value) for (kind,_),value in values.items()}
             if not target<=observed or values.keys()&observed:
-                raise ValueError('Replacement declaration Enum defaults differ from the verified target: '+key)
+                raise ValueError('Replacement declaration defaults differ from the verified target: '+key)
             recompiled[key]=body
         return restored,recompiled
 
@@ -1341,20 +1522,42 @@ def verify_compatibility_fields(path,image,platform,mode):
     extension_properties.root_scalar_atoms(documents,root,platform,extension_properties.COMPATIBILITY_MODE,mode)
 
 
-def compile_identity_projection(request, source, before, binding, base_digest, working, candidate,
-                                original, original_report, staged, renames, replacements, *,
-                                rename_projection,compiler,target,target_digest):
+@dataclass(frozen=True)
+class PreparationInputs:
+    """One CFE and XML selection for all resource passes of this compilation."""
+    source: Path
+    before: extension_image.Image
+    base_digest: str
+    binding: Optional[extension_repository_base.RepositoryBase]
+    working: Path
+    target_digest: str
+
+    def check_source(self, stage):
+        if limits.file_digest(self.source) != self.base_digest or extension_image.stamp(self.source.stat()) != self.before.stamp:
+            raise ValueError('Source CFE changed during ' + stage)
+
+    def checked_target(self, stage):
+        files = extension_files(self.working)
+        if configuration_export.fingerprint(files) != self.target_digest:
+            raise ValueError('Extension XML changed during ' + stage)
+        return files
+
+
+def compile_identity_projection(request, inputs, candidate, original, original_report, staged,
+                                renames, replacements, displaced, *, rename_projection, compiler, target):
     from partial_compilation import projection_proofs
+
+    source, before, binding = inputs.source, inputs.before, inputs.binding
 
     inner_request = {key:value for key,value in request.items() if key!='base_version_storage'}
     projected_xml=staged.with_suffix('')
     pictures,types,values,comparison=extension_identity_projection.project_names(
         source,before,original,target,renames,request['platform'])
     replacement_origin=(source,before,original,{old:value[0] for old,value in replacements.items()}) if replacements else None
-    result,image,_ = compile_verified(inner_request,staged,working,candidate,
+    result,image,_ = compile_verified(inner_request,staged,inputs.working,candidate,
                                       original_xml=projected_xml,inside_identity_projection=True,
                                       replacement_origin=replacement_origin,projected_names=pictures|types|values)
-    if result['target_fingerprint']!=target_digest:
+    if result['target_fingerprint']!=inputs.target_digest:
         raise ValueError('Extension XML changed during identity projection')
     if pictures:
         result['projected_picture_files']=projection_proofs(pictures)
@@ -1366,18 +1569,30 @@ def compile_identity_projection(request, source, before, binding, base_digest, w
         result['projected_value_comparison_files']=projection_proofs(comparison)
     if rename_projection is not None and rename_projection!=staged and rename_projection.is_file():
         reverse_export(compiler,rename_projection,request['platform'],rename_projection.with_suffix(''))
-    if limits.file_digest(source)!=base_digest or extension_image.stamp(source.stat())!=before.stamp:
-        raise ValueError('Source CFE changed during identity projection')
+    inputs.check_source('identity projection')
     delta = extension_image.delta(before,image,storage_format=result['storage_format'])
     if not renames.keys()<=set(delta['changed']):
         raise ValueError('Compiled CFE lost a declaration rename')
+    if displaced:
+        if not displaced.keys()<=set(delta['removed']):
+            raise ValueError('Compiled CFE retained a displaced object')
+        result['displaced_declarations']=displaced
     if not replacements.keys()<=set(delta['removed']) or not {oid for oid,_ in replacements.values()}<=set(delta['added']):
         raise ValueError('Compiled CFE lost a replaced declaration identity')
     result['record_outputs'].update({oid:[row['path']] for oid,row in renames.items()})
     removed_outputs=export_bindings(original_report,original,set(delta['removed']),source=source,image=before)
     result['record_outputs'].update(removed_outputs)
+    if replacements:
+        def bindings(records):
+            for key in records:
+                for path in result['record_outputs'].get(key,()):
+                    yield key.partition('.')[0],path
+        replaced=configuration_export.replaced_object_paths(
+            replacements,{oid for oid,_ in replacements.values()},bindings(delta['removed']),bindings(delta['added']))
+        if replaced:
+            result['replaced_paths']=sorted(replaced.union(result.get('replaced_paths',())))
     record_verified_resources(result,compound_resources(removed_outputs,original))
-    result.update(base_sha256=base_digest,native_records=delta)
+    result.update(base_sha256=inputs.base_digest,native_records=delta)
     forms={oid:row for oid,row in renames.items() if row['kind'] in extension_lifecycle.FORMS}
     owners={oid:row for oid,row in renames.items() if oid not in forms}
     if forms:
@@ -1403,12 +1618,19 @@ def stage_native_target(compiler, donor, source, before, target, original, origi
     _,_,new,_=configuration_export.inventory(actual.base,file_backed=True,files=actual)
     edited={path for path in original.keys()|actual.keys()
             if not configuration_export.file_equal(path,original,actual)}
-    for selected,files,index in ((changes['added'],actual,report),(changes['removed'],original,original_report)):
-        for key,paths in export_bindings(index,files,set(selected)).items():
+    resource_owners=set()
+    for selected,files,index,path,image in ((changes['added'],actual,report,candidate,supplied),
+                                             (changes['removed'],original,original_report,source,before)):
+        bindings=export_bindings(index,files,set(selected),source=path,image=image)
+        for key,paths in bindings.items():
             if edited.isdisjoint(paths):
                 raise ValueError('Native CFE record inventory change has no edited XML or BSL file: '+key)
-    bindings=export_bindings(report,actual,set(changes['changed']))
-    restored={key for key,paths in bindings.items() if edited.isdisjoint(paths)}
+        resource_owners.update(row['id'] for row in compound_resources(bindings,files).values() if row['codec']=='RawBinary')
+    bindings=export_bindings(report,actual,set(changes['changed']),source=candidate,image=supplied)
+    restored={key for key,paths in bindings.items() if key not in resource_owners and edited.isdisjoint(paths)}
+    if restored:
+        previous_bindings=export_bindings(original_report,original,restored,source=source,image=before)
+        restored={key for key in restored if edited.isdisjoint(previous_bindings[key])}
     root=before.manifest.root_id
     root_body=None
     replacements={}
@@ -1436,56 +1658,106 @@ def stage_native_target(compiler, donor, source, before, target, original, origi
     return restored,(actual,report)
 
 
-def compile_with_projected_separation(compiler,source,before,original,report,staged,candidate,platform,*,storage_format=None):
-    """Keep retained common attribute controls outside the compiler's input."""
+def compile_with_projected_properties(compiler,source,before,original,report,staged,candidate,platform,*,
+                                      storage_format=None,main_cf=None):
+    """Project controls for compilation and reinstall verified native states."""
     updates={}
+    replacements={}
+    retained_streams=set()
     original_view=original.select(original.keys())
     target_view=staged.select(staged.keys())
+    introduced={}
+    for key,path,declaration,binding in extension_property_states.introduced_xdto_projections(staged,before.records,main_cf):
+        introduced[key]=binding
+        target_view[path]=declaration
     with extension_image.open_records(source,before) as records:
+        grouped,table_bodies=extension_grouped_properties.compile_presentations(
+            compiler,platform,before,records,original,staged,report.get('recovered_grouped_properties',{}))
+        updates.update((key,proof.body) for key,proof in grouped.items())
+        replacements.update(table_bodies)
         for row in report['export']['storage']['entries']:
             outputs=row['outputs']
             if len(outputs)!=1:
                 continue
             path,=outputs
-            if not (path.startswith('CommonAttributes/') and path.endswith('.xml') and path in original and path in staged
+            if not (path.endswith('.xml') and path in original and path in staged
                     and configuration_export.file_equal(path,original,staged)):
                 continue
             raw=original[path]
-            if b'<ObjectBelonging>Adopted</ObjectBelonging>' not in raw or b'<DataSeparation>' not in raw:
+            if b'<ObjectBelonging>Adopted</ObjectBelonging>' not in raw:
                 continue
             key=row['logical_key']
-            proof=extension_adopted_type.projection(key,path,records[key])
-            if proof is None:
-                raise ValueError('Adopted common attribute export has no native DataSeparation control: '+path)
-            body,_,binding,control=proof
+            if path.startswith('CommonAttributes/') and b'<DataSeparation>' in raw:
+                proof=extension_adopted_type.projection(key,path,records[key])
+                if proof is None:
+                    raise ValueError('Adopted common attribute export has no native DataSeparation control: '+path)
+                body,_,binding,control=proof
+                declaration=extension_adopted_type.project_separation_xml(raw,key,path,binding,control)
+            elif path.startswith('XDTOPackages/'):
+                package=path[:-4]+'/Ext/Package.bin'
+                proof=extension_property_states.retained_xdto_projection(
+                    key,path,records[key],raw,key+'.0' in records,package in staged)
+                if proof is None:
+                    continue
+                body,declaration,updated=proof
+                if updated is not None:
+                    replacements[key]=updated
+                if package in original and package in staged and configuration_export.file_equal(package,original,staged):
+                    retained_streams.add(key+'.0')
+            else:
+                continue
             updates[key]=body
-            original_view[path]=target_view[path]=extension_adopted_type.project_separation_xml(raw,key,path,binding,control)
-    if not updates:
+            original_view[path]=target_view[path]=declaration
+    if not (updates or introduced):
         return False
-    work=compiler.work
-    projected=work/'without-separation-controls.cfe'
-    base=extension_image.install_records(source,before,projected,updates)
-    directory=work/'without-separation-controls'
-    extension_scoped_records.write_files(directory,target_view,target_view.keys())
-    output=work/'compiled-without-separation-controls.cfe'
-    request=dict(compiler=dict(backend='ibcmd',executable=str(compiler.executable),base_cf=str(projected)),
-                 compiler_timeout_seconds=compiler.timeout_seconds)
-    try:
-        with ibcmd_backend.Compiler(request) as overlay:
-            compile_extension_with_resources(overlay,directory,output,platform,original=original_view,report=report,
-                                             source_image=base)
-    except ibcmd_backend.CompilationRejected:
-        return False
-    image=extension_image.read(output)
-    with extension_image.open_records(output,image) as records:
-        if any(records[key]!=body for key,body in updates.items()):
-            raise ValueError('Compilation changed a retained common attribute outside its Type edit')
-    restored=set(updates)&set(extension_image.delta(before,image,storage_format=storage_format)['changed'])
-    if restored:
-        extension_image.restore_packed(source,before,output,image,restored,candidate,storage_format=storage_format)
-    else:
-        os.replace(output,candidate)
+    with TemporaryDirectory(dir=compiler.work,prefix='projected-properties-') as temporary:
+        work=Path(temporary)
+        projected=work/'projected-properties.cfe' if updates else source
+        base=extension_image.install_records(source,before,projected,updates) if updates else before
+        if grouped:
+            projected_files,report=reverse_export(compiler,projected,platform,work/'projected-source')
+            for proof in grouped.values():
+                original_view[proof.path]=target_view[proof.path]=projected_files[proof.path]
+        directory=work/'xml'
+        output=work/'compiled.cfe'
+        if (grouped and original_view.keys()==target_view.keys() and all(
+                configuration_export.file_equal(path,original_view,target_view) for path in target_view)):
+            shutil.copyfile(projected,output)
+        else:
+            extension_scoped_records.write_files(directory,target_view,target_view.keys())
+            request=dict(compiler=dict(backend='ibcmd',executable=str(compiler.executable),base_cf=str(projected)),
+                         compiler_timeout_seconds=compiler.timeout_seconds)
+            try:
+                with ibcmd_backend.Compiler(request) as overlay:
+                    compile_extension_with_resources(overlay,directory,output,platform,original=original_view,report=report,
+                                                     source_image=base)
+            except ibcmd_backend.CompilationRejected:
+                return False
+        image=extension_image.read(output)
+        with extension_image.open_records(source,before) as saved, extension_image.open_records(output,image) as compiled:
+            for key,body in updates.items():
+                if key not in compiled or compiled[key]!=body:
+                    raise ValueError('Compilation changed a projected retained property record: '+key)
+            for key,binding in introduced.items():
+                replacements[key]=extension_property_states.restore_first_xdto_controls(compiled[key],key,*binding)
+            for key in retained_streams:
+                if key not in compiled or compiled[key]!=saved[key]:
+                    raise ValueError('Compilation changed a retained extension resource: '+key)
+        changed=extension_image.delta(before,image,storage_format=storage_format)['changed']
+        restored=((updates.keys()|retained_streams)-replacements.keys())&set(changed)
+        if restored or replacements:
+            extension_image.restore_packed(source,before,output,image,restored,candidate,
+                                           replacements=replacements,storage_format=storage_format)
+        else:
+            os.replace(output,candidate)
     return True
+
+
+def adopted_xdto_compile_error(error):
+    message=str(error)
+    return (error.codes=={'load_failed'} and 'XDTOPackages/' in message and (
+        message.startswith('ibcmd failed: the loaded file does not export back to the edited tree')
+        or message.endswith('XDTOPackage property Namespace has no evidenced extension property identifier')))
 
 
 def pack_adopted_modules(request,source,files,routes,original,work):
@@ -1513,7 +1785,8 @@ def pack_adopted_modules(request,source,files,routes,original,work):
     return updates
 
 
-def compile_property_state_projection(request,source,before,base_digest,working,candidate,expected,projected,source_updates,**context):
+def compile_property_state_projection(request, inputs, expected, projected, source_updates, resume, *, original_xml=None):
+    source, before = inputs.source, inputs.before
     declarations,states,resource_paths,standalone_modules=projected
     source_bodies,removed_streams,standalone_declarations=source_updates
     with TemporaryDirectory(prefix='cfe-property-states-') as temporary:
@@ -1549,19 +1822,46 @@ def compile_property_state_projection(request,source,before,base_digest,working,
                 modules=(pack_adopted_modules(request,source,expected,standalone_modules,original,work)
                          if standalone_modules else {})
                 extension_property_states.install_states(compiled,image,states,donor,original=original,modules=modules)
-        if extension_image.stamp(source.stat())!=before.stamp or limits.file_digest(source)!=base_digest:
-            raise ValueError('Source CFE changed during adopted resource compilation')
-        return compile_verified(dict(request,resource_cf=str(donor)),source,working,candidate,**context)
+        return resume(donor, 'adopted resource compilation', original_xml=original_xml)
 
 
-def compile_verified(request, source, working, candidate, *, original_xml=None, rename_projection=None,
-                     inside_identity_projection=False, replacement_origin=None,projected_names=None):
-    platform=request['platform']
-    platform_profiles.version_parts(platform)
-    before=extension_image.read(source)
-    base_digest=limits.file_digest(source)
-    binding=extension_repository_base.bind(before,request['base_version_storage']) if 'base_version_storage' in request else None
-    requested=extension_files(working)
+def compile_verified(request, source, working, candidate, **context):
+    with ExitStack() as stack:
+        if 'main_cf' in request:
+            from extension_inherited_fields import MainCF
+
+            main_cf = request['main_cf']
+            if not isinstance(main_cf, MainCF):
+                path = Path(main_cf).resolve()
+                if path.suffix.lower() != '.cf' or not path.is_file() or working in path.parents:
+                    raise ValueError('main_cf must be an existing CF outside the XML source directory')
+                request = dict(request, main_cf=stack.enter_context(MainCF(path, request['platform'])))
+
+        platform_profiles.version_parts(request['platform'])
+        before = extension_image.read(source)
+        base_digest = limits.file_digest(source)
+        binding = (extension_repository_base.bind(before, request['base_version_storage'], source=source)
+                   if 'base_version_storage' in request else None)
+        requested = extension_files(working)
+        inputs = PreparationInputs(source, before, base_digest, binding, working, configuration_export.fingerprint(requested))
+        return _compile_bound(request, inputs, requested, candidate, **context)
+
+
+def _compile_bound(request, inputs, requested, candidate, *, original_xml=None, rename_projection=None,
+                   inside_identity_projection=False, replacement_origin=None, projected_names=None):
+    platform = request['platform']
+    source, before, working = inputs.source, inputs.before, inputs.working
+    binding = inputs.binding
+
+    def resume(donor, stage, *, original_xml=original_xml):
+        # The donor changes the candidate only. Keep the original archive and XML proof.
+        inputs.check_source(stage)
+        current = inputs.checked_target(stage)
+        return _compile_bound(dict(request, resource_cf=str(donor)), inputs, current, candidate,
+                              original_xml=original_xml, rename_projection=rename_projection,
+                              inside_identity_projection=inside_identity_projection,
+                              replacement_origin=replacement_origin, projected_names=projected_names)
+
     type_order=extension_identity_projection.project_type_order(replacement_origin,requested,platform) if replacement_origin else {}
     expected=requested
     if type_order or projected_names:
@@ -1581,22 +1881,53 @@ def compile_verified(request, source, working, candidate, *, original_xml=None, 
         old_format=before.manifest.storage_format
         source_mode=f'Version{old_format//10000}_{old_format//100%100}_{old_format%100}'
         verify_compatibility_fields(source,before,platform,source_mode)
-    target_digest=configuration_export.fingerprint(requested)
     options=dict(backend='ibcmd',executable=request['executable'],base_cf=str(source))
     compiler_request=dict(compiler=options,compiler_timeout_seconds=request.get('compiler_timeout_seconds'))
     donor=Path(request['resource_cf']).resolve() if 'resource_cf' in request else None
     if donor is not None and (not donor.is_file() or working in donor.parents):
         raise ValueError('resource_cf must be an existing CFE outside the XML source directory')
+    main_cf=request.get('main_cf')
+    identity_candidates=(set(),set()) if inside_identity_projection else None
+
+    def compile_remainder(base,xml,output):
+        inner=dict(request)
+        inner.pop('base_version_storage',None)
+        return compile_verified(inner,base,xml,output)[1]
+
     if donor is None and '_projected_resource_paths' not in request:
-        projected=extension_property_states.target_projection(expected)
-        source_updates=extension_property_states.source_projection(source,before,expected)
-        if projected[0] or source_updates[0]:
-            return compile_property_state_projection(request,source,before,base_digest,working,candidate,expected,projected,source_updates,
-                original_xml=original_xml,rename_projection=rename_projection,
-                inside_identity_projection=inside_identity_projection,replacement_origin=replacement_origin,
-                projected_names=projected_names)
-    identities,introduced = (extension_identity_projection.candidates(source,before,expected) if not inside_identity_projection
-                             else (set(),set()))
+        declarations=list(extension_scoped_records.adopted_template_declarations(expected))
+        introduced_templates=[entry for entry in declarations if entry[1][0].get('uuid') not in before.records]
+        if introduced_templates:
+            with ibcmd_backend.Compiler(compiler_request) as compiler:
+                prepared=extension_scoped_records.compile_new_adopted_templates(
+                    compiler,source,expected,platform,introduced_templates,compile_remainder)
+                return resume(prepared, 'first template adoption')
+        templates=extension_scoped_records.retained_adopted_templates(source,before,declarations) if declarations else {}
+        # A retained graphical template can still use the old name of a renamed provider.
+        if identity_candidates is None and any(route['template_type']=='GraphicalSchema' for route in templates.values()):
+            identity_candidates=extension_identity_projection.candidates(source,before,expected)
+        project_names_first=identity_candidates is not None and bool(identity_candidates[0])
+        if templates and not project_names_first:
+            with ibcmd_backend.Compiler(compiler_request) as compiler:
+                packed=extension_scoped_records.compile_adopted_templates(
+                    compiler,source,before,expected,platform,templates,reverse_export,compile_remainder)
+                if packed is not None:
+                    return resume(packed, 'adopted template compilation')
+        if not project_names_first:
+            projected=extension_property_states.target_projection(expected)
+            source_updates=extension_property_states.source_projection(source,before,expected)
+            if projected[0] or source_updates[0]:
+                return compile_property_state_projection(request, inputs, expected, projected, source_updates,
+                                                         resume, original_xml=original_xml)
+    if donor is None and main_cf is not None:
+        declarations=list(extension_scoped_records.new_inherited_declarations(expected,before.records))
+        if declarations:
+            with ibcmd_backend.Compiler(compiler_request) as compiler:
+                prepared=extension_scoped_records.compile_inherited_declarations(
+                    compiler,source,expected,platform,main_cf,declarations,compile_remainder)
+                return resume(prepared, 'compilation of inherited declarations')
+    identities,introduced=(identity_candidates if identity_candidates is not None
+                           else extension_identity_projection.candidates(source,before,expected))
     configuration_version=None
     restored=set()
     native_restored=set()
@@ -1607,7 +1938,7 @@ def compile_verified(request, source, working, candidate, *, original_xml=None, 
     appearance_records={}
     value_names,value_comparison={},{}
     original_files=None
-    moves={}
+    command_paths=configuration_export.CommandModulePaths()
     with ibcmd_backend.Compiler(compiler_request) as compiler:
         property_edits,property_paths=(extension_form_properties.plan(source,before,expected)
                                        if donor is None and platform_profiles.legacy(platform) else ({},set()))
@@ -1615,7 +1946,6 @@ def compile_verified(request, source, working, candidate, *, original_xml=None, 
             original_files,original_report=reverse_export(
                 compiler,source,platform,original_xml or compiler.work/'native-target-source-export')
             verify_xml_root(original_files,before.manifest.root_id)
-            moves=command_module_moves(original_files,expected)
             q=configuration_export.Q
             versions=target_root.findall(q+'Properties/'+q+'Version')
             if len(versions)>1 or versions and (len(versions[0]) or versions[0].attrib):
@@ -1630,18 +1960,17 @@ def compile_verified(request, source, working, candidate, *, original_xml=None, 
                         raise
             if original_files is not None:
                 staged=compiler.work/'identity-projection.cfe'
-                staged,renames,replacements=extension_identity_projection.stage(
+                staged,renames,replacements,displaced=extension_identity_projection.stage(
                     source,before,original_files,expected,identities,introduced,staged,rename_projection=rename_projection)
                 if renames or replacements:
-                    return compile_identity_projection(request,source,before,binding,base_digest,working,candidate,
-                                                       original_files,original_report,staged,renames,replacements,
-                                                       rename_projection=rename_projection,compiler=compiler,
-                                                       target=expected,target_digest=target_digest)
-                moves=command_module_moves(original_files,expected)
+                    return compile_identity_projection(request, inputs, candidate, original_files, original_report,
+                                                       staged, renames, replacements, displaced, rename_projection=rename_projection,
+                                                       compiler=compiler, target=expected)
         if original_files is None and any(name.endswith('/Ext/Form.xml') and b'ConditionalAppearance' in expected[name]
                                          for name in expected):
             original_files,original_report=reverse_export(compiler,source,platform,compiler.work/'appearance-source-export')
-            moves=command_module_moves(original_files,expected)
+        if original_files is not None:
+            command_paths=command_module_changes(original_files,expected)
         from value_name_projection import provider_path
 
         if original_files is not None and any(provider_path(path) for path in expected):
@@ -1664,6 +1993,8 @@ def compile_verified(request, source, working, candidate, *, original_xml=None, 
         projected_edit = donor is None and compile_original is not None and any(
             path.endswith('/Ext/Form.xml') and conditional.projection_needed(compile_original[path],compile_target[path])
             for path in compile_target.keys() & compile_original.keys())
+        # Direct load may succeed while binding BSL by its former path instead of command UUID.
+        stage_commands=False
         try:
             if donor is not None:
                 native_restored,native_export=stage_native_target(
@@ -1675,6 +2006,8 @@ def compile_verified(request, source, working, candidate, *, original_xml=None, 
                     replacement_origin=replacement_origin)
                 projected_forms = appearance_records is not None
             if donor is None and not projected_forms:
+                stage_commands=bool(command_paths.reused)
+            if donor is None and not projected_forms and not stage_commands:
                 try:
                     exported,export_report=compile_extension_with_resources(compiler,compile_directory,candidate,platform,
                         original=original_files,report=original_report if original_files is not None else None,source_image=before)
@@ -1687,6 +2020,33 @@ def compile_verified(request, source, working, candidate, *, original_xml=None, 
                                and compile_composite_constant_types(compiler,request,source,before,original_files,
                                     original_report if original_files is not None else {},compile_target,candidate,
                                     storage_format=storage_format,replacement_origin=replacement_origin))
+                    message=str(error)
+                    command_types=(error.codes=={'load_failed'} and 'CommonCommands/' in message
+                                   and 'the loaded file does not export back to the edited tree' in message)
+                    xdto_controls=adopted_xdto_compile_error(error)
+                    external_children=(error.codes=={'load_failed'} and any(problem in message for problem in (
+                        'nonempty ExternalDataSource requires a child codec','no form wrapper for owner folder ExternalDataSources'))
+                        or error.codes=={'unsupported_changes'} and 'Tables/' in message and '/Forms/' in message)
+                    if not handled and (xdto_controls or command_types or external_children):
+                        if original_files is None:
+                            original_files,original_report=reverse_export(
+                                compiler,source,platform,compiler.work/'retained-property-source-export')
+                            verify_xml_root(original_files,before.manifest.root_id)
+                            command_paths=command_module_changes(original_files,expected)
+                            compile_original=(extension_form_properties.project(original_files,property_paths)
+                                              if property_paths else original_files)
+                        tables=original_report.get('recovered_grouped_properties',{}) if external_children else {}
+                        if xdto_controls or tables:
+                            handled=compile_with_projected_properties(compiler,source,before,compile_original,original_report,
+                                compile_target,candidate,platform,storage_format=storage_format,main_cf=main_cf)
+                        if not handled and tables:
+                            handled=extension_scoped_records.compile_adopted_table_forms(
+                                compiler,source,before,compile_original,compile_target,compile_directory,candidate,platform,tables,
+                                compile_remainder=compile_remainder,export_target=reverse_export)
+                        if not handled and command_types:
+                            handled=extension_scoped_records.compile_command_types(
+                                compiler,source,before,compile_original,compile_target,candidate,platform,compile_remainder,
+                                storage_format=storage_format)
                     if not handled:
                         if error.codes!={'no_changes'}:
                             raise
@@ -1700,7 +2060,7 @@ def compile_verified(request, source, working, candidate, *, original_xml=None, 
         except ibcmd_backend.CompilationRejected:
             if donor is not None or projected_forms:
                 raise
-            other_fallback=any(name.endswith('/Ext/Template.xml') or extension_scoped_records.input_path(name)
+            other_fallback=any(native_streams.template_files((name,)) or extension_scoped_records.input_path(name)
                                or recompiled_declaration_path(name) or name.endswith('/Ext/CommandModule.bsl')
                                or assignment_input(name) for name in expected)
             form_fallback=(original_files is None and platform_profiles.legacy(platform)
@@ -1709,7 +2069,7 @@ def compile_verified(request, source, working, candidate, *, original_xml=None, 
                 raise
             if original_files is None:
                 original_files,original_report=reverse_export(compiler,source,platform,compiler.work/'original-extension-export')
-                moves=command_module_moves(original_files,expected)
+                command_paths=command_module_changes(original_files,expected)
             compile_original=(extension_form_properties.project(original_files,property_paths)
                               if property_paths else original_files)
             if original_report.get('recovered_form_appearance') or original_report.get('recovered_form_panels'):
@@ -1719,23 +2079,17 @@ def compile_verified(request, source, working, candidate, *, original_xml=None, 
                     replacement_origin=replacement_origin)
             elif not other_fallback:
                 raise
-            elif moves:
-                try:
-                    compile_command_module_moves(compiler,compiler_request,source,compile_original,compile_directory,candidate,platform,moves)
-                except ibcmd_backend.CompilationRejected:
-                    if not compile_command_moves_with_root_edits(compiler,compiler_request,source,before,compile_original,
-                            original_report,compile_target,candidate,platform,moves,storage_format=storage_format):
-                        raise
+            elif command_paths.moves or command_paths.reused:
+                stage_commands=True
             elif not compile_assignment_fallback(compiler,source,before,compile_original,original_report,compile_target,candidate,platform,
                                                  storage_format=storage_format):
                 assignments,states,source_bodies=extension_property_states.own_task_assignment_projection(
                     compile_original,compile_target,source,before)
                 if assignments:
                     projected=assignments,states,request.get('_projected_resource_paths',()),{}
-                    return compile_property_state_projection(request,source,before,base_digest,working,candidate,
-                        expected,projected,(source_bodies,set(),set()),rename_projection=rename_projection,
-                        inside_identity_projection=inside_identity_projection,replacement_origin=replacement_origin,
-                        projected_names=projected_names)
+                    # The original export has already been used by the failed compiler attempt.
+                    return compile_property_state_projection(request, inputs, expected, projected,
+                                                             (source_bodies, set(), set()), resume)
                 scoped=extension_scoped_records.compile_replacements(compiler,compile_original,compile_target,platform)
                 if scoped is not None:
                     staged,staged_files,scoped_records=scoped
@@ -1747,8 +2101,8 @@ def compile_verified(request, source, working, candidate, *, original_xml=None, 
                             compile_extension_with_resources(compiler,staged,candidate,platform,original=original_files,
                                                              report=original_report,source_image=before)
                         except ibcmd_backend.CompilationRejected:
-                            if not (compile_with_projected_separation(compiler,source,before,compile_original,original_report,
-                                        staged_files,candidate,platform,storage_format=storage_format)
+                            if not (compile_with_projected_properties(compiler,source,before,compile_original,original_report,
+                                        staged_files,candidate,platform,storage_format=storage_format,main_cf=main_cf)
                                     or compile_as_creations(compiler,compiler_request,compile_original,staged_files,
                                                             staged,candidate,platform,storage_format=storage_format)):
                                 raise
@@ -1763,6 +2117,13 @@ def compile_verified(request, source, working, candidate, *, original_xml=None, 
                         compile_target=compile_extension_with_resources)
                 ):
                     raise
+        if stage_commands:
+            try:
+                compile_command_module_moves(compiler,compiler_request,source,compile_original,compile_directory,candidate,platform,command_paths)
+            except ibcmd_backend.CompilationRejected:
+                if not compile_command_moves_with_root_edits(compiler,compiler_request,source,before,compile_original,
+                        original_report,compile_target,candidate,platform,command_paths,storage_format=storage_format):
+                    raise
         after=extension_image.read(candidate)
         if donor is None and not projected_forms and original_files is not None:
             appearance_records,_,_=form_appearance_records(compiler,source,before,compile_original,original_report,
@@ -1770,6 +2131,9 @@ def compile_verified(request, source, working, candidate, *, original_xml=None, 
         # A rebuilt stream may already depend on changes in the staged CFE.
         scoped_streams={key:raw for key,raw in scoped_records.items() if '.' in key}
         early_streams=scoped_streams if projected_forms else {**scoped_streams,**appearance_records}
+        if donor is None:
+            early_streams.update(extension_resource_relations.restore_compiled_adopted_rights(
+                source,before,candidate,after,expected))
         if early_streams:
             replacement=candidate.with_name('verified-resource-streams.cfe')
             after=extension_image.install_records(candidate,after,replacement,early_streams,storage_format=storage_format)
@@ -1808,6 +2172,7 @@ def compile_verified(request, source, working, candidate, *, original_xml=None, 
                                      expected,actual,original_report,report)
         restored.update(unchanged_projected_streams(source,before,candidate,after,set(changes['changed']),report,
                                                     value_comparison,expected,original_files))
+        moves=command_paths.moves
         restored.update(key for key,(old,new) in moves.items() if key in changes['changed']
                         and xml_compare.file_equal(new,original_files[old],expected[new]))
         replacements={**{key:raw for key,raw in scoped_records.items() if key not in scoped_streams},**reports}
@@ -1837,8 +2202,13 @@ def compile_verified(request, source, working, candidate, *, original_xml=None, 
             restored.difference_update(recovered)
             rebound_records.update(additional)
             reference_records.update(recompiled)
-        registration_updates=adopted_registration_updates(source,before,candidate,after,changes,actual,platform,
-                                                          compiled=donor is None)
+        def adoption_source_export():
+            return (original_files if original_files is not None else
+                    reverse_export(compiler,source,platform,compiler.work/'adoption-source-export')[0])
+
+        registration_updates=adopted_registration_updates(
+            source,before,candidate,after,changes,actual,platform,compiled=donor is None,main_cf=main_cf,
+            original_export=adoption_source_export)
         if registration_updates:
             replacement=candidate.with_name('verified-adoption-registrations.cfe')
             after=extension_image.install_records(candidate,after,replacement,registration_updates)
@@ -1852,31 +2222,26 @@ def compile_verified(request, source, working, candidate, *, original_xml=None, 
         compiled_resources=compound_resources(outputs,actual)
         verified_resources={}
         record_verified_resources(verified_resources,compiled_resources)
-        if moves:
-            previous_modules=export_bindings(original_report,original_files,moves.keys())
-            current_modules=export_bindings(report,actual,moves.keys())
-            for key,(old,new) in moves.items():
-                if previous_modules[key]!=[old] or current_modules[key]!=[new]:
-                    raise ValueError('Renamed command module differs from its verified native stream key: '+key)
+        if moves or command_paths.reused:
+            verify_command_module_changes(command_paths,original_report,original_files,report,actual,changes)
         if original_xml is not None:
             changed_resources=compiled_resources.keys()&set(changes['changed'])
+            changed_resources.update(key for key in changes['changed'] if '.' in key
+                and any(path.endswith(('/Ext/Template.xml','/Ext/Template.txt','/Ext/Template.bin')) for path in outputs[key]))
             previous=export_bindings(original_report,original_files,
                                      set(changes['removed'])|changed_resources|appearance_records.keys(),
                                      source=source,image=before)
             record_verified_resources(verified_resources,compound_resources(previous,original_files))
             for key,paths in previous.items():
                 outputs[key]=sorted(set(outputs.get(key,()))|set(paths))
-        current=extension_files(working)
-        if configuration_export.fingerprint(current)!=target_digest:
-            raise ValueError('Extension XML changed during preparation')
-        if limits.file_digest(source)!=base_digest or extension_image.stamp(source.stat())!=before.stamp:
-            raise ValueError('Source CFE changed during preparation')
+        inputs.checked_target('preparation')
+        inputs.check_source('preparation')
         base=binding.report(changes) if binding is not None else None
         result_digest=limits.file_digest(candidate)
         if extension_image.stamp(candidate.stat())!=after.stamp:
             raise ValueError('Candidate CFE changed during verification')
-    result=dict(output_sha256=result_digest,base_sha256=base_digest,
-                target_fingerprint=target_digest,root_id=before.manifest.root_id,
+    result=dict(output_sha256=result_digest,base_sha256=inputs.base_digest,
+                target_fingerprint=inputs.target_digest,root_id=before.manifest.root_id,
                 storage_format=after.manifest.storage_format,native_records=changes,record_outputs=outputs)
     if storage_format is not None:
         result['base_storage_format']=before.manifest.storage_format
@@ -1891,6 +2256,10 @@ def compile_verified(request, source, working, candidate, *, original_xml=None, 
         result['preserved_form_appearance_bindings']=sorted(appearance_records)
     if moves:
         result['renamed_command_modules']=moves
+    if command_paths.reused:
+        result['reused_command_modules']=command_paths.reused
+    if replacements:=command_paths.replacements():
+        result['replaced_paths']=replacements
     if reports:
         result['preserved_report_layout_ids']=sorted(reports)
     visual_records=[key for key in scoped_records if any(
@@ -1924,8 +2293,10 @@ def compile_verified(request, source, working, candidate, *, original_xml=None, 
 
 def prepare(request):
     required={'base_cfe','directory','output_cfe','executable','platform'}
-    if not required<=request.keys() or request.keys()-required-{'compiler_timeout_seconds','base_version_storage','resource_cf'}:
+    if not required<=request.keys() or request.keys()-required-{'compiler_timeout_seconds','base_version_storage','resource_cf','main_cf'}:
         raise ValueError('Expected base_cfe, directory, output_cfe, executable and platform')
+    if {'resource_cf','main_cf'}<=request.keys():
+        raise ValueError('main_cf cannot be combined with resource_cf')
     source=Path(request['base_cfe']).resolve()
     destination=Path(request['output_cfe']).absolute()
     working=configuration_export.complete_directory(request['directory'])

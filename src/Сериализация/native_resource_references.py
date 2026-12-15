@@ -85,7 +85,7 @@ class _Reader:
             raise ValueError('Invalid native resource boolean')
         self.number(value[1],1)
 
-    def visibility(self,value):
+    def visibility(self,value,*,role_atoms=None):
         if not isinstance(value,list) or len(value)!=2:raise ValueError('Invalid visibility wrapper')
         self.marker(value[0],'0');inner=value[1]
         if not isinstance(inner,list) or len(inner)<3:raise ValueError('Invalid visibility payload')
@@ -93,7 +93,11 @@ class _Reader:
         if len(inner)!=3+2*count:raise ValueError('Invalid visibility count')
         roles=set()
         for i in range(3,len(inner),2):
-            roles.add(self.identifier(inner[i]));self.boolean(inner[i+1])
+            oid=self.identifier(inner[i])
+            roles.add(oid)
+            self.boolean(inner[i+1])
+            if role_atoms is not None:
+                role_atoms.append((oid,inner[i]))
         return roles
 
 
@@ -138,7 +142,7 @@ def _command_interface_slots(reader):
     return links,commands
 
 
-def form_command_interface_slots(raw):
+def form_command_interface_slots(raw, *, selector_atoms=None):
     """Read typed command, group and role selectors from each managed form panel."""
     import native_form_reader
 
@@ -171,13 +175,21 @@ def form_command_interface_slots(raw):
                 if len(selector)==1:
                     reader.marker(selector[0],'0')
             if len(command)==2:
-                commands.add((reader.number(command[0],2**32-1),reader.identifier(command[1])))
+                code,oid=reader.number(command[0],2**32-1),reader.identifier(command[1])
+                commands.add((code,oid))
+                if selector_atoms is not None:
+                    selector_atoms.append((panel,'Command',code,oid,command[1]))
             if len(group)==2:
                 reader.marker(group[0],'0')
                 oid=reader.identifier(group[1],allow_zero=True,standard=STANDARD_COMMAND_GROUPS)
                 if oid!=s.ZERO and oid not in STANDARD_COMMAND_GROUPS:
                     links['CommandGroup'].add(oid)
-            links['Role'].update(reader.visibility(row[8]))
+                    if selector_atoms is not None:
+                        selector_atoms.append((panel,'CommandGroup',None,oid,group[1]))
+            role_atoms=[] if selector_atoms is not None else None
+            links['Role'].update(reader.visibility(row[8],role_atoms=role_atoms))
+            if selector_atoms is not None:
+                selector_atoms.extend((panel,'Role',None,oid,atom) for oid,atom in role_atoms)
         reader.end()
         panels[panel]=links,commands
     return panels
@@ -583,7 +595,44 @@ def _flowchart_style_value(reader,value,*,font=False):
         reader.identifier(payload[1])
 
 
-def _flowchart_item_styles(reader,code,record):
+def picture_field_uuid(field):
+    """Read the UUID token from a verified native picture address."""
+    try:
+        token=field[2][1]
+        oid=s.val(token)
+        flag=s.val(field[6])
+        if (oid==s.ZERO or str(uuid.UUID(oid))!=oid or flag not in ('0','1')
+                or s.render(field)!=f'{{4,1,{{0,{oid}}},"",-1,-1,{flag},0,""}}'):
+            return None
+    except (ValueError,TypeError,IndexError):
+        return None
+    return oid,token
+
+
+def flowchart_picture_field(code, row):
+    """Return a picture field from a verified Decoration or Activity."""
+    def scalar(node):
+        return node.value if isinstance(node,s.Atom) and not node.quoted else None
+
+    if not isinstance(row,list) or len(row) not in (3,8):
+        return None
+    revision=scalar(row[1])
+    wrapper=row[2]
+    if not isinstance(wrapper,list) or len(wrapper)!=1 or not isinstance(wrapper[0],list):
+        return None
+    inner=wrapper[0]
+    if code==0 and (len(row),revision,len(inner))==(3,'2',12) and scalar(inner[1])=='6':
+        return inner[7]
+    if code!=5 or (len(row),revision,len(inner))!=(8,'8',4) or not isinstance(inner[0],list):
+        return None
+    geometry=inner[0]
+    if (len(geometry)<10 or scalar(geometry[1])!='5' or scalar(geometry[6])!=str((len(geometry)-10)//2)
+            or len(geometry)%2):
+        return None
+    return geometry[-2]
+
+
+def _flowchart_item_references(reader,code,record,picture_ids):
     if not isinstance(record,list):return
     geometry_index=6 if code==1 else 2
     if geometry_index>=len(record):return
@@ -597,6 +646,10 @@ def _flowchart_item_styles(reader,code,record):
     if not isinstance(style,list) or len(style)!=14 or reader.scalar(style[0])!='7':return
     for color in style[1:4]:_flowchart_style_value(reader,color)
     _flowchart_style_value(reader,style[4],font=True)
+    if picture_ids:
+        reference=picture_field_uuid(flowchart_picture_field(code,record))
+        if reference is not None and reference[0] in picture_ids:
+            reader.identifier(reference[1])
     if code==6:
         if len(inner)<3:raise ValueError('Missing native switch style cases')
         reader.marker(inner[1],'2')
@@ -605,7 +658,7 @@ def _flowchart_item_styles(reader,code,record):
         for color in inner[4::2]:_flowchart_style_value(reader,color)
 
 
-def flowchart_links(raw, *, allow_addressing=True):
+def flowchart_links(raw, *, allow_addressing=True, picture_ids=()):
     """Read style, activity and subprocess links in a native graphical scheme."""
     from metadata_identifiers import value_type_id
 
@@ -628,7 +681,7 @@ def flowchart_links(raw, *, allow_addressing=True):
     for _ in range(count):
         code = reader.number(reader.item(), limit=10)
         record = reader.item()
-        _flowchart_item_styles(reader,code,record)
+        _flowchart_item_references(reader,code,record,picture_ids)
         if code == 10:
             reader.identifier(fields(record, 6)[4], allow_zero=True)
         elif code == 5:
@@ -661,7 +714,7 @@ def flowchart(raw):
     return flowchart_links(raw)[0]
 
 
-def graphical_template_links(raw, *, allow_addressing=True):
+def graphical_template_links(raw, *, allow_addressing=True, picture_ids=()):
     """Graphical templates may carry native tuples or a serialized XML document."""
     text = raw[3:] if raw.startswith(b'\xef\xbb\xbf') else raw
     if text.lstrip().startswith(b'<'):
@@ -680,7 +733,7 @@ def graphical_template_links(raw, *, allow_addressing=True):
             raise ValueError('Graphical template addressing is lost on platform export')
         # This representation stores readable names without native tuple links.
         return set(), set()
-    return flowchart_links(raw, allow_addressing=allow_addressing)
+    return flowchart_links(raw,allow_addressing=allow_addressing,picture_ids=picture_ids)
 
 
 READERS={'command-interface':command_interface,'home-page':home_page,

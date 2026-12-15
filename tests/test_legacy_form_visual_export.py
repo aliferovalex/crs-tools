@@ -19,7 +19,7 @@ import form_visual_settings as charts
 import form_conditional_appearance as conditional
 import form_layout_properties
 import form_standard_pictures as pictures
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import legacy_form_visual_export as legacy
 import module_asset_export
 import native_collections
@@ -224,7 +224,7 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         self.work = Path(temporary.name)
         self.data,self.records = fixture()
         self.source = self.work/'native.cf'
-        ibcmd_backend.write_cf(self.source,self.records)
+        cf_records.write_cf(self.source,self.records)
         self.platform = self.data['platform']
         self.form,self.sample = next((oid,row) for oid,row in self.data['expected'].items() if 'ОбщиеНастройки' in row['path'])
         self.call,self.call_sample = next((oid,row) for oid,row in self.data['expected'].items() if oid!=self.form)
@@ -261,7 +261,7 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         stream = self.call+'.0'
         self.records[stream] = self.records[stream].replace(
             b'e7f605f9-53d4-4e07-b56a-4715dc3a3e50',b'e7f605f9-53d4-4e07-b56a-4715dc3a3e51')
-        ibcmd_backend.write_cf(self.source,self.records)
+        cf_records.write_cf(self.source,self.records)
         with self.assertRaisesRegex(ibcmd_backend.ExportMismatch,'Cannot verify whole legacy managed form XML'):
             self.export(partial=False)
         output,report = self.export(partial=True)
@@ -294,7 +294,7 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         table[end+1] = [native.atom(2),native.atom('0ae4bea5-23be-42a7-b69e-97b11b29c453'),
                         native.atom('0f8d6d98-2f8b-405a-b8b3-0538e9d95da5')]
         records[stream] = native.text_bytes([body])
-        ibcmd_backend.write_cf(self.source,records)
+        cf_records.write_cf(self.source,records)
         output,_ = self.export(partial=False,indexed=True)
         actual = (output/path).read_bytes()
         xml = ET.fromstring(actual)
@@ -320,7 +320,7 @@ class LegacyFormVisualExportTests(unittest.TestCase):
     def verify_table_export(self,witness,*,stock_fails=False):
         data,records = fixture(witness)
         path,stream = data['path'],data['form_id']+'.0'
-        ibcmd_backend.write_cf(self.source,records)
+        cf_records.write_cf(self.source,records)
         checksum = repository_cache.digest(self.source.read_bytes())
         if stock_fails:
             options = dict(compiler=dict(backend='ibcmd',executable=EXE))
@@ -360,7 +360,7 @@ class LegacyFormVisualExportTests(unittest.TestCase):
                      if isinstance(tag,native.Atom) and native.val(tag)==legacy.TABLE_CLASS)
         table[55] = native.atom(4)
         records[stream] = native.text_bytes([body])
-        ibcmd_backend.write_cf(self.source,records)
+        cf_records.write_cf(self.source,records)
         with self.assertRaisesRegex(ibcmd_backend.ExportMismatch,'Cannot verify whole legacy managed form XML'):
             self.export(partial=False)
         output,report = self.export(partial=True)
@@ -732,7 +732,7 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         targets = {(None,'ChildItemsTitleLocation'):'LeftIfPossible',
                    ((table.get('id'),table.get('name')),'MarkRequiredComplete'):'true'}
         records[stream] = form_layout_properties.apply_xml(records[stream],targets)
-        ibcmd_backend.write_cf(self.source,records)
+        cf_records.write_cf(self.source,records)
         checksum = repository_cache.digest(self.source.read_bytes())
 
         output,_ = self.export(partial=False,indexed=True)
@@ -790,10 +790,10 @@ class LegacyFormVisualExportTests(unittest.TestCase):
 
         _,source_cf = model.cache.load_state()
         donor = self.work/'appearance-donor.cf'
-        versions = repository_cache.versions(ibcmd_backend.read_records(source_cf,{'versions'})['versions'])
+        versions = repository_cache.versions(cf_records.read_records(source_cf,{'versions'})['versions'])
         versions[key] = str(uuid.uuid4())
         stream = conditional_form(original_stream,selected)
-        ibcmd_backend.replace_records(source_cf,donor,{key:stream,'versions':repository_cache.version_bytes(versions)})
+        cf_records.replace_records(source_cf,donor,{key:stream,'versions':repository_cache.version_bytes(versions)})
         self.prepare_other_routes(model,state,oid,path,rendered,target,self.work/'provided-rules',form_cf=donor)
         (model.working/path).write_bytes(target)
         dto,sent = model.prepare_and_advance(direct_cache=True,form_cf=donor)
@@ -873,9 +873,9 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         changed = form_with_card_and_scale(source,scale=0,color=7)
         _,source_cf = model.cache.load_state()
         donor = self.work/'compiled-card.cf'
-        versions = repository_cache.versions(ibcmd_backend.read_records(source_cf,{'versions'})['versions'])
+        versions = repository_cache.versions(cf_records.read_records(source_cf,{'versions'})['versions'])
         versions[key] = str(uuid.uuid4())
-        ibcmd_backend.replace_records(source_cf,donor,{key:changed,'versions':repository_cache.version_bytes(versions)})
+        cf_records.replace_records(source_cf,donor,{key:changed,'versions':repository_cache.version_bytes(versions)})
         self.prepare_other_routes(model,state,oid,path,rendered,target,self.work/'card-change',form_cf=donor)
         (model.working/path).write_bytes(target)
         dto,sent = model.prepare_and_advance(direct_cache=True,form_cf=donor)
@@ -905,9 +905,9 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         changed = form_with_table_options(model.image[key],cell=0,mobile=0)
         _,source_cf = model.cache.load_state()
         donor = self.work/'compiled-table.cf'
-        versions = repository_cache.versions(ibcmd_backend.read_records(source_cf,{'versions'})['versions'])
+        versions = repository_cache.versions(cf_records.read_records(source_cf,{'versions'})['versions'])
         versions[key] = str(uuid.uuid4())
-        ibcmd_backend.replace_records(source_cf,donor,{key:changed,'versions':repository_cache.version_bytes(versions)})
+        cf_records.replace_records(source_cf,donor,{key:changed,'versions':repository_cache.version_bytes(versions)})
         self.prepare_other_routes(model,state,oid,path,rendered,target,self.work/'link-change',form_cf=donor)
         (model.working/path).write_bytes(target)
         dto,sent = model.prepare_and_advance(direct_cache=True,form_cf=donor)
@@ -933,9 +933,9 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         changed = form_with_planner_field(model.image[key],hyperlink=0)
         _,source_cf = model.cache.load_state()
         donor = self.work/'compiled-planner.cf'
-        versions = repository_cache.versions(ibcmd_backend.read_records(source_cf,{'versions'})['versions'])
+        versions = repository_cache.versions(cf_records.read_records(source_cf,{'versions'})['versions'])
         versions[key] = str(uuid.uuid4())
-        ibcmd_backend.replace_records(source_cf,donor,{key:changed,'versions':repository_cache.version_bytes(versions)})
+        cf_records.replace_records(source_cf,donor,{key:changed,'versions':repository_cache.version_bytes(versions)})
         self.prepare_other_routes(model,state,oid,path,rendered,target,self.work/'planner-change',form_cf=donor)
         (model.working/path).write_bytes(target)
         dto,sent = model.prepare_and_advance(direct_cache=True,form_cf=donor)
@@ -966,14 +966,14 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         self.assertNotEqual(original_stream,changed)
         _,source_cf = model.cache.load_state()
         donor = self.work/'compiled-group.cf'
-        versions = repository_cache.versions(ibcmd_backend.read_records(source_cf,{'versions'})['versions'])
+        versions = repository_cache.versions(cf_records.read_records(source_cf,{'versions'})['versions'])
         versions[key] = str(uuid.uuid4())
         storage = forms.bundle(changed)[3][-1]
         empty = f'<Settings xmlns="{conditional.SETTINGS[1:-1]}"/>'.encode()
         regenerated = '{#base64:'+base64.b64encode(empty).decode()+'}'
         supplied = native_collections.splice(changed,changed.decode('utf-8-sig'),[(storage.start,storage.end,regenerated)])
         self.assertNotEqual(supplied,changed)
-        ibcmd_backend.replace_records(source_cf,donor,{key:supplied,'versions':repository_cache.version_bytes(versions)})
+        cf_records.replace_records(source_cf,donor,{key:supplied,'versions':repository_cache.version_bytes(versions)})
         self.prepare_other_routes(model,state,oid,path,rendered,target,self.work/'group-change',form_cf=donor)
         (model.working/path).write_bytes(target)
         dto,sent = model.prepare_and_advance(direct_cache=True,form_cf=donor)
@@ -1013,9 +1013,9 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         self.assertEqual(legacy.retain_label_titles(original_stream,supplied,original,unrelated_xml),supplied)
         _,source_cf = model.cache.load_state()
         donor = self.work/'compiled-decoration.cf'
-        versions = repository_cache.versions(ibcmd_backend.read_records(source_cf,{'versions'})['versions'])
+        versions = repository_cache.versions(cf_records.read_records(source_cf,{'versions'})['versions'])
         versions[key] = str(uuid.uuid4())
-        ibcmd_backend.replace_records(source_cf,donor,{key:supplied,'versions':repository_cache.version_bytes(versions)})
+        cf_records.replace_records(source_cf,donor,{key:supplied,'versions':repository_cache.version_bytes(versions)})
         self.prepare_other_routes(model,state,oid,path,rendered,target,self.work/'decoration-change',form_cf=donor)
         (model.working/path).write_bytes(target)
         dto,sent = model.prepare_and_advance(direct_cache=True,form_cf=donor)
@@ -1037,9 +1037,9 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         changed = form_with_input_option(original_stream,60,3)
         _,source_cf = model.cache.load_state()
         donor = self.work/'compiled-input-mode.cf'
-        versions = repository_cache.versions(ibcmd_backend.read_records(source_cf,{'versions'})['versions'])
+        versions = repository_cache.versions(cf_records.read_records(source_cf,{'versions'})['versions'])
         versions[key] = str(uuid.uuid4())
-        ibcmd_backend.replace_records(source_cf,donor,{key:changed,'versions':repository_cache.version_bytes(versions)})
+        cf_records.replace_records(source_cf,donor,{key:changed,'versions':repository_cache.version_bytes(versions)})
         self.prepare_other_routes(model,state,oid,path,rendered,target,self.work/'mode-change',form_cf=donor)
         (model.working/path).write_bytes(target)
         dto,sent = model.prepare_and_advance(direct_cache=True,form_cf=donor)
@@ -1071,9 +1071,9 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         changed = native.text_bytes([body])
         _,source_cf = model.cache.load_state()
         donor = self.work/'compiled-progress-bar.cf'
-        versions = repository_cache.versions(ibcmd_backend.read_records(source_cf,{'versions'})['versions'])
+        versions = repository_cache.versions(cf_records.read_records(source_cf,{'versions'})['versions'])
         versions[key] = str(uuid.uuid4())
-        ibcmd_backend.replace_records(source_cf,donor,{key:changed,'versions':repository_cache.version_bytes(versions)})
+        cf_records.replace_records(source_cf,donor,{key:changed,'versions':repository_cache.version_bytes(versions)})
         self.prepare_other_routes(model,state,oid,path,rendered,target,self.work/'visibility-change',form_cf=donor)
         (model.working/path).write_bytes(target)
         dto,sent = model.prepare_and_advance(direct_cache=True,form_cf=donor)
@@ -1085,7 +1085,7 @@ class LegacyFormVisualExportTests(unittest.TestCase):
     def test_group_export_verifies_child_hierarchy(self):
         data,records = fixture(GROUP_FIXTURE)
         path,stream = data['path'],data['form_id']+'.0'
-        ibcmd_backend.write_cf(self.source,records)
+        cf_records.write_cf(self.source,records)
         output,_ = self.export(partial=False,indexed=True)
         actual = (output/path).read_bytes()
         self.assertTrue(xml_compare.file_equal(path,base64.b64decode(data['files'][path]),actual))
@@ -1110,7 +1110,7 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         self.assertEqual(len(bag),71)
         bag[70] = native.atom(97)
         records[stream] = native.text_bytes([body])
-        ibcmd_backend.write_cf(self.source,records)
+        cf_records.write_cf(self.source,records)
         output,report = self.export(partial=True,indexed=True)
         row = next(item for item in report['export']['storage']['entries'] if item['logical_key']==stream)
         module = path.removesuffix('.xml')+'/Module.bsl'
@@ -1141,7 +1141,7 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         fab, = [item for item in body[1] if native.render(item)==legacy.implicit_records()['fab_bar']]
         fab[6] = native.atom('ChangedFAB',True)
         records[stream] = native.text_bytes([body])
-        ibcmd_backend.write_cf(self.source,records)
+        cf_records.write_cf(self.source,records)
         with self.assertRaises(ibcmd_backend.CompilationRejected):
             self.export(partial=False)
         output,report = self.export(partial=True,indexed=True)
@@ -1359,7 +1359,7 @@ class LegacyFormVisualExportTests(unittest.TestCase):
             self.assertEqual(mixed_packet['new_ids'],[new])
             self.assertEqual(set(contents),{oid,model.root,new})
             self.assertIn(new,dict(metadata_context.children(contents[model.root][0][0])))
-            self.assertEqual(contents[new][1],ibcmd_backend.read_records(mixed['compiled_cf'],{new})[new])
+            self.assertEqual(contents[new][1],cf_records.read_records(mixed['compiled_cf'],{new})[new])
             self.assertEqual(contents[oid][2],prepared)
         return addressed[oid+'.0'], prepared[oid+'.0']
 

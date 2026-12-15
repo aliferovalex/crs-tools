@@ -56,6 +56,30 @@ class NativeRoleRightsTests(unittest.TestCase):
         text = '{1,1,' + READ + ',1,1,{' + READ + ',{2,{1,"a""b",0},{1,"other",2,"Field1","Field2"}}}}'
         self.assertEqual(len(rights.read(self.parse(text)).restrictions),1)
 
+    def test_inheritance_is_read_only_for_adopted_role_streams(self):
+        owner = '11111111-1111-4111-8111-111111111111'
+        row = '{{1,'+owner+',0,3},{0,'+READ+',2}}'
+        inherited = ('{10,{1,'+row+'},{0},4294967295,2,0,4294967295}').encode()
+        self.assertEqual(rights.file_references(inherited, expected_adopted=True), {owner})
+        with self.assertRaisesRegex(ValueError, 'declared role belonging'):
+            rights.file_references(inherited, expected_adopted=False)
+        with self.assertRaisesRegex(ValueError, 'unsupported state'):
+            rights.file_references(inherited.replace(b'4294967295,2,0', b'4294967295,1,0'))
+        with self.assertRaisesRegex(ValueError, 'unsupported state'):
+            rights.file_references(inherited.replace(b',2}}', b',0}}'))
+
+        allowed = inherited.replace(b',2}}', b',1}}')
+        rights.verify_adopted_change(None, allowed)
+        rights.verify_adopted_change(allowed, None)
+        rights.verify_adopted_change(allowed, inherited)
+        rights.verify_adopted_change(inherited, allowed)
+        hidden = inherited.replace(b',2}}', b',-1}}')
+        for original in (None, inherited):
+            with self.assertRaisesRegex(ValueError, 'hidden by the adopted role XML export'):
+                rights.verify_adopted_change(original, hidden)
+        with self.assertRaisesRegex(ValueError, 'hidden by the adopted role XML export'):
+            rights.verify_adopted_change(hidden, None)
+
     def test_inverse_equivalence_preserves_same_uuid_order_and_complete_values(self):
         from object_resources import source_values_equal
 
@@ -71,6 +95,28 @@ class NativeRoleRightsTests(unittest.TestCase):
         self.assertFalse(compare(before,raw([alias,a,b])))
         self.assertFalse(compare(before,raw([b,a,alias],flag=1)))
         self.assertFalse(compare(before,raw([b.replace(',1}}',',-1}}'),a,alias])))
+
+
+    def test_compiler_visible_edits_preserve_hidden_adopted_rights(self):
+        owner='11111111-1111-4111-8111-111111111111'
+        other='22222222-2222-4222-8222-222222222222'
+
+        def stream(table, *, marker='4294967295', selector=owner):
+            return ('{10,{1,{{1,%s,0,3},%s}},{0},4294967295,%s,0,4294967295}' %
+                    (selector,table,marker)).encode()
+
+        adopted=stream('{0,'+READ+',1,'+VIEW+',-1}',marker='2')
+        inherited=rights.restore_adopted_states(adopted,stream('{0}'))
+        self.assertEqual(inherited,stream('{0,'+READ+',2,'+VIEW+',-1}',marker='2'))
+        self.assertEqual(rights.restore_adopted_states(inherited,stream('{0,'+READ+',1}')),adopted)
+        with self.assertRaisesRegex(ValueError,'changed the verified adopted role selectors'):
+            rights.restore_adopted_states(adopted,stream('{0}',selector=other))
+        with self.assertRaisesRegex(ValueError,'introduced a right'):
+            rights.restore_adopted_states(adopted,stream('{0,'+other+',1}'))
+        with self.assertRaisesRegex(ValueError,'hidden by the adopted role XML'):
+            rights.restore_adopted_states(adopted,stream('{0,'+VIEW+',1}'))
+        with self.assertRaisesRegex(ValueError,'changed an unverified adopted role restriction'):
+            rights.restore_adopted_states(adopted,stream('{1,0,1,{'+READ+', {1,{0,"WHERE TRUE",0}}}}'))
 
 
 if __name__ == '__main__':

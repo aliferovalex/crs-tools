@@ -16,6 +16,24 @@ class PartialRenameTests(unittest.TestCase):
     def materialize(self,ids):
         partial_baseline.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=ids))
 
+    def prepare_without_branches(self, original, compiled, omitted, paths):
+        import tempfile
+
+        before = self.model.verify_packet(original, compiled)
+        with tempfile.TemporaryDirectory() as work:
+            for path in paths:
+                self.assertIn(self.case.working.resolve(), path.resolve().parents)
+                shutil.move(str(path), str(Path(work)/path.name))
+            packet, candidate = self.model.prepare()
+        self.assertEqual(candidate['frozen_branch_ids'], sorted(omitted))
+        after = self.model.verify_packet(packet, candidate)
+        self.assertEqual({key: value[1:] for key, value in before.items()},
+                         {key: value[1:] for key, value in after.items()})
+        self.assertEqual({row['id'] for row in original['requested']}, {row['id'] for row in packet['requested']})
+        self.assertEqual(original.get('retained_form_verification'), packet.get('retained_form_verification'))
+        self.assertFalse(packet['new_ids'] or packet['removed_ids'])
+        return packet, candidate
+
     def rename(self,oid,name,*,keep_old=False,materialize=True):
         row=self.case.coverage['objects'][oid];definition=row['definition'];old_name=definition['name'];parent=row['parent_id']
         subtree={oid};pending=[oid]
@@ -68,7 +86,7 @@ class PartialRenameTests(unittest.TestCase):
         self.assertIn('Catalog.RenamedCatalog',content.read_text(encoding='utf-8-sig'))
 
     def test_registration_rename_preserves_native_root_unless_its_properties_change(self):
-        import ibcmd_backend
+        import cf_records
         import xml_namespaces
 
         root = self.case.ids['Configuration']
@@ -76,7 +94,7 @@ class PartialRenameTests(unittest.TestCase):
         dto, compiled = self.model.prepare()
         self.assertIn(root, compiled['preserved_body_ids'])
         self.assertNotIn(root, dto['changed_ids'])
-        records = ibcmd_backend.read_records(compiled['compiled_cf'], {root, 'versions'})
+        records = cf_records.read_records(compiled['compiled_cf'], {root, 'versions'})
         self.assertEqual(records[root], self.case.image[root])
         self.assertEqual(repository_cache.versions(records['versions'])[root],
                          repository_cache.versions(self.case.image['versions'])[root])
@@ -101,7 +119,7 @@ class PartialRenameTests(unittest.TestCase):
         self.assertFalse(self.model.fixture.compile(True)['has_changes'])
 
     def test_common_form_rename_updates_homepage_only_in_basis(self):
-        import ibcmd_backend
+        import cf_records
         import native_resource_references
 
         oid=self.case.ids['CommonForm']
@@ -116,7 +134,7 @@ class PartialRenameTests(unittest.TestCase):
         packet=self.model.verify_packet(dto,compiled)
         self.assertFalse(dto['new_ids'] or dto['removed_ids'])
         self.assertEqual(native.val(packet[oid][0][0][9]),new.stem)
-        records=ibcmd_backend.read_records(compiled['compiled_cf'],{key,'versions'})
+        records=cf_records.read_records(compiled['compiled_cf'],{key,'versions'})
         self.assertEqual(records[key],original)
         self.assertEqual(repository_cache.versions(records['versions'])[key],version)
         self.assertNotIn(key,compiled['changed_records'])
@@ -128,7 +146,7 @@ class PartialRenameTests(unittest.TestCase):
         self.assertFalse(self.model.fixture.compile(True)['has_changes'])
 
     def test_subsystem_rename_updates_main_section_only_in_basis(self):
-        import ibcmd_backend
+        import cf_records
         import native_resource_references
 
         oid,*_=self.add_nested_subsystems()
@@ -154,7 +172,7 @@ class PartialRenameTests(unittest.TestCase):
         packet=self.model.verify_packet(dto,compiled)
         self.assertFalse(dto['new_ids'] or dto['removed_ids'])
         self.assertEqual(native.val(packet[oid][0][0][9]),new.stem)
-        records=ibcmd_backend.read_records(compiled['compiled_cf'],{key,'versions'})
+        records=cf_records.read_records(compiled['compiled_cf'],{key,'versions'})
         self.assertEqual(records[key],original)
         self.assertEqual(repository_cache.versions(records['versions'])[key],version)
         self.assertNotIn(key,compiled['changed_records'])
@@ -166,7 +184,7 @@ class PartialRenameTests(unittest.TestCase):
         self.assertFalse(self.model.fixture.compile(True)['has_changes'])
 
     def test_renamed_selectors_in_main_section_only_in_basis(self):
-        import ibcmd_backend
+        import cf_records
         import native_resource_references
         import xml_metadata_references
         import xml_namespaces
@@ -228,7 +246,7 @@ class PartialRenameTests(unittest.TestCase):
         self.assertFalse(dto['new_ids'] or dto['removed_ids'])
         for kind,oid in ids.items():
             self.assertEqual(native.val(packet[oid][0][0][9]),'Renamed'+kind)
-        records=ibcmd_backend.read_records(compiled['compiled_cf'],{key,'versions'})
+        records=cf_records.read_records(compiled['compiled_cf'],{key,'versions'})
         self.assertEqual(records[key],original)
         self.assertEqual(repository_cache.versions(records['versions'])[key],version)
         self.assertNotIn(key,compiled['changed_records'])
@@ -301,7 +319,7 @@ class PartialRenameTests(unittest.TestCase):
         return catalog,commands,declaration,edited_owner,edited_path,path
 
     def verify_inline_commands_in_frozen_interface(self, *, rename_owner, owned_interface=False):
-        import ibcmd_backend
+        import cf_records
         import native_resource_references
         import xml_metadata_references
         import xml_namespaces
@@ -349,7 +367,7 @@ class PartialRenameTests(unittest.TestCase):
         self.assertEqual(native.val(packet[owner][0][0][9]),final_owner)
         if not rename_owner:
             self.assertIn(edited_owner,packet)
-        records=ibcmd_backend.read_records(compiled['compiled_cf'],{key,'versions'}|command_modules.keys())
+        records=cf_records.read_records(compiled['compiled_cf'],{key,'versions'}|command_modules.keys())
         self.assertEqual(compiled['projected_command_interfaces'],{key:path})
         self.assertEqual(records[key],original)
         versions=repository_cache.versions(records['versions'])
@@ -580,7 +598,7 @@ class PartialRenameTests(unittest.TestCase):
 
     def test_swapped_names_rebind_only_submitted_whole_consumers(self):
         import json
-        import ibcmd_backend
+        import cf_records, ibcmd_backend
         import metadata_type_references
         import native_resource_references
         import native_streams
@@ -620,7 +638,7 @@ class PartialRenameTests(unittest.TestCase):
         try:
             ignored,compilation=self.model.prepare()
             self.assertFalse({constant,exchange}&set(ignored['changed_ids']))
-            image=ibcmd_backend.read_records(compilation['compiled_cf'],{constant,stream,'versions'})
+            image=cf_records.read_records(compilation['compiled_cf'],{constant,stream,'versions'})
             self.assertEqual({key:image[key] for key in source},source)
             retained=repository_cache.versions(image['versions'])
             self.assertEqual({key:retained[key] for key in source},{key:versions[key] for key in source})
@@ -721,7 +739,7 @@ class PartialRenameTests(unittest.TestCase):
             self.assertFalse(self.model.fixture.compile(True)['has_changes'])
 
     def test_catalog_with_owned_form_relocates_descendant_paths_and_protocol_descriptors(self):
-        import ibcmd_backend
+        import cf_records
 
         oid,form,_=self.model.add_catalog_with_form();dto,compiled=self.model.prepare();self.model.advance(dto,compiled)
         before=metadata_context.context_objects(self.case.data['context']);old,new=self.rename(oid,'RenamedOwner')
@@ -732,7 +750,7 @@ class PartialRenameTests(unittest.TestCase):
         stream = form+'.0'
         self.assertNotIn(stream,compiled['changed_records'])
         self.assertNotIn(stream,sent[form][2])
-        records = ibcmd_backend.read_records(compiled['compiled_cf'],{stream,'versions'})
+        records = cf_records.read_records(compiled['compiled_cf'],{stream,'versions'})
         self.assertEqual(records[stream],self.case.image[stream])
         self.assertEqual(repository_cache.versions(records['versions'])[stream],
                          repository_cache.versions(self.case.image['versions'])[stream])
@@ -756,7 +774,7 @@ class PartialRenameTests(unittest.TestCase):
     def test_document_rename_omits_only_the_unchanged_form(self):
         self.verify_document_rename_with_form()
 
-    def test_catalog_rename_omits_only_unchanged_forms_with_derived_paths(self):
+    def rename_catalog_with_two_forms(self):
         from test_repository_cache import context,snapshot
 
         owner, first, declaration = self.model.add_catalog_with_form()
@@ -776,6 +794,120 @@ class PartialRenameTests(unittest.TestCase):
             self.case.data['snapshots'][oid] = snapshot(oid,docs,self.case.image[oid],streams)
 
         _, renamed = self.rename(owner,'RenamedCatalogWithTwoForms')
+        return owner, first, second, renamed
+
+    def test_sparse_rename_retains_one_branch_and_includes_the_explicit_form_edit(self):
+        owner, first, second, renamed = self.rename_catalog_with_two_forms()
+        forms = renamed.with_suffix('')/'Forms'
+        layout = forms/'Second/Ext/Form.xml'
+        layout.write_bytes(layout.read_bytes().replace(b'<AutoCommandBar',b'<AutoTitle>false</AutoTitle><AutoCommandBar',1))
+        packet, compiled = self.prepare_without_branches(*self.model.prepare(), [first],
+                                                         [forms/'Main.xml', forms/'Main'])
+        self.assertEqual(set(packet['changed_ids']), {owner, second})
+        self.assertEqual(packet['review']['implicit_catalog_form_ids'], [first])
+        self.assertIn(second+'.0', compiled['changed_records'])
+        self.assertNotIn(first+'.0', compiled['changed_records'])
+        self.model.advance(packet, compiled)
+        self.assertFalse(self.model.fixture.compile(True)['has_changes'])
+
+    def test_sparse_rename_rejects_competing_old_child_resource(self):
+        _, _, _, renamed = self.rename_catalog_with_two_forms()
+        forms = renamed.with_suffix('')/'Forms'
+        (forms/'Main.xml').unlink()
+        layout = forms/'Main/Ext/Form.xml'
+        stale = renamed.parent/'NewStoredCatalog/Forms/Main/Ext/Form.xml'
+        stale.parent.mkdir(parents=True,exist_ok=True)
+        stale.write_bytes(layout.read_bytes().replace(b'<AutoCommandBar',b'<AutoTitle>true</AutoTitle><AutoCommandBar',1))
+        layout.write_bytes(layout.read_bytes().replace(b'<AutoCommandBar',b'<AutoTitle>false</AutoTitle><AutoCommandBar',1))
+        with self.assertRaisesRegex(ValueError, 'Missing or inconsistent new partial declaration'):
+            self.model.fixture.compile(True)
+
+    def test_sparse_rename_with_only_the_edited_layout(self):
+        self.verify_sparse_rename_resource('layout')
+
+    def test_sparse_rename_with_only_the_edited_module(self):
+        self.verify_sparse_rename_resource('module')
+
+    def test_sparse_rename_binds_nested_attachment_after_registration(self):
+        owner, form, definition = self.model.add_catalog_with_form()
+        ext = definition.with_suffix('')/'Ext'
+        (ext/'Help.xml').write_bytes(
+            b'<Help xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.21"><Page>ru</Page></Help>')
+        (ext/'Help/_files').mkdir(parents=True)
+        (ext/'Help/_files/note.bin').write_bytes(b'old attachment')
+        (ext/'Help/ru.html').write_bytes(xml_compare.HELP_DOCTYPE+b'<html><body>First page</body></html>')
+        (ext/'Form').mkdir(exist_ok=True)
+        (ext/'Form/Module.bsl').write_bytes(b'// Retained form module')
+        self.model.advance(*self.model.prepare())
+        layout, help_key = form+'.0', form+'.1'
+        versions = {key:self.case.coverage['entries'][key]['version'] for key in (layout,help_key)}
+        original_layout = self.case.image[layout]
+        _, renamed = self.rename(owner, 'RenamedCatalog')
+        declaration = renamed.with_suffix('')/'Forms/Main.xml'
+        ext = declaration.with_suffix('')/'Ext'
+        attachment = ext/'Help/_files/note.bin'
+        attachment.write_bytes(b'edited attachment')
+        control, expanded = self.model.prepare()
+        before = self.model.verify_packet(control, expanded)
+        omitted = [declaration, ext/'Form.xml', ext/'Form/Module.bsl', ext/'Help.xml', ext/'Help/ru.html']
+        expected = {p.relative_to(self.case.working).as_posix():p.read_bytes() for p in omitted+[attachment]}
+        for path in omitted:
+            path.unlink()
+        dto, compiled = self.model.prepare()
+        sent = self.model.verify_packet(dto, compiled)
+        self.assertEqual(set(compiled['inherited_relocation_files']),
+                         {p.relative_to(self.case.working).as_posix() for p in omitted})
+        self.assertEqual(set(compiled['changed_records']), {owner,help_key})
+        self.assertEqual(set(sent[form][2]), {help_key})
+        self.assertEqual({k:v[1:] for k,v in sent.items()}, {k:v[1:] for k,v in before.items()})
+        self.assertEqual({r['id'] for r in dto['requested']}, {r['id'] for r in control['requested']})
+        result = self.model.advance(dto, compiled)
+        self.assertEqual(self.case.image[layout], original_layout)
+        self.assertEqual(self.case.coverage['entries'][layout]['version'], versions[layout])
+        self.assertNotEqual(self.case.coverage['entries'][help_key]['version'], versions[help_key])
+        for name, content in expected.items():
+            saved = Path(result['baseline_directory'])/name
+            self.assertTrue(xml_compare.file_equal(name, content, saved.read_bytes()), name)
+        self.assertFalse(self.model.fixture.compile(True)['has_changes'])
+
+    def verify_sparse_rename_resource(self, edit):
+        owner, form, definition = self.model.add_catalog_with_form()
+        module = definition.with_suffix('')/'Ext/Form/Module.bsl'
+        module.parent.mkdir(parents=True, exist_ok=True)
+        module.write_bytes(b'// Initial module')
+        self.model.advance(*self.model.prepare())
+        _, renamed = self.rename(owner, 'RenamedCatalog')
+        declaration = renamed.with_suffix('')/'Forms/Main.xml'
+        layout = declaration.with_suffix('')/'Ext/Form.xml'
+        module = layout.with_suffix('')/'Module.bsl'
+        if edit == 'layout':
+            layout.write_bytes(layout.read_bytes().replace(b'<AutoCommandBar',b'<AutoTitle>false</AutoTitle><AutoCommandBar',1))
+            missing = module
+        else:
+            module.write_bytes(b'// Form module change')
+            missing = layout
+        full, expanded = self.model.prepare()
+        control = self.model.verify_packet(full, expanded)
+        expected = {path.relative_to(self.case.working).as_posix():path.read_bytes()
+                    for path in (declaration, layout, module)}
+        declaration.unlink()
+        missing.unlink()
+        packet, compiled = self.model.prepare()
+        sent = self.model.verify_packet(packet, compiled)
+        self.assertEqual(set(compiled['inherited_relocation_files']),
+                         {p.relative_to(self.case.working).as_posix() for p in (declaration, missing)})
+        self.assertEqual(set(sent), {owner, form})
+        self.assertEqual(set(sent[form][2]), {form+'.0'})
+        self.assertEqual({key:value[1:] for key,value in control.items()},
+                         {key:value[1:] for key,value in sent.items()})
+        self.assertEqual({row['id'] for row in full['requested']}, {row['id'] for row in packet['requested']})
+        result = self.model.advance(packet, compiled)
+        for path, raw in expected.items():
+            self.assertTrue(xml_compare.file_equal(path, raw, (Path(result['baseline_directory'])/path).read_bytes()))
+        self.assertFalse(self.model.fixture.compile(True)['has_changes'])
+
+    def test_catalog_rename_omits_only_unchanged_forms_with_derived_paths(self):
+        owner, first, second, renamed = self.rename_catalog_with_two_forms()
         dto, compiled = self.model.prepare()
         sent = self.model.verify_packet(dto,compiled)
         self.assertIn(owner,sent)
@@ -865,6 +997,18 @@ class PartialRenameTests(unittest.TestCase):
         finally:
             path.write_bytes(layout)
 
+        if platform is None:
+            import json
+            import partial_structure_preparation
+
+            dto, compiled = self.prepare_without_branches(dto, compiled, [form], [renamed.with_suffix('')])
+            review_path = Path(compiled['review_file'])
+            review = json.loads(review_path.read_bytes())
+            review['frozen_branch_ids'].append(owner)
+            with self.assertRaisesRegex(ValueError, 'review differs'):
+                partial_structure_preparation.reviewed_structure(
+                    review, self.case.coverage, Path(self.case.basis['baseline_directory']),
+                    review_path.parent/'submitted', source=self.case.cache.load_state()[1])
         self.model.advance(dto,compiled)
         self.assertIn('/RenamedDocumentWithForm/',self.case.coverage['objects'][form]['definition']['path'])
         self.assertFalse(self.model.fixture.compile(True)['has_changes'])
@@ -1130,7 +1274,7 @@ class PartialRenameTests(unittest.TestCase):
         from xml.etree import ElementTree as ET
         from test_business_process_flowchart import flowchart_xml
         from test_template_resources import appearance_xml, schema_xml, spreadsheet_xml
-        import ibcmd_backend
+        import cf_records
         import xml_namespaces
 
         owner = self.case.ids['Catalog']
@@ -1271,7 +1415,7 @@ class PartialRenameTests(unittest.TestCase):
                     (self.case.working/target_binary).unlink()
                 dto, compiled = self.model.prepare()
                 self.model.verify_packet(dto,compiled)
-                final = ibcmd_backend.read_records(Path(compiled['compiled_cf']),{binary_id})
+                final = cf_records.read_records(Path(compiled['compiled_cf']),{binary_id})
                 self.assertEqual(final[binary_id],bodies[binary_id])
                 self.assertFalse(any(row['name']==binary_id+'.0' for row in dto['externals']))
                 self.assertFalse(compiled['added_records'] or compiled['removed_records'])
@@ -1419,6 +1563,15 @@ class PartialRenameTests(unittest.TestCase):
             path=Path(self.case.basis['baseline_directory'])/new_path
             self.assertIn('cfg:CatalogObject.RenamedTypedOwner',path.read_text(encoding='utf-8-sig'))
             self.assertFalse(self.model.fixture.compile(True)['has_changes'])
+
+    def test_sparse_rename_retains_nested_subsystem_declarations(self):
+        owner, *children = self.add_nested_subsystems()
+        _, renamed = self.rename(owner, 'RenamedBranch')
+        packet, compiled = self.prepare_without_branches(*self.model.prepare(), children, [renamed.with_suffix('')])
+        self.model.advance(packet, compiled)
+        for child in children:
+            self.assertIn('/RenamedBranch/', self.case.coverage['objects'][child]['definition']['path'])
+        self.assertFalse(self.model.fixture.compile(True)['has_changes'])
 
     def add_nested_subsystems(self):
         import json
@@ -2157,7 +2310,7 @@ class PartialRenameTests(unittest.TestCase):
         return role,rights
 
     def test_role_rights_use_native_catalog_form_and_subsystem_context(self):
-        import ibcmd_backend
+        import cf_records
         import role_rights_native
 
         top,middle,leaf=self.add_nested_subsystems()
@@ -2200,7 +2353,7 @@ class PartialRenameTests(unittest.TestCase):
                 self.assertEqual(body,source_bodies[oid])
                 self.assertEqual(role_rights_native.file_references(streams[key]),{dependency})
                 self.assertEqual(native.metadata_relations(docs[0][14])[dependency],0)
-            self.assertEqual(ibcmd_backend.read_records(Path(compiled['compiled_cf']),hidden),
+            self.assertEqual(cf_records.read_records(Path(compiled['compiled_cf']),hidden),
                              {oid:source_bodies[oid] for oid in hidden})
             self.model.advance(dto,compiled)
 
@@ -2454,7 +2607,7 @@ class PartialRenameTests(unittest.TestCase):
     def test_role_rights_use_native_catalog_members_without_catalog_xml(self):
         import base64,json,zlib
         from xml.etree import ElementTree as E
-        import ibcmd_backend,role_rights_native,xml_namespaces
+        import cf_records,role_rights_native,xml_namespaces
 
         catalog=self.case.ids['Catalog']
         self.materialize([catalog])
@@ -2524,7 +2677,7 @@ class PartialRenameTests(unittest.TestCase):
                 self.assertIn(catalog,native.metadata_relations(docs[0][14]))
             restriction_field=compiled['role_rights_context'][restricted+'.0']['after'][alias+'.Attribute.'+field_name]
             self.assertEqual(restriction_field['reference_id'],field)
-            self.assertEqual(ibcmd_backend.read_records(Path(compiled['compiled_cf']),{catalog})[catalog],original)
+            self.assertEqual(cf_records.read_records(Path(compiled['compiled_cf']),{catalog})[catalog],original)
             self.model.advance(dto,compiled)
 
             direct=alias+'.Attribute.'+field_name
@@ -2552,7 +2705,7 @@ class PartialRenameTests(unittest.TestCase):
     def test_role_rights_use_native_document_without_document_xml(self):
         import base64,json,zlib
         from xml.etree import ElementTree as E
-        import ibcmd_backend,role_rights_native,xml_namespaces
+        import cf_records,role_rights_native,xml_namespaces
         from test_partial_inline import tabular_section
 
         document,definition=next((oid,row['definition']) for oid,row in self.case.coverage['objects'].items()
@@ -2617,7 +2770,7 @@ class PartialRenameTests(unittest.TestCase):
                 self.assertIn(document,native.metadata_relations(docs[0][14]))
             restriction_field=compiled['role_rights_context'][restricted+'.0']['after'][base+'.Attribute.'+attribute_name]
             self.assertEqual(restriction_field['reference_id'],attribute.get('uuid'))
-            self.assertEqual(ibcmd_backend.read_records(Path(compiled['compiled_cf']),{document})[document],original)
+            self.assertEqual(cf_records.read_records(Path(compiled['compiled_cf']),{document})[document],original)
 
     def test_information_register_create_change_field_type_rename_and_remove(self):
         from xml.etree import ElementTree as ET
@@ -2765,7 +2918,7 @@ class PartialRenameTests(unittest.TestCase):
 
     def check_partial_role_rename(self, *, edit=False, rename_owner=False, conflict=False, opaque=False):
         from contextlib import nullcontext
-        import ibcmd_backend
+        import cf_records
         import partial_preparation
         import partial_refresh
         import role_rights_native
@@ -2833,7 +2986,7 @@ class PartialRenameTests(unittest.TestCase):
         path.write_text(xml_namespaces.render(tree, raw, scopes), encoding='utf-8')
         dto, compiled = self.model.prepare()
         sent = self.model.verify_packet(dto, compiled)
-        image = ibcmd_backend.read_records(compiled['compiled_cf'], {role, stream, 'versions'})
+        image = cf_records.read_records(compiled['compiled_cf'], {role, stream, 'versions'})
         self.assertEqual(image[role], before[role])
         self.assertEqual(role_rights_native.file_references(image[stream]), {register, field_id})
         self.assertEqual(set(sent), {register, role} if edit else {register})
@@ -2908,7 +3061,7 @@ class PartialRenameTests(unittest.TestCase):
 
     def test_role_rights_use_native_information_register_fields(self):
         from xml.etree import ElementTree as E
-        import ibcmd_backend,role_rights_native,xml_namespaces
+        import cf_records,role_rights_native,xml_namespaces
 
         self.materialize([self.case.ids['Configuration']])
         register,name,path=fixtures.add_information_register(self.case.working/'Configuration.xml')
@@ -2968,7 +3121,7 @@ class PartialRenameTests(unittest.TestCase):
                 key=role+'.0';docs,_,streams=sent[role]
                 self.assertEqual(role_rights_native.file_references(streams[key]),references)
                 self.assertIn(register,native.metadata_relations(docs[0][14]))
-            self.assertEqual(ibcmd_backend.read_records(Path(compiled['compiled_cf']),{register})[register],original)
+            self.assertEqual(cf_records.read_records(Path(compiled['compiled_cf']),{register})[register],original)
             self.model.advance(dto,compiled)
 
             key=restricted+'.0'
@@ -2986,7 +3139,7 @@ class PartialRenameTests(unittest.TestCase):
 
     def test_role_rights_use_native_accumulation_register_fields(self):
         from xml.etree import ElementTree as E
-        import ibcmd_backend,metadata_structure,role_rights_native,xml_namespaces
+        import cf_records,metadata_structure,role_rights_native,xml_namespaces
 
         self.materialize([self.case.ids['Configuration']])
         fixture=Path(__file__).parent/'fixtures/ibcmd_indexes/AccumulationRegisterAggregatesOwner.xml'
@@ -3052,11 +3205,11 @@ class PartialRenameTests(unittest.TestCase):
                 key=role+'.0';docs,_,streams=sent[role]
                 self.assertEqual(role_rights_native.file_references(streams[key]),references)
                 self.assertIn(register,native.metadata_relations(docs[0][14]))
-            self.assertEqual(ibcmd_backend.read_records(Path(compiled['compiled_cf']),{register})[register],original)
+            self.assertEqual(cf_records.read_records(Path(compiled['compiled_cf']),{register})[register],original)
 
     def test_role_rights_use_native_accounting_register_and_chart_context(self):
         from xml.etree import ElementTree as E
-        import compiled_graph,ibcmd_backend,metadata_structure,native_object_profiles,role_rights_native,xml_namespaces
+        import compiled_graph,cf_records,metadata_structure,native_object_profiles,role_rights_native,xml_namespaces
         from test_account_standard_table import AccountStandardTableTests
 
         self.materialize([self.case.ids['Configuration']])
@@ -3156,12 +3309,12 @@ class PartialRenameTests(unittest.TestCase):
                 key=role+'.0';docs,_,streams=sent[role]
                 self.assertEqual(role_rights_native.file_references(streams[key]),references)
                 self.assertIn(register,native.metadata_relations(docs[0][14]))
-            self.assertEqual(ibcmd_backend.read_records(Path(compiled['compiled_cf']),opaque),original)
+            self.assertEqual(cf_records.read_records(Path(compiled['compiled_cf']),opaque),original)
 
     def test_role_rights_use_native_calculation_register_and_plan(self):
         from unittest.mock import patch
         from xml.etree import ElementTree as E
-        import calculation_register_search,ibcmd_backend
+        import calculation_register_search,cf_records, ibcmd_backend
         import role_rights_native,xml_namespaces
 
         self.materialize([self.case.ids['Configuration']])
@@ -3245,7 +3398,7 @@ class PartialRenameTests(unittest.TestCase):
                     key=role+'.0';docs,_,streams=sent[role]
                     self.assertEqual(role_rights_native.file_references(streams[key]),references)
                     self.assertIn(register,native.metadata_relations(docs[0][14]))
-                self.assertEqual(ibcmd_backend.read_records(Path(compiled['compiled_cf']),opaque),original)
+                self.assertEqual(cf_records.read_records(Path(compiled['compiled_cf']),opaque),original)
                 if not hide:
                     self.assertEqual(context_flags,['Use'])
                     self.assertNotIn(register_path,compiled['changed_files'])
@@ -3650,7 +3803,7 @@ class PartialRenameTests(unittest.TestCase):
 
     def test_rename_relocates_verified_declaration_below_an_opaque_intermediate_owner(self):
         from unittest import mock
-        import ibcmd_backend,partial_compilation
+        import cf_records,partial_compilation
 
         top,middle,leaf=self.add_nested_subsystems()
         with self.model.hide_from_export({middle}):
@@ -3692,11 +3845,11 @@ class PartialRenameTests(unittest.TestCase):
 
             def alter_an_unselected_record(compiler,source,output,*args,**kwargs):
                 compile_records(compiler,source,output,*args,**kwargs)
-                image,_=ibcmd_backend.record_fingerprints(output)
+                image,_=cf_records.record_fingerprints(output)
                 candidate=output.with_name('altered.cf')
                 changed=previous[middle].replace(b'CRS nested subsystem edit',b'Unexpected compile side effect')
                 self.assertNotEqual(changed,previous[middle])
-                ibcmd_backend.replace_records(output,candidate,{middle:changed},expected_source=image)
+                cf_records.replace_records(output,candidate,{middle:changed},expected_source=image)
                 candidate.replace(output)
 
             with mock.patch.object(partial_compilation,'compile_records',alter_an_unselected_record):
@@ -3843,12 +3996,12 @@ class PartialRenameTests(unittest.TestCase):
         self.assertFalse(self.model.fixture.compile(True)['has_changes'])
 
     def test_readback_must_confirm_new_name_and_descriptor_even_with_matching_body(self):
-        import commit_artifacts,ibcmd_backend
+        import commit_artifacts,cf_records
         from test_repository_cache import snapshot
         oid=self.case.ids['Catalog'];original=metadata_context.context_objects(self.case.data['context'])[oid]
         self.rename(oid,'RenamedCatalog');dto,compiled=self.model.prepare();sent=self.model.verify_packet(dto,compiled)
         docs,body,_=sent[oid];saved=fixtures.source_docs(docs);proof=next(row for row in dto['verification'] if row['id']==oid)
-        image=ibcmd_backend.read_cf(Path(compiled['compiled_cf']));streams={native.val(key):image[native.val(key)] for key in saved[0][11][1::2]}
+        image=cf_records.read_cf(Path(compiled['compiled_cf']));streams={native.val(key):image[native.val(key)] for key in saved[0][11][1::2]}
         for index in (9,15):
             wrong=copy.deepcopy(saved);wrong[0][index]=copy.deepcopy(original[0][index])
             if native.val(wrong[0][index])==native.val(saved[0][index]):wrong[0][index]=native.atom('unexpected descriptor',True)

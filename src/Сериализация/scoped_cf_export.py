@@ -1,33 +1,74 @@
-"""Stock CF export over addressed records, without a complete source CF."""
+"""Stock CF exports over addressed records or retained declaration context."""
 from collections import Counter
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as E
-import configuration_export,export_coverage,ibcmd_backend,native_metadata as native
+import configuration_export,export_coverage,cf_records, ibcmd_backend
 import native_predefined_reader,native_resource_references,native_streams
 import object_view_context,repository_cache,resource_limits as limits
 import xml_compare
 
 
-def selected(executable,platform,image,oid,keys,plan,descriptions,*,kind,definition,expected_name=None,
-             project_root=False,exact_streams=(),inverse_streams=(),declarations=None,native_owner_xml=None):
-    """Use full CF discovery on just the addressed records and their context."""
-    required={oid}|set(keys);members=dict(image)
-    aggregate=oid+'.3' if kind=='AccumulationRegister' and oid+'.3' in keys else None
-    if project_root:
+@contextmanager
+def recovery_export(compiler, source, platform, rows, versions, replacements):
+    """Keep declarations for reference resolution, dropping only unselected streams."""
+    dropped = {key for key in rows if '.' in key and key not in replacements}
+    updates = dict(replacements)
+    updates['versions'] = repository_cache.version_bytes(
+        {key: value for key, value in versions.items() if key not in dropped})
+    with TemporaryDirectory(prefix='native-export-recovery-', dir=compiler.work) as temporary:
+        projection, output = Path(temporary)/'source.cf', Path(temporary)/'xml'
+        cf_records.replace_records(source, projection, updates, dropped, file_backed=True)
+        report = compiler._stock_export(projection, output, platform, allow_partial=True, indexed=False)
+        yield projection, output, report['export']['storage']['entries']
+
+
+def scoped_members(image, platform, *, root=None, versions=None):
+    """Keep the original stamps and only registrations backed by the selected bodies."""
+    members = dict(image)
+    if root is not None:
         import native_collections
-        if kind!='Configuration':raise ValueError('Scoped root projection requires a configuration declaration')
-        members[oid]=native_collections.project_root_members(image[oid],oid,platform,image)
-    versions=repository_cache.versions(members['versions'])
-    versions={key:value for key,value in versions.items() if key in members or key==''}
-    if not members.keys()<=versions.keys():raise ValueError('Scoped CF export lacks source version stamps')
-    members['versions']=native.text_bytes([[native.atom(1),native.atom(len(versions))]+[
-        atom for key,value in sorted(versions.items()) for atom in (native.atom(key,True),native.atom(value))]])
+        members[root] = native_collections.project_root_members(image[root], root, platform, image)
+    if versions is None:
+        versions = repository_cache.versions(image['versions'])
+    required = members.keys() | {'versions'}
+    if not required <= versions.keys():
+        raise ValueError('Scoped CF export lacks source version stamps')
+    members['versions'] = repository_cache.version_bytes(
+        {key: versions[key] for key in required | {''} if key in versions})
+    return members
+
+
+def selected(executable,platform,image,oid,keys,plan,descriptions,*,kind,definition,expected_name=None,
+             project_root=False,exact_streams=(),inverse_streams=(),declarations=None,native_owner_xml=None,
+             extension_root=None):
+    """Use full CF discovery on just the addressed records and their context."""
+    required={oid}|set(keys)
+    aggregate=oid+'.3' if kind=='AccumulationRegister' and oid+'.3' in keys else None
+    if project_root and kind!='Configuration':raise ValueError('Scoped root projection requires a configuration declaration')
+    members=scoped_members(image,platform,root=oid if project_root else None)
     with ibcmd_backend.Compiler(dict(compiler=dict(backend='ibcmd',executable=str(executable)),compiler_timeout_seconds=120),base_free=True) as compiler:
-        source=compiler.work/'fragment.cf';target=compiler.work/'xml';ibcmd_backend.write_cf(source,members)
-        report=compiler.export_configuration(source,target,platform)
+        target=compiler.work/'xml'
+        if extension_root is None:
+            source=compiler.work/'fragment.cf'
+            cf_records.write_cf(source,members)
+            report=compiler.export_configuration(source,target,platform)
+        else:
+            import extension_image
+            import extension_preparation
+
+            source=compiler.work/'fragment.cfe'
+            members={key:value for key,value in members.items() if key not in {'root','version','versions'}}
+            extension_image.write_compiler_scope(source,members,extension_root,platform)
+            _,report=extension_preparation.reverse_export(compiler,source,platform,target)
         rows={}
         for row in report['export']['storage']['entries']:
             key=row['logical_key']
-            if key in rows or key not in members:raise ValueError('Scoped CF export changed its input inventory')
+            manifest=(extension_root is not None and key=='configinfo'
+                      and row['disposition']=='supported' and not row['outputs'])
+            if key in rows or (key not in members and not manifest):
+                raise ValueError('Scoped CF export changed its input inventory')
             rows[key]=row
         if not required<=rows.keys():raise ValueError('Scoped CF export did not report every selected record')
         opaque_owner=(native_owner_xml is not None and bool(keys) and rows[oid]['disposition']=='opaque' and not rows[oid]['outputs'])

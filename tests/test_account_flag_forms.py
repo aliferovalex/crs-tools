@@ -135,7 +135,7 @@ class AccountFlagFormsTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_recovery_preserves_chart_flags_and_other_exported_files(self):
-        import ibcmd_backend
+        import cf_records, ibcmd_backend
         import resource_limits
         import xml_compare
 
@@ -148,7 +148,7 @@ class AccountFlagFormsTests(unittest.TestCase):
                     work=compiler.work/name
                     work.mkdir()
                     source=work/'native.cf'
-                    ibcmd_backend.write_cf(source,{key:value.encode('utf-8-sig') for key,value in case['image'].items()})
+                    cf_records.write_cf(source,{key:value.encode('utf-8-sig') for key,value in case['image'].items()})
                     digest=resource_limits.file_digest(source)
                     baseline=work/'stock'
                     original=compiler._stock_export(source,baseline,platform,allow_partial=True,indexed=False)
@@ -259,7 +259,7 @@ class AddressedFlagReplacementTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
 class TypedAccountingFlagPlacementTests(unittest.TestCase):
     def test_complete_packet_creates_typed_flags_and_renames_one_form_field(self):
-        import ibcmd_backend
+        import cf_records, ibcmd_backend
         import shutil
         import xml_namespaces
         from test_configuration_commit import CompleteStandaloneTests
@@ -277,7 +277,7 @@ class TypedAccountingFlagPlacementTests(unittest.TestCase):
         config=dict(compiler=dict(backend='ibcmd',executable=model.executable))
         with ibcmd_backend.Compiler(config,base_free=True) as compiler:
             cf=compiler.work/'fixture.cf'
-            ibcmd_backend.write_cf(cf,{key:value.encode('utf-8-sig') for key,value in sample['image'].items()})
+            cf_records.write_cf(cf,{key:value.encode('utf-8-sig') for key,value in sample['image'].items()})
             folder=compiler.work/'xml'
             compiler.export_configuration(cf,folder,model.state['platform'])
             for row in sample['records']:

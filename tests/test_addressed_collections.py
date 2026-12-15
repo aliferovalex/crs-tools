@@ -3,7 +3,7 @@ import os,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import ibcmd_backend,metadata_identifiers,native_metadata as native,native_collections
+import cf_records, ibcmd_backend,metadata_identifiers,native_metadata as native,native_collections
 import object_bootstrap,object_xml_changes,xml_namespaces
 import test_object_lifecycle as fixture
 from test_partial_structure_preparation import packet_objects,source_docs
@@ -54,7 +54,7 @@ class AddressedCollectionTests(unittest.TestCase):
             self.assertFalse(any(row['owner_id']==form for row in streams),'Unchanged referenced form layout was requested')
             return fetch(ids,streams)
         with mock.patch.object(life.model,'fetch',side_effect=bounded),\
-             mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
+             mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
             result=life.prepare()
         self.assertIn(form,result['review']['compilation_context']['object_ids'])
         self.assertNotIn(form+'.0',result['review']['compilation_context']['stream_names'])
@@ -76,7 +76,7 @@ class AddressedCollectionTests(unittest.TestCase):
             self.assertFalse(any(row['owner_id']==form for row in streams),'Referenced form layout requested')
             return fetch(ids,streams)
         with mock.patch.object(life.model,'fetch',side_effect=bounded),\
-             mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
+             mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
             result=life.prepare()
         self.assertEqual(result['review']['compiler'],'ibcmd-bootstrap-addressed-lifecycle')
         self.assertIn(form,result['review']['compilation_context']['object_ids'])
@@ -106,7 +106,7 @@ class AddressedCollectionTests(unittest.TestCase):
             self.assertNotIn(new,ids,'New form was read from the repository')
             return fetch(ids,streams)
         with mock.patch.object(life.model,'fetch',side_effect=bounded),\
-             mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
+             mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
             result=life.prepare()
         self.assertEqual(result['new_ids'],[new]);self.assertEqual(set(result['changed_ids']),{life.oid,form} if prepend else {life.oid})
         self.assertEqual(result['removed_ids'],[form] if replace else [])
@@ -125,9 +125,43 @@ class AddressedCollectionTests(unittest.TestCase):
         self.assertEqual(int(native.val(sent[result['new_ids'][0]][0][0][10])),0)
         self.assertEqual(int(native.val(sent[existing[0]][0][0][10])),1)
 
+    def test_addressed_move_replaces_retired_form_without_reading_retired_layout(self):
+        life=self.life;created=self.add_second_form()
+        kept,=created['new_ids']
+        life.promote_locally(created)
+        source=next(life.working.rglob('AnotherForm.xml'))
+        dest=source.with_name('AddressedForm.xml')
+        dest.write_bytes(source.read_bytes().replace(b'AnotherForm',b'AddressedForm'))
+        source.unlink()
+        layout=source.with_suffix('')/'Ext/Form.xml'
+        target=dest.with_suffix('')/'Ext/Form.xml'
+        target.parent.mkdir(exist_ok=True,parents=True)
+        layout.rename(target)
+        owner=life.working/life.model.name
+        raw=owner.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
+        children=tree[0].find(life.model.inline.q+'ChildObjects')
+        children.remove(next(node for node in children if node.text=='AnotherForm'))
+        owner.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
+        result=life.prepare();review=result['review']
+        removed,=result['removed_ids']
+        self.assertFalse(packet_objects(result)[kept][2])
+        self.assertNotIn(removed+'.0',review['compilation_context']['stream_names'])
+        name=dest.relative_to(life.working).as_posix()
+        self.assertEqual(review['reoccupied_paths'],[name])
+        self.assertIn('deleted file '+name+'\n',review['diff'])
+        self.assertEqual(review['file_moves'][name]['previous_path'],source.relative_to(life.working).as_posix())
+        self.assertFalse(review['file_moves'][target.relative_to(life.working).as_posix()]['content_changed'])
+
     def test_same_named_form_with_new_uuid_is_a_whole_replacement(self):
         result=self.add_second_form(replace=True);new=result['new_ids'][0]
         self.assertIn(new+'.0',packet_objects(result)[new][2])
+        review=result['review']
+        declaration,=(name for name in review['changed_files'] if name.endswith('/AddressedForm.xml'))
+        self.assertEqual(review['replaced_paths'],[declaration])
+        self.assertIn('deleted file '+declaration+'\n',review['diff'])
+        self.assertIn('added file '+declaration+'\n',review['diff'])
+        self.assertNotIn('deleted file '+declaration[:-4]+'/Ext/Form.xml',review['diff'])
+        self.assertFalse(review['deleted_files'])
         proof=next(row for row in result['verification'] if row['id']==self.life.oid)
         self.assertNotIn(result['removed_ids'][0],proof['relations']);self.assertIn(new,proof['relations'])
 
@@ -182,7 +216,7 @@ class AddressedCollectionTests(unittest.TestCase):
             return resource(context,key,**kwargs)
         with mock.patch.object(self.life.model,'fetch',side_effect=bounded),\
              mock.patch.object(object_bootstrap.Context,'resources',needed),\
-             mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
+             mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
             result=self.life.prepare()
         for key,(docs,body,streams) in packet_objects(result).items():
             if key not in self.forms.values():continue
@@ -246,7 +280,7 @@ class AddressedCollectionTests(unittest.TestCase):
             return declaration(context,key)
         with mock.patch.object(life.model,'fetch',side_effect=bounded),\
              mock.patch.object(object_bootstrap.Context,'declaration',known),\
-             mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete source CF was read')):
+             mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete source CF was read')):
             result=life.prepare()
         self.assertEqual(result['changed_ids'],[life.oid]);self.assertFalse(result['new_ids'] or result['removed_ids'])
         self.assertEqual(result['version_code'],'9.8.6');self.assertFalse(result['review']['complete_cf_required'])
@@ -272,7 +306,7 @@ class AddressedCollectionTests(unittest.TestCase):
             self.assertNotEqual(key,form,'Unchanged form XML must not be compiled')
             return declaration(context,key)
         with mock.patch.object(object_bootstrap.Context,'declaration',needed),\
-             mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete source CF was read')):
+             mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete source CF was read')):
             result=life.prepare()
         self.assertEqual(result['changed_ids'],[life.oid])
         proof=result['review']['compilation_context'];self.assertNotIn(form,proof['object_ids'])
@@ -291,11 +325,11 @@ class AddressedCollectionTests(unittest.TestCase):
         def omit(driver,*args):
             report=execute(driver,*args)
             if args[:2]==('cf','bootstrap'):
-                candidate=Path(args[3]);raw=ibcmd_backend.read_records(candidate,{life.oid})[life.oid]
+                candidate=Path(args[3]);raw=cf_records.read_records(candidate,{life.oid})[life.oid]
                 cls=metadata_identifiers.class_id('Constant');self.assertIn(cls.encode(),raw)
                 corrupted=raw.replace(cls.encode(),str(uuid.uuid4()).encode(),1)
-                entries,_=ibcmd_backend.record_fingerprints(candidate);target=candidate.with_name('bad-groups.cf')
-                ibcmd_backend.replace_records(candidate,target,{life.oid:corrupted},expected_source=entries);target.replace(candidate)
+                entries,_=cf_records.record_fingerprints(candidate);target=candidate.with_name('bad-groups.cf')
+                cf_records.replace_records(candidate,target,{life.oid:corrupted},expected_source=entries);target.replace(candidate)
             return report
         import packet_builder
         with mock.patch.object(ibcmd_backend.Compiler,'execute',omit),\
@@ -322,7 +356,7 @@ class AddressedCollectionTests(unittest.TestCase):
             self.assertNotEqual(key,form,'Unchanged form XML must not be compiled')
             return declaration(context,key)
         with mock.patch.object(object_bootstrap.Context,'declaration',needed),\
-             mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete source CF was read')):
+             mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete source CF was read')):
             result=life.prepare()
         self.assertEqual(result['review']['compiler'],'ibcmd-bootstrap-addressed-lifecycle')
         self.assertEqual(result['changed_ids'],[life.oid])

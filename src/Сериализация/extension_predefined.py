@@ -15,7 +15,7 @@ import export_coverage
 import export_snapshot
 import extension_assignments
 import extension_image
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import metadata_references
 import native_collections
 import native_metadata as native
@@ -229,8 +229,11 @@ def rebound_calculation_resources(original, target, records):
     return {routes[key]['path'] for key in matched}
 
 
-def resource_value_redirects(source, image, original, target, old, new):
-    """Resolve same-name replacements for resources with verified own providers."""
+def value_redirects(source, image, original, target, old, new):
+    """Resolve same-name enum and predefined replacements for bodies and streams."""
+    import extension_properties
+
+    redirects=extension_properties.enum_redirects(old,new)
     providers={}
     for oid in old.keys() & new.keys():
         prior,current=old[oid],new[oid]
@@ -247,10 +250,9 @@ def resource_value_redirects(source, image, original, target, old, new):
                 and not configuration_export.file_equal(path,original,target)):
             files[path]=target.get(path)
     if not files:
-        return {}
+        return redirects
     with extension_image.open_records(source,image) as records:
         values=predefined_rebinding.changes(old,providers,records,files,lambda _:records)
-    redirects={}
     for ref,row in values.items():
         record=providers[row['owner_id']]
         alias='cfg:'+record['kind']+'Ref.'+record['name']
@@ -413,7 +415,7 @@ def compile_streams(compiler, target, resources, platform, *, source_image):
         inputs,output=work/'xml',work/'predefined.cf'
         export_snapshot.write_files(inputs,files,exclusive=True)
         compiler.execute('cf','bootstrap',inputs,output,'--platform',platform,'--base-free')
-        with ibcmd_backend.open_cf_records(output,file_backed=True) as read:
+        with cf_records.open_cf_records(output,file_backed=True) as read:
             result={key:read(key)[1] for key in resources}
             routes={key:dict(owner_id=record['id'],path=record['route']['path'])
                     for key,record in resources.items() if record['kind']==CALCULATION}

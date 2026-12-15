@@ -5,7 +5,7 @@ from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 import agent_cli as cli,agent_mcp as mcp
 import test_object_lifecycle as fixture
-import native_metadata as native,partial_baseline,commit_artifacts,xml_namespaces,ibcmd_backend
+import native_metadata as native,partial_baseline,commit_artifacts,xml_namespaces,cf_records, ibcmd_backend
 import test_object_resources as resources
 import test_template_resources as templates
 
@@ -21,7 +21,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
             parent_id=native.val(m[3]),name=native.val(m[9]),version=int(native.val(m[5])),deleted=False))
         life.request=dict(life.request,object_id=oid,sources=life.case.sources,expected_version=int(native.val(m[5])))
 
-    def invoke(self,*,mcp_call=False,form_probe=False,scoped_donor=False,**options):
+    def invoke(self,*,mcp_call=False,revision_probe=False,scoped_donor=False,compact_append=False,final_override=None,**options):
         life=self.life;output=life.case.work/('public-'+uuid.uuid4().hex);calls=[];errors=[]
         params=dict(object_id=life.oid,expected_version=life.request['expected_version'],directory=str(life.working),output_directory=str(output),**options)
         config=dict(platform=life.request['platform'],ibcmd=life.request['executable'],url='tcp://127.0.0.1:1/fixture',
@@ -33,8 +33,15 @@ class AddressedAgentSourceTests(unittest.TestCase):
             if query['action']=='partial.sources':
                 result=life.model.fetch(query['params']['snapshot_ids'],query['params']['streams'])
                 if not query['params'].get('include_context',True):result.pop('context')
+                if query['params'].get('include_inventory'):
+                    result['inventory']=self.inventory()
+                    result['descriptions']={life.oid:result['inventory'][life.oid]}
             elif query['action']=='objects.check':
                 result={key:life.case.sources[key] for key in ('description','repository_id','repository_version')}
+                if compact_append:
+                    import repository_objects
+                    result['description']=repository_objects.public_description(self.inventory()[life.oid])
+                    result['description'].update(final_override or {})
             elif query['action']=='objects.sources' and scoped_donor:
                 self.assertEqual(query['params'],dict(object_id=life.oid,format='xml',scoped=True,
                     context_names=[],managed_form_stream_only=True))
@@ -58,7 +65,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
                 return dict(schema=1,ok=True,action=checked['action'],result=cli.backend(checked,config))
             except Exception as error:errors.append(repr(error));raise
         with mock.patch.object(cli,'python_repository_backend',side_effect=transport), \
-                mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('No complete source CF during addressed preparation')):
+                mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('No complete source CF during addressed preparation')):
             if mcp_call:
                 buffer=io.BytesIO();server=mcp.Server(execute,buffer)
                 try:
@@ -70,11 +77,15 @@ class AddressedAgentSourceTests(unittest.TestCase):
                 self.assertFalse(reply['isError'],errors or reply);result=reply['structuredContent']['result']
             else:result=execute(request)['result']
         self.assertFalse(result['captured'] or result['committed'])
-        if form_probe:
+        if revision_probe:
             probe=calls.pop(0)
             self.assertEqual(probe['action'],'partial.sources')
             self.assertEqual(probe['params'],dict(snapshot_ids=[life.oid],streams=[],include_context=False))
-        if scoped_donor:
+        if compact_append:
+            self.assertEqual([call['action'] for call in calls],['partial.sources','objects.check'])
+            self.assertEqual(calls[0]['params'],dict(snapshot_ids=[life.oid],streams=[],include_context=False,
+                include_inventory=True))
+        elif scoped_donor:
             self.assertEqual([call['action'] for call in calls],['objects.sources','objects.check'])
         else:
             self.assertTrue(calls);self.assertEqual(calls[0]['action'],'partial.sources')
@@ -87,6 +98,222 @@ class AddressedAgentSourceTests(unittest.TestCase):
         saved=commit_artifacts.artifact(output);life.assert_saved_readback(output,saved)
         streams={row['name'] for query in calls if query['action']=='partial.sources' for row in query['params']['streams']}
         return result,saved,streams|sourced
+
+    def inventory(self):
+        def token(value):
+            return uuid.UUID(value).bytes_le.hex()+'00000000'
+        result={}
+        for oid,docs in self.life.case.objects.items():
+            fields=list(map(native.val,docs[0][:11]))
+            result[oid]=dict(id=oid,class_id=fields[2],parent_id=fields[3],owner_id=fields[4],
+                version=int(fields[5]),own_version=int(fields[6]),original=token(fields[7]),local=token(fields[8]),
+                name=fields[9],pos=int(fields[10]),deleted=False)
+        return result
+
+    def test_catalog_append_with_module_matches_full_graph_from_root_only(self):
+        life=self.life
+        new,path=life.add_catalog()
+        module=path.with_suffix('')/'Ext/ObjectModule.bsl'
+        module.parent.mkdir(parents=True,exist_ok=True)
+        module.write_text('// New catalog module\n',encoding='utf-8-sig')
+        sent=self.compare_append('Catalog',life.model.oid,new)
+        self.assertIn(new+'.0',sent[new][2])
+
+    def test_document_append_with_form_matches_full_graph_from_root_only(self):
+        old,new,form,_=self.add_document_with_form(self.life.root_source())
+        sent=self.compare_append('Document',old,new,form)
+        self.assertIn(form+'.0',sent[form][2])
+
+    def add_document_with_form(self,root):
+        life=self.life
+        cls=fixture.metadata_identifiers.class_id('Document')
+        old,=(key for key,docs in life.case.objects.items() if native.val(docs[0][2])==cls)
+        life.root_view.declaration(old)
+        source,=(life.root_view.frozen/'Documents').glob('*.xml')
+        new,path=life.add_root_member(root,source.read_bytes(),'AddedDocument')
+        form,declaration=life.add_form(owner=path)
+        return old,new,form,declaration.with_suffix('')/'Ext/Form.xml'
+
+    def test_new_document_form_and_referenced_new_catalog_share_one_compact_read(self):
+        life=self.life
+        catalog,_=life.add_catalog()
+        root=life.working/'Configuration.xml'
+        old,document,form,layout=self.add_document_with_form(root)
+        request,_=life.form_reference_request(type_name='cfg:CatalogRef.AddressedCatalog')
+        layout.write_bytes((Path(request['directory'])/'CommonForms/CRSAPI_StartPage/Ext/Form.xml').read_bytes())
+        root.unlink()
+        partial_baseline.json_file(life.working/'Configuration.Children.json',dict(schema=1,collections={
+            'Catalog':dict(before=[life.model.oid],after=[life.model.oid,catalog]),
+            'Document':dict(before=[old],after=[old,document])}))
+        sent,packet=self.compare_compact({catalog,document,form})
+        proof=next(row for row in packet['verification'] if row['id']==form)
+        self.assertEqual(set(proof['relations']),{catalog,document})
+        self.assertIn(form+'.0',sent[form][2])
+
+    def test_full_template_preserves_appended_order_independently_of_file_order(self):
+        import root_registration_edits
+
+        life=self.life
+        first,_=life.add_catalog()
+        root=life.working/'Configuration.xml'
+        second,_=life.add_root_member(root,life.case.original[life.model.name],'NewCatalog')
+        root.unlink()
+        plan=root_registration_edits.template_from_body(life.root_view.data,life.model.image[life.oid],life.request['platform'])
+        row=plan['collections']['Catalog']
+        row['after'].extend([second,first])
+        partial_baseline.json_file(life.working/root_registration_edits.PLAN_FILE,plan)
+        sent,packet=self.compare_compact({first,second})
+        positions={second:len(row['before']),first:len(row['before'])+1}
+        self.assertEqual({key:int(native.val(sent[key][0][0][10])) for key in positions},positions)
+        self.assertEqual({r['id']:r['pos'] for r in packet['requested'] if r['id'] in positions},positions)
+
+    def root_text_plan(self, *, append=False, stale=False):
+        import root_registration_edits
+
+        life=self.life
+        root=life.root_source()
+        plan=root_registration_edits.template_from_body(life.root_view.data,life.model.image[life.oid],life.request['platform'])
+        created=set()
+        if append:
+            oid,_=life.add_root_member(root,life.case.original[life.model.name],'NewCatalog')
+            created.add(oid)
+            plan['collections']['Catalog']['after'].append(oid)
+            plan['properties']['Comment']['after']='Release with a catalog'
+        root.unlink()
+        version=plan['properties']['Version']
+        version['after']='9.8.7'
+        if stale:version['before']='1.0.0.999'
+        partial_baseline.json_file(life.working/root_registration_edits.PLAN_FILE,plan)
+        return created
+
+    def test_root_text_only_matches_full_graph(self):
+        sent,packet=self.compare_compact(self.root_text_plan(),mcp_call=True)
+        self.assertEqual(packet['version_code'],'9.8.7')
+        self.assertEqual(set(sent),{self.life.oid})
+
+    def test_root_text_without_exportable_declaration_matches_full_graph(self):
+        created=self.root_text_plan()
+        self.life.make_root_opaque()
+        sent,packet=self.compare_compact(created)
+        self.assertEqual(packet['version_code'],'9.8.7')
+        self.assertFalse(sent[self.life.oid][2])
+
+    def test_root_text_with_catalog_matches_full_graph(self):
+        import native_configuration_reader as reader
+
+        sent,packet=self.compare_compact(self.root_text_plan(append=True))
+        self.assertEqual(packet['version_code'],'9.8.7')
+        root=self.life.oid
+        docs=native.Parser(sent[root][1].decode('utf-8-sig')).documents()
+        fields=reader.text_property_fields(docs,root,self.life.request['platform'])
+        self.assertEqual(native.val(fields['Comment']),'Release with a catalog')
+
+    def test_root_text_stale_value_rejected_before_compilation(self):
+        self.root_text_plan(stale=True)
+        with mock.patch.object(ibcmd_backend.Compiler,'execute',side_effect=AssertionError('Stale plan compiled')), \
+                mock.patch.object(self,'inventory',wraps=self.inventory) as inventory:
+            with self.assertRaisesRegex(ValueError,'text property changed'):
+                self.invoke(compact_append=True)
+            inventory.assert_called_once_with()
+
+    def test_root_text_rechecks_source_before_publishing(self):
+        self.root_text_plan()
+        with self.assertRaisesRegex(ValueError,'addressed source changed during preparation'):
+            self.invoke(compact_append=True,final_override=dict(local='ff'*20))
+        self.assertFalse(list(self.life.case.work.glob('public-*/*')))
+
+    def test_root_text_verifies_expected_version_before_compilation(self):
+        self.root_text_plan()
+        self.life.request['expected_version']+=1
+        with mock.patch.object(ibcmd_backend.Compiler,'execute',side_effect=AssertionError('Stale source compiled')):
+            with self.assertRaisesRegex(ValueError,'Addressed source version changed'):
+                self.invoke(compact_append=True)
+
+    def test_root_text_rejects_mixed_read_before_compilation(self):
+        self.root_text_plan()
+        fetch=self.life.model.fetch
+        def changed(ids,streams):
+            return dict(fetch(ids,streams),repository_version_after=str(uuid.uuid4()))
+        with mock.patch.object(self.life.model,'fetch',side_effect=changed), \
+                mock.patch.object(ibcmd_backend.Compiler,'execute',side_effect=AssertionError('Mixed read compiled')):
+            with self.assertRaisesRegex(ValueError,'Repository changed before compact root preparation'):
+                self.invoke(compact_append=True)
+
+    def test_existing_form_uuid_forces_a_pinned_full_read_before_binding(self):
+        life=self.life
+        old,document,form,_=self.add_document_with_form(life.root_source())
+        (life.working/'Configuration.xml').unlink()
+        partial_baseline.json_file(life.working/'Configuration.Children.json',dict(schema=1,collections={
+            'Document':dict(before=[old],after=[old,document])}))
+        inventory=self.inventory()
+        inventory[form]=dict(inventory[old],id=form)
+        fetch=life.model.fetch
+        def changed(ids,streams):
+            result=fetch(ids,streams)
+            if not ids:result['repository_version_after']=str(uuid.uuid4())
+            return result
+        with mock.patch.object(self,'inventory',return_value=inventory), \
+                mock.patch.object(life.model,'fetch',side_effect=changed) as reader, \
+                mock.patch.object(ibcmd_backend.Compiler,'execute',side_effect=AssertionError('Compiled a stale group')):
+            with self.assertRaisesRegex(ValueError,'Repository changed before addressed bootstrap context read'):
+                self.invoke()
+            self.assertEqual(reader.call_args_list,[mock.call([life.oid],[]),mock.call([],[])])
+
+    def test_new_document_form_referencing_existing_catalog_still_reads_context(self):
+        life=self.life
+        old,document,form,layout=self.add_document_with_form(life.root_source())
+        catalog=life.model.oid
+        request,_=life.form_reference_request(type_name='cfg:CatalogRef.'+native.val(life.case.objects[catalog][0][9]))
+        layout.write_bytes((Path(request['directory'])/'CommonForms/CRSAPI_StartPage/Ext/Form.xml').read_bytes())
+        (life.working/'Configuration.xml').unlink()
+        partial_baseline.json_file(life.working/'Configuration.Children.json',dict(schema=1,collections={
+            'Document':dict(before=[old],after=[old,document])}))
+        result,saved,_=self.invoke(mcp_call=True)
+        self.assertNotIn('compact_root_inventory',result['plan']['compilation_context'])
+        proof=next(row for row in saved['packet']['verification'] if row['id']==form)
+        self.assertEqual(set(proof['relations']),{catalog,document})
+
+    def test_compact_append_rejects_stale_members_before_compilation(self):
+        life=self.life
+        new,_=life.add_catalog()
+        (life.working/'Configuration.xml').unlink()
+        partial_baseline.json_file(life.working/'Configuration.Children.json',dict(schema=1,collections={
+            'Catalog':dict(before=[],after=[new])}))
+        with mock.patch.object(ibcmd_backend.Compiler,'execute',side_effect=AssertionError('Stale plan compiled')), \
+                mock.patch.object(self,'inventory',wraps=self.inventory) as inventory:
+            with self.assertRaisesRegex(ValueError,'Root collection changed'):
+                self.invoke(compact_append=True)
+            inventory.assert_called_once_with()
+
+    def compare_append(self,kind,old,new,*children):
+        life=self.life
+        (life.working/'Configuration.xml').unlink()
+        partial_baseline.json_file(life.working/'Configuration.Children.json',dict(schema=1,collections={
+            kind:dict(before=[old],after=[old,new])}))
+        return self.compare_compact({new,*children})[0]
+
+    def compare_compact(self,created,*,mcp_call=False):
+        life=self.life
+        complete=life.prepare()
+        result,saved,_=self.invoke(compact_append=True,mcp_call=mcp_call)
+        actual=saved['packet']
+        for field in ('changed_ids','new_ids','removed_ids','version_code'):
+            self.assertEqual(actual[field],complete[field],field)
+        self.assertEqual({row['id']:row for row in actual['verification']},
+                         {row['id']:row for row in complete['verification']})
+        def retained(dto):
+            return {row['id']:row for row in dto['requested'] if row['id'] not in created and row['id']!=life.oid}
+        self.assertTrue(retained(complete))
+        self.assertEqual(retained(actual),retained(complete))
+        expected=fixture.packet_objects(complete)
+        self.assertTrue(result['plan']['compilation_context']['compact_root_inventory'])
+        packet=Path(result['packet_file'])
+        sent=fixture.packet_objects(dict(data=base64.b64encode(packet.read_bytes()).decode()))
+        self.assertEqual(set(sent),{life.oid,*created})
+        self.assertEqual(set(sent),set(expected))
+        for oid in sent:
+            self.assertEqual(sent[oid][1:],expected[oid][1:])
+        return sent,actual
 
     def test_single_catalog_module_uses_mcp_cli_and_only_the_requested_stream(self):
         from export_coverage import _module
@@ -366,9 +593,9 @@ class AddressedAgentSourceTests(unittest.TestCase):
         packet=dict(data=base64.b64encode(Path(result['packet_file']).read_bytes()).decode('ascii'))
         docs,_,streams=packet_objects(packet)[form]
         self.assertEqual(native.val(docs[0][3]),owner)
-        self.assertEqual(streams,ibcmd_backend.read_records(donor,{key}))
+        self.assertEqual(streams,cf_records.read_records(donor,{key}))
         wrong_parent=life.case.work/'missing-registration.cf'
-        ibcmd_backend.replace_records(donor,wrong_parent,{owner:life.model.image[owner]})
+        cf_records.replace_records(donor,wrong_parent,{owner:life.model.image[owner]})
         life.request['form_cf']=str(wrong_parent)
         with self.assertRaisesRegex(ValueError,'requested parent'):
             life.prepare()
@@ -395,9 +622,9 @@ class AddressedAgentSourceTests(unittest.TestCase):
         before=groups[cls]
         plan_file=life.working/registrations.PLAN_FILE
 
-        def stage(old,new):
+        def stage(old,new,*,compact=False):
             partial_baseline.json_file(plan_file,dict(schema=1,collections={'Catalog':dict(before=old,after=new)}))
-            result,saved,_=self.invoke(mcp_call=True)
+            result,saved,_=self.invoke(mcp_call=True,compact_append=compact)
             output=Path(result['packet_file']).parent
             packet=dict(saved['packet'],data=base64.b64encode((output/'packet.bin').read_bytes()).decode('ascii'))
             self.assertFalse((output/'submitted'/'Configuration.xml').exists())
@@ -406,7 +633,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
             self.assertEqual(result['plan']['root_registrations']['Catalog'],dict(before=old,after=new))
             return result,packet,packet_objects(packet)
 
-        result,packet,sent=stage(before,before+[created])
+        result,packet,sent=stage(before,before+[created],compact=True)
         self.assertEqual(set(sent),{root,created})
         self.assertTrue(set(before).isdisjoint(result['plan']['compilation_context']['object_ids']))
         self.assertEqual(packet['new_ids'],[created])
@@ -504,6 +731,36 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertEqual(saved['packet']['changed_ids'],[root])
         self.assertEqual(result['plan']['root_resource_removals'],{homepage:version})
         self.assertNotIn(stream,{row['name'] for row in saved['packet']['externals']})
+
+    def test_reoccupied_command_path_exposes_deletion_and_move_through_mcp(self):
+        import configuration_export
+
+        life=self.life
+        resource=resources.ObjectResourceTests()
+        resource.life=life
+        q=configuration_export.Q
+        def commands(tree):
+            return [row for row in tree[0].find(q+'ChildObjects') if row.tag==q+'Command'][:2]
+        tree,_=xml_namespaces.parse((life.working/life.model.name).read_text(encoding='utf-8-sig'))
+        keys=[row.get('uuid')+'.2' for row in commands(tree)]
+        view=resource.source_resource(life.oid,set(keys))
+        declaration=life.working/view.data['objects'][life.oid]['definition']['path']
+        raw=declaration.read_text(encoding='utf-8-sig')
+        tree,scopes=xml_namespaces.parse(raw)
+        first,second=commands(tree)
+        tree[0].find(q+'ChildObjects').remove(second)
+        first.find(q+'Properties/'+q+'Name').text=second.findtext(q+'Properties/'+q+'Name')
+        declaration.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
+        previous,current=(view.data['entries'][key]['outputs'][0] for key in keys)
+        (life.working/current).write_bytes((life.working/previous).read_bytes())
+        (life.working/previous).unlink()
+
+        result,saved,_=self.invoke(mcp_call=True)
+        self.assertEqual([row for row in result['files'] if row['path'].endswith('.bsl')],
+                         [dict(path=current,action='delete'),
+                          dict(path=current,action='rename',previous_path=previous,content_changed=False)])
+        self.assertEqual({row['name']:row['action'] for row in saved['packet']['externals'] if row['name'] in keys},
+                         {keys[0]:0})
 
     def test_native_root_renames_owner_and_form_without_sending_the_root(self):
         self.check_native_root_rename(add_member=False)
@@ -605,7 +862,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
         (life.working/'Configuration.xml').unlink();self.select(forms[0])
         declaration=life.working/life.root_view.data['objects'][forms[0]]['definition']['path']
         declaration.unlink()
-        result,saved,streams=self.invoke(mcp_call=True,form_probe=True)
+        result,saved,streams=self.invoke(mcp_call=True,revision_probe=True)
         self.assertEqual(streams,{forms[0]+'.0'});self.assertEqual(saved['packet']['changed_ids'],forms)
         self.assertEqual(result['plan']['changed_files'],sorted(layouts+modules))
         self.assertEqual(saved['packet']['verification'][0]['owner_id'],root)
@@ -629,7 +886,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
         page=primary.with_suffix('')/'index.html';page.write_bytes(b'<html><body>MCP template edit</body></html>')
         attachment=primary.with_suffix('')/'_files/a.xml'
         attachment.write_bytes(b'\xffMCP attachment edit')
-        result,saved,streams=self.invoke(mcp_call=True)
+        result,saved,streams=self.invoke(mcp_call=True,revision_probe=True)
         self.assertIn('Binary file ', result['diff'])
         self.assertEqual(streams,{oid+'.0'});self.assertEqual(saved['packet']['changed_ids'],[oid])
         self.assertFalse(result['baseline_required']);self.assertEqual(result['plan']['compiler'],'ibcmd-bootstrap-addressed-lifecycle')
@@ -661,7 +918,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
         module.write_bytes(first)
         self.select(oid)
 
-        result, saved, streams = self.invoke(mcp_call=True)
+        result, saved, streams = self.invoke(mcp_call=True,revision_probe=True)
         self.assertEqual(streams, {stream})
         self.assertEqual(saved['packet']['changed_ids'], [oid])
         self.assertIn((oid+'.1', 0), {(row['name'], row['action']) for row in saved['packet']['externals']})
@@ -689,14 +946,14 @@ class AddressedAgentSourceTests(unittest.TestCase):
                 life.promote_locally(dto)
 
         module.write_bytes(first)
-        read_fragment = ibcmd_backend.read_fragment
+        read_fragment = cf_records.read_fragment
 
         def altered_layout(output):
             records = read_fragment(output)
             records[stream] += b'\n'
             return records
 
-        with mock.patch.object(ibcmd_backend, 'read_fragment', side_effect=altered_layout):
+        with mock.patch.object(cf_records, 'read_fragment', side_effect=altered_layout):
             with self.assertRaisesRegex(ValueError, 'changed native layout or service fields'):
                 life.prepare()
 
@@ -712,7 +969,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
         catalog=self.life.oid;name=native.val(self.life.case.objects[catalog][0][9])
         oid,primary=builder.source('DataCompositionSchema',templates.schema_xml())
         primary.write_bytes(templates.schema_xml(parameter_type='CatalogRef.'+name))
-        result,saved,streams=self.invoke(mcp_call=True)
+        result,saved,streams=self.invoke(mcp_call=True,revision_probe=True)
         self.assertEqual(streams,{oid+'.0'});self.assertEqual(saved['packet']['changed_ids'],[oid])
         self.assertIn(catalog,result['plan']['compilation_context']['object_ids'])
         self.assertFalse(result['baseline_required'])
@@ -722,7 +979,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
         builder.resource=resources.ObjectResourceTests();builder.resource.life=self.life
         oid,primary=builder.source('SpreadsheetDocument',templates.spreadsheet_xml())
         primary.write_bytes(primary.read_bytes().replace(b'Original cell',b'MCP cell'))
-        result,saved,streams=self.invoke(mcp_call=True)
+        result,saved,streams=self.invoke(mcp_call=True,revision_probe=True)
         self.assertEqual(streams,{oid+'.0'});self.assertEqual(saved['packet']['changed_ids'],[oid])
         self.assertFalse(result['baseline_required'])
 
@@ -747,6 +1004,99 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertIn(oid+'.1',streams);self.assertEqual(saved['packet']['changed_ids'],[oid])
         self.assertEqual([row['name'] for row in saved['packet']['externals'] if row['action']==1],[oid+'.1'])
         self.assertEqual(result['plan']['changed_files'],[page.relative_to(self.life.working).as_posix()])
+
+    def paired_resources(self, *, picture=False, module=False, create=False):
+        builder=resources.ObjectResourceTests()
+        builder.life=self.life
+        help_bundle=builder.first_help if create else builder.help_source
+        if module:
+            first,stream,_=self.life.metadata_module_group(root_edit=False,owner_edit=False)
+            (self.life.working/'Configuration.xml').unlink()
+            declaration=self.life.root_view.data['objects'][first]['definition']['path']
+        elif picture:
+            first,binary=builder.picture_source()
+            binary.write_bytes(builder.png((0,255,0)))
+            stream=first+'.0'
+        else:
+            first=help_bundle(kind='Catalog',with_attachment=True)
+            page=next(self.life.working.rglob('*.html'))
+            page.write_bytes(page.read_bytes().replace(b'</body>',b'<p>Changed catalog page</p></body>'))
+            stream=first+'.1'
+        directory=self.life.working
+        if not module:declaration=builder.source_view.data['objects'][first]['definition']['path']
+        second=help_bundle(with_attachment=True)
+        page=next(self.life.working.rglob('*.html'))
+        page.write_bytes(page.read_bytes().replace(b'</body>',b'<p>Changed form page</p></body>'))
+        second_declaration=builder.source_view.data['objects'][second]['definition']['path']
+        for path in partial_baseline.scan(directory):
+            target=self.life.working/path
+            target.parent.mkdir(parents=True,exist_ok=True)
+            target.write_bytes((directory/path).read_bytes())
+        return {first:declaration,second:second_declaration},{stream,second+'.1'}
+
+    def compare_resource_group(self, *, picture=False, module=False, edit_owner=False, create=False):
+        life=self.life
+        paths,changed=self.paired_resources(picture=picture,module=module,create=create)
+        first,second=paths
+        if edit_owner:
+            path=life.working/paths[first]
+            raw=path.read_text(encoding='utf-8-sig')
+            tree,scopes=xml_namespaces.parse(raw)
+            tree[0].find(life.model.inline.q+'Properties/'+life.model.inline.q+'Comment').text='Updated owner'
+            path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
+        complete=life.prepare()
+        expected=fixture.packet_objects(complete)
+        self.assertEqual(set(expected),paths.keys())
+        self.assertEqual({name for row in expected.values() for name in row[2]},changed)
+        for oid,path in paths.items():
+            if not edit_owner or oid!=first:(life.working/path).unlink()
+        inputs=partial_baseline.scan(life.working)
+        result,saved,streams=self.invoke(mcp_call=not edit_owner)
+        self.assertEqual(partial_baseline.scan(life.working),inputs)
+        self.assertEqual(set(saved['packet']['changed_ids']),paths.keys())
+        self.assertEqual(set(result['plan']['changed_files']),set(complete['review']['changed_files']))
+        self.assertEqual({row['id']:row for row in saved['packet']['verification']},
+                         {row['id']:row for row in complete['verification']})
+        actual=fixture.packet_objects(dict(data=base64.b64encode(Path(result['packet_file']).read_bytes()).decode()))
+        self.assertEqual({oid:row[1:] for oid,row in actual.items()},{oid:row[1:] for oid,row in expected.items()})
+        self.assertEqual(changed&streams,set() if create else changed)
+        def retained(dto):
+            return {row['name']:row['version'] for row in dto['externals'] if row['action']==0}
+        self.assertEqual(retained(saved['packet']),retained(complete))
+        self.assertIn(second+'.0',retained(complete))
+        self.assertNotIn(second+'.0',actual[second][2])
+
+    def test_paired_resources_help_bundles_of_different_owners(self):
+        self.compare_resource_group()
+
+    def test_paired_resources_first_help_of_different_owners(self):
+        self.compare_resource_group(create=True)
+
+    def test_paired_resources_picture_and_help(self):
+        self.compare_resource_group(picture=True)
+
+    def test_paired_resources_with_explicit_owner_edit(self):
+        self.compare_resource_group(edit_owner=True)
+
+    def test_paired_resources_module_and_help(self):
+        self.compare_resource_group(module=True)
+
+    def test_paired_resources_without_primary_or_selected_owner_are_rejected(self):
+        life=self.life
+        owners,_=self.paired_resources()
+        first,second=owners
+        for path in owners.values():(life.working/path).unlink()
+        primary=life.working/owners[first].removesuffix('.xml')/'Ext/Help.xml'
+        index=primary.read_bytes()
+        primary.unlink()
+        with self.assertRaises(ValueError):
+            life.prepare()
+        primary.write_bytes(index)
+        for name in partial_baseline.scan(life.working):
+            if name.startswith(owners[second].removesuffix('.xml')+'/'):
+                (life.working/name).unlink()
+        with self.assertRaisesRegex(ValueError,'selected source owner'):
+            life.prepare()
 
     def test_new_form_reference_is_resolved_by_the_graph_planner_through_mcp(self):
         life=self.life;catalog=life.oid;request,form=life.form_reference_request()
@@ -818,7 +1168,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
         image['versions']=repository_cache.service_versions(image,rows)
         key=form+'.0'
         old=life.case.work/'old-module.cf'
-        ibcmd_backend.write_cf(old,image)
+        cf_records.write_cf(old,image)
         life.request['form_cf']=str(old)
         with self.assertRaisesRegex(ValueError,'differs from whole target file: .*Module.bsl'):
             life.prepare()
@@ -828,7 +1178,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
         (life.working/module).unlink()
         stream=packet_objects(stock)[form][2][key]
         donor=life.case.work/'addressed-existing-form.cf'
-        ibcmd_backend.replace_records(old,donor,{key:stream})
+        cf_records.replace_records(old,donor,{key:stream})
 
         result,saved,streams=self.invoke(mcp_call=True,scoped_donor=True,form_cf=str(donor))
         self.assertFalse(result['baseline_required'] or result['plan']['complete_cf_required'])

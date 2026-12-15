@@ -40,7 +40,7 @@ def value_changes(before,after):
     return changes
 
 
-def changes(records,targets,entries,files,read_source):
+def changes(records,targets,entries,files,read_source,*,native_type=None):
     """Read values from a whole Predefined.xml or a proved complete-export removal."""
     routes=object_resources.routes(targets,codecs={'Predefined'});result={}
     for key,route in routes.items():
@@ -52,11 +52,15 @@ def changes(records,targets,entries,files,read_source):
         after=xml_values(raw) if raw is not None else {}
         retired=value_changes(before,after)
         if not retired:continue
-        name=record['node'].findtext(export.Q+'Properties/'+export.Q+'Name')
-        alias=record['kind']+'Ref.'+name
-        types=[node.findtext(compiled_graph.XR+'TypeId') for node in record['node'].iter(compiled_graph.XR+'GeneratedType') if node.get('name')==alias]
-        if len(types)!=1:raise ValueError('Missing predefined reference type: '+alias)
-        type_id=compiled_graph.identifier(types[0])
+        if native_type is not None:
+            name=record['name']
+            type_id=native_type(owner,record['kind'])
+        else:
+            name=record['node'].findtext(export.Q+'Properties/'+export.Q+'Name')
+            alias=record['kind']+'Ref.'+name
+            types=[node.findtext(compiled_graph.XR+'TypeId') for node in record['node'].iter(compiled_graph.XR+'GeneratedType') if node.get('name')==alias]
+            if len(types)!=1:raise ValueError('Missing predefined reference type: '+alias)
+            type_id=compiled_graph.identifier(types[0])
         for item,(value,replacement,removed) in retired.items():
             ref=record['kind']+'.'+name+'.'+item
             result[ref]=dict(owner_id=owner,type_id=type_id,before=value,after=replacement,retired=removed)
@@ -105,13 +109,14 @@ def metadata(owners,read_source,values):
     return body_references(((owner,image[owner]) for owner in owners),values)
 
 
-def dependent_source_bodies(values,objects,iter_source_bodies,*,excluded=()):
+def dependent_source_bodies(values,objects,iter_source_bodies,*,excluded=(),include_providers=False):
     """Select unsubmitted metadata body consumers from coherent source relations."""
     if not values:
         return {}
     providers={row['owner_id'] for row in values.values()}
     candidates={oid for oid,docs in objects.items() if oid not in excluded
-                and providers & native.metadata_relations(docs[0][14]).keys()}
+                and ((include_providers and oid in providers)
+                     or providers & native.metadata_relations(docs[0][14]).keys())}
     return body_references(iter_source_bodies(candidates),values) if candidates else {}
 
 
@@ -307,6 +312,15 @@ def verify_xml_resource_retargets(codecs,proof,source_read,after,*,other_retarge
             raise ValueError('Compiled resource did not bind its replacement predefined values: '+key)
 
 
+def verify_retargets(proof,streams,bodies):
+    """Check the requested subset. The compiler may prove additional references."""
+    if not streams.keys()<=proof.get('streams',{}).keys():
+        raise ValueError('Missing verified predefined resource retargeting')
+    verified=proof.get('bodies',{})
+    if any(verified.get(oid)!=refs for oid,refs in bodies.items()):
+        raise ValueError('Missing verified predefined body retargeting')
+
+
 def proof(records,targets,entries,files,whole,read_source,*,value_files=None,platform=None):
     values=changes(records,targets,entries,files if value_files is None else value_files,read_source)
     if not values:return {}
@@ -325,9 +339,11 @@ def proof(records,targets,entries,files,whole,read_source,*,value_files=None,pla
 
 
 def check_retained(proof,objects,after,source_read=None,*,removed=(),rows=None,state=None,final_streams=None,created=None,
-                   platform=None):
+                   platform=None,addressed_streams=None,verified_bodies=()):
     """Reject retired predefined references in the final configuration."""
-    values={ref:row for ref,row in proof.get('changes',{}).items() if row['retired']}
+    # A stream-only scope cannot silently change the meaning of an omitted
+    # consumer when two names exchange UUIDs, even if both UUIDs survive.
+    values={ref:row for ref,row in proof.get('changes',{}).items() if row['retired'] or addressed_streams is not None}
     if not values:return
     affected={row['owner_id'] for row in values.values()}
     direct={oid for oid,refs in proof.get('bodies',{}).items() if values.keys() & refs}
@@ -365,7 +381,7 @@ def check_retained(proof,objects,after,source_read=None,*,removed=(),rows=None,s
             continue
         streams=final_streams.get(oid)
         if streams is None:streams=rows[oid]['externals'] if rows is not None and oid not in created else after
-        if key in streams:resources[oid]=(kind,key)
+        if key in streams or (addressed_streams is not None and key in addressed_streams):resources[oid]=(kind,key)
         elif kind.endswith('Form'):raise ValueError('Retained predefined consumer lacks its form interface: '+oid)
     missing=(consumers.keys()|{key for _,key in resources.values()})-after.keys()
     missing_created={key for key in missing if key.partition('.')[0] in created}
@@ -375,7 +391,11 @@ def check_retained(proof,objects,after,source_read=None,*,removed=(),rows=None,s
     prior=source_read(missing) if missing else {}
     for oid in consumers:
         found=set(references(native.Parser(after.get(oid,prior.get(oid)).decode('utf-8-sig')).documents(),values))
+        if oid in verified_bodies:
+            # A proved swap can retain both UUIDs, with each at its new typed slot.
+            found={ref for ref in found if values[ref]['retired']}
         if oid in resources:
+            body_refs=found.copy()
             kind,key=resources[oid];raw=after.get(key,prior.get(key))
             if kind.endswith('Form') or kind=='BusinessProcess':
                 codec='Flowchart' if kind=='BusinessProcess' else 'ManagedForm'
@@ -389,4 +409,10 @@ def check_retained(proof,objects,after,source_read=None,*,removed=(),rows=None,s
             else:
                 pairs=native_predefined_reader.calculation_links(raw,owner_id=oid)
                 found.update(calculation_values[pair] for pair in pairs & calculation_values.keys())
+            if addressed_streams is not None and key in addressed_streams:
+                # The submitted whole stream was already checked against its target XML.
+                found=body_refs|{ref for ref in found if values[ref]['retired']}
+        displaced={ref for ref in found if not values[ref]['retired']}
+        if displaced:
+            raise ValueError('Retained native content requires predefined rebinding in a full CFE: '+oid+'; '+','.join(sorted(displaced)))
         if found:raise ValueError('Final native content references retired predefined values: '+oid+'; '+','.join(sorted(found)))

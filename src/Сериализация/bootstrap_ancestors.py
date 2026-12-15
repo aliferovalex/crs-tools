@@ -3,7 +3,7 @@ from xml.etree import ElementTree as E
 
 import compiled_graph
 import configuration_export as export
-import ibcmd_backend
+import cf_records
 import metadata_context
 import metadata_structure
 import native_configuration_reader
@@ -43,7 +43,7 @@ def subsystem_context(data,source,platform,targets,submitted):
         if parent in registered and row['class_id']==cls:registered[parent].add(oid)
 
     proofs={};members={};names={}
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         for oid in sorted(needed):
             raw=read(oid)[1]
             docs=native.Parser(raw.decode('utf-8-sig')).documents()

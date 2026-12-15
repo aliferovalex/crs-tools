@@ -186,6 +186,17 @@ class ConfigurationVersionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Configuration Version is not a string'):
             version.from_body(s.text_bytes(documents),OID,'8.3.27.1936')
 
+    def test_retained_67_extension_uses_registration_count(self):
+        for count in (6,11):
+            documents=extension_root_documents(count=count,legacy_envelope=True)
+            props=documents[0][3][1][1]
+            props[:]=props[:60]
+            props[0]=s.atom(67)
+            self.assertEqual(version.from_body(s.text_bytes(documents),OID,'8.3.27.1936'),'1')
+            props[1][1][6]=s.atom(count+1)
+            with self.assertRaisesRegex(ValueError,'Invalid retained Configuration identity'):
+                version.from_body(s.text_bytes(documents),OID,'8.3.27.1936')
+
     def test_short_registered_extension_checks_the_count_and_terminator(self):
         for legacy, platform in ((True,'8.3.27.1936'),(False,'8.5.1.1529')):
             with self.subTest(platform=platform):

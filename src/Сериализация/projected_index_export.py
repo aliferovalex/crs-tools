@@ -194,14 +194,13 @@ def verify_target(route, body, raw, target, *, label):
 
 def read_donor(source, root, platform, routes, files):
     """Verify whole input files and return only their original streams."""
-    import ibcmd_backend
+    import cf_records
     import metadata_identifiers
     import native_collections
 
     owners = {route['owner_id'] for route in routes.values()}
-    bodies = ibcmd_backend.read_records(source, {'root', 'versions', root} | owners | routes.keys())
-    if str(ibcmd_backend.root_identity(bodies['root'])) != root:
-        raise ValueError('resource_cf belongs to another configuration root')
+    bodies = cf_records.read_records(source, {'root', 'versions', root} | owners | routes.keys())
+    cf_records.require_resource_root(bodies['root'], root)
     classes = {metadata_identifiers.class_id(route['kind']) for route in routes.values()}
     _, registrations, _ = native_collections.groups(bodies[root], root, 'Configuration', platform, classes)
     if any(route['owner_id'] not in registrations.get(metadata_identifiers.class_id(route['kind']), ())
@@ -217,7 +216,7 @@ def read_donor(source, root, platform, routes, files):
 
 def supplement(source, directory, report, *, indexed=False, failed_only=False):
     from calculation_form_export import replace_index
-    from ibcmd_backend import open_cf_records
+    from cf_records import open_cf_records
 
     exported = report.get('export', {})
     storage = exported.get('storage', {})

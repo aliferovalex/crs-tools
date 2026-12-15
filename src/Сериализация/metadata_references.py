@@ -1,5 +1,6 @@
 """Resolve design-time values and form types from proven native identities."""
 import metadata_context
+import metadata_structure
 import re
 import uuid
 import native_metadata as s
@@ -7,6 +8,7 @@ import metadata_identifiers as ids
 import xml_qnames as values
 import xml_namespaces
 import native_predefined_reader
+import repository_metadata
 
 XR='http://v8.1c.ru/8.3/xcf/readable'
 GUID=re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',re.IGNORECASE)
@@ -136,8 +138,8 @@ def enum_values(declaration):
             for node in declaration.findall(q+'ChildObjects/'+q+'EnumValue')]
 
 
-def verify_native_substitutions(before, after, redirects, *, form=False, types=None):
-    """Prove that the compiler changed only the declared value and type slots."""
+def verify_native_substitutions(before, after, redirects, *, form=False, types=None, module=None, command_edits=()):
+    """Prove exact slot substitutions, optionally followed by a verified form BSL edit."""
     import native_collections
 
     text=before.decode('utf-8-sig')
@@ -146,7 +148,9 @@ def verify_native_substitutions(before, after, redirects, *, form=False, types=N
         documents=native_form_reader.bundle(before)
     else:
         documents=s.Parser(text).documents()
-    edits=[]
+    if command_edits and not form:
+        raise ValueError('Command slot proof requires a managed form')
+    edits=list(command_edits)
     if redirects:
         sites=[(pair,atom) for pair,atom in native_value_sites(documents,form=form) if pair in redirects]
         if {pair for pair,_ in sites}!=redirects.keys():
@@ -156,12 +160,21 @@ def verify_native_substitutions(before, after, redirects, *, form=False, types=N
     if types:
         from metadata_type_references import type_replacement_edits
         type_edits=type_replacement_edits(text,documents,types)
-    if (edits or type_edits) and native_collections.splice(before,text,edits+type_edits)==after:
-        return
+    if edits or type_edits:
+        expected=native_collections.splice(before,text,edits+type_edits)
+        if module is not None:
+            from partial_form_files import verify_module_only
+
+            if not form:raise ValueError('Embedded module proof requires a managed form')
+            verify_module_only(expected,after,*module)
+            return
+        if expected==after:return
     if types:
         ordered=type_replacement_edits(text,documents,types,ordered=True)
         if native_collections.splice(before,text,edits+ordered)==after:
             return
+    if command_edits:
+        raise ValueError('Recompiled form differs beyond its verified command or metadata substitutions')
     raise ValueError('Recompiled native record changed outside verified value or TypeId slots')
 
 
@@ -175,10 +188,20 @@ def resource_value_pairs(codec, raw):
     raise ValueError('Unsupported native resource for named values: '+codec)
 
 
+def resource_predefined_context(oid,kind,codec,stream,objects,image,platform,read):
+    """Resolve named-value providers from native CF or CFE resource records."""
+    if codec=='Predefined' and kind=='ChartOfAccounts':
+        # A first predefined file can already have a provider in its owner body.
+        account_predefined_context(oid,objects,image,platform,read)
+    elif stream in image:
+        if codec=='Predefined' and kind=='ChartOfCalculationTypes':
+            calculation_predefined_context(oid,objects,image,read)
+        elif codec in ('Flowchart','ManagedForm'):
+            source_predefined_context(oid,objects,image,platform,read,resource=(codec,stream))
+
+
 def account_predefined_context(oid, objects, image, platform, read):
     """Load only the predefined stream of the chart linked as subkonto provider."""
-    from serialization_context import external_versions
-
     owner = native_predefined_reader.account_dimension_owner(image[oid], oid, platform)
     if owner is None:
         return
@@ -186,41 +209,46 @@ def account_predefined_context(oid, objects, image, platform, read):
     if owner not in objects or s.val(objects[owner][0][2]) != ids.class_id(kind):
         raise ValueError('Subkonto provider is absent from the source chart context')
     key = owner + native_predefined_reader.FAMILIES[kind][1]
-    if key in external_versions(objects[owner][0][11]):
+    if key in repository_metadata.stream_versions(objects[owner][0]):
         read({key})
 
 
 def calculation_predefined_context(oid, objects, image, read):
     """Fetch only the version-bound plans named by native Base and Leading rows."""
-    from serialization_context import external_versions
-
     kind='ChartOfCalculationTypes'
     suffix=native_predefined_reader.FAMILIES[kind][1]
     providers=native_predefined_reader.calculation_references(image[oid+suffix])-{oid}
     streams=set()
     for owner in providers & objects.keys():
         metadata=objects[owner][0]
-        if s.val(metadata[2])==ids.class_id(kind) and owner+suffix in external_versions(metadata[11]):
+        if s.val(metadata[2])==ids.class_id(kind) and owner+suffix in repository_metadata.stream_versions(metadata):
             streams.add(owner+suffix)
     if streams:read(streams)
 
 
-def source_predefined_context(oid,objects,image,platform,read,*,resource=None):
-    """Read named-value support only for related owners with a matching Ref type."""
+def provider_reference_type(owner,kind,objects,body,platform):
+    """Resolve the native reference type before the owner's XML is available."""
     import metadata_targets
     import native_references
-    from serialization_context import external_versions
 
+    identity,=metadata_targets.index({owner:objects[owner]}).targets
+    entry=native_references.Entry(identity,body,features(objects[owner][0]))
+    runtime=metadata_structure.profile(kind)['runtime_name']
+    return native_references.reference_type_id(entry,runtime,platform)
+
+
+def source_predefined_context(oid,objects,image,platform,read,*,resource=None):
+    """Read named-value support only for related owners with a matching Ref type."""
     labels=ids.class_labels()
     relations=s.metadata_relations(objects[oid][0][14])
     linked={owner for owner,flag in relations.items() if flag==0 or owner in image or resource is not None}
     candidates={}
     for owner in (linked | {oid}) & objects.keys():
         metadata=objects[owner][0]
-        kind=labels.get(s.val(metadata[2]))
+        kind=metadata_structure.xml_name(labels.get(s.val(metadata[2]),''))
         if kind not in native_predefined_reader.FAMILIES:continue
         key=owner+native_predefined_reader.FAMILIES[kind][1]
-        if key in external_versions(metadata[11]):candidates[owner]=(kind,key)
+        if key in repository_metadata.stream_versions(metadata):candidates[owner]=(kind,key)
     if not candidates:return
     if resource is None:
         references=native_value_pairs(s.Parser(image[oid].decode('utf-8-sig')).documents())
@@ -243,9 +271,7 @@ def source_predefined_context(oid,objects,image,platform,read,*,resource=None):
         body=bodies[owner] if owner in bodies else image[owner]
         lower=body.lower()
         if not any(marker in lower for marker in markers):continue
-        identity,=metadata_targets.index({owner:objects[owner]}).targets
-        entry=native_references.Entry(identity,body,features(objects[owner][0]))
-        reference_type=native_references.reference_type_id(entry,kind,platform)
+        reference_type=provider_reference_type(owner,kind,objects,body,platform)
         if reference_type not in pairs:continue
         if reference_type in matched:raise ValueError('Predefined reference type has several native owners')
         matched[reference_type]=(kind,key)
@@ -391,8 +417,9 @@ def form_style_links(xml,reader,atoms):
             or (row.object_id,'NativeStyleItemReference') in references}
 
 
-def form_relations(xml,request,parent,previous,raw=None,storage=None,*,target_raw=None):
-    """Reconcile proven form type dependencies, retaining opaque relations."""
+def form_relations(xml,request,parent,previous,raw=None,storage=None,*,target_raw=None,weak_owners=None,
+                   old_weak_owners=(),form_id=None,source_xml=None):
+    """Reconcile type and command dependencies while retaining opaque relations."""
     import form_attribute_types,native_references,metadata_type_references,metadata_type_sets
     import native_form_reader,compiled_graph,form_register_records,form_reference_paths,common_form_attributes
     from form_conditional_appearance import native_style_ids
@@ -400,12 +427,25 @@ def form_relations(xml,request,parent,previous,raw=None,storage=None,*,target_ra
     names={reference_name(ref)[:2] for ref in required(xml) if ref}
     final={reader.select(*name,label='Referenced form type').object_id for name in names}
     refs=form_attribute_types.required(xml,request.get('_compiled_types'))
-    final.update(metadata_type_references.required_object_ids(refs,reader,storage))
+    if '_compiled_types' in request:
+        final.update(request['_compiled_types'].object_ids_required(refs))
+    else:
+        final.update(metadata_type_references.required_object_ids(refs,reader,storage))
     constants_type=metadata_type_sets.profile()[metadata_type_sets.CONSTANTS_SET]
     dynamic_type=metadata_type_sets.profile()[metadata_type_sets.DYNAMIC_LIST]
     constant_class=ids.class_id('Constant')
     target_index=request.get('_compiled_types')
     indexed_form=target_raw is not None and bool(getattr(target_index,'inventory',{}))
+    if indexed_form and form_id is not None and weak_owners is None:
+        import command_name_projection
+
+        path=target_index.inventory[form_id]['path'][:-4]+'/Ext/Form.xml'
+        selectors=command_name_projection.selector_dependencies(request,path,xml,target_raw)
+        weak_owners=set(selectors.values())-{form_id}
+        if source_xml is not None and raw is not None:
+            old=command_name_projection.selector_dependencies(request,path,source_xml,raw,source=True)
+            old_weak_owners=set(old.values())-{form_id}
+    weak_owners=set(weak_owners or ())
     document_form=indexed_form and target_index.inventory.get(parent,{}).get('kind')=='Document'
     target_form=None
     if indexed_form or common_form_attributes.records(target_index) or refs & {metadata_type_sets.CONSTANTS_SET,metadata_type_sets.DYNAMIC_LIST}:
@@ -414,7 +454,10 @@ def form_relations(xml,request,parent,previous,raw=None,storage=None,*,target_ra
     if target_form is not None:
         final.update(common_form_attributes.bound_links(target_form,target_index))
     if indexed_form:
-        final.update(form_reference_paths.Resolver(target_index).bound_links(target_form,parent))
+        if form_id in target_index.inventory and target_index.inventory[form_id]['kind']=='CommonForm':
+            import compiled_metadata
+            compiled_metadata.verify_foreign_paths(xml,target_form,target_index)
+        final.update(form_reference_paths.Resolver(target_index).bound_links(target_form))
     if document_form:
         final.update(form_register_records.bound_links(target_form,target_index,parent))
     if metadata_type_sets.CONSTANTS_SET in refs:
@@ -467,7 +510,7 @@ def form_relations(xml,request,parent,previous,raw=None,storage=None,*,target_ra
         common_ids=common_form_attributes.records(source_index).keys()&atoms
         tables.update(common_form_attributes.bound_links(form,source_index,check_availability=False,attributes=common_ids))
         if indexed_form and getattr(source_index,'inventory',{}):
-            tables.update(form_reference_paths.Resolver(source_index).bound_links(form,parent))
+            tables.update(form_reference_paths.Resolver(source_index).bound_links(form))
         managed.update(tables)
         if tables-final and target_raw is not None:
             final.update(tables & compiled_graph.atoms(target_form or native_form_reader.bundle(target_raw)))
@@ -477,9 +520,14 @@ def form_relations(xml,request,parent,previous,raw=None,storage=None,*,target_ra
             style_class=ids.class_id('StyleItem')
             for oid in (atoms & previous.keys() & reader.source.keys())-target_atoms:
                 if s.val(reader.source[oid][0][2])==style_class:result.pop(oid,None)
+    for oid in set(old_weak_owners)-weak_owners-target_atoms:
+        if result.get(oid)==0:
+            result.pop(oid)
     result[parent]=1
     for oid in sorted(final):
         if oid!=parent:result[oid]=1
+    for oid in sorted(weak_owners):
+        result.setdefault(oid,0)
     return [s.atom(len(result))]+[s.atom(key) for key in result]+[s.atom(flag) for flag in result.values()]
 
 

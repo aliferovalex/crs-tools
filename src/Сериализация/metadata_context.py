@@ -61,6 +61,24 @@ def iter_context_objects(encoded):
         yield oid,docs
 
 
+def delta_objects(storage):
+    """Read the exact descriptor-only manifest returned by updateInfo."""
+    manifest = storage.manifest
+    if len(manifest)<2 or val(manifest[0])!='0' or not val(manifest[1]).isdecimal():
+        raise ValueError('Invalid updateInfo delta manifest')
+    count = int(val(manifest[1]))
+    if len(manifest)!=2+4*count or len(storage)!=count+1:
+        raise ValueError('Unexpected updateInfo delta records')
+    objects = {}
+    for pos in range(2,len(manifest),4):
+        oid, metadata, body, streams = map(val, manifest[pos:pos+4])
+        oid = guid(oid)
+        if oid in objects or metadata not in storage or body!='0'*40 or streams!='0':
+            raise ValueError('Invalid updateInfo descriptor entry')
+        objects[oid] = repository_metadata.documents(storage[metadata], oid)
+    return objects
+
+
 def children(metadata):
     result = []
     group = metadata[12]

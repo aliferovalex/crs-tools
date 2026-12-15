@@ -9,7 +9,6 @@ import json
 import re
 from functools import lru_cache
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
 import export_coverage
@@ -1208,7 +1207,9 @@ def managed_layout_paths(rows, directory):
 def supplement(compiler, source, directory, platform, report, *, indexed, allow_partial):
     from calculation_form_export import replace_index
     from export_snapshot import write_files
-    from ibcmd_backend import ExportMismatch, open_cf_records, replace_records
+    from cf_records import open_cf_records
+    from scoped_cf_export import recovery_export
+    from ibcmd_backend import ExportMismatch
     from root_prefix_projection import source_stamp
 
     if not platform_profiles.legacy(platform):
@@ -1300,15 +1301,10 @@ def supplement(compiler, source, directory, platform, report, *, indexed, allow_
         raise ValueError('Legacy managed forms were exported from another CF or directory')
 
     if candidates:
-        dropped = {name for name in rows if '.' in name and name not in candidates}
         updates = {key:row.stream for key,row in candidates.items()}
-        updates['versions'] = repository_cache.version_bytes({key:value for key,value in versions.items() if key not in dropped})
-        with TemporaryDirectory(prefix='legacy-form-export-',dir=compiler.work) as temporary, \
-                open_cf_records(source,file_backed=True) as read:
-            project_file,output = Path(temporary)/'forms.cf',Path(temporary)/'xml'
-            replace_records(source,project_file,updates,dropped,file_backed=True)
-            generated = compiler._stock_export(project_file,output,platform,allow_partial=True,indexed=False)
-            results = {row['logical_key']:row for row in generated['export']['storage']['entries']}
+        with open_cf_records(source,file_backed=True) as read, \
+                recovery_export(compiler, source, platform, rows, versions, updates) as (_, output, generated):
+            results = {row['logical_key']:row for row in generated}
             for key,candidate in candidates.items():
                 path,before,appearance = candidate.path,candidate.before,candidate.appearance
                 result = results.get(key,{})

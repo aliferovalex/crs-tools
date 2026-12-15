@@ -1,4 +1,5 @@
 """Preserve Designer exchange settings around the ibcmd standalone codec."""
+from frozen_inputs import frozen_bytes
 from xml.etree import ElementTree as E
 from typing import NamedTuple, Optional
 from pathlib import Path, PurePosixPath
@@ -261,7 +262,6 @@ def project_complete_names(names, before, bindings, baseline_files, target_files
 
 
 def project_covered_names(names, data, target, frozen, originals, read):
-    from partial_compilation import frozen_file
     from partial_resource_files import root_resource_routes
 
     if PATH not in originals:
@@ -275,7 +275,7 @@ def project_covered_names(names, data, target, frozen, originals, read):
         current = target['entries'].get(key, {})
         if current.get('owner_id') != data['root_id'] or current.get('outputs') != [PATH]:
             return {}
-        original = frozen_file(frozen, PATH, file).read_bytes()
+        original = frozen_bytes(frozen, PATH, file)
         raw = originals[PATH]
         _, effective = project_names(names, original, raw, lambda: read(key))
         return {PATH: effective} if effective != raw else {}
@@ -385,7 +385,7 @@ def prepare_configuration(compiler,before,source_files,files,records,bindings,ro
     """Compile only the resource in its target declaration context."""
     if PATH not in source_files and PATH not in files:return None
     import bootstrap_context
-    import ibcmd_backend
+    import cf_records
     import native_streams
     import object_resources
     import repository_cache
@@ -413,7 +413,7 @@ def prepare_configuration(compiler,before,source_files,files,records,bindings,ro
     tree=compiler.work/'standalone-source';output=compiler.work/'standalone.cf'
     write_files(tree,inputs,exclusive=True)
     compiler.execute('cf','bootstrap',tree,output,'--platform',platform,'--base-free')
-    compiled=ibcmd_backend.read_records(output,{key,'versions'})
+    compiled=cf_records.read_records(output,{key,'versions'})
     raw=install(compiled[key],proof)
     if old is not None and contents(old)==contents(raw):
         return ConfigurationResource(key,old,repository_cache.versions(before['versions'])[key],proof,projected)

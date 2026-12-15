@@ -105,7 +105,7 @@ def transfer(raw, donor, oid, donor_name, expected, *, chart_name=None, replace_
 
 def normalize_compiled(compiler, inputs, output, platform):
     """Repair only empty chart collections with a nonempty whole XML declaration."""
-    from ibcmd_backend import open_cf_records, replace_records
+    from cf_records import open_cf_records, replace_records
 
     folder = Path(inputs)/configuration_export.folder(CHART)
     if not platform_profiles.legacy(platform) or not folder.is_dir():
@@ -151,7 +151,7 @@ def normalize_compiled(compiler, inputs, output, platform):
 
 def compile_exchange_records(compiler,candidates,configuration_xml,inventory,platform,names):
     """Compile inline declarations in ordinary ExchangePlan bodies."""
-    from ibcmd_backend import open_cf_records
+    from cf_records import open_cf_records
 
     files = {}
     config,config_scopes = xml_namespaces.parse(configuration_xml.decode('utf-8'))

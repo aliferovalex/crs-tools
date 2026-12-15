@@ -3,13 +3,13 @@
 This module never contacts a repository or compiles application data. A merged
 working file remains a local edit over the verified incoming native baseline.
 """
+from frozen_inputs import frozen_file, relative as relative_path
 from pathlib import Path
 import os
 import uuid
 
 import commit_artifacts as artifacts
 import partial_baseline as partial
-import partial_compilation as compilation
 import partial_receipts as receipts
 import partial_refresh as refresh
 import preparation_journal as journal
@@ -97,12 +97,12 @@ def candidate(cache,receipt,pending,expected=None,*,snapshot=None):
         raise ValueError('Invalid conflict candidate binding')
     partial.verify(target,manifest)
     for row in report['files']:
-        name=partial.relative(row['path'])
-        if row['base'] is not None:compilation.frozen_file(folder/'base',name,row['base'])
+        name=relative_path(row['path'])
+        if row['base'] is not None:frozen_file(folder/'base',name,row['base'])
         elif (folder/'base'/name).exists():raise ValueError('New conflict path has an unexpected base file')
-        if row['incoming'] is not None:compilation.frozen_file(folder/'incoming',name,row['incoming'])
+        if row['incoming'] is not None:frozen_file(folder/'incoming',name,row['incoming'])
         elif (target/'xml'/name).exists():raise ValueError('Deleted conflict file is present in the candidate')
-        if row['local'] is not None:compilation.frozen_file(folder/'local',name,row['local'])
+        if row['local'] is not None:frozen_file(folder/'local',name,row['local'])
     active=baseline.read(cache.directory)
     if active['baseline_id'] not in (receipt['baseline_id'],manifest['baseline_id']):raise ValueError('Another baseline is active; recovery retained')
     basis=dict(manifest,manifest_file=str(target/'manifest.json'),baseline_directory=str(target/'xml'),
@@ -161,7 +161,7 @@ def stage_resolution(folder,report,basis,receipt,rows):
         if row['choice']=='local':source=path if checksum is not None else None
         elif row['choice']=='incoming':
             evidence=next(item['incoming'] for item in report['files'] if item['path']==name)
-            source=compilation.frozen_file(Path(basis['baseline_directory']),name,evidence) if evidence is not None else None
+            source=frozen_file(Path(basis['baseline_directory']),name,evidence) if evidence is not None else None
         elif row['choice']=='file':source=Path(row['source_file'])
         else:raise ValueError('Unknown local resolution choice')
         desired=None;size=0
@@ -202,7 +202,7 @@ def resolve(request):
                 directory=root.name,updates=clean+chosen)
             artifacts.seal(plan_file,resolution)
         if resolution['conflict_sha256']!=checksum:raise ValueError('Resolution belongs to another conflict report')
-        resolved=folder/partial.relative(resolution['directory'])/'files'
+        resolved=folder/relative_path(resolution['directory'])/'files'
         if resolved.resolve().parent.parent!=folder.resolve():raise ValueError('Unsafe resolution directory')
         # A completed retry does not overwrite later edits or demand the merged
         # source file again. An incomplete retry still checks the pinned cache.

@@ -1,4 +1,5 @@
 """Project verified design-time value names from CF, CFE and pinned snapshots."""
+from frozen_inputs import frozen_bytes
 import compiled_graph
 import configuration_export
 import metadata_identifiers
@@ -266,8 +267,6 @@ def project_covered(data,target,frozen,expected,originals,read,platform):
         return {}
     import partial_baseline
     import role_name_projection
-    from partial_compilation import frozen_file
-
     previous=role_name_projection.partial_records(data)
     final=role_name_projection.partial_records(target)
     files=data['files']
@@ -285,8 +284,7 @@ def project_covered(data,target,frozen,expected,originals,read,platform):
         resource=path[:-4]+PREDEFINED_PATH
         predefined_provider=new['kind'] in native_predefined_reader.FAMILIES and resource in expected
         if (new['kind']=='Enum' and path in expected) or predefined_provider:
-            old_file=frozen_file(frozen,old_path,files[old_path])
-            original_raw=old_file.read_bytes()
+            original_raw=frozen_bytes(frozen,old_path,files[old_path])
             providers[oid]=dict(old,node=partial_baseline.metadata_xml(original_raw,oid))
             final[oid]=dict(new,node=partial_baseline.metadata_xml(expected.get(path,original_raw),oid))
         if predefined_provider:
@@ -294,7 +292,7 @@ def project_covered(data,target,frozen,expected,originals,read,platform):
             entry=data['entries'].get(oid+native_predefined_reader.FAMILIES[old['kind']][1],{})
             if (entry.get('outputs')==[old_resource] and old_resource in files
                     and files[old_resource]['owner_ids']==[oid]):
-                predefined[old_resource]=frozen_file(frozen,old_resource,files[old_resource]).read_bytes()
+                predefined[old_resource]=frozen_bytes(frozen,old_resource,files[old_resource])
 
     renamed=stable_enum_names(providers,final,read)
     renamed.update(stable_predefined_names(providers,final,predefined,expected,read,platform))
@@ -309,13 +307,13 @@ def project_covered(data,target,frozen,expected,originals,read,platform):
         path=prior['path']
         if path not in files or files[path]['owner_ids']!=[owner]:
             return None
-        raw=frozen_file(frozen,path,files[path]).read_bytes()
+        raw=frozen_bytes(frozen,path,files[path])
         old_record=dict(prior,id=owner,node=partial_baseline.metadata_xml(raw,owner))
         next_record=dict(next_record,id=owner,node=partial_baseline.metadata_xml(expected.get(next_record['path'],raw),owner))
         return retained_subkonto_provider(owner,read,platform,old_record,next_record,previous,final)
 
     def project(key,old_path,path,*,codec=None,owner=None):
-        previous_raw=frozen_file(frozen,old_path,files[old_path]).read_bytes()
+        previous_raw=frozen_bytes(frozen,old_path,files[old_path])
         current=originals[path]
         kind=previous[owner]['kind'] if owner is not None else None
         names=redirects.get(PREDEFINED_CONSUMERS.get(kind),{}) if codec=='Predefined' else renamed

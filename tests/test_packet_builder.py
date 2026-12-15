@@ -8,9 +8,13 @@ import native_metadata as s
 
 class PacketBuilderTests(unittest.TestCase):
     def test_descriptor_versions_preserve_crc_and_reject_a_different_snapshot(self):
-        value='22222222-2222-4222-8222-222222222222';m=[s.atom(0)]*9;m[7]=s.atom(value)
         import uuid
+        from test_repository_cache import docs
+        value='22222222-2222-4222-8222-222222222222'
+        m=docs('11111111-1111-4111-8111-111111111111',s.ZERO,version=value)[0]
         prefix=uuid.UUID(value).bytes_le.hex()
+        with self.assertRaisesRegex(ValueError,'metadata shape'):
+            p.descriptor_version(m[:9],7)
         self.assertEqual(p.descriptor_version(m,7).hex(),prefix+'00000000')
         self.assertEqual(p.descriptor_version(m,7,prefix+'11223344').hex(),prefix+'11223344')
         for bad in ('','0'*40,prefix+'1122',prefix+'112233gg',42):

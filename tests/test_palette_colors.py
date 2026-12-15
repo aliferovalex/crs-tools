@@ -6,7 +6,7 @@ from uuid import uuid4
 from xml.etree import ElementTree as E
 import test_object_resources as fixtures
 import test_partial_resources as partial_fixtures
-import ibcmd_backend,metadata_identifiers,native_metadata as native,partial_preparation,repository_cache,xml_namespaces
+import cf_records,metadata_identifiers,native_metadata as native,partial_preparation,repository_cache,xml_namespaces
 import native_object_reader,native_resource_references,partial_baseline
 from test_partial_structure_preparation import packet_objects
 
@@ -45,7 +45,7 @@ class PaletteColorTests(unittest.TestCase):
     def test_create_palette_color_as_a_stored_root_child(self):
         self.create()
 
-    @patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete CF read is forbidden'))
+    @patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete CF read is forbidden'))
     def test_edit_whole_palette_declaration_without_a_base_cf(self,_read_cf):
         oid=self.create();self.resource.source_resource(oid,set())
         path=self.life.working/self.resource.source_view.data['objects'][oid]['definition']['path']

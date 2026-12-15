@@ -1,4 +1,5 @@
 """Project checked native reference paths in whole metadata declarations."""
+from frozen_inputs import frozen_bytes
 from uuid import UUID
 
 import native_metadata as native
@@ -162,8 +163,6 @@ def project(names, before, source, target, baseline_files, target_files, platfor
 
 
 def project_covered(names, data, target, frozen, originals, read, platform):
-    from partial_compilation import frozen_file
-
     projected = {}
     kinds = affected_kinds(names)
     for oid in data['objects'].keys() & target['objects'].keys():
@@ -177,7 +176,7 @@ def project_covered(names, data, target, frozen, originals, read, platform):
         prior = data['files'].get(old_path)
         if prior is None or prior['owner_ids'] != [oid]:
             continue
-        original = frozen_file(frozen, old_path, prior).read_bytes()
+        original = frozen_bytes(frozen, old_path, prior)
         raw = originals[path]
         _, effective = project_file(names, oid, old['kind'], read(oid), original, raw, platform)
         if effective != raw:

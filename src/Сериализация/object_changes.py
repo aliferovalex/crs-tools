@@ -54,10 +54,53 @@ def file_diff_lines(before,after,name,*,before_name=None):
     return text_diff_lines(left.replace('\r\n','\n'),right.replace('\r\n','\n'),name,before_name=before_name)
 
 
-def file_diff(before,after,name,*,before_name=None):
+def rename_header(before_name,name):
+    return 'diff --git before/'+before_name+' after/'+name+'\nrename from '+before_name+'\nrename to '+name+'\n'
+
+
+def file_diff(before,after,name,*,before_name=None,deleted=False,added=False):
     """Review complete text files; opaque binary payloads get a file-level marker."""
     lines=file_diff_lines(before,after,name,before_name=before_name)
-    return 'Binary file '+name+' changed\n' if lines is None else ''.join(lines)
+    header='deleted file '+name+'\n' if deleted else ''
+    if added:header='added file '+name+'\n'
+    if before_name and before_name!=name:
+        header=rename_header(before_name,name)
+    if lines is None and (added or deleted):return header
+    return header+('Binary file '+name+' changed\n' if lines is None else ''.join(lines))
+
+
+def file_origins(moves,targets,replacements=()):
+    """Map relocated targets to sources. A vacated path reused as a new file has no source."""
+    origins={new:old for old,new in moves.items()}
+    origins.update((old,None) for old in moves.keys()-origins.keys() if old in targets)
+    for name in replacements:
+        if name not in targets or name in origins or name in moves:
+            raise ValueError('Invalid file replacement in verified review: '+name)
+        origins[name]=None
+    return origins
+
+
+def review_paths(changed,deleted,origins,targets,native_changes,*,sources=()):
+    """Pair targets with their own sources, resolving a swap exactly one hop."""
+    moves={old:new for new,old in origins.items() if old is not None}
+    deleted=set(deleted)
+    removed={old for old in deleted if moves.get(old) not in targets}
+    # A dropped member can have its old path occupied by an incoming move.
+    removed.update(old for old,new in moves.items() if new not in targets and old in targets and old in origins)
+    # An incoming move may also replace a deleted owner's file.
+    removed.update(name for name in origins if name in sources and name not in moves)
+    visible=set(changed)-native_changes.keys()-deleted
+    visible.update(name for name in native_changes if name in origins and name in targets)
+    for name in sorted(visible|removed):
+        if name in removed:yield name,name,True
+        if name in visible:yield name,origins.get(name,name),False
+
+
+def record_move(review,prior,name,before,after):
+    """Remember the comparison made against the actual source while rendering a sparse diff."""
+    if prior and prior!=name:
+        review.setdefault('file_moves',{})[name]=dict(previous_path=prior,
+            content_changed=not xml_compare.file_equal(name,before,after))
 
 
 def native_file_changes(bindings,changed,unchanged):

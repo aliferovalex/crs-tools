@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'Сериализация'))
 import cf_container as cf
-import ibcmd_backend as backend
+import cf_records
 import native_metadata as s
 import resource_limits
 
@@ -23,38 +23,38 @@ class ContainerTests(unittest.TestCase):
             with self.subTest(wide=wide),tempfile.TemporaryDirectory() as directory:
                 source=Path(directory)/'source.cf';target=Path(directory)/'target.cf'
                 image=dict(root=b'{2,0}',version=b'{1,0}',versions=b'{1,0}',body=b'old',removed=b'deleted',opaque=b'large unknown payload '*10000)
-                backend.write_cf(source,image);original=source.read_bytes();fingerprints,_=backend.record_fingerprints(source)
+                cf_records.write_cf(source,image);original=source.read_bytes();fingerprints,_=cf_records.record_fingerprints(source)
                 updates=dict(body=b'new',added=b'created');decode=s.inflate;packed=s.compress(image['opaque'])
                 def inflate(raw):
                     if raw==packed:raise AssertionError('Unchanged opaque record decoded')
                     return decode(raw)
-                with mock.patch.object(backend,'FORMAT15_OFFSET_LIMIT',1 if wide else 2**31-1),\
+                with mock.patch.object(cf_records,'FORMAT15_OFFSET_LIMIT',1 if wide else 2**31-1),\
                      mock.patch.object(s,'inflate',side_effect=inflate),resource_limits.scope(dict(record_bytes=1024)),\
                      mock.patch.object(tempfile,'TemporaryFile',wraps=tempfile.TemporaryFile) as temporary:
-                    result=backend.replace_records(source,target,updates,{'removed'},expected_source=fingerprints,file_backed=True)
+                    result=cf_records.replace_records(source,target,updates,{'removed'},expected_source=fingerprints,file_backed=True)
                 self.assertEqual(temporary.call_count,len(updates)+1)
                 self.assertEqual(result['opaque'],fingerprints['opaque']);self.assertEqual(source.read_bytes(),original)
-                expected=dict(image,**updates);expected.pop('removed');self.assertEqual(backend.read_cf(target),expected)
-                with target.open('rb') as stream:self.assertEqual(backend.primary_container_offset(stream),backend.FORMAT16_BASE_OFFSET if wide else 0)
+                expected=dict(image,**updates);expected.pop('removed');self.assertEqual(cf_records.read_cf(target),expected)
+                with target.open('rb') as stream:self.assertEqual(cf_records.primary_container_offset(stream),cf_records.FORMAT16_BASE_OFFSET if wide else 0)
 
     def test_packed_replacement_refuses_existing_outputs_and_changed_source_proofs(self):
         with tempfile.TemporaryDirectory() as directory:
             source=Path(directory)/'source.cf';target=Path(directory)/'mine.cf'
-            backend.write_cf(source,dict(root=b'root',version=b'version',versions=b'versions',opaque=b'content'))
+            cf_records.write_cf(source,dict(root=b'root',version=b'version',versions=b'versions',opaque=b'content'))
             target.write_bytes(b'user data')
             for path in (source,target):
-                with self.assertRaisesRegex(ValueError,'new and separate'):backend.replace_records(source,path,{})
+                with self.assertRaisesRegex(ValueError,'new and separate'):cf_records.replace_records(source,path,{})
             self.assertEqual(target.read_bytes(),b'user data')
-            fingerprints,_=backend.record_fingerprints(source);fingerprints['opaque']['sha256']='0'*64
+            fingerprints,_=cf_records.record_fingerprints(source);fingerprints['opaque']['sha256']='0'*64
             with self.assertRaisesRegex(ValueError,'packed CF record changed'):
-                backend.replace_records(source,Path(directory)/'rejected.cf',{},expected_source=fingerprints)
+                cf_records.replace_records(source,Path(directory)/'rejected.cf',{},expected_source=fingerprints)
 
     def test_packed_replacement_rejects_missing_or_overlapping_removals_and_service_loss(self):
         with tempfile.TemporaryDirectory() as directory:
-            source=Path(directory)/'source.cf';backend.write_cf(source,dict(root=b'root',version=b'version',versions=b'versions'))
+            source=Path(directory)/'source.cf';cf_records.write_cf(source,dict(root=b'root',version=b'version',versions=b'versions'))
             for updates,removed in [({},['missing']),({},['versions']),({'version':b'new'},['version'])]:
                 with self.subTest(removed=removed),self.assertRaises(ValueError):
-                    backend.replace_records(source,Path(directory)/'target.cf',updates,removed)
+                    cf_records.replace_records(source,Path(directory)/'target.cf',updates,removed)
             self.assertFalse((Path(directory)/'target.cf').exists())
 
     def test_single_large_block_is_consumed_in_bounded_chunks(self):
@@ -77,12 +77,12 @@ class ContainerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)/'source.cf'
             image=dict(root=b'{2,0}',version=b'{1,0}',versions=b'{1,0}',opaque=b'unknown content '*100000)
-            backend.write_cf(path,image);decode=s.inflate
+            cf_records.write_cf(path,image);decode=s.inflate
             opaque=s.compress(image['opaque'])
             def inflate(raw):
                 if raw==opaque:raise AssertionError('Unselected payload decoded')
                 return decode(raw)
-            with mock.patch.object(s,'inflate',side_effect=inflate):fingerprints,service=backend.record_fingerprints(path)
+            with mock.patch.object(s,'inflate',side_effect=inflate):fingerprints,service=cf_records.record_fingerprints(path)
             self.assertEqual(service,{key:image[key] for key in ('root','version','versions')})
             self.assertEqual(fingerprints['opaque']['sha256'],hashlib.sha256(opaque).hexdigest())
 
@@ -90,21 +90,21 @@ class ContainerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)/'selected.cf'
             image=dict(root=b'{2,0}',version=b'{1,0}',versions=b'{1,0}',chosen=b'{1,"chosen"}',opaque=b'untouched')
-            backend.write_cf(path,image);decode=s.inflate
+            cf_records.write_cf(path,image);decode=s.inflate
             def inflate(raw):
                 if raw==s.compress(image['opaque']):raise AssertionError('Unselected record decoded')
                 return decode(raw)
             with mock.patch.object(s,'inflate',side_effect=inflate):
-                self.assertEqual(backend.read_records(path,{'chosen'}),{'chosen':image['chosen']})
-            with self.assertRaisesRegex(ValueError,'records are absent'):backend.read_records(path,{'missing'})
+                self.assertEqual(cf_records.read_records(path,{'chosen'}),{'chosen':image['chosen']})
+            with self.assertRaisesRegex(ValueError,'records are absent'):cf_records.read_records(path,{'missing'})
 
     def test_large_index_chain_ends_at_the_last_data_block(self):
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)/'many.cf'
             image={str(index):('value '+str(index)).encode() for index in range(500)}
             image.update(root=b'root',version=b'version',versions=b'versions')
-            backend.write_cf(path,image)
-            self.assertEqual(backend.read_cf(path),image)
+            cf_records.write_cf(path,image)
+            self.assertEqual(cf_records.read_cf(path),image)
             with path.open('rb') as source:
                 container=cf.detect_format(source);container.read_header(source)
                 doc=cf.Document(container);block=doc.read_block(source,container.header_size)
@@ -125,9 +125,9 @@ class ContainerTests(unittest.TestCase):
                     path.write_bytes(zlib.decompress(base64.b64decode(case['container_zlib'])))
                     expected = json.loads(zlib.decompress(base64.b64decode(case['members_zlib'])))
                     expected = {name: base64.b64decode(raw) for name, raw in expected.items()}
-                    self.assertEqual(backend.read_cf(path), expected)
-                    backend.write_cf(normalized, expected)
-                    self.assertEqual(backend.read_cf(normalized), expected)
+                    self.assertEqual(cf_records.read_cf(path), expected)
+                    cf_records.write_cf(normalized, expected)
+                    self.assertEqual(cf_records.read_cf(normalized), expected)
 
     def test_document_chain_reads_continuations_and_rejects_cycles_and_truncation(self):
         for container_class in (cf.Container, cf.Container64):

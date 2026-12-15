@@ -18,7 +18,7 @@ DECODER_MODULE='Ext/SessionModule.bsl'
 
 
 def supplement(compiler,source,directory,platform,report,*,recover_standalone=True):
-    import ibcmd_backend
+    import cf_records
     from export_snapshot import write_files
 
     storage=report.get('export',{}).get('storage',{});rows=storage.get('entries',[])
@@ -31,8 +31,8 @@ def supplement(compiler,source,directory,platform,report,*,recover_standalone=Tr
             or Path(report.get('output_dir','')).resolve()!=Path(directory).resolve()):
         raise ValueError('Root resource export report belongs to another CF or directory')
     try:
-        root=str(ibcmd_backend.root_identity(ibcmd_backend.read_records(source,{'root'})['root']))
-        saved=ibcmd_backend.read_records(source,{root,'versions'})
+        root=str(cf_records.root_identity(cf_records.read_records(source,{'root'})['root']))
+        saved=cf_records.read_records(source,{root,'versions'})
         docs=native.Parser(saved[root].decode('utf-8-sig')).documents()
         feature=reader.contained_objects(docs,root,platform).get(reader.ROOT_FEATURE_CLASS)
     except (ValueError,IndexError):
@@ -83,7 +83,7 @@ def supplement(compiler,source,directory,platform,report,*,recover_standalone=Tr
 
 def decoder_export(compiler,source,platform,output,root,feature,saved):
     import bootstrap_context
-    import ibcmd_backend
+    import cf_records
     import module_commit
     from export_snapshot import write_files
 
@@ -92,15 +92,15 @@ def decoder_export(compiler,source,platform,output,root,feature,saved):
     _,files=bootstrap_context.root_context_inputs(context,saved[root],platform,{DECODER_MODULE:b''},with_dependencies=False)
     write_files(inputs,files,exclusive=True)
     compiler.execute('cf','bootstrap',inputs,module_cf,'--platform',platform,'--base-free')
-    compiled=repository_cache.versions(ibcmd_backend.read_records(module_cf,{'versions'})['versions'])
+    compiled=repository_cache.versions(cf_records.read_records(module_cf,{'versions'})['versions'])
     suffix,=(suffix for suffix,route in native_streams.routes('Configuration').items() if route['path']==DECODER_MODULE)
     module=feature+suffix
-    raw=ibcmd_backend.read_records(module_cf,{module})[module]
+    raw=cf_records.read_records(module_cf,{module})[module]
     if export_coverage._module(raw)!='' or not module_commit.default_module_companions(module_commit.module_companions(raw)):
         raise ValueError('Root decoder context module is not empty')
     verification=work/'verification.cf'
     versions=standalone_exchange.version_record(saved['versions'],module,compiled[module])
-    ibcmd_backend.replace_records(source,verification,{module:raw,'versions':versions},file_backed=True)
+    cf_records.replace_records(source,verification,{module:raw,'versions':versions},file_backed=True)
     return compiler.export_configuration(verification,output,platform,allow_partial=True,recover_configuration_assets=False)
 
 

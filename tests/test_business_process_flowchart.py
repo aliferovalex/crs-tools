@@ -13,7 +13,7 @@ import test_other_standard as metadata_fixtures
 import test_partial_resources as partial_fixtures
 import test_predefined_rebinding as predefined_fixtures
 import configuration_commit
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import metadata_structure
 import native_metadata as native
 import native_resource_references
@@ -538,7 +538,7 @@ class BusinessProcessFlowchartTests(unittest.TestCase):
         self.assertFalse((case.working / page).exists())
         self.assertNotIn(stream, compiled['changed_records'])
         self.assertNotIn(stream, packet_objects(stored)[root][2])
-        read = ibcmd_backend.read_records
+        read = cf_records.read_records
         before = repository_cache.versions(read(case.cache.load_state()[1], {'versions'})['versions'])
         after = repository_cache.versions(read(compiled['compiled_cf'], {'versions'})['versions'])
         self.assertEqual(before[stream], after[stream])

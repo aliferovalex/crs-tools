@@ -70,7 +70,7 @@ class NativeCollectionTests(unittest.TestCase):
 
         restored,_=collections.transplant_root(result,source,OID,'8.5.1.1529',{**expected,OTHER:CLASS},{CLASS:[CHILD]})
         self.assertEqual(restored,source)
-        with self.assertRaisesRegex(ValueError,'outside changed stored collections'):
+        with self.assertRaisesRegex(ValueError,'^Root bytes outside approved native fields differ from source$'):
             tampered=result.replace(cls.encode()+b',1',cls.encode()+b',\n1')
             self.assertNotEqual(tampered,result)
             collections.verify_root_transplant(source,tampered,OID,'8.5.1.1529',expected,plan)

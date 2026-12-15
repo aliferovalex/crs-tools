@@ -1,8 +1,9 @@
 """Bind a stored lifecycle CF to source snapshots and shared packet graph rules."""
+from frozen_inputs import frozen_bytes
 import base64,copy,re,uuid
 from pathlib import Path
 
-import bootstrap_context,compiled_creation,compiled_dependencies,compiled_graph,compiled_metadata,ibcmd_backend
+import bootstrap_context,compiled_creation,compiled_dependencies,compiled_graph,compiled_metadata,cf_records
 import common_attribute_context
 import bootstrap_ancestors
 import configuration_commit,configuration_export as export,external_data
@@ -37,6 +38,12 @@ def reviewed_structure(review,data,frozen,submitted,*,source=None):
     snapshot=partial.scan(submitted)
     proofs={name:{key:row[key] for key in ('bytes','sha256')} for name,row in review['submitted_files'].items()}
     if snapshot!=proofs:raise ValueError('Submitted stored lifecycle files changed')
+    # Regenerate inherited XML from the frozen source. Discovery must prove
+    # the same branch IDs, input paths, owners and hashes again.
+    branches=set(review.get('frozen_branch_ids',()))
+    derived={name for name,key in review.get('carried_exports',{}).items()
+             if data['entries'].get(key,{}).get('owner_id') in branches}
+    derived.update(review.get('inherited_relocation_files',()))
     if projected:=review.get('projected_command_interfaces'):
         interfaces=dict(partial_command_interfaces.interface_routes(data,data['files'].keys()))
         renamed=review.get('renamed_paths',{})
@@ -44,12 +51,13 @@ def reviewed_structure(review,data,frozen,submitted,*,source=None):
             route=interfaces.get(key)
             if route is None or path!=renamed.get(route['path'],route['path']) or path not in snapshot:
                 raise ValueError('Invalid projected command interface in the review')
-            # Rebuild the derived XML from the frozen source and submitted declarations.
-            del snapshot[path]
+            derived.add(path)
+    if not derived<=snapshot.keys():raise ValueError('Invalid inherited branch file in the review')
+    for path in derived:del snapshot[path]
     root_file=root_registration_edits.PLAN_FILE;root_edit=None
     if root_file in snapshot:
         if source is None:raise ValueError('Root collection plan requires its source CF')
-        raw=compilation.frozen_file(submitted,root_file,snapshot.pop(root_file)).read_bytes()
+        raw=frozen_bytes(submitted,root_file,snapshot.pop(root_file))
         root_edit=root_registration_edits.read(data,source,review['platform'],raw)
         if root_edit is None:raise ValueError('Reviewed native root plan no longer has changes')
     supplied_functions=review.get('supplied_external_functions',{})
@@ -58,20 +66,17 @@ def reviewed_structure(review,data,frozen,submitted,*,source=None):
     options=dict(root_edit=root_edit,source=source,platform=review['platform'],
                  external_resource_donor=bool(supplied_functions or external_native_donor.reviewed_bodies(review)),
                  unprojected=compilation.unprojected_files(submitted.parent,review))
-    result=partial_structure.discover(data,frozen,submitted,snapshot,**options)
-    dependent,root_retargets=partial_resource_files.retargeted_owners(data,frozen,submitted,snapshot,result,source,review['platform'])
-    if root_retargets or dependent and (result is None or not dependent<=set(result['plan']['object_ids'])):
-        result=partial_structure.discover(data,frozen,submitted,snapshot,additional_owners=dependent,
-            root_retargets=root_retargets,**options)
+    result=partial_structure.discover_with_retargets(data,frozen,submitted,snapshot,**options)
     root_fields=('root_registrations','root_default_roles','root_default_language','root_properties','root_resource_removals','standalone_exchange','retained_root_resources','command_interface_context','subsystem_content_context','role_rights_context','carried_root_members','opaque_root_position_ids','opaque_root_streams','opaque_help_streams','opaque_form_modules',
                  'opaque_root_retargets','opaque_root_removal_ids','carried_collections','opaque_relocations','carried_exports','carried_help_targets','opaque_template_streams','empty_template_moves',
-                 'branch_edits','branch_content_edits','opaque_index_streams','projected_command_interfaces','projected_reference_files',
+                 'frozen_branch_ids','inherited_relocation_files','branch_edits','branch_content_edits','opaque_index_streams',
+                 'projected_command_interfaces','projected_reference_files',
                  'branch_content_retargets','stationary_content_retargets','stationary_type_retargets','form_type_retargets','form_path_retargets',
                  'resource_reference_retargets','subkonto_value_retargets','calculation_value_retargets',
                  'predefined_body_retargets','predefined_form_retargets','predefined_flowchart_retargets',
                  'native_subsystem_content_retargets','opaque_exchange_plan_content',
                  'exchange_plan_target_context','root_renames','module_removals','native_module_removal_routes',
-                 'retire_resource_control','external_default_assignments')
+                 'retire_resource_control','external_default_assignments','reoccupied_paths','replaced_paths')
     if (result is None or any(review.get(key)!=result['plan'].get(key) for key in root_fields)
             or any(review.get(key)!=value for key,value in result['plan'].items() if key!='kind')):
         raise ValueError('Stored lifecycle review differs from whole source/target declarations')
@@ -174,8 +179,8 @@ def reviewed_structure(review,data,frozen,submitted,*,source=None):
 def record(data,oid,folder):
     row=data['objects'][oid];definition=row['definition']
     if definition is None:raise ValueError('Required stored lifecycle declaration is unavailable: '+oid)
-    name=definition['path'];path=compilation.frozen_file(folder,name,data['files'][name]);raw=path.read_bytes()
-    node=partial.metadata(path,oid,data['files'][name]['sha256'])
+    name=definition['path'];raw=frozen_bytes(folder,name,data['files'][name])
+    node=partial.metadata_xml(raw,oid)
     return dict(id=oid,kind=definition['kind'],name=definition['name'],path=name,parent_id=row['parent_id'],node=node,xml=raw.decode('utf-8-sig'))
 
 
@@ -200,8 +205,8 @@ def bind_branch_reference_records(ids,data,rows,state,removed,frozen,source,targ
         if oid not in source_records:
             raise ValueError('Relocated subsystem has an unverified final Content reference: '+oid)
         target_records[oid]=dict(source_records[oid])
-    before.update(ibcmd_backend.read_records(source,((source_ids|target_ids)&source_records.keys())-before.keys()))
-    after.update(ibcmd_backend.read_records(target,target_ids-after.keys()))
+    before.update(cf_records.read_records(source,((source_ids|target_ids)&source_records.keys())-before.keys()))
+    after.update(cf_records.read_records(target,target_ids-after.keys()))
 
 
 def opaque_root_links(root,frame,snapshot,before,after,streams,platform):
@@ -234,7 +239,7 @@ def opaque_root_links(root,frame,snapshot,before,after,streams,platform):
 
 
 def prepare(request):
-    from partial_preparation import verified_artifact
+    from partial_preparation import reviewed_resources,verified_artifact
     with verified_artifact(request,'partial-structure-compilation') as checked:
         review,basis,data,state,source,rows,objects,directory,version=checked
         frozen=Path(basis['baseline_directory']);structure=reviewed_structure(review,data,frozen,directory/'submitted',source=source)
@@ -246,17 +251,12 @@ def prepare(request):
                        if key in supplied_records} if supplied_records else {}
         if supplied_records!=sorted(supplied.keys()|created_forms.keys()):
             raise ValueError('Supplied form records differ from the stored lifecycle target files')
-        resource_records=review.get('supplied_resource_records',[])
-        if not isinstance(resource_records,list) or any(not isinstance(key,str) for key in resource_records):
-            raise ValueError('Invalid supplied resource record list')
-        compiled_records=review.get('compiled_information_index_records',[])
-        if not isinstance(compiled_records,list) or any(not isinstance(key,str) for key in compiled_records):
-            raise ValueError('Invalid compiled additional index list')
+        resource_records,compiled_records=reviewed_resources(review)
         from partial_structure_compilation import file_changes
 
         changed_files,_=file_changes(data,structure['plan'])
         checked_indexes=projected_index_export.changed_structure_routes(
-            data,structure,changed_files,frozen,lambda keys:ibcmd_backend.read_records(source,keys))
+            data,structure,changed_files,frozen,lambda keys:cf_records.read_records(source,keys))
         if compiled_records!=sorted(checked_indexes.keys()-set(resource_records)):
             raise ValueError('Compiled additional index records differ from the stored lifecycle target files')
         supplied_resources={}
@@ -332,7 +332,8 @@ def prepare(request):
                 structure['plan']['new_objects'])
         required=(set(review['compilation_context']['object_ids'])-new)|removed|opaque_positions|opaque_relocations.keys()|opaque_owners
         required.update(set(review['compilation_context'].get('external_type_owners',()))-new)
-        source_type_owners=bootstrap_context.source_type_owners(data,frozen,(declarations|branch_content_edits)-new)
+        source_type_owners=bootstrap_context.source_type_owners(data,frozen,(declarations|branch_content_edits)-new,
+                                                              source=source,platform=request['platform'])
         if source_type_owners!=review.get('source_type_owners',[]):
             raise ValueError('Stored lifecycle source type owners changed')
         required.update(source_type_owners)
@@ -357,8 +358,8 @@ def prepare(request):
         for oid in required:
             frame=contexts.read(dict(snapshot=snapshots[oid]),oid,context_objects=objects)
             compiled_metadata.validate_graph(frame,oid,objects,allow_bound_dependency=True);frames[oid]=frame
-        prior,prior_service=ibcmd_backend.record_fingerprints(source)
-        current,current_service=ibcmd_backend.record_fingerprints(directory/'compiled.cf')
+        prior,prior_service=cf_records.record_fingerprints(source)
+        current,current_service=cf_records.record_fingerprints(directory/'compiled.cf')
         kept=external_native_donor.unchanged_form_records(native_forms,native_form_bodies,native_form_streams)|kept_registrations
         if kept:
             prior_versions=repository_cache.versions(prior_service['versions'])
@@ -387,12 +388,12 @@ def prepare(request):
             target_records[oid]=dict(id=oid,kind=definition['kind'],name=definition['name'],path=name,
                 parent_id=structure['data']['objects'][oid]['parent_id'],node=node,xml=structure['files'][name].decode('utf-8-sig'))
             if oid not in new:compilation.inline_changes(source_records[oid]['node'],node,allow_stored=True,allow_rename=oid in review.get('relocated_objects',{}))
-        before=ibcmd_backend.read_records(source,required)
+        before=cf_records.read_records(source,required)
         for oid,frame in frames.items():
             if s.inflate(frame.data)!=before[oid]:raise ValueError('Stored lifecycle source body differs from current snapshot: '+oid)
         if opaque_proof:
             opaque_root_removals.verify_context(data,before,opaque_proof,objects,state,review['platform'])
-        after=ibcmd_backend.read_records(directory/'compiled.cf',set(target_records)|set(review['added_records'])|set(review['changed_records'])
+        after=cf_records.read_records(directory/'compiled.cf',set(target_records)|set(review['added_records'])|set(review['changed_records'])
             |{root}|opaque_positions|opaque_relocations.keys()|opaque_owners
             |((help_routes.keys()|module_routes.keys()|resource_owner_routes.keys()|template_routes.keys()|index_routes.keys())&current.keys()))
         ordinary_after=after
@@ -435,10 +436,10 @@ def prepare(request):
         if content:=structure['plan'].get('subsystem_content_context'):
             keys=partial_subsystem_content.interface_keys(content)
             old_interfaces=keys&prior.keys()
-            before.update(ibcmd_backend.read_records(source,old_interfaces-before.keys()))
+            before.update(cf_records.read_records(source,old_interfaces-before.keys()))
             after.update((key,before[key]) for key in old_interfaces&current.keys() if prior[key]==current[key])
         if rights:=structure['plan'].get('role_rights_context'):
-            before.update(ibcmd_backend.read_records(source,rights.keys()&prior.keys()-before.keys()))
+            before.update(cf_records.read_records(source,rights.keys()&prior.keys()-before.keys()))
         if native_subsystem_content:
             native_owner_paths.verify_current_ancestors(
                 data,native_subsystem_content,rows,state,objects,label='Subsystem Content')
@@ -448,7 +449,7 @@ def prepare(request):
                     raise ValueError('Native Subsystem Content differs outside its verified replacement: '+oid)
         if resource_owner_routes:
             native_owner_paths.verify_current_ancestors(data,resource_owner_routes,rows,state,objects,label='Resource owner')
-            before.update(ibcmd_backend.read_records(source,resource_owner_routes.keys()&prior.keys()))
+            before.update(cf_records.read_records(source,resource_owner_routes.keys()&prior.keys()))
             for key,route in resource_owner_routes.items():
                 oid=route['owner_id']
                 label=route['codec']
@@ -459,13 +460,13 @@ def prepare(request):
         if help_routes:
             opaque_help.verify_current_ancestors(data,help_routes,rows,state,objects)
             opaque_help.source_owners(data,review['platform'],source,help_routes)
-            before.update(ibcmd_backend.read_records(source,help_routes.keys()&prior.keys()))
+            before.update(cf_records.read_records(source,help_routes.keys()&prior.keys()))
             for key,route in help_routes.items():
                 oid=route['owner_id']
                 opaque_help.verify_snapshot(key,route,frames[oid],snapshots[oid],before,after)
         if index_routes:
             native_owner_paths.verify_current_ancestors(data,index_routes,rows,state,objects,label='Additional indexes')
-            before.update(ibcmd_backend.read_records(source,index_routes.keys()&prior.keys()))
+            before.update(cf_records.read_records(source,index_routes.keys()&prior.keys()))
             for key,route in index_routes.items():
                 oid=route['owner_id']
                 native_owner_paths.verify_snapshot(key,route,frames[oid],snapshots[oid],before,after,label='Additional indexes')
@@ -475,7 +476,7 @@ def prepare(request):
 
             native_owner_paths.verify_current_ancestors(data,template_routes,rows,state,objects,label='Template')
             opaque_templates.source_owners(data,source,review['platform'],template_routes)
-            before.update(ibcmd_backend.read_records(source,template_routes.keys()&prior.keys()))
+            before.update(cf_records.read_records(source,template_routes.keys()&prior.keys()))
             for key,route in template_routes.items():
                 oid=route['owner_id']
                 native_owner_paths.verify_snapshot(key,route,frames[oid],snapshots[oid],before,after,label='Template')
@@ -483,7 +484,7 @@ def prepare(request):
         if module_routes:
             native_owner_paths.verify_current_ancestors(data,module_routes,rows,state,objects,label='Form module')
             partial_form_files.verify_opaque_paths(data,source,review['platform'],module_routes)
-            before.update(ibcmd_backend.read_records(source,module_routes))
+            before.update(cf_records.read_records(source,module_routes))
             targets=partial_form_files.route_targets(module_routes,structure['files'],structure['plan'].get('renamed_paths',{}))
             for key,route in module_routes.items():
                 oid=route['owner_id']
@@ -524,15 +525,15 @@ def prepare(request):
         retained_resources=structure['plan'].get('retained_root_resources',{})
         versions={}
         if retained_resources or exchange and 'retained_version' in exchange:
-            records=ibcmd_backend.read_records(directory/'compiled.cf',{'versions'})
+            records=cf_records.read_records(directory/'compiled.cf',{'versions'})
             versions=repository_cache.versions(records['versions'])
         if exchange:
             key=exchange['key']
-            if key not in after:after.update(ibcmd_backend.read_records(directory/'compiled.cf',{key}))
+            if key not in after:after.update(cf_records.read_records(directory/'compiled.cf',{key}))
             standalone_exchange.verify(after[key],exchange,version=versions.get(key))
         if retained_resources:
             partial_resource_files.verify_retained_root_resources(retained_resources,
-                lambda keys:ibcmd_backend.read_records(directory/'compiled.cf',keys),versions,review['platform'])
+                lambda keys:cf_records.read_records(directory/'compiled.cf',keys),versions,review['platform'])
         if opaque_root:
             streams={key for key in review['changed_records'] if key!=root and data['entries'][key]['owner_id']==root}
             if streams-root_streams:
@@ -544,7 +545,7 @@ def prepare(request):
                 if (key not in entries or key in rows[root]['externals'] or entries[key]['status']!='supported'
                         or route['path'] not in submitted or set(entries[key]['outputs'])!=submitted):
                     raise ValueError('New root resource differs from the verified native stream map')
-            if streams or root_deletions:before.update(ibcmd_backend.read_records(source,streams|root_deletions))
+            if streams or root_deletions:before.update(cf_records.read_records(source,streams|root_deletions))
             if streams or root_deletions or additions:
                 root_links=opaque_root_links(root,frames[root],snapshots[root],before,after,streams|root_deletions|additions.keys(),review['platform'])
             partial_resource_files.verify_new_root_modules({key:route for key,route in additions.items() if route['codec']=='Module'},
@@ -554,7 +555,7 @@ def prepare(request):
                 unchanged=root_retargets.keys()-root_links.keys()
                 if unchanged:
                     references=partial_resource_files.opaque_root_references(data,
-                        lambda names:ibcmd_backend.read_records(source,names),unchanged,review['platform'])
+                        lambda names:cf_records.read_records(source,names),unchanged,review['platform'])
                     links.update((key,(refs,refs)) for key,refs in references.items())
                 proof=partial_resource_files.root_reference_delta(root_retargets,links,
                     retired=object_resources.retired_identities(source_records,target_records,retired))
@@ -562,7 +563,7 @@ def prepare(request):
         support_delta=structure['plan'].get('vendor_support_delta')
         if support_delta:
             bindings=structure['data']['vendor_support']
-            version_rows=ibcmd_backend.read_records(directory/'compiled.cf',{'versions'})
+            version_rows=cf_records.read_records(directory/'compiled.cf',{'versions'})
             versions=repository_cache.versions(version_rows['versions'])
             partial_vendor_support.verify_topology(bindings,support_delta['removed'],current,versions)
             for key in support_delta.get('renamed',{}).keys()-support_delta['changed'].keys():
@@ -581,7 +582,7 @@ def prepare(request):
             lambda names:{name:before[name] for name in names},retired)
         if review.get('retargeted_bodies',{})!=retargeted_bodies:raise ValueError('Stored lifecycle metadata reference proof changed')
         value_proof=predefined_rebinding.proof(source_records,target_records,data['entries'],structure['files'],selected-new,
-            lambda names:ibcmd_backend.read_records(source,names),platform=review['platform'])
+            lambda names:cf_records.read_records(source,names),platform=review['platform'])
         if review.get('retargeted_values',{})!=value_proof:raise ValueError('Stored lifecycle predefined reference proof changed')
         preserved_bodies=compilation.unchanged_metadata(data,frozen,structure['files'],selected-new)-set(review['owner_ids'])-retargeted_bodies.keys()-value_proof.get('bodies',{}).keys()
         preserved_bodies.update(kept_registrations)
@@ -608,8 +609,8 @@ def prepare(request):
             label='Relocated form'
             native_owner_paths.verify_current_ancestors(data,moved_routes,rows,state,objects,label=label)
             partial_form_files.verify_opaque_paths(data,source,review['platform'],moved_routes)
-            before.update(ibcmd_backend.read_records(source,moved_routes.keys()-before.keys()))
-            after.update(ibcmd_backend.read_records(directory/'compiled.cf',moved_routes.keys()-after.keys()))
+            before.update(cf_records.read_records(source,moved_routes.keys()-before.keys()))
+            after.update(cf_records.read_records(directory/'compiled.cf',moved_routes.keys()-after.keys()))
             for key,route in moved_routes.items():
                 oid=route['owner_id']
                 native_owner_paths.verify_stream_snapshot(key,route,frames[oid],snapshots[oid],before[key],label=label)
@@ -622,7 +623,7 @@ def prepare(request):
             label='Relocated Help'
             opaque_help.verify_current_ancestors(data,moved_help,rows,state,objects)
             opaque_help.source_owners(data,review['platform'],source,moved_help)
-            before.update(ibcmd_backend.read_records(source,moved_help.keys()&prior.keys()-before.keys()))
+            before.update(cf_records.read_records(source,moved_help.keys()&prior.keys()-before.keys()))
             for key,route in moved_help.items():
                 oid=route['owner_id']
                 native_owner_paths.verify_stream_snapshot(key,route,frames[oid],snapshots[oid],before.get(key),label=label)
@@ -646,7 +647,7 @@ def prepare(request):
             needed={name for name,role in roles.items() if role in native_streams.STRUCTURED_ROLES}
             needed.update(name for name in review['changed_records'] if data['entries'][name]['owner_id']==oid and name!=oid)
             needed.update(name for name,row in removed_streams.items() if row['owner_id']==oid)
-            before.update(ibcmd_backend.read_records(source,needed));after.update(ibcmd_backend.read_records(directory/'compiled.cf',needed-removed_streams.keys()))
+            before.update(cf_records.read_records(source,needed));after.update(cf_records.read_records(directory/'compiled.cf',needed-removed_streams.keys()))
             changed_streams={name for name in set(review['changed_records'])|removed_streams.keys() if data['entries'][name]['owner_id']==oid and name!=oid}
             if changed_streams:
                 payloads=external_data.extract_many(s.decode_storage(snapshots[oid]),{oid},partial_externals=True)[oid]
@@ -681,12 +682,12 @@ def prepare(request):
             home_forms=old|new_forms
             partial_home_page.verify_current(home_forms,state,rows,objects)
             missing=home_forms.keys()-before.keys()
-            if missing:before.update(ibcmd_backend.read_records(source,missing))
+            if missing:before.update(cf_records.read_records(source,missing))
             missing=home_forms.keys()-removed-after.keys()
-            if missing:after.update(ibcmd_backend.read_records(directory/'compiled.cf',missing))
+            if missing:after.update(cf_records.read_records(directory/'compiled.cf',missing))
             for key in home_keys:
                 if key in data['entries'] and old:
-                    partial_home_page.verify_links(old,ibcmd_backend.read_records(source,{key})[key])
+                    partial_home_page.verify_links(old,cf_records.read_records(source,{key})[key])
                 partial_home_page.verify_links(new_forms,after[key])
         binding=dict(data,entries=dict(data['entries'],**review.get('new_entries',{})))
         dto=bind_compiled(request,review,binding,state,rows,objects,frames,source_records,target_records,before,after,structure,snapshots,required,source,
@@ -734,7 +735,7 @@ def bind_compiled(request,review,data,state,rows,objects,frames,source_records,t
     resources=object_resources.plan_records(source_records,target_records,structure['files'],entries=data['entries'])
     def source_rows(names):
         missing=set(names)-before.keys()
-        extra=(read_source(missing) if read_source is not None else ibcmd_backend.read_records(source,missing)) if missing else {}
+        extra=(read_source(missing) if read_source is not None else cf_records.read_records(source,missing)) if missing else {}
         return {name:before[name] if name in before else extra[name] for name in names}
     # The binding inventory also contains new streams. Only the original
     # owner descriptor can establish that a submitted stream has old links.
@@ -786,9 +787,13 @@ def bind_compiled(request,review,data,state,rows,objects,frames,source_records,t
             names={s.val(objects[oid][0][9]).casefold() for oid in ids}
             if any(target_records[oid]['name'].casefold() in names for oid in set(replacements[cls])&new):
                 raise ValueError('New root member name collides with a carried object')
-    if compact_root and (removed or selected-new!={root} or not new or not registrations
-                         or any(old!=final for old,final in native_positions.values())):
-        raise ValueError('Compact root context only supports appending new objects')
+    if compact_root:
+        plan=structure['plan']
+        if (removed or selected-new!={root} or bool(new)!=bool(registrations)
+                or not (new or plan.get('root_properties')) or root_streams
+                or plan.get('root_default_language') or plan.get('root_default_roles')
+                or any(old!=final for old,final in native_positions.values())):
+            raise ValueError('Compact root context only supports text and appending new objects')
     checked_identities=required|native_positions.keys() if selected-{root} and not compact_root else required
     for raw in source_rows(checked_identities).values():
         known.update(compiled_metadata.guid_counts(s.Parser(raw.decode('utf-8-sig')).documents()))
@@ -836,10 +841,7 @@ def bind_compiled(request,review,data,state,rows,objects,frames,source_records,t
     watchers=common_form_attributes.retained_watchers(objects,availability,removed)
     if watchers:
         retained={name:after[name] for name in watchers.keys() & after.keys()}
-        for stream in watchers:
-            oid=stream.partition('.')[0]
-            if rows.get(oid)!=state['objects'].get(oid):
-                raise ValueError('Dependent form version differs from partial source: '+oid)
+        partial_dependencies.verified_form_owners(watchers,rows,state)
         retained.update(source_rows(watchers.keys()-retained.keys()))
         watch_records={}
 
@@ -979,6 +981,9 @@ def bind_compiled(request,review,data,state,rows,objects,frames,source_records,t
         identity=metadata_targets.Target(oid,cls,parent,owner,name,frozenset(metadata_context.children(stored)))
         return native_references.known_generated_ids(native_references.Entry(identity,raw,native_references.feature_ids(stored)),
                                                      kind,request['platform'])
+    import native_input_context
+    verify_input=(native_input_context.owner_verifier(data,state,rows,objects,source_rows,request['platform'],frozen=folder/'xml')
+                 if source is not None else None)
     for oid in changed|new:
         if opaque_root and oid==root:continue
         if oid in opaque_owners:
@@ -1046,7 +1051,7 @@ def bind_compiled(request,review,data,state,rows,objects,frames,source_records,t
             if (set(features)-set(old.features))&known:raise ValueError('Changed stored owner has colliding inline identities')
             streams={name:after.get(name) for name in deltas if data['entries'][name]['owner_id']==oid and name!=oid}
             docs=copy.deepcopy(projected[oid]);contents[oid]=native_content.compiled_stream_updates(docs,frames[oid].saved,after[oid],oid,streams,platform=platform)
-            contents[oid].docs[0][9]=copy.deepcopy(projected[oid][0][9]);contents[oid].docs[0][15]=copy.deepcopy(projected[oid][0][15])
+            compiled_metadata.apply_projected_identity(contents[oid].docs[0], projected[oid][0])
         entry=contents[oid];entry.docs[0][10]=projected[oid][0][10];entry.docs[0][12]=copy.deepcopy(projected[oid][0][12])
         change=dict(object_id=oid,kind=export.runtime_kind(row,target_records),_record=row,object_xml=row['xml'])
         if oid in reorders:
@@ -1061,16 +1066,29 @@ def bind_compiled(request,review,data,state,rows,objects,frames,source_records,t
             form_path=str(Path(row['path']).with_suffix('')).replace('\\','/')+'/Ext/Form.xml'
             change['form_xml']=(structure['files'][form_path].decode('utf-8-sig') if form_path in structure['files']
                 else request.get('_form_context',{})[oid])
-            if oid in new:entry=compiled_creation.finalize(options,change,entry);contents[oid]=entry
+            source_xml=None
+            if oid not in new:
+                old_path=source_records[oid]['path'][:-4]+'/Ext/Form.xml'
+                if old_path in data['files']:
+                    source_xml=frozen_bytes(folder/'xml',old_path,data['files'][old_path]).decode('utf-8-sig')
+            form_options=native_input_context.scoped_options(options,verify_input,selected|removed,
+                (form_path,change['form_xml'],after[oid+'.0']),
+                (old_path,source_xml,before[oid+'.0']) if source_xml is not None else None)
+            if oid in new:entry=compiled_creation.finalize(form_options,change,entry);contents[oid]=entry
             else:
                 owner=next(identity for identity in reader.targets.targets if identity.object_id==row['parent_id'])
                 kind='CommonForm' if change['kind']=='CommonForm' else change['kind'][:-4]
-                compiled_metadata.validate_form_interface(change['form_xml'],s.Parser(reader.load(owner).body.decode('utf-8-sig')).documents()[0],kind,after[oid+'.0'],options,parent=row['parent_id'])
+                compiled_metadata.validate_form_interface(change['form_xml'],s.Parser(reader.load(owner).body.decode('utf-8-sig')).documents()[0],kind,after[oid+'.0'],form_options,parent=row['parent_id'])
                 import metadata_references
-                entry.docs[0][14]=metadata_references.form_relations(change['form_xml'],options,row['parent_id'],s.metadata_relations(frames[oid].metadata[14]),before[oid+'.0'],s.decode_storage(snapshots[oid]),target_raw=after[oid+'.0'])
+                entry.docs[0][14]=metadata_references.form_relations(change['form_xml'],form_options,row['parent_id'],
+                    s.metadata_relations(frames[oid].metadata[14]),before[oid+'.0'],s.decode_storage(snapshots[oid]),
+                    target_raw=after[oid+'.0'],form_id=oid,source_xml=source_xml)
         else:
             previous=None if oid in new else s.metadata_relations(frames[oid].metadata[14])
-            entry.docs[0][14]=compiled_dependencies.reconcile(options,change,after[oid],after,previous,
+            prior=None if oid in new else (source_records[oid]['path'],source_records[oid]['xml'],before[oid])
+            scoped=native_input_context.scoped_options(options,verify_input,selected|removed,
+                (row['path'],row['xml'],after[oid]),prior)
+            entry.docs[0][14]=compiled_dependencies.reconcile(scoped,change,after[oid],after,previous,
                 None if oid in new else before[oid],None if oid in new else before)
             if oid in graph_only:
                 if before[oid]!=after[oid]:raise ValueError('Retained appearance definition changed: '+oid)
@@ -1127,7 +1145,8 @@ def bind_compiled(request,review,data,state,rows,objects,frames,source_records,t
         return dict(has_changes=False,review=dict(has_changes=False,packet_ready=False,captured=False,committed=False))
     inventory={**target_records,**opaque_inventory}
     if opaque_root:inventory[root]=creation_classes[root]
-    descriptor_only = renamed_ids-content_owners-positions.keys()-opaque_metadata_only-opaque_owners.keys()
+    native_only_branches=opaque_relocations.keys()-set(structure['plan'].get('frozen_branch_ids',()))
+    descriptor_only = renamed_ids-content_owners-positions.keys()-opaque_positions-native_only_branches-opaque_owners.keys()
     implicit = compiled_metadata.implicit_owner_forms(
         (oid for oid in descriptor_only if not contents[oid].streams and before[oid]==after[oid]),
         objects,projected,content_owners,source_descriptors)
@@ -1181,6 +1200,8 @@ def assemble(request,review,objects,contents,frames,changed,new,removed,after,po
         position_ids=sorted(positions),relocated_ids=sorted(renamed_ids),captured=False,committed=False,reference_graph_verified=True,source_verified=True,
         compiled_cf_sha256=review['compiled_cf_sha256'])
     receipt.update(compiled_metadata.implicit_form_report(implicit))
+    for field in ('replaced_paths','reoccupied_paths','renamed_paths','file_moves'):
+        if review.get(field):receipt[field]=copy.deepcopy(review[field])
     if not review.get('addressed'):receipt.update(baseline_id=review['baseline_id'],source_cf_sha256=review['source_cf_sha256'])
     if review.get('supplied_form_records'):receipt['supplied_form_records']=review['supplied_form_records']
     if review.get('supplied_resource_records'):receipt['supplied_resource_records']=review['supplied_resource_records']

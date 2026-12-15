@@ -4,11 +4,21 @@ from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree as ET
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import commit_artifacts,compiled_graph,external_data,ibcmd_backend,native_metadata as native
+import commit_artifacts,compiled_graph,external_data,cf_records,native_metadata as native
 import partial_compilation,partial_dependencies,repository_baseline as baseline,repository_cache
 import test_partial_form_modules as forms_fixture
 import metadata_context
 from test_repository_cache import context,snapshot
+
+
+def catalog_attribute(identity):
+    q=partial_compilation.export.Q
+    data=json.loads((Path(__file__).parent/'fixtures/compiled_attribute_types.json').read_text())
+    stage=json.loads(zlib.decompress(base64.b64decode(data['zlib'])))['stages']['before']
+    node=ET.fromstring(stage['owner_xml']).find('.//'+q+'Attribute')
+    node.set('uuid',identity)
+    node.find(q+'Properties/'+q+'Name').text='InlineA'
+    return node
 
 
 def tabular_section(kind, owner_name):
@@ -61,11 +71,7 @@ class PartialInlineTests(unittest.TestCase):
                 self.case.data['snapshots'][oid]=snapshot(oid,docs,self.case.image[oid],{})
 
     def add_attribute(self,identity=None):
-        data=json.loads((Path(__file__).parent/'fixtures/compiled_attribute_types.json').read_text())
-        stage=json.loads(zlib.decompress(base64.b64decode(data['zlib'])))['stages']['before']
-        node=copy.deepcopy(ET.fromstring(stage['owner_xml']).find('.//'+self.q+'Attribute'))
-        node.set('uuid',identity or self.feature);node.find(self.q+'Properties/'+self.q+'Name').text='InlineA'
-        self.insert(node)
+        self.insert(catalog_attribute(identity or self.feature))
 
     def insert(self,node):
         with mock.patch.dict(ET._namespace_map,{'http://v8.1c.ru/8.3/MDClasses':'','http://v8.1c.ru/8.1/data/core':'v8','http://v8.1c.ru/8.3/xcf/readable':'xr'}):
@@ -174,7 +180,7 @@ class PartialInlineTests(unittest.TestCase):
     def test_feature_readback_must_match_even_when_native_body_is_correct(self):
         self.add_attribute();dto,compiled=self.case.prepare();proof=dto['verification'][0]
         docs=metadata_context.context_objects(self.case.data['context'])[self.oid]
-        image=ibcmd_backend.read_records(compiled['compiled_cf'],{self.oid}|set(self.case.cache.load_state()[0]['objects'][self.oid]['externals']))
+        image=cf_records.read_records(compiled['compiled_cf'],{self.oid}|set(self.case.cache.load_state()[0]['objects'][self.oid]['externals']))
         streams={name:raw for name,raw in image.items() if name!=self.oid}
         def check():commit_artifacts.verify_contents(native.decode_storage(snapshot(self.oid,docs,image[self.oid],streams)),self.oid,proof)
         with self.assertRaisesRegex(ValueError,'differ'):check()
@@ -225,7 +231,7 @@ class RetainedInlineReferenceTests(unittest.TestCase):
 
     def test_changed_retained_form_requires_refresh_before_reading_old_native_data(self):
         self.rows[self.oid]['local']=str(uuid.uuid4())
-        with mock.patch.object(ibcmd_backend,'open_cf_records',side_effect=AssertionError('Stale CF must not be read')):
+        with mock.patch.object(cf_records,'open_cf_records',side_effect=AssertionError('Stale CF must not be read')):
             with self.assertRaisesRegex(ValueError,'refresh partial basis'):
                 partial_dependencies.check_inline_deletions(Path('unused.cf'),self.data,self.state,self.rows,self.objects,{}, {},{},self.removed,Path('.'))
 

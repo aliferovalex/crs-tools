@@ -3,6 +3,7 @@
 ibcmd writes the body. Unsupported overlays fall back to ordinary context
 compilation. The root prefix is checked at the compiler boundary.
 """
+from frozen_inputs import frozen_bytes
 from pathlib import Path
 
 import calculation_register_search
@@ -13,7 +14,6 @@ from native_content import BoundChanges
 import object_changes,object_commit,object_view_context,object_xml_changes,object_resources
 import partial_baseline,partial_compilation,repository_cache
 import xml_compare,xml_metadata_references,xml_namespaces
-import resource_limits as limits
 
 
 def bind(request,context,working,snapshot,work,*,required_owner=None,working_snapshot=None):
@@ -31,7 +31,7 @@ def bind(request,context,working,snapshot,work,*,required_owner=None,working_sna
     changed_references=set()
     for name in sorted(metadata_names):
         oid=definitions[name];context.declaration(oid)
-        original[name]=partial_compilation.frozen_file(context.frozen,name,context.data['files'][name]).read_bytes()
+        original[name]=frozen_bytes(context.frozen,name,context.data['files'][name])
         raw=(working/name).read_bytes()
         if repository_cache.digest(raw)!=snapshot[name]['sha256']:raise ValueError('Addressed target files changed while reading')
         xml_compare.document(raw.decode('utf-8-sig'))
@@ -66,8 +66,7 @@ def bind(request,context,working,snapshot,work,*,required_owner=None,working_sna
         raw=(working/name).read_bytes()
         if repository_cache.digest(raw)!=snapshot[name]['sha256']:raise ValueError('Addressed target files changed while reading')
         if option in ('--module','form-module'):
-            if len(raw)>limits.get('module_bytes'):raise ValueError('Addressed BSL exceeds module_bytes')
-            module_commit.text(raw.decode('utf-8-sig'))
+            module_commit.addressed_text(raw)
         else:xml_compare.document(raw.decode('utf-8-sig'))
         files[name]=raw;bindings[name]=key;options[name]=option;asset_keys[key]=owner
         resources['files'][name]['streams']=[key]
@@ -75,7 +74,7 @@ def bind(request,context,working,snapshot,work,*,required_owner=None,working_sna
         object_resources.read_source(context,owner,{key for key,value in asset_keys.items() if value==owner})
     for name in sorted(extra):
         if name in context.data['files']:
-            original[name]=partial_compilation.frozen_file(context.frozen,name,context.data['files'][name]).read_bytes()
+            original[name]=frozen_bytes(context.frozen,name,context.data['files'][name])
         elif name in optional_modules:original[name]=b''
         else:return None
         if name.endswith('.xml') and xml_metadata_references.read(original[name].decode('utf-8-sig'))!=xml_metadata_references.read(files[name].decode('utf-8-sig')):return None
@@ -87,7 +86,7 @@ def bind(request,context,working,snapshot,work,*,required_owner=None,working_sna
     for name in sorted(removed):
         layout=layout_by_module[name];key=bindings[layout]
         # A whole existing layout authorizes clearing its embedded BSL slot.
-        original[name]=partial_compilation.frozen_file(context.frozen,name,context.data['files'][name]).read_bytes()
+        original[name]=frozen_bytes(context.frozen,name,context.data['files'][name])
         files[name]=b'';bindings[name]=key;options[name]='form-module'
         resources['files'][name]=resources['files'][layout]
     source_files={name:raw for name,raw in original.items() if name not in absent_modules}

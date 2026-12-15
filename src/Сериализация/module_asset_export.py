@@ -94,7 +94,7 @@ def index_additions(directory, source, recovered, versions):
 
 
 def supplement(source, directory, report, *, indexed=False):
-    from ibcmd_backend import open_cf_records
+    from cf_records import open_cf_records
 
     exported = report.get('export', {})
     storage = exported.get('storage', {})

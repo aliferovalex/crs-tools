@@ -1,4 +1,5 @@
 """Project verified names in repository-owned native resources."""
+from frozen_inputs import frozen_bytes
 import configuration_export
 import exchange_content_name_projection
 import metadata_identifiers
@@ -120,8 +121,6 @@ def project_complete(names,before,bindings,source,target,baseline_files,target_f
 
 
 def project_covered(names,data,target,frozen,originals,read):
-    from partial_compilation import frozen_file
-
     candidates={path for path in originals if accepts(path)}
     if not candidates:
         return {}
@@ -147,7 +146,7 @@ def project_covered(names,data,target,frozen,originals,read):
         file=data['files'].get(old_path)
         if not accepts(old_path,kind) or path!=canonical or file is None or file['owner_ids']!=[owner]:
             continue
-        old=frozen_file(frozen,old_path,file).read_bytes()
+        old=frozen_bytes(frozen,old_path,file)
         new=originals[path]
         _,effective=project_file(names,owner,route['codec'],old,new,old_path,path,lambda:read(key))
         if effective!=new:

@@ -12,7 +12,7 @@ from xml.etree import ElementTree as ET
 
 import configuration_commit
 import export_coverage
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import legacy_constant_export
 import metadata_identifiers
 import metadata_targets
@@ -102,7 +102,7 @@ class CompositeConstantTests(unittest.TestCase):
             compiler_options=dict(backend='ibcmd',executable=os.environ['CRS_IBCMD_TEST_EXE'])
             with ibcmd_backend.Compiler(dict(compiler=compiler_options),base_free=True) as compiler:
                 compiler.execute('cf','bootstrap',source,cf,'--platform',platform,'--base-free')
-                records=ibcmd_backend.read_records(cf,{oid})
+                records=cf_records.read_records(cf,{oid})
                 documents=native.Parser(records[oid].decode('utf-8-sig')).documents()
                 pattern=native_object_reader.declaration_type_pattern(documents,oid,'Constant')
                 arms=native_primitive
@@ -129,13 +129,13 @@ class CompositeConstantTests(unittest.TestCase):
                 else:
                     entry,=[line.split('\t') for line in index if line.endswith('\t'+relative)]
                     self.assertEqual((entry[0],entry[1],entry[3]),(fingerprint,oid,relative))
-                self.assertEqual(ibcmd_backend.read_records(cf,{oid}),records)
+                self.assertEqual(cf_records.read_records(cf,{oid}),records)
 
                 if reference_ids:
                     unregistered=folder/'unregistered.cf'
                     missing=b'11111111-2222-4333-8444-555555555555'
                     raw=records[oid].replace(reference_ids[0].encode(),missing,1)
-                    ibcmd_backend.replace_records(cf,unregistered,{oid:raw})
+                    cf_records.replace_records(cf,unregistered,{oid:raw})
                     result=compiler.export_configuration(unregistered,folder/'unregistered-xml',platform)
                     row=next(row for row in result['export']['storage']['entries'] if row['logical_key']==oid)
                     self.assertEqual(row['disposition'],'opaque')
@@ -156,10 +156,10 @@ class CompositeConstantTests(unittest.TestCase):
                     files=index_files(exported)
                     ibcmd_backend.verify_export(files.select(files.keys()-{module_asset_export.INDEX}),directory)
 
-                with ibcmd_backend.open_compiler_image(cf) as before:
+                with cf_records.open_compiler_image(cf) as before:
                     compiler.compile_tree(exported,cf,candidate,before,platform,verify=verify,
                                           metadata_edits={oid:('--metadata-xml',relative)})
-                saved=ibcmd_backend.read_records(candidate,{oid})[oid]
+                saved=cf_records.read_records(candidate,{oid})[oid]
                 self.assertIn(b'Verified compound type',saved)
                 documents=native.Parser(saved.decode('utf-8-sig')).documents()
                 self.assertEqual(native.render(native_object_reader.declaration_type_pattern(documents,oid,'Constant')),
@@ -235,7 +235,7 @@ class LegacyConstantTests(unittest.TestCase):
         partial, compiled = self.case.prepare(compiler='ibcmd-bootstrap-metadata')
         self.assertEqual(compiled['changed_records'], [self.oid])
         complete, source = self.prepare_complete(definition, file_name='complete-constant')
-        self.assertEqual(ibcmd_backend.read_records(source, {self.oid})[self.oid], self.original)
+        self.assertEqual(cf_records.read_records(source, {self.oid})[self.oid], self.original)
         return partial, complete
 
     def test_reference_constant_retains_catalog_type_in_each_preparation_route(self):

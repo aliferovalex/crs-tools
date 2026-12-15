@@ -3,7 +3,7 @@ import base64,copy,json,os,sys,tempfile,types,unittest,uuid,zlib
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import commit_artifacts,compiled_graph,external_data,ibcmd_backend,metadata_context,native_metadata as native
+import commit_artifacts,compiled_graph,external_data,cf_records, ibcmd_backend,metadata_context,native_metadata as native
 import partial_baseline as partial,partial_preparation,repository_baseline as baseline,repository_cache
 import compiled_dependencies,configuration_export as export,partial_dependencies,native_object_reader
 import xml_namespaces
@@ -19,7 +19,7 @@ class NativePartialDependencyTests(unittest.TestCase):
         root,objects,_=repository_cache.inventory(self.data['context'])
         self.cache=repository_cache.Cache(self.work/'cache');self.compiler=os.environ['CRS_IBCMD_TEST_EXE']
         self.state=dict(repository_id=self.data['repository_id'],root_id=root,repository_version=self.data['repository_version'],platform=self.data['platform'],objects=objects)
-        self.image=ibcmd_backend.read_cf(source);self.cache.publish(self.image,self.state)
+        self.image=cf_records.read_cf(source);self.cache.publish(self.image,self.state)
         self.initialize()
 
     def initialize(self):
@@ -45,22 +45,43 @@ class NativePartialDependencyTests(unittest.TestCase):
         oid=self.ids[kind];partial.materialize(dict(cache_directory=str(self.cache.directory),baseline_id=self.basis['baseline_id'],object_ids=[oid]))
         return self.working/self.coverage['objects'][oid]['definition']['path']
 
-    def prepare(self,**request_updates):
-        original=ibcmd_backend.read_records
+    def prepare(self,*,minimal_cf=False,**request_updates):
+        original=cf_records.read_records
         def bounded(path,names,**options):
             self.assertNotIn(self.hidden,set(names),'Unrepresented native body was read')
             return original(path,names,**options)
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Whole CF decoded')),\
-             mock.patch.object(ibcmd_backend,'read_records',side_effect=bounded):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Whole CF decoded')),\
+             mock.patch.object(cf_records,'read_records',side_effect=bounded):
             output=self.work/('compiled-'+uuid.uuid4().hex)
             compiled=baseline.run(dict(mode='compile_partial',cache_directory=str(self.cache.directory),baseline_id=self.basis['baseline_id'],
-                                      executable=self.compiler,output_directory=str(output)))
+                                      executable=self.compiler,output_directory=str(output),minimal_cf=minimal_cf))
             request=dict(cache_directory=str(self.cache.directory),compilation_directory=str(output),review_sha256=compiled['review_sha256'],
                 repository_id=self.data['repository_id'],repository='fixture',platform=self.data['platform'],repository_version=self.data['repository_version'],
                 repository_version_after=self.data['repository_version'],context=self.data['context'],snapshots=self.data['snapshots'])
             request.update(request_updates)
             self.last_request=request
             return partial_preparation.prepare(request),compiled
+
+    def test_existing_form_fragment_matches_complete_overlay_packet(self):
+        definition=self.materialize('CommonForm')
+        form=definition.with_suffix('')/'Ext/Form.xml'
+        raw=form.read_text(encoding='utf-8-sig')
+        self.assertIn('<AutoCommandBar',raw)
+        form.write_text(raw.replace('<AutoCommandBar','<AutoTitle>false</AutoTitle><AutoCommandBar',1),encoding='utf-8')
+        prepare=partial_preparation.prepare
+        def fixed_versions(request):
+            ids=(uuid.UUID(int=i,version=4) for i in range(1,100))
+            with mock.patch.object(uuid,'uuid4',side_effect=ids):
+                return prepare(request)
+        with mock.patch.object(partial_preparation,'prepare',side_effect=fixed_versions):
+            full,review=self.prepare()
+            fragment,compact=self.prepare(minimal_cf=True)
+        self.assertNotIn(self.hidden,compact['fragment_records'])
+        self.assertEqual(set(compact['fragment_records']),set(cf_records.read_cf(compact['compiled_cf'])))
+        for field in ('changed_records','source_objects','changed_files','diff_sha256'):
+            self.assertEqual(review[field],compact[field])
+        for field in ('data','changed_ids','verification','externals'):
+            self.assertEqual(full[field],fragment[field])
 
     def test_form_attribute_ignored_by_overlay_is_verified_through_bootstrap(self):
         definition=self.materialize('CommonForm');form=definition.with_suffix('')/'Ext/Form.xml'
@@ -74,10 +95,15 @@ class NativePartialDependencyTests(unittest.TestCase):
             if oid not in snapshots:
                 streams={key:self.image[key] for key in rows[oid]['externals']}
                 snapshots[oid]=snapshot(oid,objects[oid],self.image[oid],streams)
-        dto,compiled=self.prepare(snapshots=snapshots)
-        self.assertEqual(compiled['compiler'],'ibcmd-bootstrap-form')
-        self.assertEqual(dto['changed_ids'],[self.ids['CommonForm']])
-        self.assertEqual(dto['verification'][0]['relations'][self.ids['Catalog']],0)
+        for minimal in (False,True):
+            with self.subTest(minimal_cf=minimal):
+                dto,compiled=self.prepare(snapshots=snapshots,minimal_cf=minimal)
+                self.assertEqual(compiled['compiler'],'ibcmd-bootstrap-form')
+                self.assertEqual(dto['changed_ids'],[self.ids['CommonForm']])
+                self.assertEqual(dto['verification'][0]['relations'][self.ids['Catalog']],1)
+                if minimal:
+                    self.assertIn(self.ids['Catalog'],compiled['fragment_records'])
+                    self.assertNotIn(self.hidden,compiled['fragment_records'])
 
     def test_root_reference_clear_preserves_unavailable_child_without_loading_it(self):
         root=self.materialize('Configuration');raw=root.read_text(encoding='utf-8-sig')
@@ -107,9 +133,35 @@ class NativePartialDependencyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'compilation context differs|collection proof differs'):
                     partial_preparation.prepare(request)
 
+    def test_changed_source_between_compilation_and_binding_blocks_packet_publication(self):
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
+        import agent_partial
+        form=self.materialize('CommonForm').with_suffix('')/'Ext/Form.xml'
+        raw=form.read_text(encoding='utf-8-sig')
+        form.write_text(raw.replace('<AutoCommandBar','<AutoTitle>false</AutoTitle><AutoCommandBar',1),encoding='utf-8')
+        output=self.work/'stale';output.mkdir()
+        config=dict(cache_directory=str(self.cache.directory),platform=self.data['platform'],ibcmd=self.compiler,
+                    python=sys.executable,url='tcp://127.0.0.1:1/fixture',repository='fixture')
+        def read(request):
+            with Path(self.basis['base_cf']).open('ab') as stream:
+                stream.write(b'changed')
+            return dict(repository_id=self.data['repository_id'],repository='fixture',platform=self.data['platform'],
+                        repository_version=self.data['repository_version'],repository_version_after=self.data['repository_version'],
+                        context=self.data['context'],snapshots=self.data['snapshots'])
+        # A pinned NTFS file rejects the concurrent writer immediately.
+        with self.assertRaises((PermissionError,ValueError)) as caught:
+            agent_partial.prepare(dict(directory=str(self.working),output_directory=str(output)),config,self.basis,read)
+        if isinstance(caught.exception,ValueError):
+            self.assertIn('CF generation changed',str(caught.exception))
+        else:
+            self.assertEqual(Path(caught.exception.filename),Path(self.basis['base_cf']))
+        self.assertFalse((output/'packet.bin').exists())
+        self.assertFalse((output/'prepared.json').exists())
+
     def test_agent_preparation_requests_only_the_actual_compilation_context(self):
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
         import agent_partial
+        import partial_form_files as forms
         root=self.materialize('Configuration');raw=root.read_text(encoding='utf-8-sig')
         import re
         root.write_text(re.sub(r'<DefaultLanguage>.*?</DefaultLanguage>','<DefaultLanguage/>',raw,count=1,flags=re.S),encoding='utf-8')
@@ -123,7 +175,15 @@ class NativePartialDependencyTests(unittest.TestCase):
             self.assertEqual(request,dict(snapshot_ids=sorted([self.ids['Configuration'],self.ids['CommonForm']]),streams=[]))
             return dict(source,snapshots={key:source['snapshots'][key] for key in request['snapshot_ids']})
         reader=mock.Mock(side_effect=read)
-        result=agent_partial.prepare(dict(directory=str(self.working),output_directory=str(output)),config,self.basis,reader)
+        (self.cache.directory/repository_cache.cf_integrity.PROOF).unlink(missing_ok=True)
+        with mock.patch.object(repository_cache.limits,'file_digest',wraps=repository_cache.limits.file_digest) as digest:
+            basis=agent_partial.baseline(config)
+            with mock.patch.object(forms,'_build_modules',wraps=forms._build_modules) as build:
+                result=agent_partial.prepare(dict(directory=str(self.working),output_directory=str(output)),config,basis,reader)
+                self.assertEqual(build.call_count,1)
+            self.assertEqual(sum(Path(call.args[0])==Path(basis['base_cf']) for call in digest.call_args_list),1)
+            baseline.read(self.cache.directory)
+            self.assertEqual(sum(Path(call.args[0])==Path(basis['base_cf']) for call in digest.call_args_list),2)
         reader.assert_called_once()
         self.assertTrue(result['has_changes']);self.assertFalse(result['captured'] or result['committed'])
         artifact=commit_artifacts.artifact(output)
@@ -166,8 +226,8 @@ class OpaqueRootDependencyTests(unittest.TestCase):
         image['versions']=repository_cache.service_versions(image,rows)
         with tempfile.TemporaryDirectory() as temporary:
             path=Path(temporary)/'source.cf'
-            ibcmd_backend.write_cf(path,image)
-            with mock.patch.object(ibcmd_backend,'open_cf_records',wraps=ibcmd_backend.open_cf_records) as opened:
+            cf_records.write_cf(path,image)
+            with mock.patch.object(cf_records,'open_cf_records',wraps=cf_records.open_cf_records) as opened:
                 with self.assertRaisesRegex(ValueError,'native content references deleted metadata: '+children[-1]):
                     partial_dependencies.check_inline_deletions(path,dict(objects={},files={}),state,rows,objects,
                         {},{},set(),{OTHER},Path(temporary),verify_all_bodies=True)
@@ -186,13 +246,13 @@ class OpaqueRootDependencyTests(unittest.TestCase):
         image['versions']=repository_cache.service_versions(image,rows)
         with tempfile.TemporaryDirectory() as temporary:
             path=Path(temporary)/'source.cf'
-            ibcmd_backend.write_cf(path,image)
+            cf_records.write_cf(path,image)
 
             def verify(after, current=rows):
                 partial_dependencies.check_inline_deletions(path,dict(objects={},files={}),state,current,objects,
                     after,{},set(),{OTHER},Path(temporary),deleted_types={OTHER})
 
-            with mock.patch.object(ibcmd_backend,'open_cf_records',wraps=ibcmd_backend.open_cf_records) as opened:
+            with mock.patch.object(cf_records,'open_cf_records',wraps=cf_records.open_cf_records) as opened:
                 with self.assertRaisesRegex(ValueError,'body type references deleted metadata: '+CHILD+' .*'+OTHER):
                     verify({})
                 opened.assert_called_once_with(path,file_backed=True)
@@ -302,10 +362,10 @@ class OpaqueRootDependencyTests(unittest.TestCase):
         streams={ROOT+'.8':OLD,companion:OLD,ROOT+'.unknown':OLD}
         raw=('{2,0,0,0,'+CHILD+',1,300,1000,0,0}').encode()
         reads=mock.Mock(return_value={companion:raw})
-        with mock.patch.object(ibcmd_backend,'read_records',side_effect=AssertionError('Addressed read must not open a CF')):
+        with mock.patch.object(cf_records,'read_records',side_effect=AssertionError('Addressed read must not open a CF')):
             self.assertEqual(self.reconcile(streams,{CHILD},set(),read_source=reads),({CHILD:0},set()))
             reads.assert_called_once_with({companion})
-        with mock.patch.object(ibcmd_backend,'read_records',return_value={companion:b'{2,0}'}):
+        with mock.patch.object(cf_records,'read_records',return_value={companion:b'{2,0}'}):
             with self.assertRaisesRegex(ValueError,'Cannot verify removed configuration dependency through native stream'):
                 self.reconcile(streams,{CHILD},set())
 
@@ -366,16 +426,16 @@ class NativeGraphClosureTests(unittest.TestCase):
         for image in (left,right):
             image.update(root=('{2,'+root+'}').encode(),version=b'{1,0}')
             image['versions']=repository_cache.service_versions(image,state)
-        source=self.work/'source.cf';ibcmd_backend.write_cf(source,left);ibcmd_backend.write_cf(directory/'compiled.cf',right)
+        source=self.work/'source.cf';cf_records.write_cf(source,left);cf_records.write_cf(directory/'compiled.cf',right)
         frames[oid]=types.SimpleNamespace(metadata=objects[oid][0])
         rows=copy.deepcopy(state)
         for key in stale:
             rows[key]['local']=str(uuid.uuid4());objects[key][0][8]=a(rows[key]['local'])
-        original=ibcmd_backend.read_records
+        original=cf_records.read_records
         def bounded(path,names,**options):
             self.assertFalse(set(hidden)&set(names),'Unavailable native body was decoded')
             return original(path,names,**options)
-        with mock.patch.object(ibcmd_backend,'read_records',side_effect=bounded):
+        with mock.patch.object(cf_records,'read_records',side_effect=bounded):
             result,deps=partial_dependencies.reconcile(dict(compilation_directory=str(directory)),
                 dict(object_ids=[oid],platform='8.5.1.1529',submitted_files=submitted),dict(objects=decls,entries=entries,files=files),
                 dict(objects=state,root_id=root),objects,rows,frames,{oid:{oid}},source,self.work/'basis')
@@ -416,7 +476,7 @@ class NativeGraphClosureTests(unittest.TestCase):
         inventories[doc]=dict(id=doc,kind='Document',parent_id=parent,name=node.findtext(q+'Properties/'+q+'Name'),node=node,xml=ET.tostring(node,encoding='unicode'))
         native_fixture=json.loads((Path(__file__).parent/'fixtures/partial_packet_native.json').read_text(encoding='utf-8'))
         path=self.work/'native-source.cf';path.write_bytes(base64.b64decode(native_fixture['source_cf']))
-        left[doc]=ibcmd_backend.read_records(path,{doc})[doc]
+        left[doc]=cf_records.read_records(path,{doc})[doc]
         other=dict(inventories);other[oid]=record(target);right=dict(left);right[oid]=target['owner'].encode()
         preserved=native.metadata_relations(metadata[14]);old_relation=dict(preserved)
         if old=='reference':old_relation[doc]=0

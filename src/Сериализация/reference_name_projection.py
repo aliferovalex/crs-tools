@@ -74,7 +74,7 @@ def project_covered(data, target, frozen, expected, originals, read, platform):
 def project_partial(data, target, frozen, source, expected, originals, platform):
     if not originals:
         return {}
-    import ibcmd_backend
+    import cf_records
 
-    with ibcmd_backend.open_cf_records(source, file_backed=True) as read:
+    with cf_records.open_cf_records(source, file_backed=True) as read:
         return project_covered(data, target, frozen, expected, originals, lambda key: read(key)[1], platform)

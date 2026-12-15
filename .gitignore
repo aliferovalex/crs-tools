@@ -10,3 +10,4 @@ __pycache__/
 .crs-operations/
 .crs-cli.local.json
 .vscode/launch.json
+.local-tmp/

@@ -91,7 +91,7 @@ class PredefinedRebindingTests(unittest.TestCase):
         if not omit_consumer:(self.case.working/name).write_bytes((Path(self.case.basis['baseline_directory'])/name).read_bytes())
 
     def test_partial_replacement_infers_unmaterialized_consumer_declaration(self):
-        import ibcmd_backend
+        import cf_records
 
         provider,consumer,old,new=self.replace_value()
         self.partial_working(provider,consumer,omit_consumer=True)
@@ -108,8 +108,8 @@ class PredefinedRebindingTests(unittest.TestCase):
             output_directory=str(self.life.case.work/'inferred-predefined-partial')))
         self.assertCountEqual(compiled['changed_records'],(provider_stream,consumer))
         self.assertFalse((self.case.working/name).exists())
-        before,_=ibcmd_backend.record_fingerprints(self.case.cache.load_state()[1])
-        after,_=ibcmd_backend.record_fingerprints(compiled['compiled_cf'])
+        before,_=cf_records.record_fingerprints(self.case.cache.load_state()[1])
+        after,_=cf_records.record_fingerprints(compiled['compiled_cf'])
         self.assertEqual(set(before),set(after))
         self.assertEqual({key for key,raw in before.items() if after[key]!=raw},{consumer,provider_stream,'versions'})
         review=Path(compiled['review_file'])

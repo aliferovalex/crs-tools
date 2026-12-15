@@ -20,6 +20,88 @@ def compiler_xml_output(args):
 
 
 class ResourceOwnershipTests(unittest.TestCase):
+    def test_only_a_retired_exclusive_source_releases_its_path(self):
+        name='Catalogs/Owner/Commands/Example/Ext/CommandModule.bsl'
+        route=dict(owner_id='owner',path=name,codec='Module')
+        data=dict(objects={'owner':dict(entries=['old','other'])},files={name:dict(owner_ids=['owner'])},
+                  entries={'old':dict(owner_id='owner',outputs=[name]),'other':dict(owner_id='owner',outputs=[])})
+        binding=dict(owner_id='owner',target_streams=['new'])
+        resources=dict(retired={},routes={'new':route},files={name:binding})
+        self.assertEqual(object_resources.reoccupied_outputs(data,resources),set())
+        resources['retired']['old']=dict(route,reason='retired-feature')
+        self.assertEqual(object_resources.reoccupied_outputs(data,resources),{name})
+        for targets in (['new','other'],['old'],['unknown']):
+            with self.subTest(targets=targets),self.assertRaisesRegex(ValueError,'Ambiguous retired'):
+                binding['target_streams']=targets
+                object_resources.reoccupied_outputs(data,resources)
+        binding['target_streams']=['new']
+        data['entries']['other']['outputs']=[name]
+        with self.assertRaisesRegex(ValueError,'Ambiguous retired'):
+            object_resources.reoccupied_outputs(data,resources)
+
+    def test_indexed_plan_matches_exhaustive_route_selection(self):
+        examples = [
+            ('Module', 'Ext/ObjectModule.bsl', None),
+            ('WSDefinition', 'Web/Ext/Definition.xml', None),
+            ('ManagedForm', 'Forms/Main/Ext/Form.xml', None),
+            ('Help', 'Ext/Help.xml', None),
+            ('Picture', 'Ext/Picture.xml', None),
+            ('Flowchart', 'Ext/Flowchart.xml', None),
+            ('Template', 'Templates/Html/Ext/Template.xml', 'HTMLDocument'),
+            ('Template', 'Templates/Graph/Ext/Template.xml', 'GraphicalSchema'),
+            ('Template', 'Templates/Table/Ext/Template.xml', 'SpreadsheetDocument'),
+        ]
+        prior = {}
+        future = {}
+        paths = {'Other.xml', 'Web/Ext/schema.xsd', 'Web/Ext/nested/schema.xsd', 'Ext/ObjectModule.bin'}
+        for i, (codec, path, template_type) in enumerate(examples):
+            route = dict(owner_id='same', path=path, codec=codec, template_type=template_type)
+            prior[i] = route
+            future[i] = dict(route, path='Moved/'+path)
+            for name in (path, 'Moved/'+path):
+                paths.add(name)
+                prefix = name.rsplit('.',1)[0]
+                paths.update(prefix+'/'+tail for tail in ('file','_files/a','Items/A/file','Items/file','child/file'))
+        # A new owner takes over the old module path. Keep the prior key requested.
+        future[20] = dict(prior[0], owner_id='replacement')
+        future[21] = dict(future[20])
+        paths.update(('Moved/Web/Ext/schema.xsd', 'Moved/Ext/ObjectModule.bin'))
+        with mock.patch.object(object_resources, 'routes', side_effect=[prior, future]):
+            plan = object_resources.plan_records({}, {}, paths)
+        bindings, requested = {}, set()
+        for name in paths:
+            src = {k for k,row in prior.items() if object_resources.matches(row, name)}
+            dst = {k for k,row in future.items() if object_resources.matches(row, name)}
+            if not (src or dst):
+                continue
+            requested.update(src | dst)
+            selected = dst or src
+            owners = {(future if dst else prior)[k]['owner_id'] for k in selected}
+            self.assertEqual(len(owners), 1)
+            bindings[name] = dict(owner_id=owners.pop(), streams=sorted(selected), target_streams=sorted(dst))
+        whole = {k for k in requested if k in future and future[k]['path'] in paths}
+        self.assertEqual(plan, dict(prior_routes=prior, routes=future, files=bindings, requested=requested, whole=whole))
+        future[21]['owner_id'] = 'other'
+        with mock.patch.object(object_resources, 'routes', side_effect=[prior, future]):
+            with self.assertRaisesRegex(ValueError, 'ambiguous native resource ownership'):
+                object_resources.plan_records({}, {}, paths)
+
+    def test_matching_excludes_unrelated_owners_before_codec_checks(self):
+        records = {str(i):dict(id=str(i), kind='Catalog', path=f'Catalogs/Item{i}.xml') for i in range(120)}
+        paths = {f'Catalogs/Item{i}/Ext/Help/ru.html' for i in range(120)}
+        with mock.patch.object(object_resources, 'matches', wraps=object_resources.matches) as check:
+            plan = object_resources.plan_records(records, records, paths)
+        self.assertEqual(plan['files'].keys(), paths)
+        self.assertLessEqual(check.call_count, 2*len(paths))
+
+    def test_resource_owner_must_be_unique_before_reading_declarations(self):
+        path='Catalogs/Items.xml'
+        view=mock.Mock(data=dict(objects={oid:dict(definition=dict(path=path,kind='Catalog'))
+                                         for oid in ('first','second')}))
+        with self.assertRaisesRegex(ValueError,'Ambiguous addressed resource declaration'):
+            object_lifecycle.resource_declarations(view,{}, {'Catalogs/Items/Ext/Help.xml':{}},'8.5.1.1529')
+        view.declaration.assert_not_called()
+
     def test_metadata_retargeting_ignores_quoted_guids_and_unsubmitted_bodies(self):
         owner='11111111-1111-4111-8111-111111111111';retired='22222222-2222-4222-8222-222222222222'
         node=E.fromstring('<CommonModule xmlns="http://v8.1c.ru/8.3/MDClasses" uuid="'+owner+'"><Properties><Name>Existing</Name></Properties></CommonModule>')
@@ -77,6 +159,29 @@ class ResourceOwnershipTests(unittest.TestCase):
                     'xsi:type="'+typ+'" version="2.21"/>').encode()
                 route=dict(kind=kind,codec='Predefined',path='Ext/Predefined.xml');self.assertTrue(object_resources.empty_file(route,raw))
                 self.assertFalse(object_resources.empty_file(route,raw.replace(typ.encode(),b'UnknownPredefinedItems')))
+
+    def test_complete_moved_help_requires_exact_ownership_and_whole_membership(self):
+        oid='11111111-1111-4111-8111-111111111111'
+        key=oid+'.1'
+        source={'Catalogs/Old/Ext/Help.xml':b'<Help/>', 'Catalogs/Old/Ext/Help/_files/data.xml':b'<data/>'}
+        target={name.replace('/Old/', '/New/'):raw for name,raw in source.items()}
+        bindings=dict.fromkeys(source,key)
+        def retained():
+            return object_resources.complete_moved_streams({oid},
+                {oid:dict(kind='Catalog',path='Catalogs/Old.xml',files=list(source))},
+                {oid:dict(kind='Catalog',path='Catalogs/New.xml',files=list(target))},
+                source,target,bindings)
+        self.assertEqual(retained(),{key})
+        attachment='Catalogs/New/Ext/Help/_files/data.xml'
+        target[attachment]=b'<data />'
+        self.assertFalse(retained())
+        target.pop(attachment)
+        self.assertFalse(retained())
+        target[attachment]=b'<data/>'
+        bindings['Catalogs/Old/Ext/Help/_files/data.xml']=oid+'.2'
+        self.assertFalse(retained())
+        self.assertFalse(object_resources.equivalent_compound_move(
+            dict(codec='ManagedForm'),['a'],['b'],{'a':'b'},lambda _:True))
 
     def test_swapped_paths_select_the_target_owner_but_request_both_real_source_keys(self):
         first='11111111-1111-4111-8111-111111111111';second='22222222-2222-4222-8222-222222222222'
@@ -233,7 +338,7 @@ class ObjectResourceTests(unittest.TestCase):
             path=life.working/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes((view.frozen/name).read_bytes())
         self.source_view=view;return view
 
-    def help_source(self,*,with_attachment=False,kind='CommonForm'):
+    def first_help(self,*,with_attachment=False,kind='CommonForm'):
         oid=next(key for key,row in self.life.case.objects.items() if native.val(row[0][2])==metadata_identifiers.class_id(kind))
         self.source_resource(oid,set())
         path=self.life.working/(self.source_view.data['objects'][oid]['definition']['path'][:-4]+'/Ext/Help.xml');path.parent.mkdir(parents=True,exist_ok=True)
@@ -241,6 +346,10 @@ class ObjectResourceTests(unittest.TestCase):
         page=path.with_suffix('')/'ru.html';page.parent.mkdir();page.write_bytes(b'\xef\xbb\xbf<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.0 Transitional//EN"><html><body>Original addressed help</body></html>')
         if with_attachment:
             attachment=page.parent/'_files/attachment.bin';attachment.parent.mkdir();attachment.write_bytes(b'\x00\xffattachment data')
+        return oid
+
+    def help_source(self,**options):
+        oid=self.first_help(**options)
         created=self.life.prepare();self.life.promote_locally(created)
         self.assertEqual([row['name'] for row in created['externals'] if row['action']==1],[oid+'.1'])
         self.source_resource(oid,{oid+'.1'})
@@ -533,7 +642,7 @@ class ObjectResourceTests(unittest.TestCase):
         return oid,catalog,self.life.working/relative
 
     def test_role_rights_preserve_existing_denial_on_a_calculation_register_dimension(self):
-        import ibcmd_backend,role_rights_native
+        import cf_records,role_rights_native
         from test_partial_structure_preparation import add_calculation_register
 
         reference='CalculationRegister.FixtureCalculation.Dimension.Key'
@@ -545,7 +654,7 @@ class ObjectResourceTests(unittest.TestCase):
         key=role+'.0';saved=self.life.model.image
         self.assertIn(dimension,role_rights_native.file_references(saved[key]))
         sources={oid:saved[oid] for oid in (register,plan)}
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Addressed preparation needs no complete CF')):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Addressed preparation needs no complete CF')):
             self.source_resource(role,{key})
             path=self.life.working/relative
             raw=path.read_bytes()
@@ -577,7 +686,7 @@ class ObjectResourceTests(unittest.TestCase):
         self.assertEqual(self.life.model.image[catalog],before)
 
     def addressed_resource_rename_with_rights(self, *, edit=True, explicit=False):
-        import ibcmd_backend
+        import cf_records
         import repository_cache
         import role_rights_native
         from serialization_context import external_versions
@@ -634,7 +743,7 @@ class ObjectResourceTests(unittest.TestCase):
             effective = effective.replace(f'<field>{old_name}<'.encode(),f'<field>{new_name}<'.encode())
 
         self.life.calls.clear()
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Addressed preparation needs no complete CF')):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Addressed preparation needs no complete CF')):
             dto = self.life.prepare()
         sent = packet_objects(dto)
         self.assertEqual(set(sent), {register, role} if edit else {register})
@@ -1162,16 +1271,16 @@ class ObjectResourceTests(unittest.TestCase):
         self.assertEqual(dto['changed_ids'],[oid]);self.assertTrue(all(row['action']==0 for row in dto['externals']))
 
     def test_empty_predefined_source_still_requires_the_exact_native_inverse(self):
-        import ibcmd_backend
+        import cf_records
         oid,path=self.cleared_predefined_source();name=path.relative_to(self.life.working).as_posix()
-        view=self.source_resource(oid,set());execute=ibcmd_backend.read_records;changed=[]
+        view=self.source_resource(oid,set());execute=cf_records.read_records;changed=[]
         def corrupt(cf,names,*args,**kwargs):
             values=execute(cf,names,*args,**kwargs)
             if Path(cf).name=='proof.cf' and oid+'.1c' in values:
                 rows=native.Parser(values[oid+'.1c'].decode('utf-8-sig')).documents();rows[0][0]=native.atom('999')
                 values[oid+'.1c']=native.text_bytes(rows);changed.append(True)
             return values
-        with mock.patch.object(ibcmd_backend,'read_records',side_effect=corrupt):
+        with mock.patch.object(cf_records,'read_records',side_effect=corrupt):
             with self.assertRaisesRegex(ValueError,'loses native resource values'):view.resources(oid,codec='Predefined')
         self.assertTrue(changed);self.assertNotIn(name,view.data['files'])
 

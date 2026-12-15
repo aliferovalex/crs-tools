@@ -1,7 +1,8 @@
 """Verify native-only participants of a whole ExchangePlan Content.xml."""
+from frozen_inputs import frozen_bytes
 from xml.etree import ElementTree as ET
 
-import ibcmd_backend
+import cf_records
 import metadata_identifiers
 import native_owner_paths
 import native_resource_references
@@ -24,8 +25,6 @@ def members(path,raw):
 
 def edited_owners(data,frozen,working,snapshot,source,platform):
     """Select represented plans whose edited resource needs native context."""
-    from partial_compilation import frozen_file
-
     cls=metadata_identifiers.class_id('ExchangePlan')
     expected={}
     for path in snapshot.keys()&data['files'].keys():
@@ -35,15 +34,13 @@ def edited_owners(data,frozen,working,snapshot,source,platform):
         oid,=previous['owner_ids']
         owner=data['objects'][oid]
         if owner['class_id']!=cls or owner['definition'] is None:continue
-        raw=frozen_file(working,path,snapshot[path]).read_bytes()
-        if not xml_compare.file_equal(path,frozen_file(frozen,path,previous).read_bytes(),raw):
+        raw=frozen_bytes(working,path,snapshot[path])
+        if not xml_compare.file_equal(path,frozen_bytes(frozen,path,previous),raw):
             expected[path]=raw
     return {data['entries'][key]['owner_id'] for key in prove(data,data,frozen,expected,source,platform)}
 
 
 def prove(data,target,frozen,expected,source,platform,*,file_owners=None):
-    from partial_compilation import frozen_file
-
     if source is None or not expected or not any(row['definition'] is None for row in data['objects'].values()):
         return {}
     cls=metadata_identifiers.class_id('ExchangePlan')
@@ -68,7 +65,7 @@ def prove(data,target,frozen,expected,source,platform,*,file_owners=None):
             if path not in (old_path,canonical):continue
             old_file=data['files'].get(old_path)
             if not old_file or old_file['owner_ids']!=[oid]:continue
-            previous=frozen_file(frozen,old_path,old_file).read_bytes()
+            previous=frozen_bytes(frozen,old_path,old_file)
         else:
             if path!=canonical:continue
             previous=None
@@ -79,7 +76,7 @@ def prove(data,target,frozen,expected,source,platform,*,file_owners=None):
                 raise ValueError('Multiple ExchangePlan content files for native stream: '+key)
     if not candidates:return {}
     names={name for _,old,new in candidates.values() for name in old.keys()|new.keys()}
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         bindings=native_owner_paths.registered_names(data,read,platform,names,label='Exchange plan content')
         bindings={name:row for name,row in bindings.items() if row['kind'] in partial_role_rights.CONTEXT_KINDS}
     result={}
@@ -117,6 +114,6 @@ def verify(proofs,source,target):
     for side,path in (('before',source),('after',target)):
         keys={key for key,plan in proofs.items() if side=='after' or plan['source_present']}
         if not keys:continue
-        for key,raw in ibcmd_backend.read_records(path,keys).items():
+        for key,raw in cf_records.read_records(path,keys).items():
             plan=proofs[key]
             verify_modes(key,raw,plan[side],owner_ids({key:plan}))

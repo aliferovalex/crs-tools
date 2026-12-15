@@ -44,7 +44,7 @@ def fields(body, root, platform):
 
 def export_body(source, platform):
     """Return one temporary root body for all verified export adjustments."""
-    from ibcmd_backend import open_cf_records, root_identity
+    from cf_records import open_cf_records, root_identity
 
     if not platform_profiles.legacy(platform) or not Path(source).is_file():
         return None

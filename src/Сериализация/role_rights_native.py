@@ -5,6 +5,7 @@ after the states. Restriction contents remain intact; this is not a Rights.xml
 compiler and does not infer XML names from their native ordering.
 """
 import copy
+from collections import Counter
 from dataclasses import dataclass
 import uuid
 import native_metadata as s
@@ -31,7 +32,7 @@ def guid(node):
     return value
 
 
-def read(node, *, copy_restrictions=True):
+def read(node, *, copy_restrictions=True, allow_inherited=False):
     if not isinstance(node, list) or not node:
         raise ValueError('Invalid native rights table')
     version = count(node[0])
@@ -46,9 +47,10 @@ def read(node, *, copy_restrictions=True):
         if end >= len(node):
             raise ValueError('Truncated extended native rights table')
     states = []; seen = set()
+    allowed_states = ('1', '-1', '2') if allow_inherited else ('1', '-1')
     for i in range(start, end, 2):
         oid, value = guid(node[i]), s.val(node[i + 1])
-        if oid in seen or value not in ('1', '-1'):
+        if oid in seen or value not in allowed_states:
             raise ValueError('Duplicate native right or unsupported state')
         seen.add(oid); states.append((oid, int(value)))
     restrictions = []
@@ -92,6 +94,116 @@ def _object_owner(row):
     return owner
 
 
+def _adopted_file(document):
+    marker = document[4]
+    return isinstance(marker, s.Atom) and not marker.quoted and s.val(marker) == '2'
+
+
+def verify_adopted_change(before, after):
+    """Keep rights that the readable XML omits distinct from inherited rights."""
+    def hidden_states(raw):
+        if raw is None:
+            return Counter()
+        docs = s.Parser(raw.decode('utf-8-sig')).documents()
+        rows = _file_rows(docs)
+        if not _adopted_file(docs[0]):
+            raise ValueError('Expected native rights of a borrowed role')
+        states = Counter()
+        for row in rows[1:]:
+            _object_owner(row)
+            table = read(row[1], copy_restrictions=False, allow_inherited=True)
+            states.update((s.render(row[0]), right) for right, value in table.states if value == -1)
+        return states
+
+    if hidden_states(before) != hidden_states(after):
+        raise ValueError('Cannot change a native right hidden by the adopted role XML export')
+
+
+def visible_condition_matrix(matrix):
+    """Recognize matrices with readable conditions and at most one default row."""
+    readable=False
+    for index,row in enumerate(matrix[1:]):
+        if len(row)<3 or s.render(row[0])!='1' or not isinstance(row[1],s.Atom) or not row[1].quoted:
+            return False
+        if row[1].value.strip():
+            readable=True
+        elif index!=0 or s.render(row)!='{1,"",0}':
+            return False
+    return readable
+
+
+def compiled_restrictions(prior,target):
+    """Take complete compiled restrictions only for recognizable allowed rights."""
+    old_matrices,new_matrices=dict(prior.restrictions),dict(target.restrictions)
+    old_states,new_states=dict(prior.states),dict(target.states)
+    matrices={}
+    for right in dict.fromkeys((*old_matrices,*new_matrices)):
+        previous,current=old_matrices.get(right),new_matrices.get(right)
+        if previous is not None and current is not None and s.render(previous)==s.render(current):
+            matrices[right]=previous
+            continue
+        if (previous is not None and (old_states.get(right)!=1 or not visible_condition_matrix(previous))
+                or current is not None and (new_states.get(right)!=1 or not visible_condition_matrix(current))):
+            raise ValueError('Compiled rights changed an unverified adopted role restriction')
+        if current is not None:
+            matrices[right]=current
+    return matrices
+
+
+def restore_adopted_states(before, compiled):
+    """Apply compiler-visible right states inside the verified borrowed table."""
+    from native_collections import splice
+
+    text=before.decode('utf-8-sig')
+    old_docs=s.Parser(text).documents()
+    new_docs=s.Parser(compiled.decode('utf-8-sig')).documents()
+    old_rows,new_rows=(_file_rows(docs) for docs in (old_docs,new_docs))
+    old,new=old_docs[0],new_docs[0]
+    if _adopted_file(new):
+        return None
+    if (not _adopted_file(old) or s.render(new[4])!='4294967295'
+            or s.render(old[2:4]+old[5:])!=s.render(new[2:4]+new[5:])):
+        raise ValueError('Compiled rights differ from the verified adopted role envelope')
+    for row in (*old_rows[1:],*new_rows[1:]):
+        _object_owner(row)
+    original={s.render(row[0]):row[1] for row in old_rows[1:]}
+    current={s.render(row[0]):row[1] for row in new_rows[1:]}
+    if len(original)!=len(old_rows)-1 or len(current)!=len(new_rows)-1 or original.keys()!=current.keys():
+        raise ValueError('Compiled rights changed the verified adopted role selectors')
+    edits=[]
+    for selector,table in original.items():
+        prior=read(table,copy_restrictions=False,allow_inherited=True)
+        target=read(current[selector],copy_restrictions=False)
+        states=dict(target.states)
+        if states.keys()-{right for right,_ in prior.states}:
+            raise ValueError('Compiled rights introduced a right outside the verified adopted table')
+        start=2 if prior.extended else 1
+        state_atoms=[]
+        state_edits=[]
+        for index,(right,value) in enumerate(prior.states):
+            identity,atom=table[start+index*2:start+index*2+2]
+            changed=states.get(right,-1 if value==-1 else 2)
+            if (value==-1)!=(changed==-1):
+                raise ValueError('Cannot change a native right hidden by the adopted role XML export')
+            if value!=changed:
+                if s.render(atom)!=str(value):
+                    raise ValueError('Invalid native adopted right state')
+                state_edits.append((atom.start,atom.end,str(changed)))
+            state_atoms.extend((identity,atom if value==changed else s.atom(changed)))
+        matrices=compiled_restrictions(prior,target)
+        if dict(prior.restrictions)==matrices:
+            edits.extend(state_edits)
+        else:
+            layout=([s.atom(1),s.atom(len(prior.states)),*state_atoms,s.atom(len(matrices)),
+                     *([s.atom(right),matrix] for right,matrix in matrices.items())] if matrices else
+                    [s.atom(0),*state_atoms])
+            edits.append((table.start,table.end,s.render_native_text(layout)))
+    result=splice(before,text,edits)
+    file_references(result,expected_adopted=True)
+    verify_adopted_change(before,result)
+    return result
+
+
 def order_file_objects(docs):
     """Normalize order across UUIDs. Same-UUID rows and their values stay intact."""
     try:
@@ -103,7 +215,7 @@ def order_file_objects(docs):
     return [[docs[0][0],[rows[0],*ordered],*docs[0][2:]]]
 
 
-def reference_atoms(docs):
+def reference_atoms(docs, *, expected_adopted=None):
     """Actual object and ordinary RLS field UUID slots in a complete role stream.
 
     Right UUIDs, negative standard codes and standard-attribute class markers
@@ -111,10 +223,14 @@ def reference_atoms(docs):
     Unknown field selectors must be mapped before they can participate in a
     destructive dependency check.
     """
-    for row in _file_rows(docs)[1:]:
+    rows = _file_rows(docs)
+    inherited = _adopted_file(docs[0])
+    if expected_adopted is not None and inherited != expected_adopted:
+        raise ValueError('Native rights stream differs from the declared role belonging')
+    for row in rows[1:]:
         _object_owner(row)
         yield row[0][1]
-        for _, matrix in read(row[1],copy_restrictions=False).restrictions:
+        for _, matrix in read(row[1],copy_restrictions=False,allow_inherited=inherited).restrictions:
             for condition in matrix[1:]:
                 if len(condition) < 3 or len(condition) != 3 + count(condition[2]):
                     raise ValueError('Invalid native restriction fields')
@@ -144,7 +260,8 @@ def reference_atoms(docs):
                     yield path[1][1]
 
 
-def file_references(raw):
+def file_references(raw, *, expected_adopted=None):
     if not isinstance(raw,bytes) or len(raw)>s.MAX_BYTES:
         raise ValueError('Invalid native role file')
-    return frozenset(s.val(atom) for atom in reference_atoms(s.Parser(raw.decode('utf-8-sig')).documents()))
+    docs = s.Parser(raw.decode('utf-8-sig')).documents()
+    return frozenset(s.val(atom) for atom in reference_atoms(docs, expected_adopted=expected_adopted))

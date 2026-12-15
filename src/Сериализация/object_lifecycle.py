@@ -3,10 +3,11 @@
 Collection planning, application compilation and graph allocation are shared
 with partial preparation. No complete source CF or synthetic application data.
 """
+from frozen_inputs import frozen_bytes
 import base64,copy,json,tempfile,uuid
 from pathlib import Path
 
-import bootstrap_context,compiled_graph,ibcmd_backend,metadata_context,metadata_identifiers,metadata_structure
+import bootstrap_context,compiled_graph,cf_records, ibcmd_backend,metadata_context,metadata_identifiers,metadata_structure
 import addressed_exchange_content
 import calculation_link_retention
 import calculation_register_search
@@ -31,6 +32,10 @@ class Selection(bootstrap_context.Selection):
         self.context=context;self.new=set(structure['plan']['new_ids'])
         self.context_root=context_root
         self.retained=structure['plan'].get('opaque_relocations',{})
+        self.selector_owners={}
+        self.form_targets={}
+        self.input_types={}
+        self.unavailable_types=set()
         self.exchange_participants=exchange_participants
         selected=set(structure['plan']['object_ids'])
         if context_root:selected.discard(context.root)
@@ -44,6 +49,12 @@ class Selection(bootstrap_context.Selection):
             project_subsystems=project_subsystems or 'standalone_exchange' in structure['plan'],common_references=references,
             read_body=lambda oid:context.read({oid})[oid],platform=context.request['platform'],
             available_files=compiler_declarations)
+        import native_input_context
+        self.submitted=dict(self.submitted)
+        for key in selected:
+            path=self.data['objects'][key]['definition']['path']
+            if path in self.submitted:
+                self.submitted[path]=native_input_context.addressed(self,path,self.submitted[path])
         bootstrap_context.verify_preserved(self)
 
     def include(self,key,reason):
@@ -75,6 +86,15 @@ class Selection(bootstrap_context.Selection):
             else:self.available_files[name]=temporary
         return super().text(key)
 
+    def scan_file(self,name,raw,reason):
+        if not name.endswith('/Ext/Form.xml'):
+            return super().scan_file(name,raw,reason)
+        import native_input_context
+
+        projected=native_input_context.addressed(self,name,raw)
+        super().scan_file(name,projected,reason)
+        if projected!=raw:self.projected_forms.setdefault(name,projected)
+
     def closure(self):
         used=super().closure()
         if self.exchange_participants:self.exchange_participants.verify_usage(used,self.reasons)
@@ -100,7 +120,7 @@ def unchanged_external_functions(context, structure, selected):
         path = definition['path']
         if path not in structure['files']:
             continue
-        original = partial_compilation.frozen_file(context.frozen, path, context.data['files'][path]).read_bytes()
+        original = frozen_bytes(context.frozen, path, context.data['files'][path])
         functions = bootstrap_context.unchanged_external_functions(original, structure['files'][path], key)
         if not functions:
             continue
@@ -120,7 +140,7 @@ def changed_external_functions(context, structure):
         before=None
         if oid in context.rows:
             original=context.data['objects'][oid]['definition']['path']
-            before=partial_compilation.frozen_file(context.frozen,original,context.data['files'][original]).read_bytes()
+            before=frozen_bytes(context.frozen,original,context.data['files'][original])
         if members:=bootstrap_context.changed_external_function_members(before,structure['files'][path],oid):
             selected[oid]=members
     return selected
@@ -184,13 +204,13 @@ def dependent_named_resources(context,replacements,excluded,snapshot):
         outputs=set(context.data['entries'][key]['outputs'])
         if path not in outputs or any(context.data['files'][name]['owner_ids'] != [oid] for name in outputs):
             raise ValueError('Addressed dependent resource has an unverified owner: '+path)
-        raw=partial_compilation.frozen_file(context.frozen,path,context.data['files'][path]).read_bytes()
+        raw=frozen_bytes(context.frozen,path,context.data['files'][path])
         proof=partial_resource_files.resource_retarget_proof(role,path,raw,choices,lambda:source)
         if proof:
             proofs[key]=dict(proof,owner_id=oid)
             files[path]=oid,raw
             for name in outputs-{path}-snapshot.keys():
-                files[name]=oid,partial_compilation.frozen_file(context.frozen,name,context.data['files'][name]).read_bytes()
+                files[name]=oid,frozen_bytes(context.frozen,name,context.data['files'][name])
     return proofs,files
 
 
@@ -235,7 +255,7 @@ def dependent_declarations(context,structure,snapshot):
         except object_xml_changes.ExportUnavailable:
             continue
         name=context.data['objects'][oid]['definition']['path']
-        raw=partial_compilation.frozen_file(context.frozen,name,context.data['files'][name]).read_bytes()
+        raw=frozen_bytes(context.frozen,name,context.data['files'][name])
         bound,type_bound=partial_structure.stationary_xml_references(raw,old_links,old_types,replacements,aliases,
                                                                     handler=handler,picture=picture,kind=kind)
         if bound:content[oid]=bound
@@ -244,7 +264,7 @@ def dependent_declarations(context,structure,snapshot):
     streams,resources=dependent_named_resources(context,replacements,removed|set(plan.get('relocated_objects',{})),snapshot)
     for row in streams.values():
         name=source[row['owner_id']]['definition']['path']
-        files[name]=partial_compilation.frozen_file(context.frozen,name,context.data['files'][name]).read_bytes()
+        files[name]=frozen_bytes(context.frozen,name,context.data['files'][name])
     return files,content,types,streams,resources
 
 
@@ -271,14 +291,14 @@ def standalone_plan(context,structure,resources):
 def install_standalone(candidate,names,proof,source):
     key=proof['key']
     if key not in names:raise ValueError('Compiler omitted the submitted standalone content stream')
-    compiled=ibcmd_backend.read_records(candidate,{key})[key]
+    compiled=cf_records.read_records(candidate,{key})[key]
     final=standalone_exchange.install(compiled,proof)
     old=source.get(key)
     if old is not None and standalone_exchange.contents(old)==standalone_exchange.contents(final):final=old
     standalone_exchange.verify(final,proof)
     if final==compiled:return candidate
     installed=candidate.with_name('compiled-standalone.cf')
-    ibcmd_backend.replace_records(candidate,installed,{key:final},expected_source=names)
+    cf_records.replace_records(candidate,installed,{key:final},expected_source=names)
     return installed
 
 
@@ -435,6 +455,26 @@ def stage_module_removals(context, input_directory, snapshot, definitions, remov
     return working, snapshot, ''.join(notes)
 
 
+def resource_declarations(context,definitions,snapshot,platform):
+    """Resolve omitted owners from pinned declarations, not from filenames alone."""
+    import object_commit
+
+    owners,modules=object_resources.omitted_declarations(context,snapshot)
+    if not owners:return {}
+    missing=set(owners.values())-definitions.keys()
+    paths={name for name,path in modules.items() if owners.get(path) in missing}
+    selected=set()
+    if paths:
+        bindings=object_commit.bind_module_paths(context,paths,platform,require_selected=False)
+        selected.update(owner for owner,_,_ in bindings.values())
+    for oid in sorted(missing):
+        context.declaration(oid)
+    records=partial_resource_files.frozen_declarations(context.data,context.frozen,missing)
+    available=object_resources.routes(records,standalone=True)
+    selected.update(row['owner_id'] for row in available.values() if row['path'] in snapshot)
+    return {oid:records[oid] for oid in sorted(selected)}
+
+
 def prepare(request,*,fetcher=None):
     import external_native_donor
     import object_commit
@@ -469,6 +509,12 @@ def prepare(request,*,fetcher=None):
         object_commit.source(dict(request,sources=context.sources()),complete=False)
         if not historical_removals:
             raw,removals=partial_resource_files.resource_removal_requests(snapshot,working)
+            if (oid!=context.root and donor is None and resource_donor is None
+                    and control not in snapshot and not collection_input):
+                import addressed_extension_resources
+
+                group=addressed_extension_resources.prepare(request,context,working,snapshot,work)
+                if group is not None:return group
             module_paths=snapshot.keys()-{control}
             if not collection_input and native_streams.standalone_module_group(module_paths|removals.keys()):
                 return object_commit.prepare_module_group(request,context,working,snapshot,module_paths,work,removals)
@@ -515,8 +561,7 @@ def prepare(request,*,fetcher=None):
             if collection_input:
                 if 'Configuration.xml' in snapshot:
                     raise ValueError('Submit either the native root registration plan or Configuration.xml')
-                path=partial_compilation.frozen_file(working,collection_file,snapshot[collection_file])
-                raw=path.read_bytes()
+                raw=frozen_bytes(working,collection_file,snapshot[collection_file])
                 root_edit=root_registration_edits.read_body(context.data,context.image[oid],request['platform'],raw)
                 snapshot={name:row for name,row in snapshot.items() if name!=collection_file}
             if root_edit is None and not snapshot and not removed_modules:
@@ -569,27 +614,14 @@ def prepare(request,*,fetcher=None):
             if root.tag==partial.export.Q+'MetaDataObject' and len(root)==1 and root[0].get('uuid') in context.objects:
                 key=root[0].get('uuid');existing.add(key)
                 definitions[key]=dict(id=key,kind=root[0].tag.removeprefix(partial.export.Q),path=name,node=root[0])
-        known_form_paths={row['definition']['path']:key for key,row in context.data['objects'].items()
-                          if row['definition'] and row['definition']['kind'] in ('Form','CommonForm')
-                          and row['definition']['path'] not in snapshot}
-        module_suffix=native_streams.FORM_MODULE_SUFFIX
-        form_modules={name for name in snapshot if name.endswith(module_suffix)
-                      and name.removesuffix(module_suffix)+'.xml' in known_form_paths}
-        layout_suffix='/Ext/Form.xml'
-        form_owners={known_form_paths[path] for name in snapshot if name.endswith(layout_suffix)
-                     and (path:=name.removesuffix(layout_suffix)+'.xml') in known_form_paths}
-        if form_modules:
-            bindings=object_commit.bind_module_paths(context,form_modules,request['platform'],require_selected=False)
-            form_owners.update(owner for owner,_,_ in bindings.values())
-        companion_owners=form_owners|object_resources.addressed_reference_resource_owners(context,definitions,snapshot)
+        companions=resource_declarations(context,definitions,snapshot,request['platform'])
+        companion_owners=set(companions)
+        definitions.update(companions)
+        existing.update(companions)
         companion_declarations={}
-        for owner in sorted(companion_owners):
-            context.declaration(owner)
-            definition=context.data['objects'][owner]['definition']
+        for definition in companions.values():
             name=definition['path']
-            companion_declarations[name]=partial_compilation.frozen_file(context.frozen,name,context.data['files'][name]).read_bytes()
-            definitions[owner]=dict(id=owner,**definition,node=partial.metadata(context.frozen/name,owner))
-            existing.add(owner)
+            companion_declarations[name]=frozen_bytes(context.frozen,name,context.data['files'][name])
         removal_diff=''
         if removed_modules:
             working,snapshot,removal_diff=stage_module_removals(context,working,snapshot,definitions,removed_modules,work)
@@ -613,7 +645,8 @@ def prepare(request,*,fetcher=None):
             keys={key for key in resources['requested'] if key in context.rows[owner]['externals']}
             if keys:unavailable_sources.update(object_resources.read_replacement_sources(context,owner,keys,resources))
         # A whole layout supplied with a donor binds omitted BSL to an empty module.
-        retained_modules=object_resources.retained_form_modules(context,resources,snapshot) if donor is None else {}
+        retained_modules=object_resources.retained_form_modules(
+            context, resources, snapshot, removed=request.get('_historical_removed_files', ())) if donor is None else {}
         replaced=object_resources.replaced_files(context,resources,definitions)-retained_modules.keys()
         replaced.update(name for key in resources['retired'] for name in context.data['entries'][key]['outputs'])
         retired_files=object_resources.verify_retired_files(context.data,resources,context.frozen,working,snapshot)
@@ -621,6 +654,7 @@ def prepare(request,*,fetcher=None):
         resource_moves=object_resources.relocated_files(context.data,resources)
         discovery=dict(include_content=True,resource_files=resources['files'],
             replaced_files=replaced,excluded_files=retired_files,renamed_files=resource_moves,
+            reoccupied=object_resources.reoccupied_outputs(context.data,resources),
             root_edit=root_edit,platform=request['platform'],read_source=context.read)
         structure=partial_structure.discover(context.data,context.frozen,working,snapshot,
             additional_owners=companion_owners,unchanged_declarations=companion_declarations,
@@ -730,7 +764,7 @@ def prepare(request,*,fetcher=None):
             if definition is None or definition['kind']!='CalculationRegister':continue
             name=definition['path']
             if name not in structure['files']:continue
-            frozen=partial_compilation.frozen_file(context.frozen,name,context.data['files'][name]).read_bytes()
+            frozen=frozen_bytes(context.frozen,name,context.data['files'][name])
             if (calculation_register_search.equivalent_default(name,frozen,structure['files'][name],key,definition['name'])
                     and calculation_register_search.from_native(context.read({key})[key],request['platform'],
                         key,definition['name'])==calculation_register_search.DEFAULT):
@@ -764,10 +798,17 @@ def prepare(request,*,fetcher=None):
             project_subsystems=bool(root_assets and addressed_root_resources.includes_subsystems(root_assets.routes)),
             supplied_functions=supplied_functions)
         if root_assets:root_assets.include_dependencies(selection,structure['data'])
-        form_context={}
+        form_context={};source_bindings={}
+        import native_input_context
         for key in xml_selected-new:
             definition=structure['data']['objects'][key]['definition']
-            if definition['kind'] not in ('Form','CommonForm'):continue
+            form=definition['kind'] in ('Form','CommonForm')
+            prior=context.data['objects'][key]['definition']['path']
+            if form:prior=prior[:-4]+'/Ext/Form.xml'
+            if prior in context.data['files']:
+                raw=frozen_bytes(context.frozen,prior,context.data['files'][prior])
+                native_input_context.addressed(selection,prior,raw,source_owners=source_bindings.setdefault(key,set()))
+            if not form:continue
             path=definition['path'][:-4]+'/Ext/Form.xml'
             if path in structure['files']:continue
             if definition['path']!=context.data['objects'][key]['definition']['path']:
@@ -830,7 +871,7 @@ def prepare(request,*,fetcher=None):
                 frames={key:docs[0] for key,docs in context.objects.items()}
                 image,_=object_xml_changes.native_rows(context.image|updates,frames,context.rows,oid)
                 image['versions']=repository_cache.version_bytes(repository_cache.versions(image['versions'])|versions)
-                ibcmd_backend.write_cf(candidate,image,file_backed=True)
+                cf_records.write_cf(candidate,image,file_backed=True)
             else:
                 try:compiler.execute('cf','bootstrap',directory,candidate,'--platform',request['platform'],'--base-free')
                 except ibcmd_backend.CompilationRejected:
@@ -851,31 +892,31 @@ def prepare(request,*,fetcher=None):
                 import projected_index_compile
 
                 streams,versions=projected_index_compile.compile_streams(compiler,request['platform'],context.root,
-                    lambda keys:ibcmd_backend.read_records(candidate,keys-{context.root})|{context.root:context.image[context.root]},
+                    lambda keys:cf_records.read_records(candidate,keys-{context.root})|{context.root:context.image[context.root]},
                     compiled_indexes,files)
                 supplied_streams.update(streams)
                 supplied_versions.update(versions)
             function_blocks=external_function_compile.compile_declarations(compiler,request['platform'],context.root,
                 context.image.__getitem__,function_targets,lambda:object_resources.xml_records(files))
-        names,service=ibcmd_backend.record_fingerprints(candidate)
+        names,service=cf_records.record_fingerprints(candidate)
         if exchange and not exchange.get('retained'):
             candidate=install_standalone(candidate,names,exchange,context.image)
-            if supplied_paths:names,service=ibcmd_backend.record_fingerprints(candidate)
+            if supplied_paths:names,service=cf_records.record_fingerprints(candidate)
         if supplied_paths:
             if created_forms:
                 new_streams,new_versions=partial_form_files.read_created_form_streams(
-                    donor,lambda names:ibcmd_backend.read_records(candidate,names),structure,created_forms,request['platform'])
+                    donor,lambda names:cf_records.read_records(candidate,names),structure,created_forms,request['platform'])
                 supplied_streams.update(new_streams)
                 supplied_versions.update(new_versions)
             if created_resources:
                 new_streams,new_versions=calculation_link_retention.read_supplied_resources(
-                    resource_donor,context.root,created_resources,lambda keys:ibcmd_backend.read_records(candidate,keys),
+                    resource_donor,context.root,created_resources,lambda keys:cf_records.read_records(candidate,keys),
                     creation_platform=request['platform'])
                 supplied_streams.update(new_streams)
                 supplied_versions.update(new_versions)
             updates=supplied_streams|{'versions':repository_cache.version_bytes(repository_cache.versions(service['versions'])|supplied_versions)}
             installed=work/'compiled-with-resources.cf'
-            names=ibcmd_backend.replace_records(candidate,installed,updates,expected_source=names,file_backed=True)
+            names=cf_records.replace_records(candidate,installed,updates,expected_source=names,file_backed=True)
             candidate=installed
         root_updates,root_review=root_assets.verify(candidate,names) if root_assets else ({},{})
         required=((selection.used|selection.external_type_owners)-new)|removed|{context.root}
@@ -936,7 +977,14 @@ def prepare(request,*,fetcher=None):
             linked={oid for oid,flag in native.metadata_relations(context.objects[key][0][14]).items()
                 if flag==1 and oid in context.objects and not (context.rows[oid]['parent_id']==key
                     and (key in preserved_children or context.rows[oid]['class_id'] in preserved_classes.get(key,())))}
-            linked.update(context.source_dependencies.get(key,()))
+            # A command alone cannot discharge a strong form type dependency.
+            linked.update(set(context.source_dependencies.get(key,()))-source_bindings.get(key,set()))
+            if source_records[key]['kind'] in ('Form','CommonForm'):
+                path=source_records[key]['path'][:-4]+'/Ext/Form.xml'
+                if proof:=selection.input_types.get((path,True)):
+                    proof.check_types(context.image[key+'.0'])
+                    linked.difference_update(owner for _,owner in proof.types.values())
+                    linked.difference_update(proof.crossed)
             if source_records[key]['kind']=='CommonAttribute':
                 source_body=native.Parser(context.image[key].decode('utf-8-sig')).documents()
                 linked.difference_update(common_attribute_references.roles(source_body))
@@ -959,6 +1007,7 @@ def prepare(request,*,fetcher=None):
             source_records[key]=lifecycle.record(context.data,key,context.frozen)
             target_records.setdefault(key,dict(source_records[key]))
         required.update(supplemental)
+        required.update(selection.selector_owners)
         identities={identity:key for key in xml_selected for identity in (key,*compiled_graph.features(target_records[key]))}
         if root_edit:identities[context.root]=context.root
         owned={name:identities[name.split('.',1)[0]] for name in names if name.split('.',1)[0] in identities}
@@ -971,11 +1020,7 @@ def prepare(request,*,fetcher=None):
             raise ValueError('Missing source UUID binding for unchanged addressed declarations')
         value_proof=predefined_rebinding.proof(source_records,target_records,context.data['entries'],structure['files'],
                                              selected-new,context.read,platform=request['platform'])
-        if not predefined_retargets.keys()<=value_proof.get('streams',{}).keys():
-            raise ValueError('Missing verified predefined resource retargeting')
-        body_proof=value_proof.get('bodies',{})
-        if any(body_proof.get(key)!=refs for key,refs in predefined_bodies.items()):
-            raise ValueError('Missing verified predefined body retargeting')
+        predefined_rebinding.verify_retargets(value_proof,predefined_retargets,predefined_bodies)
         changed_resources.update(value_proof.get('streams',{}))
         changed_resources.update(retargeted)
         if exchange and exchange.get('retained') and exchange['key'] in changed_resources:
@@ -987,13 +1032,13 @@ def prepare(request,*,fetcher=None):
         wanted.difference_update(removed_modules)
         unchanged_bodies=partial_compilation.unchanged_metadata(context.data,context.frozen,structure['files'],xml_selected-new)|set(search_aliases.values())
         preserved_bodies=unchanged_bodies-set(plan['owner_ids'])-retargeted_bodies.keys()-value_proof.get('bodies',{}).keys()
-        compiled=ibcmd_backend.read_records(candidate,wanted-preserved_bodies)
+        compiled=cf_records.read_records(candidate,wanted-preserved_bodies)
         compiled.update(context.read(preserved_bodies))
         calculation_routes=calculation_link_retention.workspace_routes(
             structure['data'],selected,structure['files'],existing=False)
         calculation_link_retention.restore_updates(compiled,calculation_routes,
             context.data['entries'],context.read,files=files,
-            read_compiled=lambda keys:ibcmd_backend.read_records(candidate,keys))
+            read_compiled=lambda keys:cf_records.read_records(candidate,keys))
         root_proof=None
         if root_edit:
             root=context.root
@@ -1115,21 +1160,33 @@ def prepare(request,*,fetcher=None):
                 or name in dependent_resources or name in plan.get('renamed_paths',{})
                 or removed & set(context.data['files'][name]['owner_ids'])}
         original={name:(context.frozen/name).read_bytes() for name in source_names}
-        bindings={name:key for key,row in structure['data']['entries'].items() if key in changed
+        bindings={name:key for key,row in structure['data']['entries'].items() if key in changed and key not in dropped
                   for name in row['outputs'] if name in structure['files'] or name in source_names}
-        native_changes=object_changes.native_file_changes(bindings,changed,
-            lambda name:name in search_aliases or (name in original and name in structure['files']
-                and xml_compare.file_equal(name,original[name],structure['files'][name])))
+        targets=structure['files']
+        if removed:
+            # The removed sibling's declaration can be loaded by the binding check after discovery.
+            displaced=partial_structure.displaced_outputs(context.data['files'],removed,plan.get('renamed_paths',{}))
+            partial_structure.record_reoccupied_paths(plan,context.data['files'],displaced.union(plan.get('reoccupied_paths',())))
+        origins=object_changes.file_origins(plan.get('renamed_paths',{}),targets,plan.get('replaced_paths',()))
+        def unchanged(name):
+            old=origins.get(name,name)
+            return name in search_aliases or (old in original and name in targets
+                and xml_compare.file_equal(name,original[old],targets[name]))
+        native_changes=object_changes.native_file_changes(bindings,changed,unchanged)
+        changed_files=edited|native_changes.keys()|(origins.keys()&targets.keys())
+        deleted_files=source_names-targets.keys()
         difference=removal_diff
-        for name in sorted((edited-native_changes.keys())|(source_names-structure['files'].keys())):
+        move_review={}
+        for name,prior,deleted in object_changes.review_paths(changed_files,deleted_files,origins,targets,native_changes,
+                                                              sources=plan.get('reoccupied_paths',())):
             if root_edit and name==collection_file:
                 difference+=root_registration_edits.diff(root_edit.collections,roles,language,text_properties)
                 continue
-            left=original.get(name,b'');right=structure['files'].get(name,b'')
+            left=original.get(prior,b'');right=b'' if deleted else targets[name]
+            object_changes.record_move(move_review,prior,name,left,right)
             if name in unavailable_sources:
                 difference+=object_changes.unavailable_source_note(name,unavailable_sources[name])
-            try:difference+=object_changes.text_diff(left.decode('utf-8-sig'),right.decode('utf-8-sig'),name)
-            except UnicodeDecodeError:difference+='Binary file '+name+' changed\n'
+            difference+=object_changes.file_diff(left,right,name,before_name=prior,deleted=deleted,added=prior is None)
         for name,key in sorted(native_changes.items()):difference+=object_changes.native_file_note(name,key)
         if root_assets:difference+=root_review['diff']
         (work/'changes.diff').write_text(difference,encoding='utf-8')
@@ -1156,7 +1213,8 @@ def prepare(request,*,fetcher=None):
             review['root_resource_removals']={row['path']:context.rows[context.root]['externals'][key] for key,row in root_removed.items()}
         options=dict(request,context=context.supplied.get('context'),snapshots=context.encoded,repository=request['sources']['repository'],
             repository_version=request['sources']['repository_version'],compilation_directory=str(work),review_sha256=repository_cache.digest(json.dumps(review,sort_keys=True).encode()),
-            _source_descriptors={**context.snapshot_descriptors,oid:request['sources']['description']},_form_context=form_context)
+            _source_descriptors={**context.snapshot_descriptors,oid:request['sources']['description']},_form_context=form_context,
+            _native_form_targets=selection.form_targets,_native_input_types=selection.input_types)
         # Render only final selected records with the same scoped converter;
         # source snapshots and target metadata are never conflated.
         definitions={row['definition']['path']:key for key,row in structure['data']['objects'].items() if row['definition']}
@@ -1228,7 +1286,10 @@ def prepare(request,*,fetcher=None):
             raise ValueError('form_cf changed during addressed compilation')
         if resource_donor is not None and partial_compilation.stamp(resource_donor)!=resource_stamp:
             raise ValueError('resource_cf changed during addressed compilation')
-        dto['review'].update(diff=difference,changed_files=sorted(edited|native_changes.keys()),deleted_files=sorted(name for name in original if name not in structure['files']),
+        dto['review'].update(move_review)
+        for field in ('replaced_paths','reoccupied_paths','renamed_paths'):
+            if plan.get(field):dto['review'][field]=plan[field]
+        dto['review'].update(diff=difference,changed_files=sorted(changed_files),deleted_files=sorted(deleted_files),
             compiler='native-cf-addressed-external-body' if supplied_bodies else 'ibcmd-bootstrap-addressed-lifecycle',complete_cf_required=False,
             preserved_body_ids=sorted(preserved_bodies),
             omitted_empty_files=sorted(empty_exports),

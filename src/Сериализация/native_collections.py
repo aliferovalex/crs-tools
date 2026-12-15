@@ -54,9 +54,9 @@ def project_root_members(raw,oid,platform,available):
     return project_members(raw,oid,'Configuration',platform,available)
 
 
-def project_members(raw,oid,kind,platform,available,*,classes=()):
+def project_members(raw,oid,kind,platform,available,*,classes=(),include_extension=False):
     """Project only stored UUID rows for a temporary compiler image."""
-    text,prior,nodes=groups(raw,oid,kind,platform,classes)
+    text,prior,nodes=groups(raw,oid,kind,platform,classes,include_extension=include_extension)
     projected={cls:[child for child in children if child in available] for cls,children in prior.items()}
     edits=[]
     for cls,children in projected.items():
@@ -66,7 +66,7 @@ def project_members(raw,oid,kind,platform,available,*,classes=()):
         value='{'+','.join((cls,str(len(children)),*(atoms[child] for child in children)))+'}'
         edits.append((node.start,node.end,value))
     result=splice(raw,text,edits)
-    if groups(result,oid,kind,platform,classes)[1]!=projected:
+    if groups(result,oid,kind,platform,classes,include_extension=include_extension)[1]!=projected:
         raise ValueError('Scoped stored collections differ from the available native bodies')
     return result
 
@@ -334,12 +334,11 @@ def verify_external_functions(raw, oid, functions, proof):
 
 def read_external_function_donor(donor, root, platform, members):
     """Bind the compiled function collections to their registered native owners."""
-    import ibcmd_backend
+    import cf_records
     import metadata_identifiers
 
-    bodies = ibcmd_backend.read_records(donor, members.keys() | {'root',root})
-    if str(ibcmd_backend.root_identity(bodies['root']))!=root:
-        raise ValueError('resource_cf belongs to another configuration root')
+    bodies = cf_records.read_records(donor, members.keys() | {'root',root})
+    cf_records.require_resource_root(bodies['root'],root)
     cls = metadata_identifiers.class_id('ExternalDataSource')
     _, registrations, _ = groups(bodies[root],root,'Configuration',platform,{cls})
     if not members.keys() <= set(registrations.get(cls,())):

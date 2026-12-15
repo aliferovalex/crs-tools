@@ -97,6 +97,10 @@ def inline_identity(common, kind):
     return kind, oid, native.val(common[2])
 
 
+def attribute_presentation_slots(common, payload):
+    return {'Synonym': (common,3), 'Format': (payload,3), 'ToolTip': (payload,4), 'EditFormat': (payload,18)}
+
+
 def attribute_fields(entries, chain, code, size):
     for entry in entries:
         try:
@@ -111,8 +115,8 @@ def attribute_fields(entries, chain, code, size):
             identity = inline_identity(common, 'Attribute')
         except (IndexError, TypeError, ValueError):
             continue
-        fields = {'Synonym': common[3], 'Format': payload[3], 'ToolTip': payload[4],
-                  'EditFormat': payload[18], 'LinkByType': payload[15]}
+        fields = {field:row[slot] for field,(row,slot) in attribute_presentation_slots(common,payload).items()}
+        fields['LinkByType']=payload[15]
         yield (*chain, identity), fields
 
 

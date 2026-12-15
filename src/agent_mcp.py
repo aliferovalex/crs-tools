@@ -100,15 +100,42 @@ def tool_definitions(allow_user_writes=False,allow_configuration_writes=False):
               limit=dict(type='integer', minimum=1, maximum=1000)), (), True),
         ('objects.describe', 'Read the current descriptor and repository version by object UUID without loading the body or streams.',
          dict(object_id=uuid), ('object_id',), True),
-        ('objects.root_collections', 'Read the root object version and a native root plan with ordered registrations, supported text properties and default assignments. Uses the coherent metadata graph and root body only.',
+        ('objects.root_collections', 'Read the root object version and a native root plan with ordered registrations, supported text properties and default assignments. Checks the root body against the matching cache index or live descriptors without downloading the full graph.',
          {}, (), True),
         ('objects.read', 'Read one current object. format=native returns the native body and streams without OneScript or a compiler. For XML, scoped=true returns the selected files and reads only required context bodies and named-value streams. With declaration_only=true, return the selected XML declaration and version. Inspect representation.status.',
          dict(object_id=uuid, format=dict(type='string', enum=['xml', 'native'], default='xml'),
               scoped=dict(type='boolean',default=False),declaration_only=dict(type='boolean',default=False)), ('object_id',), True),
         ('modules.read', 'Read the exact BSL and source SHA256 of an existing module from its current native snapshot. For a managed form use its UUID and Ext/Form/Module.bsl. No compiler or layout XML required. With output_file, create a new UTF-8 file and return its path and hash.',
          dict(object_id=uuid, module_path=text_schema(), output_file=text_schema()), ('object_id', 'module_path'), False),
-        ('workspace.init', 'Initialize a local XML baseline or reuse the verified current baseline for the same directory and mode. Reuse preserves local edits and returns reused=true. allow_partial keeps a complete immutable CF with partial XML and a sparse working directory.',
-         dict(directory=text_schema(),allow_partial=dict(type='boolean',default=False)), ('directory',), False),
+        ('workspace.diff', 'Review effective task changes against the integrated mirror. Checks live heads unless sync=false. If needs_update, update and review again. Use diff_sha256 for local preparation.',
+         dict(task=text_schema(maxLength=80), sync=dict(type='boolean', default=True),
+              expected_commit=text_schema(pattern='^[0-9a-f]{40}$'), expected_task_commit=text_schema(pattern='^[0-9a-f]{40}$')), ('task',), True),
+        ('workspace.prepare', 'Build a local packet for one reviewed task component. Pass diff_sha256 as expected_diff_sha256. Select component by src/cf or src/cfe/<name> if several changed. CFE beyond one module requires base_cfe. Use target_profile for changes.plan. No capture or repository write.',
+         dict(task=text_schema(maxLength=80), component=text_schema(), expected_diff_sha256=text_schema(pattern='^[0-9a-f]{64}$'),
+              output_directory=text_schema(), base_cfe=text_schema(), main_cf=text_schema()), ('task', 'expected_diff_sha256', 'output_directory'), False),
+        ('workspace.update', 'Preview or update an existing task. Reads 1C through workspace.sync unless sync=false. Set dry_run=false to refresh local Git and integrate if conflict-free. Merge independent BSL edits, XML properties and compatible managed form control additions, deletions and moves. Inspect pending_sync, ready, auto_merged and conflicts. Never writes to 1C.',
+         dict(task=text_schema(maxLength=80), dry_run=dict(type='boolean', default=True), sync=dict(type='boolean', default=True),
+              expected_commit=text_schema(pattern='^[0-9a-f]{40}$'), expected_task_commit=text_schema(pattern='^[0-9a-f]{40}$')), ('task',), False),
+        ('workspace.create', 'Create a sparse worktree from storage/<profile> using the environment task directory and branch prefix. Use the returned entry and branch. Select literal paths under src/cf or src/cfe/<extension>. Object XML includes its subtree. Optional expected_commit pins the local mirror. No sync or 1C access.',
+         dict(task=text_schema(maxLength=80), paths=dict(type='array', minItems=1, uniqueItems=True, items=text_schema()),
+              expected_commit=text_schema(pattern='^[0-9a-f]{40}$')), ('task', 'paths'), False),
+        ('workspace.edit', 'Add literal paths and required declarations to a local sparse task. Use the returned tasks entry. No sync or 1C access.',
+         dict(task=text_schema(maxLength=80), paths=dict(type='array', minItems=1, uniqueItems=True, items=text_schema()),
+              expected_commit=text_schema(pattern='^[0-9a-f]{40}$'), expected_task_commit=text_schema(pattern='^[0-9a-f]{40}$')), ('task', 'paths'), False),
+        ('workspace.close', 'Preview closing a local task. Apply with dry_run=false and expected_task_commit from preview. Remove only a clean checkout and its entry. Preserve branch and start ref. No 1C access.',
+         dict(task=text_schema(maxLength=80), dry_run=dict(type='boolean', default=True),
+              expected_commit=text_schema(pattern='^[0-9a-f]{40}$'), expected_task_commit=text_schema(pattern='^[0-9a-f]{40}$')), ('task',), False),
+        ('workspace.instructions', 'Render the local task workflow for CLI, MCP or both. Returns Markdown. Does not install files or connect to 1C.',
+         dict(interface=dict(type='string', enum=['cli','mcp','both'], default='both')), (), True),
+        ('workspace.status', 'Read environment Git, cache, XML, sources, RLM and active tasks. Offline by default. check_remote=true previews repository versions without updating anything.',
+         dict(task=text_schema(maxLength=80), check_remote=dict(type='boolean', default=False)), (), True),
+        ('workspace.sync', 'Compare CF and all registered extensions to the local Git branch of an environment profile. Defaults to preview. Explicit dry_run=false exports changes and publishes to local Git only. Pass expected_commit from the preview. Never writes to 1C.',
+         dict(dry_run=dict(type='boolean', default=True), expected_commit=text_schema(pattern='^[0-9a-f]{40}$')), (), False),
+        ('workspace.refresh', 'Refresh the local native cache. For CF, plan_only previews a delta. With shared_native_directory, materialize_cf=true also builds a full local CF. Otherwise source_cache can supply streams. For CFE, supply base_cfe and a new output_file, optionally source_archive. Does not publish to Git or write to 1C.',
+         dict(source_cache=text_schema(), plan_only=dict(type='boolean'), materialize_cf=dict(type='boolean'), base_cfe=text_schema(),
+              output_file=text_schema(), source_archive=text_schema()), (), False),
+        ('workspace.init', 'Initialize or reuse a verified XML baseline. Omit directory only for a profile bound to a Git environment. Edit Git tasks in their own worktrees. allow_partial keeps a complete immutable CF with partial XML.',
+         dict(directory=text_schema(),allow_partial=dict(type='boolean')), (), False),
         ('workspace.materialize', 'Copy selected owners from a frozen partial baseline to its sparse working directory. With root_collection_plan=true and the UUID of a root without Configuration.xml, return its ordered collection template. Existing local edits are never overwritten. Missing XML does not mean deletion. Local files only; no repository or compiler calls.',
          dict(baseline_id=text_schema(pattern='^[0-9a-f]{32}$'),object_ids=dict(type='array',items=uuid,minItems=1,maxItems=1000,uniqueItems=True),
               root_collection_plan=dict(type='boolean',default=False)),
@@ -123,6 +150,8 @@ def tool_definitions(allow_user_writes=False,allow_configuration_writes=False):
         ('changes.prepare',
          'Compile whole XML/BSL files into a local packet and review. With object_id and expected_version, '
          'prepare from pinned addressed snapshots without full CF, cache or workspace.init. '
+         'Matching indexed edits reuse verified SQLite records and fetch missing data automatically. '
+         'Refresh the workspace after committing when baseline_refresh_required is true. '
          'For BSL-only edits, submit whole canonical module files of existing owners and select one containing '
          'object as object_id. Nonempty BSL can create a first standalone stream. An empty file clears existing BSL. '
          'To remove a standalone module stream, map its canonical path to its current stream version in '
@@ -131,7 +160,8 @@ def tool_definitions(allow_user_writes=False,allow_configuration_writes=False):
          'the same manifest with a verified baseline. A manifest can accompany whole XML declarations, '
          'Configuration.Children.json, or other BSL edits. For a layout change, submit the whole Form.xml '
          'and intended module text. Use form_cf to supply a compiled layout for an existing or new managed form. '
-         'Addressed edits select the form and its expected version. A whole addressed layout without BSL clears the module. '
+         'Addressed edits select the form and its expected version. With form_cf, a whole addressed layout '
+         'without BSL clears the module. Indexed edits preserve files omitted from the selection. '
          'Creation also takes the form declaration and parent registration. Whole calculation plan Predefined.xml '
          'files can be compiled with Base and Leading links. resource_cf can supply an already compiled stream. '
          'For addressed preparation and complete or partial XML workspaces, resource_cf can also supply '
@@ -146,8 +176,12 @@ def tool_definitions(allow_user_writes=False,allow_configuration_writes=False):
          'can be compiled directly from the whole XML. An empty collection clears it. resource_cf can supply the native stream. '
          'Use base_cfe with the complete XML export of an extension for supported declaration properties, managed form edits and standalone module additions, changes or removals. '
          'With base_cfe, resource_cf can supply the complete compiled target CFE. Review the XML diff and native record plan. This supports adding or removing stored tables, cubes and dimension tables in own external data sources when the complete target XML is exportable. '
+         'With base_cfe, main_cf can verify the main configuration when adding adopted objects, including HTTP and web services. Provide the main CF matching the deployment, without resource_cf. '
+         'It can supply inherited attributes, tables and columns for first adoption of a Catalog, Document, Report, DataProcessor or ExchangePlan when the main declarations are exportable. '
+         'It also supports inherited inline data of a BusinessProcess and Task, including a main-configuration Task assignment and inherited task addressing. '
+         'For an existing adopted XDTO, addressed preparation accepts a whole XDTOPackages/<Name>/Ext/Package.bin with an optional unchanged declaration. '
          'Own external managed forms use the full ExternalDataSources path, including Form.xml and any embedded module. The target CFE can supply an added form or a layout edit with a default form assignment. '
-         'Own embedded commands use the whole owner declaration and complete Commands/<Name>/Ext/CommandModule.bsl when present. For a rename retain the UUID, move the module file and check renamed_command_modules. Review incoming references before deletion. '
+         'Own embedded commands use the whole owner declaration and complete Commands/<Name>/Ext/CommandModule.bsl when present. For a rename retain the UUID, move the module file and check renamed_command_modules. Check reused_command_modules for different stream keys at the same path. Review incoming references before deletion. '
          'Own languages and document numerators support whole declaration and root registration changes. Review DefaultLanguage and Document.Numerator assignments and retained references in the plan. '
          'The root CommonModule collection also supports stored object creation, deletion and replacement. '
          'Own root report branches with managed forms and common managed forms can be deleted with their verified streams. '
@@ -180,7 +214,7 @@ def tool_definitions(allow_user_writes=False,allow_configuration_writes=False):
          'For other resources submit whole owner metadata XML and changed whole files '
          'including companions. Unsubmitted resources retain their versions. Output must be a new separate '
          'directory. No capture or configuration commit.',
-         dict(directory=text_schema(), baseline_directory=text_schema(), output_directory=text_schema(),object_id=uuid,expected_version=dict(type='integer',minimum=1),form_cf=text_schema(),resource_cf=text_schema(),base_cfe=text_schema()),
+         dict(directory=text_schema(), baseline_directory=text_schema(), output_directory=text_schema(),object_id=uuid,expected_version=dict(type='integer',minimum=1),form_cf=text_schema(),resource_cf=text_schema(),base_cfe=text_schema(),main_cf=text_schema()),
          ('directory', 'output_directory'), False),
         ('modules.prepare', 'Prepare one existing module from its addressed snapshot using ibcmd. For managed forms use Ext/Form/Module.bsl with the form UUID, even if its layout cannot be exported. No full CF, capture or commit. expected_source_sha256 is SHA256 of the original UTF-8 BSL without BOM, with original line endings. Output must be a new separate directory.',
          dict(object_id=uuid, module_path=text_schema(), source_file=text_schema(),
@@ -219,7 +253,7 @@ def tool_definitions(allow_user_writes=False,allow_configuration_writes=False):
         result[name] = dict(name=name, description=description,
                             inputSchema=obj(dict(profile=text_schema(), **properties), ('profile',) + required),
                             annotations=dict(readOnlyHint=read_only,
-                                             destructiveHint=action in WRITE_ACTIONS,
+                                             destructiveHint=action in WRITE_ACTIONS or action == 'workspace.close',
                                              idempotentHint=read_only, openWorldHint=True))
     return result
 
@@ -239,6 +273,21 @@ class CLIRunner:
         self.workspace = str(Path(workspace).resolve())
         self.timeout = timeout
 
+    def _time_budget(self, request):
+        if request['action'] != 'workspace.init':
+            return self.timeout
+        # Indexing starts after the repository operation has succeeded. The
+        # outer timeout must leave the CLI enough time to publish its result.
+        try:
+            config = load_json(Path(self.config).read_bytes())
+            settings = config['repositories'][request['profile']]['rlm']
+            seconds = settings.get('timeout_seconds', 7200)
+            if type(seconds) is int and 1 <= seconds <= 86400:
+                return self.timeout + seconds
+        except (OSError, CLIError, ValueError, KeyError, TypeError, AttributeError):
+            pass  # The CLI owns validation and its public error messages.
+        return self.timeout
+
     def __call__(self, request):
         action = request['action']
         try:
@@ -246,7 +295,7 @@ class CLIRunner:
             done = subprocess.run([sys.executable, str(ROOT / 'tools/crs.py'), '--config', self.config],
                                   input=json.dumps(request, ensure_ascii=False).encode('utf-8'),
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                  cwd=self.workspace, timeout=self.timeout, env=dict(os.environ))
+                                  cwd=self.workspace, timeout=self._time_budget(request), env=dict(os.environ))
             response = load_json(done.stdout, limit=MAX_RESULT)
             if (not isinstance(response, dict) or response.get('schema') != 1
                     or type(response.get('ok')) is not bool

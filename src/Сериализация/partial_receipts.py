@@ -4,6 +4,7 @@ Unchanged data uses a compiler-free path. Incoming content/structure changes
 use a verified ibcmd export and explicit recovery of clean working files.
 No repository write occurs during promotion.
 """
+from frozen_inputs import frozen_file
 import copy
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ from xml.etree import ElementTree as ET
 import commit_artifacts
 import configuration_export as export
 from export_snapshot import expected_versions,version_map
-import ibcmd_backend
+import cf_records
 from packet_builder import payload_digest
 import partial_baseline as partial
 import partial_compilation
@@ -24,6 +25,7 @@ import partial_resource_files
 import partial_vendor_support
 import repository_baseline as baseline
 import repository_cache
+import workspace_index
 import repository_metadata
 import resource_limits as limits
 
@@ -55,7 +57,7 @@ def register(request,dto,payload):
     rows=submitted(directory/'submitted',review)
     cache=repository_cache.Cache(request['cache_directory'])
     with cache.locked():
-        basis=baseline.read(cache.directory)
+        basis,coverage=baseline.read_with_coverage(cache.directory)
         state,cf=cache.load_state()
         if (basis.get('kind')!='partial' or basis['baseline_id']!=review['baseline_id']
                 or state['generation']!=review['cache_generation'] or state['cf_sha256']!=review['source_cf_sha256']
@@ -65,7 +67,6 @@ def register(request,dto,payload):
             raise ValueError('Partial source state was modified')
         if limits.file_digest(directory/'compiled.cf')!=review['compiled_cf_sha256']:
             raise ValueError('Partial compiled CF was modified')
-        coverage=partial.verify(Path(basis['manifest_file']).parent,basis)
         owners=set(review['object_ids'])
         replacement=partial_vendor_support.submitted_replacement(coverage,directory/'submitted',rows)
         file_rows=partial_resource_files.resolve(coverage,Path(basis['baseline_directory']),rows)['files']
@@ -82,7 +83,7 @@ def register(request,dto,payload):
         wanted={coverage['entries'][name]['owner_id'] for name in changed}
         if set(dto['changed_ids'])!=wanted or dto['new_ids'] or dto['removed_ids']:
             raise ValueError('Partial receipt packet scope changed')
-        targets=ibcmd_backend.read_records(directory/'compiled.cf',changed)
+        targets=cf_records.read_records(directory/'compiled.cf',changed)
         partial_vendor_support.verify_replacement(coverage,replacement,changed,targets)
         expected={name:value for name,value in state['entries'].items() if name not in repository_cache.SERVICE}
         expected.update({name:repository_cache.digest(raw) for name,raw in targets.items()})
@@ -114,7 +115,7 @@ def register(request,dto,payload):
 def store(request,dto,payload,review,rows,state,basis,cache,expected,objects,*,structure=None):
     """Publish one immutable receipt while the caller holds the cache lock."""
     directory=Path(request['compilation_directory']).resolve()
-    working=Path(basis['working_directory']);old_marker=(Path(basis['baseline_directory'])/partial.MARKER).read_bytes()
+    working=baseline.editable_directory(basis);old_marker=(Path(basis['baseline_directory'])/partial.MARKER).read_bytes()
     promoted_rows=review['submitted_files']
     if structure:
         control=partial_resource_files.root_control_paths(structure)
@@ -296,9 +297,10 @@ def advance(request,cache,pending,receipt,basis):
         except partial_refresh.WorkspaceConflict as error:conflict=error;updates=error.updates
     else:
         freeze_unchanged(data,state,source_folder,pending,receipt,xml)
-    partial.json_file(folder/'coverage.json',data);coverage_sha=limits.file_digest(folder/'coverage.json')
+    data['cache_index_sha256'] = cache.index_checksum(state['generation'])
+    workspace_index.write_coverage(folder,data);coverage_sha=limits.file_digest(folder/'coverage.json')
     partial.json_file(xml/partial.MARKER,dict(schema=1,baseline_id=key,coverage_sha256=coverage_sha))
-    manifest={k:v for k,v in basis.items() if k not in ('base_cf','baseline_directory','manifest_file','workspace_updates_sha256')}
+    manifest={k:v for k,v in basis.items() if k not in ('base_cf','baseline_directory','manifest_file','workspace_updates_sha256','xml_retention')}
     manifest.update(baseline_id=key,repository_version=state['repository_version'],cache_generation=state['generation'],
         cf_sha256=state['cf_sha256'],coverage_sha256=coverage_sha,coverage_file=str(folder/'coverage.json'),
         receipt_id=receipt['receipt_id'],working_directory_created=False,export_counts=data['counts'],
@@ -323,6 +325,7 @@ def advance(request,cache,pending,receipt,basis):
 
 def freeze_unchanged(data,state,source_folder,pending,receipt,xml):
     data.pop('refresh',None)
+    data.pop('shared_directories',None)
     xml.mkdir()
     original_files=set(data['files'])
     partial_resource_files.apply_submission(data,receipt['submitted_files'],source_folder/'xml')
@@ -330,10 +333,10 @@ def freeze_unchanged(data,state,source_folder,pending,receipt,xml):
     # files in memory and never alias a writable working inode.
     for name,row in data['files'].items():
         if name in receipt['submitted_files'] and name in original_files:
-            partial_compilation.frozen_file(source_folder/'xml',name,row)
+            frozen_file(source_folder/'xml',name,row)
         source=pending/'submitted' if name in receipt['submitted_files'] else source_folder/'xml'
         selected=receipt['submitted_files'].get(name,row)
-        partial_compilation.frozen_file(source,name,selected)
+        frozen_file(source,name,selected)
         if name=='ConfigDumpInfo.xml':
             raw=dump_info((source/name).read_bytes(),state,
                           permitted=partial_vendor_support.partial_version_gaps(data))

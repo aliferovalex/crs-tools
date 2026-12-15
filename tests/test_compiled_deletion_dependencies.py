@@ -14,7 +14,7 @@ from test_plan_predefined_references import plan_stage
 import compiled_dependencies
 import compiled_graph
 import external_dependencies as dependencies
-import ibcmd_backend
+import cf_records
 import metadata_context
 import native_metadata as s
 
@@ -68,8 +68,8 @@ class CompiledDeletionDependenciesTests(unittest.TestCase):
         typed = ('{"Pattern",{"#",'+deleted_type.upper()+'}}').encode('ascii')
         with tempfile.TemporaryDirectory() as area:
             path = Path(area) / 'final.cf'
-            ibcmd_backend.write_cf(path, {'root': b'', 'version': b'', 'versions': b'', oid: typed})
-            with ibcmd_backend.open_compiler_image(path) as image:
+            cf_records.write_cf(path, {'root': b'', 'version': b'', 'versions': b'', oid: typed})
+            with cf_records.open_compiler_image(path) as image:
                 with self.assertRaisesRegex(ValueError, 'Final native body type references deleted metadata: '+oid):
                     dependencies.validate(request, objects, {owner}, {owner}, {}, compiled_image=image)
                 self.assertEqual(set(image.sizes), {oid})

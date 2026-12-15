@@ -9,6 +9,7 @@ import native_metadata as s
 import metadata_structure
 import native_form_profiles
 import native_configuration_reader as root_reader
+from test_repository_cache import docs
 OID='11111111-1111-4111-8111-111111111111'
 PARENT='22222222-2222-4222-8222-222222222222'
 FEATURE='33333333-3333-4333-8333-333333333333'
@@ -33,7 +34,7 @@ class CompiledCreationTests(unittest.TestCase):
   if stream:image[OID+stream]=b'compiled module container'
   self.change=dict(kind=kind,object_id=OID,_record=record(kind,OID,'TestDocument',PARENT,(FEATURE,)),object_xml='<MetaDataObject/>')
   self.request=dict(platform='8.5.1.1529')
-  parent=[[s.atom(0),s.atom(PARENT),s.atom(root_reader.ROOT_CLASS)],[s.atom(0)],[s.atom(0)]]
+  parent=docs(PARENT,s.ZERO)
   return creation.allocate(self.request,self.change,objects or {PARENT:parent},image,parent,{OID:self.change['_record'],PARENT:record('Configuration',PARENT,'Cfg',s.ZERO)})
  def test_four_owner_profiles_share_the_repository_metadata_constructor(self):
   for kind in ('Catalog','Document','DataProcessor','Report'):
@@ -56,7 +57,7 @@ class CompiledCreationTests(unittest.TestCase):
     item=record(kind,OID,'Generic',PARENT)
     raw=s.native_body_bytes([[a(0),[a(3),[a(1),a(0),a(OID)],a('Generic',True)]]])
     image={OID:raw,PARENT:parent_body(cls,(OID,))}
-    parent=[[a(0),a(PARENT),a(root_reader.ROOT_CLASS)],[a(0)],[a(0)]]
+    parent=docs(PARENT,s.ZERO)
     entry=creation.allocate(dict(platform='8.5.1.1529'),dict(kind=kind,object_id=OID,_record=item),{PARENT:parent},image,parent,{OID:item,PARENT:record('Configuration',PARENT,'Cfg',s.ZERO)})
     self.assertEqual(s.val(entry.docs[0][2]),cls);self.assertEqual(s.val(entry.docs[0][13][0]),'0')
     self.assertEqual(entry.body,raw)
@@ -72,10 +73,10 @@ class CompiledCreationTests(unittest.TestCase):
   cls=next(row['item_class_id'] for row in metadata_structure.profile(kind)['collections'] if row['xml_name']=='Form')
   definition=profile['body_template'].replace(s.ZERO,OID,1).replace('""','"NewForm"',1).encode()
   parent_body=s.text_bytes([[s.atom(cls),s.atom(1),s.atom(OID)]])
-  metadata=[s.atom(0) for _ in range(17)];metadata[1]=s.atom(PARENT)
+  parent=docs(PARENT,UNKNOWN)
+  metadata=parent[0]
   metadata[2]=s.atom(root_reader.ROOT_CLASS if wrong_parent else metadata_structure.profile(kind)['class_id'])
   metadata[15]=s.atom('Owner.',True)
-  parent=[metadata,[s.atom(0)],[s.atom(0)]]
   image={OID:definition,PARENT:parent_body}
   if not missing_stream:image[OID+'.0']=profile['external_template'].encode()
   change=dict(kind=kind+'Form',object_id=OID,_record=record('Form',OID,'NewForm',PARENT),form_xml='<Form/>')

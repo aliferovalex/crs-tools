@@ -4,6 +4,12 @@
     "common_path": [1, 1],
     "generated_slots": [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
     "generated_categories": ["Object", "Ref", "Selection", "List", "Manager", "RoutePointRef"],
+    "child_collections": {
+      "Form": {"slot": 4, "kind": "BusinessProcessForm"},
+      "Template": {"slot": 3, "kind": "Template"}
+    },
+    "inherited_assignments": {"Task": "Task"},
+    "table_adoption_with_owner_state": true,
     "inline_collections": {
       "Attribute": {"slot": 6, "class_id": "87c988de-ecbf-413b-87b0-b9516df05e28"}
     }
@@ -13,6 +19,16 @@
     "common_path": [1, 1],
     "generated_slots": [3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     "generated_categories": ["Object", "Ref", "Selection", "List", "Manager"],
+    "child_collections": {
+      "Form": {"slot": 4, "kind": "TaskForm"},
+      "Template": {"slot": 3, "kind": "Template"}
+    },
+    "inherited_assignments": {
+      "Addressing": "InformationRegister",
+      "MainAddressingAttribute": "AddressingAttribute",
+      "CurrentPerformer": "SessionParameter"
+    },
+    "table_adoption_with_owner_state": true,
     "inline_collections": {
       "Attribute": {"slot": 5, "class_id": "8ddfb495-c5fc-46b9-bdc5-bcf58341bff0"}
     },
@@ -36,6 +52,10 @@
     "generated_categories": ["Object", "Ref", "Selection", "List", "Manager"],
     "inline_collections": {
       "Attribute": {"slot": 3, "class_id": "1a1b4fea-e093-470d-94ff-1d2f16cda2ab"}
+    },
+    "child_collections": {
+      "Form": {"slot": 6, "kind": "ExchangePlanForm"},
+      "Template": {"slot": 4, "kind": "Template"}
     },
     "resource_context_defaults": {
       "UseStandardCommands": "true",
@@ -62,6 +82,12 @@
     }
   },
   "CalculationRegister": {
+    "register_adoption": {
+      "shape": [10,33,21,7],
+      "defaults": {"16":2,"24":1,"26":1},
+      "inline_rows": {"Attribute":[3,7,4], "Dimension":[5,7,6], "Resource":[4,3,2]},
+      "numeric_resource": true
+    },
     "generated_shape": {"body_marker": "1", "body_length": 10, "header_marker": "21", "header_length": 33},
     "common_path": [1, 15, 1],
     "generated_slots": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],

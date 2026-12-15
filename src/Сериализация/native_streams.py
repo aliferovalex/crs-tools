@@ -83,6 +83,29 @@ def managed_form_files(paths, *, allow_module_only=False):
     return set(paths)<={layout,module}
 
 
+def template_files(paths):
+    """Recognize one exported template declaration or whole resource bundle."""
+    declarations=set()
+    for path in paths:
+        stem, separator, asset=path.partition('/Ext/Template')
+        if separator and (asset in ('.xml','.txt','.bin') or asset.startswith('/')):
+            path=stem+'.xml'
+        parts=PurePosixPath(path).parts
+        if (not path.endswith('.xml') or not (len(parts)==2 and parts[0]=='CommonTemplates'
+                or len(parts)==4 and parts[2]=='Templates')):
+            return False
+        declarations.add(path)
+    return len(declarations)==1
+
+
+def xdto_schema_files(paths):
+    schemas=[path for path in paths if PurePosixPath(path).match('XDTOPackages/*/Ext/Package.bin')]
+    if len(schemas)!=1 or schemas[0].count('/')!=3:
+        return False
+    schema,=schemas
+    return set(paths)<={schema,schema.removesuffix('/Ext/Package.bin')+'.xml'}
+
+
 def named_style_owners(objects,root):
     """Candidates from coherent descriptor names; callers bind bodies on use."""
     return {oid:dict(row['definition'],object_id=oid) for oid,row in objects.items()
@@ -310,7 +333,10 @@ def family(kind):
 
 def template_content_code(kind, body):
     """Read the content discriminator from a CommonTemplate or owned Template."""
-    documents = s.Parser(body.decode('utf-8-sig')).documents()
+    return s.val(template_content_field(kind,s.Parser(body.decode('utf-8-sig')).documents()))
+
+
+def template_content_field(kind, documents):
     if len(documents) != 1 or not isinstance(documents[0], list):
         raise ValueError('Unsupported template dependency definition')
     definition = documents[0]
@@ -319,7 +345,7 @@ def template_content_code(kind, body):
     value = definition[1][2 if kind == 'CommonTemplate' else 1]
     if not isinstance(value, s.Atom) or value.quoted or not s.val(value).isdecimal():
         raise ValueError('Invalid template dependency content kind')
-    return s.val(value)
+    return value
 
 
 def roles(kind, object_id, names, owners=None):

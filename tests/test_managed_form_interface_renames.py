@@ -10,6 +10,7 @@ import test_partial_rename as partial
 import test_stored_interface_selector_renames as selectors
 from test_partial_structure_preparation import packet_objects
 import command_name_projection
+import native_metadata as native
 import native_resource_references
 import repository_cache
 import xml_metadata_references
@@ -83,6 +84,11 @@ class ManagedFormInterfaceRenameTests(unittest.TestCase):
         self.assertEqual(panels[PANEL],(expected,{command,(0,sources['Catalog'][0])}))
         self.assertEqual(panels['CommandBar'],(expected,{command}))
 
+    def assert_dependencies(self,packet,oid,parent,sources):
+        expected={sources[kind][0]:0 for kind in RENAMES}
+        expected[parent]=1
+        self.assertEqual(native.metadata_relations(packet[oid][0][0][14]),expected)
+
     def edit_form(self,file,raw):
         source=raw.decode('utf-8-sig')
         root,scopes=xml_namespaces.parse(source)
@@ -108,7 +114,8 @@ class ManagedFormInterfaceRenameTests(unittest.TestCase):
         oid,path=self.form(model.working)
         file=model.working/path
         file.write_bytes(managed_interface(file.read_bytes()))
-        model.prepare_and_advance(direct_cache=True)
+        _,added=model.prepare_and_advance(direct_cache=True)
+        self.assert_dependencies(added,oid,model.root,sources)
         key=oid+'.0'
         previous=model.image[key]
         version=repository_cache.versions(model.image['versions'])[key]
@@ -121,6 +128,7 @@ class ManagedFormInterfaceRenameTests(unittest.TestCase):
         self.assertIn(path,dto['projected_reference_files'])
         self.assertEqual(oid in packet,changed)
         if changed:
+            self.assert_dependencies(packet,oid,model.root,sources)
             self.assertNotEqual(model.image[key],previous)
         else:
             self.assertEqual(model.image[key],previous)
@@ -152,10 +160,12 @@ class ManagedFormInterfaceRenameTests(unittest.TestCase):
         addressed=model.model.prepare_addressed(root,[case.working/'Configuration.xml',file,*moved],set())
         self.assert_interface(addressed['target_files'][path],changed=True)
         self.assert_native(packet_objects(addressed)[oid][2][key],sources)
+        self.assert_dependencies(packet_objects(addressed),oid,root,sources)
         self.assertEqual(file.read_bytes(),submitted)
 
         dto,compiled=model.model.prepare()
         self.assertIn(path,compiled['projected_reference_files'])
         self.assert_native(model.model.verify_packet(dto,compiled)[oid][2][key],sources)
+        self.assert_dependencies(packet_objects(dto),oid,root,sources)
         model.model.advance(dto,compiled)
         self.assert_interface(file.read_bytes(),changed=True)

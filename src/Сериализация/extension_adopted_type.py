@@ -1,10 +1,12 @@
 """Verify Type additions and their controls in adopted CFE registrations."""
 from pathlib import PurePosixPath
+from xml.etree import ElementTree as ET
 import re
 from typing import NamedTuple, Optional
 
 import compiled_graph
 import common_attribute_references
+import metadata_type_references
 from native_configuration_reader import normalize_text_property
 import native_metadata as native
 import native_object_reader
@@ -19,6 +21,7 @@ XR='{'+xml_namespaces.READABLE+'}'
 TYPE_PROPERTY='b1053250-abe6-11d4-9434-004095e12fc7'
 TYPE_DESCRIPTION='f5c65050-3bbb-11d5-b988-0050bae0a95d'
 TYPE_OWNERS={'DefinedType','CommonAttribute','ChartOfCharacteristicTypes'}
+FIRST_TYPE_OWNERS={'CommonAttribute','ChartOfCharacteristicTypes'}
 UNCHECKED_PATTERN='{"Pattern",{"S",10,1}}'
 SEPARATION_PROPERTY='07d2661d-9884-4100-b9ac-f09cdebc1424'
 FAILED_CONTROL=re.compile(
@@ -100,6 +103,16 @@ def declaration(node,scopes):
            for value in field):
         raise ValueError(error)
     return (field[0] if len(field)==2 else None),field[-1]
+
+
+def pattern_declarations(oid,node,scopes):
+    result={}
+    for suffix,value in zip(('Check','Extend'),declaration(node,scopes)):
+        if value is not None:
+            field=ET.Element(Q+'Type')
+            field.extend(value)
+            result[oid+suffix]=field,scopes
+    return result
 
 
 def matches(record):
@@ -256,6 +269,22 @@ def apply_patterns(original,header,base,checked,addition):
     if addition is not None:
         add_type(header,addition,checked is not None)
     return header
+
+
+def verify_first_adoption(main,base,kind,checked,addition,node,platform):
+    before=base_pattern(main,base,kind,platform)
+    if checked is not None and sorted(map(native.render,before[1:]))!=sorted(map(native.render,checked[1:])):
+        raise ValueError('Controlled Type differs from the original '+kind+' type: '+base)
+    if kind=='CommonAttribute':
+        if (addition is not None and metadata_type_references.type_ids(addition)
+                and any(native.render(item)=='{"S"}' for item in before[1:])):
+            raise ValueError('A common attribute with an unlimited string cannot add a reference type: '+base)
+        mode=declared_separation(node)
+        if mode is not None:
+            expected={'Separate':'0','DontUse':'1'}[mode]
+            actual=common_attribute_references.descriptor(main)[5]
+            if not native_object_reader.plain_token(actual,expected):
+                raise ValueError('Controlled DataSeparation differs from the original common attribute mode: '+base)
 
 
 def install(source,record,node,checked,addition,platform):

@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import ibcmd_backend,metadata_context,partial_baseline as partial,partial_receipts as receipts
+import cf_records, ibcmd_backend,metadata_context,partial_baseline as partial,partial_receipts as receipts
 import partial_refresh as refresh,repository_baseline as baseline,repository_cache,workspace_recovery
 import test_partial_structure_preparation as fixtures
 from test_repository_cache import context
@@ -26,7 +26,7 @@ class IncomingNativeRegistrationTests(unittest.TestCase):
                 with self.subTest(status=status,raw=raw):
                     entry['status']=status
                     proof={key:dict(codec='Help',action='modify',path=name,sha256=repository_cache.digest(raw))}
-                    with mock.patch.object(ibcmd_backend,'read_records',return_value={key:raw}):
+                    with mock.patch.object(cf_records,'read_records',return_value={key:raw}):
                         if error is None:
                             self.assertEqual(partial_incoming.verify_root_exports(current,Path(directory),proof,cf='confirmed'),{key})
                         else:
@@ -106,7 +106,7 @@ class IncomingNativeRegistrationTests(unittest.TestCase):
         state=dict(root_id=OID,platform='8.5.1.1529',objects={OID:copy.deepcopy(root),CHILD:child,OTHER:child},
                    entries={OID:repository_cache.digest(changed),stream:'expected stream'})
         image={'old':{OID:original},'new':{OID:changed}}
-        with mock.patch.object(ibcmd_backend,'read_records',side_effect=lambda path,_:image[path]):
+        with mock.patch.object(cf_records,'read_records',side_effect=lambda path,_:image[path]):
             verify=lambda:partial_incoming.verify_root_changes(reference,receipt,state,'old','new')
             self.assertEqual(verify()['native_root_collections'][CLASS]['count'],2)
             corrupted=native.text_bytes(body(children=(CHILD,OTHER),extra='unrelated root field'))
@@ -145,7 +145,7 @@ class IncomingNativeRegistrationTests(unittest.TestCase):
                OTHER:native.text_bytes([identity(OTHER,'IncomingForm')])}
         state=dict(root_id=OID,platform='8.5.1.1529',entries={oid:repository_cache.digest(raw) for oid,raw in image.items()})
         receipt=dict(expected_objects={},expected_entries={})
-        with tempfile.TemporaryDirectory() as directory, mock.patch.object(ibcmd_backend,'read_records',
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(cf_records,'read_records',
                  side_effect=lambda _,names:{oid:image[oid] for oid in names}):
             received=Path(directory)
             xml=('<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><Form uuid="'+OTHER+
@@ -195,13 +195,13 @@ class IncomingStructureTests(unittest.TestCase):
         return result
 
     def own_confirmed(self):
-        image=ibcmd_backend.read_cf(Path(self.own[1]['compiled_cf']))
+        image=cf_records.read_cf(Path(self.own[1]['compiled_cf']))
         objects=metadata_context.context_objects(self.case.data['context'])
         for oid,(docs,_,_) in fixtures.packet_objects(self.own[0]).items():objects[oid]=fixtures.source_docs(docs)
         return image,objects
 
     def receive_packet(self,dto,compiled):
-        image,objects=self.own_confirmed();other=ibcmd_backend.read_cf(Path(compiled['compiled_cf']))
+        image,objects=self.own_confirmed();other=cf_records.read_cf(Path(compiled['compiled_cf']))
         for key in set(compiled['changed_records'])|set(compiled.get('added_records',[])):image[key]=other[key]
         for key in compiled.get('removed_records',[]):image.pop(key,None)
         for oid in dto['removed_ids']:objects.pop(oid)
@@ -215,7 +215,7 @@ class IncomingStructureTests(unittest.TestCase):
         root=self.case.ids['Configuration'];incoming,compiled=self.incoming
         changed=fixtures.source_docs(fixtures.packet_objects(incoming)[root][0])[0][11]
         stamps={native.val(name):version for name,version in zip(changed[1::2],changed[2::2])}
-        image,objects=self.own_confirmed();image.update(ibcmd_backend.read_records(Path(compiled['compiled_cf']),selected))
+        image,objects=self.own_confirmed();image.update(cf_records.read_records(Path(compiled['compiled_cf']),selected))
         for key in removed:image.pop(key)
         streams=objects[root][0][11]
         pairs=[(name,stamps[native.val(name)] if native.val(name) in selected else version)
@@ -271,7 +271,7 @@ class IncomingStructureTests(unittest.TestCase):
         self.model.advance(*self.model.prepare())
         state,cf=self.case.cache.load_state()
         key,=(key for key,row in self.case.coverage['entries'].items() if name in row['outputs'])
-        self.assertEqual(exchange.contents(ibcmd_backend.read_records(cf,{key})[key])[-1][2],'663')
+        self.assertEqual(exchange.contents(cf_records.read_records(cf,{key})[key])[-1][2],'663')
         exporter=ibcmd_backend.Compiler.export_configuration
         for allow_partial in (False,True):
             with self.subTest(allow_partial=allow_partial):
@@ -397,7 +397,7 @@ class IncomingStructureTests(unittest.TestCase):
             confirmed,cf=self.case.cache.load_state()
             self.assertEqual(confirmed['objects'][root]['local'],source['objects'][root]['local'])
             self.assertEqual(confirmed['entries'][root],source['entries'][root])
-            self.assertEqual(exchange.contents(ibcmd_backend.read_records(cf,{key})[key])[-1][2],'612')
+            self.assertEqual(exchange.contents(cf_records.read_records(cf,{key})[key])[-1][2],'612')
             marker=self.case.working/partial.MARKER;prior_marker=marker.read_bytes()
             exporter=ibcmd_backend.Compiler.export_configuration
             def swap_memberships(driver,source,target,platform,**kwargs):
@@ -424,7 +424,7 @@ class IncomingStructureTests(unittest.TestCase):
             self.assertFalse(self.model.fixture.compile(plan=True)['has_changes'])
             file.write_bytes(file.read_bytes().replace(b'>612<',b'>720<'))
             compiled=self.model.fixture.compile();self.assertEqual(compiled['changed_records'],[key])
-            self.assertEqual(exchange.contents(ibcmd_backend.read_records(compiled['compiled_cf'],{key})[key])[-1][2],'720')
+            self.assertEqual(exchange.contents(cf_records.read_records(compiled['compiled_cf'],{key})[key])[-1][2],'720')
 
     def test_incoming_standalone_restores_selector_without_an_extra_priority(self):
         import standalone_exchange as exchange
@@ -660,7 +660,7 @@ class IncomingStructureTests(unittest.TestCase):
             files[cleared].write_bytes(old_connection)
             refilled=self.model.fixture.compile()
             self.assertEqual(refilled['changed_records'],[keys[cleared]])
-            self.assertEqual(export_coverage._module(ibcmd_backend.read_records(refilled['compiled_cf'],{keys[cleared]})[keys[cleared]]),
+            self.assertEqual(export_coverage._module(cf_records.read_records(refilled['compiled_cf'],{keys[cleared]})[keys[cleared]]),
                              old_connection.decode('utf-8'))
 
     def write_root_help(self,html,attachments):

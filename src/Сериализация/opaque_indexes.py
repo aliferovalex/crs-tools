@@ -1,10 +1,11 @@
 """Bind whole additional indexes to verified fields of an opaque owner."""
 
+from frozen_inputs import frozen_bytes
 from xml.etree import ElementTree as ET
 
 import compiled_graph
 import configuration_export as export
-import ibcmd_backend
+import cf_records
 import native_owner_paths
 import native_resource_references
 import native_streams
@@ -151,7 +152,7 @@ def unrepresented_source(read, entries, key):
 def empty_unrepresented_paths(data, source, platform, paths):
     if not paths:
         return set()
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         ignored=set()
         for key,route in unrepresented_routes(data,read,platform,paths):
             unrepresented_source(read,data['entries'],key)
@@ -160,8 +161,6 @@ def empty_unrepresented_paths(data, source, platform, paths):
 
 
 def routes(data, frozen, working, snapshot, source, platform):
-    from partial_compilation import frozen_file
-
     if source is None:
         return {}
     candidates = {}
@@ -176,19 +175,19 @@ def routes(data, frozen, working, snapshot, source, platform):
         entry = data['entries'].get(key)
         if not entry or entry['owner_id']!=route['owner_id'] or entry['status']!='supported' or entry['outputs']!=[path]:
             raise ValueError('AdditionalIndexes source ownership differs: '+path)
-        old = frozen_file(frozen,path,row).read_bytes()
-        new = frozen_file(working,path,snapshot[path]).read_bytes()
+        old = frozen_bytes(frozen,path,row)
+        new = frozen_bytes(working,path,snapshot[path])
         if not xml_compare.file_equal(path,old,new):
             candidates[key] = (route,old,new)
     missing = {path for path in snapshot.keys()-data['files'].keys() if path.endswith(SUFFIX)}
     if not candidates and not missing:
         return {}
     result = {}
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         if candidates:verify_owners(data,read,platform,{key:row[0] for key,row in candidates.items()})
         for key,route in unrepresented_routes(data,read,platform,missing):
             path = route['path']
-            candidates[key] = (route,None,frozen_file(working,path,snapshot[path]).read_bytes())
+            candidates[key] = (route,None,frozen_bytes(working,path,snapshot[path]))
         for key,(route,old,new) in candidates.items():
             path = route['path']
             members = role_rights_members.read_members(read(route['owner_id'])[1],route)

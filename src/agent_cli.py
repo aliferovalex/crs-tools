@@ -28,6 +28,7 @@ OBJECTS_RECREATE = 'history.recreate_objects'
 MODULE_PREPARE_ACTIONS = ('modules.prepare', MODULE_RESTORE)
 RESTORE_ACTIONS = (MODULE_RESTORE, OBJECT_RESTORE, OBJECTS_RESTORE, OBJECTS_RECREATE)
 PREPARATION_ACTIONS = ('changes.prepare', 'modules.prepare', *RESTORE_ACTIONS)
+TASK_ACTIONS = ('workspace.create', 'workspace.edit', 'workspace.close', 'workspace.update', 'workspace.diff', 'workspace.prepare')
 ACTIONS = {
     **agent_queries.QUERY_ACTIONS,
     **agent_labels.ACTIONS,
@@ -37,10 +38,20 @@ ACTIONS = {
     'objects.read': {'object_id', 'format','scoped','declaration_only'},
     'modules.read': {'object_id', 'module_path', 'output_file'},
     'workspace.init': {'directory', 'allow_partial'},
+    'workspace.sync': {'dry_run', 'expected_commit'},
+    'workspace.status': {'task', 'check_remote'},
+    'workspace.instructions': {'interface'},
+    'workspace.diff': {'task', 'sync', 'expected_commit', 'expected_task_commit'},
+    'workspace.prepare': {'task', 'component', 'expected_diff_sha256', 'output_directory', 'base_cfe', 'main_cf'},
+    'workspace.create': {'task', 'paths', 'expected_commit'},
+    'workspace.edit': {'task', 'paths', 'expected_commit', 'expected_task_commit'},
+    'workspace.close': {'task', 'dry_run', 'expected_commit', 'expected_task_commit'},
+    'workspace.update': {'task', 'dry_run', 'sync', 'expected_commit', 'expected_task_commit'},
+    'workspace.refresh': {'base_cfe', 'source_archive', 'output_file', 'source_cache', 'plan_only', 'materialize_cf'},
     'workspace.materialize': {'baseline_id', 'object_ids', 'root_collection_plan'},
     'workspace.conflicts': {'prepared_directory','refresh'},
     'workspace.resolve': {'prepared_directory','conflict_sha256','resolutions'},
-    'changes.prepare': {'directory', 'baseline_directory', 'output_directory','object_id','expected_version','form_cf','resource_cf','base_cfe'},
+    'changes.prepare': {'directory', 'baseline_directory', 'output_directory','object_id','expected_version','form_cf','resource_cf','base_cfe','main_cf'},
     'modules.prepare': {'object_id', 'module_path', 'source_file', 'expected_source_sha256', 'output_directory'},
     MODULE_RESTORE: {'object_id', 'module_path', 'version', 'output_directory'},
     OBJECT_RESTORE: {'object_id', 'version', 'output_directory', 'restore_names', 'restore_children'},
@@ -109,6 +120,39 @@ def validate(request):
     string(request.get('profile'), 'profile')
     params = request.setdefault('params', {})
     keys(params, ACTIONS[action], 'params')
+    if action == 'workspace.instructions' and params.setdefault('interface', 'both') not in ('cli','mcp','both'):
+        fail('Expected interface cli, mcp or both')
+    if action == 'workspace.status' and type(params.setdefault('check_remote', False)) is not bool:
+        fail('check_remote must be boolean')
+    if action in TASK_ACTIONS or (action == 'workspace.status' and 'task' in params):
+        import agent_worktree
+        try:
+            if action in ('workspace.create', 'workspace.edit'):
+                agent_worktree.validate(params)
+            else:
+                agent_worktree.task_name(params.get('task'))
+                if action in ('workspace.update', 'workspace.diff') and type(params.setdefault('sync', True)) is not bool:
+                    fail('sync must be boolean')
+        except ValueError as exc:
+            fail(str(exc))
+    if action in ('workspace.sync', *TASK_ACTIONS):
+        if action == 'workspace.prepare':
+            if not re.fullmatch('[0-9a-f]{64}', string(params.get('expected_diff_sha256'), 'expected_diff_sha256')):
+                fail('Expected diff_sha256 from workspace.diff')
+            if 'component' in params:
+                string(params['component'], 'component')
+            if 'main_cf' in params and 'base_cfe' not in params:
+                fail('main_cf requires base_cfe')
+            for field in params.keys() & {'base_cfe', 'main_cf'}:
+                string(params[field], field)
+            out = Path(string(params.get('output_directory'), 'output_directory')).resolve()
+            if out.exists(): fail('output_directory must not exist')
+            params['output_directory'] = str(out)
+        if action in ('workspace.sync', 'workspace.update', 'workspace.close') and type(params.setdefault('dry_run', True)) is not bool:
+            fail('dry_run must be boolean')
+        for key in ('expected_commit', 'expected_task_commit'):
+            if key in params and not re.fullmatch('[0-9a-f]{40}', string(params[key], key)):
+                fail(key + ' must be a Git commit ID')
     if action in agent_queries.QUERY_ACTIONS:
         agent_queries.validate(action, params, fail=fail, string=string, guid=guid)
     if action in agent_labels.ACTIONS:
@@ -194,11 +238,11 @@ def validate(request):
             checksum(params.get('conflict_sha256'),'conflict_sha256')
             rows=params.get('resolutions')
             if not isinstance(rows,list) or len(rows)>10000:fail('resolutions must be an array of at most 10000 files')
-            sys.path.insert(0,str(SERIALIZATION));import partial_baseline
+            from frozen_inputs import relative
             found=set()
             for row in rows:
                 keys(row,{'path','choice','expected_local_sha256','source_file','source_sha256'},'resolution')
-                try:name=partial_baseline.relative(row.get('path'))
+                try:name=relative(row.get('path'))
                 except ValueError:fail('Invalid conflict path')
                 if name in found:fail('Duplicate conflict path')
                 found.add(name)
@@ -214,10 +258,37 @@ def validate(request):
         name='plan_sha256' if action=='changes.status' else 'approved_plan_sha256'
         if not isinstance(params.get(name),str) or not re.fullmatch('[0-9a-f]{64}',params[name]):fail(name+' must be lowercase SHA256')
         if action!='changes.status' and params.get('execute') is not True:fail(action+' requires execute=true after explicit approval')
-    if action in ('workspace.init', 'changes.prepare'):
+    if action == 'changes.prepare' or (action == 'workspace.init' and 'directory' in params):
         params['directory'] = str(Path(string(params.get('directory'), 'directory')).resolve())
     if action == 'workspace.init' and 'allow_partial' in params:
         if type(params['allow_partial']) is not bool: fail('allow_partial must be boolean')
+    if action == 'workspace.refresh' and 'materialize_cf' in params:
+        if type(params['materialize_cf']) is not bool or params.keys() & {'source_cache','base_cfe','source_archive','output_file'}:
+            fail('materialize_cf must be boolean and requires shared native refresh')
+        if params['materialize_cf'] and params.get('plan_only'):
+            fail('Cannot materialize a preview')
+    if action == 'workspace.refresh' and 'source_cache' in params:
+        if params.keys() & {'base_cfe', 'source_archive', 'output_file'}:
+            fail('source_cache cannot be combined with CFE refresh parameters')
+        source = Path(string(params['source_cache'], 'source_cache')).resolve()
+        if not (source / 'current.json').is_file(): fail('source_cache must be an initialized CF cache')
+        params['source_cache'] = str(source)
+        if 'plan_only' in params and type(params['plan_only']) is not bool: fail('plan_only must be boolean')
+    elif action == 'workspace.refresh' and params.keys() & {'base_cfe', 'source_archive', 'output_file'}:
+        if 'plan_only' in params: fail('plan_only is only available for CF refresh')
+        source=Path(string(params.get('base_cfe'),'base_cfe')).resolve()
+        if source.suffix.lower()!='.cfe' or not source.is_file(): fail('base_cfe must be an existing CFE file')
+        supplied=Path(string(params.get('output_file'),'output_file'))
+        output=supplied.parent.resolve()/supplied.name
+        if output.suffix.lower()!='.cfe' or os.path.lexists(output) or not output.parent.is_dir():
+            fail('output_file must be a new CFE file in an existing directory')
+        params.update(base_cfe=str(source),output_file=str(output))
+        if 'source_archive' in params:
+            archive=Path(string(params['source_archive'],'source_archive')).resolve()
+            if not archive.is_file(): fail('source_archive must be an existing native version archive')
+            params['source_archive']=str(archive)
+    elif action == 'workspace.refresh':
+        if 'plan_only' in params and type(params['plan_only']) is not bool: fail('plan_only must be boolean')
     if action == 'workspace.materialize':
         if not isinstance(params.get('baseline_id'),str) or not re.fullmatch('[0-9a-f]{32}',params['baseline_id']): fail('baseline_id must be 32 lowercase hex characters')
         ids=params.get('object_ids')
@@ -228,12 +299,14 @@ def validate(request):
     if action == 'changes.prepare':
         if 'base_cfe' in params and params.keys() & {'object_id','expected_version','baseline_directory','form_cf'}:
             fail('base_cfe cannot be combined with object or CF baseline options')
+        if 'main_cf' in params and ('base_cfe' not in params or 'resource_cf' in params):
+            fail('main_cf requires base_cfe and cannot be combined with resource_cf')
         if 'object_id' in params:
             params['object_id']=guid(params['object_id'],'object_id')
             if type(params.get('expected_version')) is not int or params['expected_version']<1:fail('expected_version must be a positive integer for addressed preparation')
             if 'baseline_directory' in params:fail('Addressed preparation uses a current object snapshot, without baseline_directory')
         elif 'expected_version' in params:fail('expected_version requires object_id')
-        for field in params.keys() & {'form_cf','resource_cf','base_cfe'}:
+        for field in params.keys() & {'form_cf','resource_cf','base_cfe','main_cf'}:
             compiled=Path(string(params[field],field)).resolve()
             if not compiled.is_file():fail(field+' must exist')
             if Path(params['directory']) in compiled.parents:
@@ -289,19 +362,30 @@ def validate(request):
 
 def python_repository_action(action):
     return action in (*USER_ACTIONS, *COPY_ACTIONS, *agent_queries.QUERY_ACTIONS, *agent_labels.ACTIONS, 'connect', 'objects.search', 'objects.describe', 'objects.check', 'objects.read',
-                      'objects.sources', 'modules.read', 'partial.sources', 'workspace.init', *PREPARATION_ACTIONS,
+                      'objects.sources', 'modules.read', 'partial.sources', 'workspace.init', 'workspace.refresh', *PREPARATION_ACTIONS,
                       'commit.inspect', 'commit.execute', 'commit.cleanup')
 
 
-def configuration(path, profile, action, params):
+def configuration(path, profile, action, params, *, document=None):
     local_only=action in ('workspace.materialize','workspace.conflicts','workspace.resolve')
     path = Path(path).resolve()
-    try: config = load_json(path.read_bytes())
+    try: config = load_json(path.read_bytes()) if document is None else document
     except OSError: fail('Cannot read config file', 'configuration_error')
-    keys(config, {'schema', 'repositories', 'runtime'}, 'config')
+    keys(config, {'schema', 'repositories', 'runtime', 'environments'}, 'config')
     if type(config.get('schema')) is not int or config['schema'] != 1 or not isinstance(config.get('repositories'), dict): fail('Invalid config', 'configuration_error')
+    if action in ('workspace.sync', 'workspace.status', 'workspace.instructions', *TASK_ACTIONS):
+        import agent_environment
+        try:
+            return agent_environment.settings(config, path, profile)
+        except ValueError as exc:
+            fail(str(exc), 'configuration_error')
     selected = config['repositories'].get(profile)
-    keys(selected, {'url', 'platform', 'username', 'password_env', 'repository', 'cache_directory', 'limits', 'operation_timeout_seconds', 'compiler_timeout_seconds'}, 'repository')
+    keys(selected, {'url', 'platform', 'username', 'password_env', 'repository', 'cache_directory', 'shared_native_directory', 'limits', 'operation_timeout_seconds', 'compiler_timeout_seconds', 'rlm', 'sync_environment', 'auto_remove_previous_cf', 'xml_compact_interval'}, 'repository')
+    interval = selected.get('xml_compact_interval', 0)
+    if type(interval) is not int or interval < 0:
+        fail('xml_compact_interval must be a non-negative integer', 'configuration_error')
+    if type(selected.get('auto_remove_previous_cf', False)) is not bool:
+        fail('auto_remove_previous_cf must be boolean', 'configuration_error')
     for name,default in [('operation_timeout_seconds',600),('compiler_timeout_seconds',240)]:
         timeout=selected.get(name,default)
         if type(timeout) is not int or not 1<=timeout<=86400:fail(name+' must be an integer from 1 to 86400','configuration_error')
@@ -337,7 +421,37 @@ def configuration(path, profile, action, params):
         except ValueError as error:
             fail(str(error), 'configuration_error')
     if 'cache_directory' in result: result['cache_directory'] = resolve(string(result['cache_directory'], 'cache_directory'))
+    if 'shared_native_directory' in result:
+        result['shared_native_directory'] = resolve(string(result['shared_native_directory'], 'shared_native_directory'))
+    if 'rlm' in selected and action == 'workspace.init':
+        settings = selected['rlm']
+        keys(settings, {'directory', 'executable', 'index_directory', 'timeout_seconds', 'compact'}, 'rlm')
+        timeout = settings.get('timeout_seconds', 7200)
+        compact = settings.get('compact', False)
+        if type(timeout) is not int or not 1 <= timeout <= 86400 or type(compact) is not bool:
+            fail('Invalid RLM timeout or compact option', 'configuration_error')
+        paths = {}
+        for key in ('directory', 'executable', 'index_directory'):
+            value = Path(string(settings.get(key), 'rlm.' + key))
+            paths[key] = str(Path(os.path.abspath(path.parent / value)))
+        result['rlm'] = dict(paths, timeout_seconds=timeout, compact=compact)
+    if action == 'workspace.init' and 'sync_environment' in selected:
+        import agent_environment
+        import environment_sources
+        try:
+            environment = agent_environment.settings(config, path, string(selected['sync_environment'], 'sync_environment'))
+            primary = config['repositories'][environment['components']['src/cf']]
+            if (any(primary.get(k) != selected.get(k) for k in ('url', 'platform', 'cache_directory', 'shared_native_directory', 'rlm'))
+                    or primary.get('auto_remove_previous_cf', False) != selected.get('auto_remove_previous_cf', False)
+                    or primary.get('xml_compact_interval', 0) != interval):
+                raise ValueError('Environment must share the same primary source, cache and RLM')
+            if environment.get('source_directory'):
+                environment_sources.validate(environment, result)
+            result['environment_sync'] = environment
+        except (ValueError, KeyError) as exc:
+            fail(str(exc), 'configuration_error')
     if runtime.get('ibcmd'): result['ibcmd'] = resolve(string(runtime['ibcmd'], 'ibcmd'))
+    if runtime.get('designer'): result['designer'] = resolve(string(runtime['designer'], 'designer'))
     if action in COPY_ACTIONS:
         source = configuration(path, params['source_profile'], 'users.list', {})
         if source['url'].rstrip('/').casefold() == url.rstrip('/').casefold():
@@ -353,7 +467,8 @@ def configuration(path, profile, action, params):
             ibcmd_runtime.require(result.get('ibcmd', ''))
         except ValueError as error:
             fail(str(error), 'configuration_error')
-    if (action in ('workspace.init', 'workspace.materialize','workspace.conflicts','workspace.resolve', 'changes.prepare')
+    if ((action in ('workspace.init', 'workspace.materialize','workspace.conflicts','workspace.resolve', 'changes.prepare')
+         or (action == 'workspace.refresh' and 'base_cfe' not in params))
             and not (action=='changes.prepare' and params.keys() & {'object_id','base_cfe'})
             and 'cache_directory' not in result): fail('cache_directory is required', 'configuration_error')
     return result
@@ -410,12 +525,30 @@ def python_repository_backend(request, config):
         if action == 'connect':
             return dict(connected=True, repository_version=session.version(), platform=config['platform'])
         with tempfile.TemporaryDirectory(prefix='crs-read-') as folder:
+            if action == 'workspace.sync':
+                if 'target' in params:
+                    import environment_export
+                    try:
+                        return environment_export.export_component(RepositoryObjects(session, folder),
+                            params['target'], config, params['folder'])
+                    except (ValueError, OSError) as exc:
+                        fail(str(exc), 'workspace_export_failed')
+                import agent_sync
+                return agent_sync.read_head(session, folder, params.get('prior'))
             if action in agent_labels.ACTIONS:
                 return agent_labels.run(session, folder, action, request['profile'], params, fail=fail)
             if action in agent_queries.QUERY_ACTIONS:
                 return agent_queries.run(session, folder, action, params, profile=request['profile'],
-                                         executable=config.get('ibcmd'))
+                                         executable=config.get('ibcmd'), cache_directory=config.get('cache_directory'))
             objects = RepositoryObjects(session, folder)
+            if action=='changes.prepare' and 'base_cfe' not in params:
+                import agent_indexed
+                try:
+                    return agent_indexed.prepare(objects,params,config)
+                except agent_indexed.NotApplicable:
+                    return None
+                except ValueError as error:
+                    fail(str(error),'preparation_conflict')
             if action == 'objects.search':
                 return objects.search()
             if action in ('objects.describe', 'objects.check'):
@@ -434,14 +567,43 @@ def python_repository_backend(request, config):
                 from repository_xml_view import RepositoryXMLView
                 view = RepositoryXMLView(objects, params, sources_only=action == 'objects.sources')
                 return view.sources() if action == 'objects.sources' else view.read(config['ibcmd'])
+            if action == 'workspace.init':
+                import repository_baseline
+
+                try:
+                    return repository_baseline.initialize_workspace(objects, params, config)
+                except repository_baseline.WorkspaceBindingError as error:
+                    fail(str(error), 'workspace_conflict')
+                except repository_baseline.WorkspaceCompilerError as error:
+                    fail(str(error), 'configuration_error')
+            if action == 'workspace.refresh':
+                if 'shared_native_directory' in config and 'base_cfe' not in params:
+                    import shared_native
+                    if 'source_cache' in params:
+                        fail('source_cache cannot be combined with shared native refresh')
+                    return shared_native.refresh(objects, config['cache_directory'], config['shared_native_directory'],
+                                                 plan_only=params.get('plan_only', False),
+                                                 materialize=params.get('materialize_cf', False))
+                if 'materialize_cf' in params:
+                    fail('materialize_cf requires shared_native_directory')
+                if 'base_cfe' not in params and 'source_cache' not in params:
+                    import repository_cache
+
+                    return repository_cache.refresh_delta(
+                        objects, config['cache_directory'], plan_only=params.get('plan_only', False))
+                if 'source_cache' in params:
+                    import repository_cache
+
+                    return repository_cache.refresh_from_cache(
+                        objects, config['cache_directory'], params['source_cache'],
+                        plan_only=params.get('plan_only', False))
+                import extension_refresh
+
+                return extension_refresh.refresh(objects, params['base_cfe'], params['output_file'],
+                                                 source_archive=params.get('source_archive'))
             import agent_preparation
             if action == 'modules.read':
                 return agent_preparation.read_module(objects, params)
-            if action == 'workspace.init':
-                try:
-                    return agent_preparation.initialize(objects, params, config)
-                except agent_preparation.WorkspaceCompilerError as error:
-                    fail(str(error), 'configuration_error')
             if action == MODULE_RESTORE:
                 return agent_preparation.restore_module(objects, params, config)
             if action in (OBJECT_RESTORE, OBJECTS_RESTORE, OBJECTS_RECREATE):
@@ -483,6 +645,17 @@ def python_repository_backend(request, config):
                  'backend_error')
         if action == 'modules.read':
             fail('Module read failed. Check the object, module path, current version and destination file.', 'backend_error')
+        if action == 'workspace.refresh':
+            if isinstance(error, ValueError):
+                fail(str(error), 'workspace_conflict')
+            fail('Native baseline refresh failed. Check the repository and local files.', 'backend_error')
+        if action == 'workspace.init':
+            from partial_delta import UnsupportedDelta
+            from partial_refresh import WorkspaceConflict
+            if isinstance(error, WorkspaceConflict):
+                fail(str(error), 'workspace_conflict')
+            if isinstance(error, UnsupportedDelta):
+                fail(str(error) + '. Initialize a separate workspace for a fresh export.', 'workspace_delta_unsupported')
         if action in ('workspace.init', *PREPARATION_ACTIONS):
             fail('Local preparation failed. Check the baseline, source version and compiler coverage.', 'backend_error')
         if action in (*USER_ACTIONS, *COPY_ACTIONS):
@@ -498,14 +671,67 @@ def python_repository_backend(request, config):
         fail('Repository object read failed. Check the object ID and refresh the repository state.', 'backend_error')
 
 
+def update_environment(config, params, **kwargs):
+    import agent_sync
+
+    def resolve(profile, action):
+        return configuration(config['config_path'], profile, action, {}, document=config['document'])
+
+    return agent_sync.run(config, params, resolve, python_repository_backend, CLIError, **kwargs)
+
+
 def backend(request, config):
     """Dispatch checked operations to their Python implementation."""
+    if request['action'] in (*TASK_ACTIONS, 'workspace.status'):
+        import agent_worktree
+        import subprocess
+        try:
+            if request['action'] == 'workspace.status':
+                import agent_workspace_status
+                return agent_workspace_status.status(config, request['params'],
+                    lambda: update_environment(config, dict(dry_run=True)))
+            if request['action'] == 'workspace.create':
+                return agent_worktree.create(config, request['params'])
+            if request['action'] == 'workspace.edit':
+                return agent_worktree.edit(config, request['params'])
+            if request['action'] == 'workspace.close':
+                return agent_worktree.close(config, request['params'])
+            def sync(**params):
+                return backend(dict(request, action='workspace.sync', params=params), config)
+            if request['action'] == 'workspace.update':
+                return agent_worktree.update(config, request['params'], sync)
+            import agent_task_changes
+            if request['action'] == 'workspace.diff':
+                return agent_task_changes.compare(config, request['params'], sync)
+
+            def prepare(profile, action, params):
+                child = validate(dict(schema=1, profile=profile, action=action, params=params))
+                settings = configuration(config['config_path'], profile, action, child['params'],
+                                         document=config['document'])
+                return run_configured(child, settings)
+            return agent_task_changes.prepare(config, request['params'], sync, prepare)
+        except CLIError:
+            raise
+        except agent_worktree.WorktreeError as exc:
+            fail(str(exc), 'workspace_conflict')
+        except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError) as exc:
+            raise CLIError('workspace_conflict', 'Cannot verify the local snapshot or access the task worktree') from exc
+    if request['action'] == 'workspace.sync':
+        return update_environment(config, request['params'])
     if request['action'] in ('workspace.conflicts','workspace.resolve'):
         sys.path.insert(0,str(SERIALIZATION));import agent_workspace
         try:return agent_workspace.run(request['action'],request['params'],config)
         except ValueError as error:fail(str(error),'workspace_conflict')
     if request['action']=='changes.prepare' and 'base_cfe' not in request['params']:
         sys.path.insert(0,str(SERIALIZATION))
+        import agent_indexed
+        try:
+            if agent_indexed.available(request['params'], config):
+                prepared = python_repository_backend(request, config)
+                if prepared is not None:
+                    return prepared
+        except ValueError as error:
+            fail(str(error), 'preparation_conflict')
         if request['params'].get('object_id'):
             import agent_object
             import object_bootstrap
@@ -614,7 +840,9 @@ def enrich(request, result, config):
         if export.fingerprint(before)!=result['plan']['baseline_fingerprint'] or export.fingerprint(after)!=result['plan']['target_fingerprint']:
             fail('XML sources changed after preparation; review is invalid', 'conflict')
         directory=Path(request['params']['output_directory'])
-        result.update(agent_reports.complete_diff(directory,before,after,result.get('native_file_changes',{})),
+        result.update(agent_reports.complete_diff(directory,before,after,result.get('native_file_changes',{}),
+                                                  moves=result['plan'].get('renamed_paths'),
+                                                  replacements=result['plan'].get('replaced_paths',())),
                       captured=False,committed=False)
         if export.fingerprint(export.index_files(before.base))!=result['plan']['baseline_fingerprint'] or \
                 export.fingerprint(export.index_files(after.base))!=result['plan']['target_fingerprint']:
@@ -625,6 +853,56 @@ def enrich(request, result, config):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message): fail('Invalid CLI arguments')
+
+
+def workspace_instructions(config, interface):
+    """Render the same workflow for CLI and MCP without disclosing profile settings."""
+    from string import Template
+    template = Template((ROOT/'skills/1c-repository/workspace.template.md').read_text(encoding='utf-8'))
+    tools = {}
+    for action in ('workspace.status', *TASK_ACTIONS):
+        names = dict(cli=action, mcp='crs_' + action.replace('.', '_'))
+        selected = names.values() if interface == 'both' else [names[interface]]
+        tools[action.split('.')[1]] = ' / '.join('`' + name + '`' for name in selected)
+    text = template.substitute(environment=config['environment'], prefix=config['task_branch_prefix'], **tools)
+    return dict(interface=interface, instructions=text)
+
+
+def run_configured(request, config):
+    if request['action'] == 'workspace.instructions':
+        return workspace_instructions(config, request['params']['interface'])
+    if request['action'] in ('workspace.init', 'workspace.sync'):
+        import repository_cache
+        with repository_cache.verified_generations():
+            return _run_configured(request, config)
+    return _run_configured(request, config)
+
+
+def _run_configured(request, config):
+    import resource_limits
+    action = request['action']
+    with resource_limits.scope(config['limits']):
+        if action == 'workspace.init' and 'directory' in request['params']:
+            source = config.get('environment_sync', {}).get('source_directory')
+            working = Path(request['params']['directory']).resolve()
+            if source and (source == working or source in working.parents or working in source.parents):
+                fail('Working directory must be separate from read-only environment sources')
+        if action == 'workspace.init':
+            environment = config.get('environment_sync')
+            if environment:
+                return update_environment(environment, dict(dry_run=False), main=config, init_request=request)
+            if 'directory' not in request['params']:
+                fail('directory is required without a configured Git environment')
+        load_module_source(request, config)
+        if action in PREPARATION_ACTIONS:
+            Path(request['params']['output_directory']).mkdir(parents=True, exist_ok=False)
+        if action in ('changes.plan','changes.commit','changes.cleanup','changes.status'):
+            return agent_commit(request, config)
+        result = enrich(request, backend(request, config), config)
+        if action == 'workspace.init':
+            import agent_sync
+            return agent_sync.finish_initialization(config, result)
+        return result
 
 
 def main(argv=None):
@@ -640,14 +918,9 @@ def main(argv=None):
             raw = sys.stdin.buffer.read(8*1024*1024+1) if args.request=='-' else Path(args.request).read_bytes()
             request = validate(load_json(raw)); action = request['action']
             config = configuration(args.config, request['profile'], action, request['params'])
-            load_module_source(request, config)
-            if action in PREPARATION_ACTIONS: Path(request['params']['output_directory']).mkdir(parents=True, exist_ok=False)
-            import resource_limits
-            with resource_limits.scope(config['limits']):
-                if action in ('changes.plan','changes.commit','changes.cleanup','changes.status'):result=agent_commit(request,config)
-                else:result = enrich(request, backend(request, config), config)
-                import agent_reports
-                result=agent_reports.compact_result(action,result,request['params'],config)
+            result = run_configured(request, config)
+            import agent_reports
+            result = agent_reports.compact_result(action, result, request['params'], config)
         response = dict(schema=1, ok=True, action=action or 'help', result=result)
         encoded = (json.dumps(response,ensure_ascii=False,allow_nan=False)+'\n').encode('utf-8')
         if len(encoded)>MAX_RESULT_BYTES:fail('Result exceeds 32 MiB; use a workspace','output_too_large')

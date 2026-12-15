@@ -1,4 +1,9 @@
 {
+  "register_adoption": {
+    "shape": [9,39,33,6],
+    "defaults": {"20":1,"21":1,"23":1,"24":1},
+    "inline_rows": {"Attribute":[5,7,3], "Dimension":[10,9,5,6], "Resource":[8,7,3]}
+  },
   "defaults": {
     "UseStandardCommands": "true",
     "EditType": "InDialog",

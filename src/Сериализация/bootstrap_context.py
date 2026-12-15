@@ -4,6 +4,7 @@ Whole declarations supply all properties. Stored child lists may be pruned
 for context or after proving selected owners retain their original children.
 The caller restores those native collections and verifies whole results.
 """
+from frozen_inputs import frozen_bytes, relative as relative_path
 from pathlib import Path
 import compiled_graph,configuration_export as export,metadata_identifiers
 import metadata_structure,metadata_type_sets,partial_baseline,repository_cache
@@ -70,6 +71,7 @@ class Selection:
         if self.preserve_children&self.preserve_classes.keys():raise ValueError('Overlapping whole-owner and class collection preservation')
         self.resource_files={};self.scanned_resources=set()
         self.projected_forms={};self.external_type_owners=set()
+        self.field_inputs={}
         self.reserved={};self.total_bytes=0
         for name,raw in submitted.items():self.reserve(name,len(raw))
         labels=metadata_identifiers.class_labels()
@@ -91,7 +93,7 @@ class Selection:
         for oid in selected:self.include(oid,'selected owner')
 
     def reserve(self,name,size):
-        partial_baseline.relative(name)
+        relative_path(name)
         if name in self.reserved:
             if self.reserved[name]!=size:raise ValueError('Compilation-context file size changed: '+name)
             return
@@ -119,7 +121,7 @@ class Selection:
             elif path in self.available_files:
                 raw=self.available_files[path];self.reserve(path,len(raw))
             else:
-                row=self.data['files'][path];file=self.frozen/partial_baseline.relative(path)
+                row=self.data['files'][path];file=self.frozen/relative_path(path)
                 self.reserve(path,row['bytes'])
                 if file.is_symlink() or self.frozen.resolve() not in file.resolve().parents or not file.is_file() or file.stat().st_size!=row['bytes'] or limits.file_digest(file)!=row['sha256']:
                     raise ValueError('Changed or unsafe compilation-context declaration: '+path)
@@ -225,10 +227,14 @@ class Selection:
                 raise ValueError('External form type differs from current native metadata: '+name)
         return declared
 
-    def scan(self,text,reason):
+    def scan(self,text,reason,fields=None,*,owner=None):
         refs,types=xml_metadata_references.read(text)
         for value,kind in sorted(refs):self.reference(value,reason+': '+kind,kind)
-        for value in sorted(types):self.alias(value,reason+': type')
+        staged={fields.alias} if fields else set()
+        if owner and owner not in self.selected:
+            staged.update(item.alias for item in self.field_inputs.values() if getattr(item,'main',None)==owner)
+        for value in sorted(types):
+            if value not in staged:self.alias(value,reason+': type')
 
     def scan_file(self,name,raw,reason):
         if not xml_compare.xml_file(name):return
@@ -243,12 +249,12 @@ class Selection:
             if text!=projected:
                 self.projected_forms[name]=projected.encode('utf-8')
                 text=projected
-        self.scan(text,reason)
+        self.scan(text,reason,self.field_inputs.get(name))
         if not self.common_attributes or not name.endswith('/Ext/Form.xml'):return
         candidates=common_form_attributes.candidate_names(text)
         prior=self.data['files'].get(name)
         if prior and name in self.submitted:
-            path=self.frozen/partial_baseline.relative(name)
+            path=self.frozen/relative_path(name)
             if path.is_symlink() or self.frozen.resolve() not in path.resolve().parents:
                 raise ValueError('Unsafe source form in compilation context: '+name)
             if path.is_file():
@@ -295,7 +301,7 @@ class Selection:
                 if self.contextual_common(oid):
                     self.scan_contextual_common(oid)
                 else:
-                    self.scan(self.text(oid),'declaration '+oid)
+                    self.scan(self.text(oid),'declaration '+oid,owner=oid)
                 if oid in self.selected-self.preserve_children:
                     for child in sorted(self.children.get(oid,set())-self.carried_ids.get(oid,set())):
                         if self.data['objects'][child]['class_id'] not in self.preserve_classes.get(oid,set()):self.include(child,'stored child of selected '+oid)
@@ -326,7 +332,7 @@ class Selection:
                 raw=self.available_files[name];self.reserve(name,len(raw));self.resource_files[name]=raw
                 self.scan_file(name,raw,'resource '+name)
                 continue
-            path=self.frozen/partial_baseline.relative(name);row=self.data['files'][name]
+            path=self.frozen/relative_path(name);row=self.data['files'][name]
             self.reserve(name,row['bytes'])
             if path.is_symlink() or self.frozen.resolve() not in path.resolve().parents or not path.is_file() or path.stat().st_size!=row['bytes'] or limits.file_digest(path)!=row['sha256']:
                 raise ValueError('Changed or unsafe compilation-context resource: '+name)
@@ -369,6 +375,10 @@ class Selection:
         result.update({name:raw for name,raw in self.submitted.items() if name not in declarations})
         result.update(self.resource_files)
         result.update(self.projected_forms)
+        if self.field_inputs:
+            import compiler_type_context
+            compiler_type_context.add_field_owners(result,self.field_inputs,self.platform,
+                                                   root_selected=self.root in self.selected)
         return result
 
 
@@ -434,16 +444,21 @@ class SnapshotSelection(Selection):
         return super().resource(key,codec)
 
 
-def source_type_owners(data, frozen, owners):
+def source_type_owners(data, frozen, owners, *, source=None, platform=None):
     """Resolve old generated types even if the target drops their last use."""
     if not owners:
         return []
     selection = Selection(data, frozen, (), {}, include_root=False)
+    import native_input_context
+    declarations={data['objects'][oid]['definition']['path']:selection.text(oid).encode('utf-8')
+                  for oid in sorted(owners)}
+    hidden=set()
+    staged=native_input_context.compiler_inputs(data,declarations,source,platform,native_owners=hidden)
     declared = set()
-    for oid in sorted(owners):
-        _, types = xml_metadata_references.read(selection.text(oid))
+    for raw in staged.values():
+        _, types = xml_metadata_references.read(raw.decode('utf-8-sig'))
         declared.update(types)
-    return sorted({selection.type_owner(value) for value in declared - metadata_type_sets.profile().keys()})
+    return sorted(hidden|{selection.type_owner(value) for value in declared - metadata_type_sets.profile().keys()})
 
 
 def stored_members(node):
@@ -468,8 +483,7 @@ def verify_preserved(selection,source_paths=None,source_declarations=None):
         else:
             path=(source_paths or {}).get(oid,selection.data['objects'][oid]['definition']['path'])
             proof=selection.data['files'][path]
-            from partial_compilation import frozen_file
-            before=partial_baseline.metadata(frozen_file(selection.frozen,path,proof),oid)
+            before=partial_baseline.metadata_xml(frozen_bytes(selection.frozen,path,proof),oid)
         after=xml_namespaces.parse(selection.text(oid))[0][0]
         left=stored_members(before);right=stored_members(after)
         if oid in selection.preserve_classes:
@@ -495,8 +509,7 @@ def unchanged_classes(data,frozen,structure,owners):
         definition=data['objects'][oid]['definition'];path=definition['path']
         if structure['data']['objects'][oid]['definition']['path']!=path:continue
         if data['files'][path]['bytes']>limits.get('export_file_bytes'):raise ValueError('Preserved collection source exceeds export limits')
-        from partial_compilation import frozen_file
-        before=partial_baseline.metadata(frozen_file(Path(frozen),path,data['files'][path]),oid)
+        before=partial_baseline.metadata_xml(frozen_bytes(Path(frozen),path,data['files'][path]),oid)
         after=xml_namespaces.parse(structure['files'][path].decode('utf-8-sig'))[0][0]
         if before.tag!=after.tag or after.get('uuid')!=oid:raise ValueError('Preserved collection owner identity differs')
         left=stored_members(before);right=stored_members(after)
@@ -558,11 +571,9 @@ def without_external_functions(raw):
 
 def plan_external_functions(data, frozen, selected, submitted, source, *, reference_owners=None, removed=()):
     """Prove functions that can be copied into an existing source's new body."""
-    import ibcmd_backend
+    import cf_records
     import native_collections
     import object_resources
-    from partial_compilation import frozen_file
-
     candidates = {}
     for oid in sorted(selected):
         definition = data['objects'][oid]['definition']
@@ -571,7 +582,7 @@ def plan_external_functions(data, frozen, selected, submitted, source, *, refere
         path = definition['path']
         if path not in submitted or path not in data['files']:
             continue
-        before = frozen_file(Path(frozen), path, data['files'][path]).read_bytes()
+        before = frozen_bytes(Path(frozen), path, data['files'][path])
         functions = unchanged_external_functions(before, submitted[path], oid)
         if functions:
             candidates[oid]=functions
@@ -581,10 +592,10 @@ def plan_external_functions(data, frozen, selected, submitted, source, *, refere
         definition=data['objects'][oid]['definition']
         if definition is not None:
             path=definition['path']
-            source_files[path]=frozen_file(Path(frozen),path,data['files'][path]).read_bytes()
+            source_files[path]=frozen_bytes(Path(frozen),path,data['files'][path])
     rebind=object_resources.rebinding_identities(object_resources.xml_records(source_files),
         object_resources.xml_records(submitted),removed)
-    bodies=ibcmd_backend.read_records(source,candidates)
+    bodies=cf_records.read_records(source,candidates)
     result={}
     for oid,functions in candidates.items():
         body=bodies[oid]
@@ -596,11 +607,11 @@ def plan_external_functions(data, frozen, selected, submitted, source, *, refere
 
 def build(data,frozen,selected,submitted,*,owners=None,preserve_children=(),preserve_classes=None,
           project_subsystems=False,carried_collections=None,source=None,platform=None,
-          preserve_source_paths=None,available_files=None,external_functions=None,source_declarations=None):
+          preserve_source_paths=None,available_files=None,external_functions=None,source_declarations=None,field_inputs=None):
     def read_body(oid):
-        import ibcmd_backend
+        import cf_records
 
-        return ibcmd_backend.read_records(source,{oid})[oid]
+        return cf_records.read_records(source,{oid})[oid]
 
     if external_functions:
         submitted=dict(submitted)
@@ -613,6 +624,7 @@ def build(data,frozen,selected,submitted,*,owners=None,preserve_children=(),pres
                         preserve_classes=preserve_classes,project_subsystems=project_subsystems,
                         carried_collections=carried_collections,common_references=references,available_files=available_files,
                         read_body=read_body if source is not None else None,platform=platform)
+    selection.field_inputs.update(field_inputs or {})
     verify_preserved(selection,preserve_source_paths,source_declarations)
     for oid in sorted(set(owners or ())):selection.include(oid,'resource owner')
     selection.closure()
@@ -690,20 +702,23 @@ def root_context_inputs(data,body,platform,files,*,with_dependencies,registratio
 
 def build_for_cf(data,frozen,selected,submitted,source,platform,*,owners=None,preserve_children=(),preserve_classes=None,carried_collections=None,project_subsystems=False,preserve_source_paths=None,external_functions=None):
     """Use the frozen root declaration when available, otherwise verify native registrations."""
-    import partial_home_page
+    import partial_home_page,native_input_context
 
+    field_inputs={}
+    submitted=native_input_context.compiler_inputs(data,submitted,source,platform,field_inputs=field_inputs,frozen=frozen)
     data,submitted,home_forms=partial_home_page.compiler_inputs(data,submitted,source,platform)
     root=data['root_id']
     data,submitted,ancestors=bootstrap_ancestors.subsystem_context(data,source,platform,set(selected)|set(owners or ()),submitted)
     if data['objects'][root]['definition'] is None:
         if root in selected:raise ValueError('Changing the root requires a source configuration declaration')
         if source is None:raise ValueError('Temporary root requires the original source CF')
-        import ibcmd_backend
-        body=ibcmd_backend.read_records(source,{root})[root]
+        import cf_records
+        body=cf_records.read_records(source,{root})[root]
         data,submitted=root_context_inputs(data,body,platform,submitted,with_dependencies=True)
     files,manifest=build(data,frozen,selected,submitted,owners=owners,preserve_children=preserve_children,
         preserve_classes=preserve_classes,carried_collections=carried_collections,project_subsystems=project_subsystems,
-        source=source,platform=platform,preserve_source_paths=preserve_source_paths,external_functions=external_functions)
+        source=source,platform=platform,preserve_source_paths=preserve_source_paths,external_functions=external_functions,
+        field_inputs=field_inputs)
     if ancestors:manifest['native_subsystem_ancestors']=ancestors
     if home_forms:manifest['native_home_page_forms']=home_forms
     return files,manifest

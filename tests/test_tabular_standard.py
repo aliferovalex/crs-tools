@@ -64,6 +64,39 @@ class TabularStandardTests(unittest.TestCase):
                 self.assertEqual(form_attribute_types.resolve(xml,request,s.decode_storage(saved)),aliases)
                 self.assertEqual(form_attribute_types.resolve(xml,dict(request,reference_snapshots={oid:saved})),aliases)
 
+    def test_scoped_section_bindings_share_snapshot_identities_and_exclude_value_ids(self):
+        import native_input_context as inputs
+        import native_object_profiles as profiles
+        import native_references
+        from types import SimpleNamespace
+
+        for case in self.cases:
+            with self.subTest(kind=case['kind'],phase=case['phase']):
+                oid,record,request,_,aliases=self.version_sources(case)
+                name=s.val(record[0][9])
+                kind=case['kind']
+                prefix=profiles.xml_kind(kind)+'.'+name
+                raw=s.native_body_bytes([self.body(case)])
+                attribute=''.join('<v8:Type>'+alias+'</v8:Type>' for alias in aliases)
+                text=('<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core" '
+                      'xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config">'
+                      '<Attributes><Attribute name="Rows" id="1"><Type>'+attribute+'</Type></Attribute></Attributes></Form>')
+                xml=inputs.input_xml(text.encode(),'CommonForms/Test/Ext/Form.xml')
+                self.assertEqual(inputs.owner_names(xml),{(profiles.xml_kind(kind),name)})
+                for context in (None,{oid:record}):
+                    proof=inputs.resolve(xml,{prefix:oid},{oid:raw}.__getitem__,request['platform'],context)
+                    self.assertEqual(proof.types,{key:(value,oid) for key,value in aliases.items()})
+                    self.assertEqual(proof.owners,{oid})
+                entry=native_references.Entry(SimpleNamespace(name=name,object_id=oid),raw,
+                                              native_references.feature_ids(record[0]))
+                types=native_references.known_generated_ids(entry,kind,request['platform'],types_only=True)
+                self.assertTrue(set(aliases.values())<=types)
+                self.assertFalse(types.intersection(n.text for n in E.fromstring(case['xml']).iter(tabular.XR+'ValueId')))
+                invalid=copy.deepcopy(record)
+                invalid[0][13]=[s.atom(0)]
+                with self.assertRaisesRegex(ValueError,'section identity'):
+                    inputs.resolve(xml,{prefix:oid},{oid:raw}.__getitem__,request['platform'],{oid:invalid})
+
     def test_version_requires_the_real_section_and_distinct_confirmed_uuids(self):
         from test_repository_cache import context,snapshot
 

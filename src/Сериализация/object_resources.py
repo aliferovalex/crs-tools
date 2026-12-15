@@ -1,7 +1,9 @@
 """Whole-file resource ownership for addressed compilation, never a writer."""
+from frozen_inputs import frozen_bytes, relative as relative_path
 from pathlib import Path,PurePosixPath
 import uuid,base64
 import native_streams
+import object_changes
 import partial_baseline as partial
 import xml_compare
 
@@ -28,14 +30,9 @@ def read_source(context,key,keys):
         stream=key+suffix;codec=route['codec']
         if codec=='ManagedForm' and stream in context.rows[key]['externals']:
             context.read({stream})
-        elif codec=='Predefined' and definition['kind']=='ChartOfAccounts' and stream in keys:
-            metadata_references.account_predefined_context(key,context.objects,context.image,
-                                                           context.request['platform'],context.read)
-        elif codec=='Predefined' and definition['kind']=='ChartOfCalculationTypes' and stream in keys:
-            metadata_references.calculation_predefined_context(key,context.objects,context.image,context.read)
-        elif codec=='Flowchart' and stream in keys:
-            metadata_references.source_predefined_context(key,context.objects,context.image,context.request['platform'],
-                                                          context.read,resource=(codec,stream))
+        elif stream in keys:
+            metadata_references.resource_predefined_context(key,definition['kind'],codec,stream,context.objects,
+                                                           context.image,context.request['platform'],context.read)
     style_owners=native_streams.named_style_owners(context.data['objects'],context.root)
     found=external_dependencies.stream_references(definition['kind'],key,context.image[key],{name:context.image[name] for name in keys},{**style_owners,**assets},partial=True)
     features={native.val(value):owner for owner,docs in context.objects.items() for value in docs[0][13][1:]}
@@ -44,6 +41,15 @@ def read_source(context,key,keys):
         if owner is not None:
             context.prerequisites(owner);context.source_dependencies.setdefault(key,set()).add(owner)
     unresolved=found-context.objects.keys()-features.keys()
+    if unresolved and definition['kind'] in ('CommonForm','Form') and set(keys)=={key+'.0'}:
+        # Control classes and action IDs are not generated reference types.
+        import metadata_type_references,native_form_reader
+        unresolved.intersection_update(metadata_type_references.type_ids(native_form_reader.bundle(context.image[key+'.0'])))
+        if unresolved:
+            import native_input_context
+            owners=native_input_context.source_type_owners(context,key,unresolved)
+            context.source_dependencies.setdefault(key,set()).update(owners.values())
+            unresolved.difference_update(owners)
     if unresolved:
         # Resource TypeIds name generated identities rather than metadata UUIDs.
         # The coherent descriptor identifies their possible owners. Read only
@@ -100,7 +106,7 @@ def calculation_source_proof(route,stream,version,raw):
     return dict(object_id=owner,stream=stream,version=version,sha256=hashlib.sha256(raw).hexdigest())
 
 
-def routes(records,*,codecs=None,standalone=False):
+def routes(records,*,codecs=None,standalone=False,allow_route=None):
     result={}
     owners=native_streams.asset_owners(records)
     configuration_features={row['object_id'] for identity,row in owners.items() if row['kind']=='Configuration' and identity!=row['object_id']}
@@ -108,6 +114,7 @@ def routes(records,*,codecs=None,standalone=False):
         if record['kind']=='Configuration' and identity==record['object_id'] and identity in configuration_features:continue
         for suffix,rule in native_streams.routes(record['kind']).items():
             if codecs is not None and rule['codec'] not in codecs:continue
+            if allow_route is not None and not allow_route(record['kind'],rule):continue
             if standalone and not native_streams.standalone_resource(rule):continue
             try:path=native_streams.export_path(record,rule)
             except ValueError:
@@ -123,15 +130,48 @@ def has_companions(route):
             or route['codec']=='Template' and route.get('template_type') in ('HTMLDocument','GraphicalSchema'))
 
 
+def equivalent_compound_move(rule,outputs,targets,moves,unchanged):
+    """Prove a complete one-to-one move without native references to rebind."""
+    return (bool(outputs) and has_companions(rule)
+            and native_streams.route_role(rule) not in native_streams.STRUCTURED_ROLES
+            and len(outputs)==len(targets) and {moves.get(old) for old in outputs}==set(targets)
+            and all(unchanged(old) for old in outputs))
+
+
+def complete_moved_streams(owners,source,target,baseline,submitted,bindings):
+    """Return original stream keys for verified whole bundles of relocated owners."""
+    if not owners:return set()
+    before=routes({oid:source[oid] for oid in owners},allow_route=lambda _,rule:has_companions(rule))
+    after=routes({oid:target[oid] for oid in owners},allow_route=lambda _,rule:has_companions(rule))
+    retained=set()
+    for key in before.keys() & after.keys():
+        prior=before[key];current=after[key];oid=prior['owner_id']
+        if (oid!=current['owner_id'] or prior['codec']!=current['codec']
+                or prior['path']==current['path'] or bindings.get(prior['path'])!=key):continue
+        old=source[oid];new=target[oid]
+        outputs={path for path in old['files'] if matches(prior,path)}
+        targets={path for path in new['files'] if matches(current,path)}
+        moves={path:name for name,path in partial.export.relocated_files(old,new).items()}
+        def unchanged(path):
+            return (bindings.get(path)==key and partial.export.file_equal(
+                moves[path],baseline,submitted,before_name=path))
+        if equivalent_compound_move(current,outputs,targets,moves,unchanged):retained.add(key)
+    return retained
+
+
 def companion_directory(route):
     path=PurePosixPath(route['path'])
     return path.parent if route['codec']=='WSDefinition' else path.with_suffix('')
 
 
+def module_binary_path(primary):
+    return str(PurePosixPath(primary).with_suffix('.bin'))
+
+
 def matches(route,path):
     primary=route['path'];codec=route['codec']
     if path==primary:return True
-    if codec=='Module':return path==str(PurePosixPath(primary).with_suffix('.bin'))
+    if codec=='Module':return path==module_binary_path(primary)
     if codec=='WSDefinition':return PurePosixPath(path).parent==companion_directory(route)
     prefix=str(companion_directory(route))+'/'
     if not has_companions(route) or not path.startswith(prefix):return False
@@ -140,6 +180,30 @@ def matches(route,path):
     if route['template_type']=='HTMLDocument':
         return len(parts)==1 or len(parts)==2 and parts[0]=='_files'
     return len(parts)==3 and parts[0]=='Items'
+
+
+class RouteIndex:
+    """Narrow path candidates without discarding colliding stream keys."""
+    def __init__(self, routes, *, companions_only=False):
+        self.routes = routes
+        self.exact = {}
+        self.directories = {}
+        for key, route in routes.items():
+            if has_companions(route):
+                directory = companion_directory(route)
+                self.directories.setdefault(directory, []).append(key)
+            if not companions_only:
+                path = route['path']
+                self.exact.setdefault(path, []).append(key)
+                if route['codec'] == 'Module':
+                    self.exact.setdefault(module_binary_path(path), []).append(key)
+
+    def matching(self, name):
+        candidates = set(self.exact.get(name, ()))
+        if self.directories:
+            for parent in PurePosixPath(name).parents:
+                candidates.update(self.directories.get(parent, ()))
+        return {key for key in candidates if matches(self.routes[key], name)}
 
 
 def standalone_declaration(context,owner,snapshot):
@@ -152,39 +216,46 @@ def standalone_declaration(context,owner,snapshot):
         return {}
     record=dict(id=owner,**definition,node=partial.metadata(context.frozen/path,owner))
     available=routes({owner:record},standalone=True)
-    require_ws_definition(available,snapshot)
+    require_ws_definition(available.values(),snapshot)
     selected=[route for route in available.values() if route['path'] in snapshot]
     if not selected or not all(any(matches(route,name) for route in selected) for name in snapshot):
         return {}
+    if declaration_owners(context,{path}).get(path)!=owner:
+        raise ValueError('Addressed resource does not belong to selected owner: '+path)
     return {path:context.data['files'][path]}
 
 
 def require_ws_definition(routes,snapshot):
-    for route in routes.values():
+    for route in routes:
         if route['codec']=='WSDefinition' and route['path'] not in snapshot and any(matches(route,name) for name in snapshot):
             raise ValueError('Materialize the whole WSReference definition: '+route['path'])
 
 
-def addressed_reference_resource_owners(context,definitions,snapshot):
-    """Find the existing declaration context for submitted reference resources."""
-    import reference_name_projection
+def omitted_declarations(context, snapshot):
+    """Find candidate paths for whole resources before proving their registrations."""
+    candidates={name.rpartition('/Ext/')[0]+'.xml' for name in snapshot if native_streams.standalone_input(name)}
+    modules={name:route[0] for name in snapshot if (route:=native_streams.module_source_path(name))}
+    candidates.update(modules.values())
+    candidates.difference_update(snapshot)
+    candidates.discard('Configuration.xml')
+    return declaration_owners(context,candidates) if candidates else {},modules
 
-    paths={name for name in snapshot if reference_name_projection.resource(name) or name.endswith('/Ext/Predefined.xml')}
-    if not paths:return set()
-    result=set()
+
+def declaration_owners(context,paths):
+    """Resolve export paths without letting duplicate declarations shadow an owner."""
+    owners={}
     for oid,row in context.data['objects'].items():
         declaration=row['definition']
-        if declaration is None or declaration['path'] in snapshot or oid in definitions:
+        if not declaration or declaration['path'] not in paths:
             continue
-        prefix=declaration['path'].removesuffix('.xml')+'/'
-        paths_for_owner={prefix+route['path']+('.xml' if route['codec']=='Template' else '')
-                         for route in native_streams.routes(declaration['kind']).values()
-                         if route['codec'] in ('Rights','CommandInterface','ExchangePlanContent','Flowchart','Template','Predefined')}
-        if paths&paths_for_owner:result.add(oid)
-    return result
+        path=declaration['path']
+        if path in owners:
+            raise ValueError('Ambiguous addressed resource declaration: '+path)
+        owners[path]=oid
+    return owners
 
 
-def addressed_predefined_resources(context,values,removed):
+def addressed_predefined_resources(context,values,removed,*,read=None):
     """Find whole XML streams using the pinned graph and typed source slots."""
     import metadata_identifiers
     import native_metadata as native
@@ -204,8 +275,20 @@ def addressed_predefined_resources(context,values,removed):
     if not codecs:
         return {}
     identities=tuple(row['before'].encode('ascii') for row in values.values())
-    return {key:(codecs[key],refs) for key,raw in context.read(codecs.keys()).items() if any(value in raw for value in identities)
+    return {key:(codecs[key],refs) for key,raw in (read or context.read)(codecs.keys()).items() if any(value in raw for value in identities)
             and (refs:=predefined_rebinding.xml_resource_references(codecs[key],raw,values))}
+
+
+def addressed_predefined_consumers(context,values,removed,platform,*,read=None):
+    """Find both rowset and XML consumers in the same pinned source inventory."""
+    import predefined_rebinding
+
+    read=read or context.read
+    data=context.data
+    affected=predefined_rebinding.affected_source_resources(values,data['objects'],data['entries'],
+        context.iter_bodies,read,platform,removed=removed)
+    resources=addressed_predefined_resources(context,values,removed,read=read)
+    return {key:('Predefined',refs) for key,refs in affected.items()}|resources
 
 
 def addressed_predefined_inputs(context,structure,unavailable_sources):
@@ -213,8 +296,6 @@ def addressed_predefined_inputs(context,structure,unavailable_sources):
     import native_predefined_reader
     import platform_profiles
     import predefined_rebinding
-    from partial_compilation import frozen_file
-
     platform=context.request['platform']
     if not platform_profiles.legacy(platform):
         return {},{},{},{}
@@ -229,20 +310,17 @@ def addressed_predefined_inputs(context,structure,unavailable_sources):
         oid=route['owner_id']
         record=data['objects'][oid]['definition']
         path=record['path']
-        providers[oid]=dict(id=oid,**record,node=partial.metadata(frozen_file(context.frozen,path,data['files'][path]),oid))
+        providers[oid]=dict(id=oid,**record,node=partial.metadata_xml(frozen_bytes(context.frozen,path,data['files'][path]),oid))
     values=predefined_rebinding.changes(providers,targets,data['entries'],files,context.read)
     removed=set(structure['plan']['removed_ids'])
     bodies=predefined_rebinding.dependent_source_bodies(values,context.objects,context.iter_bodies,
         excluded=structure['records'].keys()|removed)
-    affected=predefined_rebinding.affected_source_resources(values,data['objects'],data['entries'],
-        context.iter_bodies,context.read,platform,removed=removed)
-    xml_resources=addressed_predefined_resources(context,values,removed)
-    affected={**{key:('Predefined',refs) for key,refs in affected.items()},**xml_resources}
+    affected=addressed_predefined_consumers(context,values,removed,platform)
     declarations,resources,proofs={},{},{}
     for oid,refs in bodies.items():
         context.declaration(oid)
         path=data['objects'][oid]['definition']['path']
-        raw=frozen_file(context.frozen,path,data['files'][path]).read_bytes()
+        raw=frozen_bytes(context.frozen,path,data['files'][path])
         predefined_rebinding.verify_unchanged_declaration(path,raw,refs,values)
         declarations[path]=raw
     for key,(codec,refs) in affected.items():
@@ -250,7 +328,7 @@ def addressed_predefined_inputs(context,structure,unavailable_sources):
         context.declaration(oid)
         definition=data['objects'][oid]['definition']
         path=definition['path']
-        raw=frozen_file(context.frozen,path,data['files'][path]).read_bytes()
+        raw=frozen_bytes(context.frozen,path,data['files'][path])
         record=dict(id=oid,**definition,node=partial.metadata(context.frozen/path,oid))
         route=routes({oid:record},codecs={codec}).get(key)
         if route is None:
@@ -261,11 +339,11 @@ def addressed_predefined_inputs(context,structure,unavailable_sources):
             continue
         if name not in data['entries'][key]['outputs']:
             read_source(context,oid,{key})
-        if key in xml_resources:
+        if codec!='Predefined':
             outputs=set(data['entries'][key]['outputs'])
             if name not in outputs or any(data['files'][output]['owner_ids']!=[oid] for output in outputs):
                 raise ValueError('Affected XML resource differs from its source binding: '+name)
-            previous={output:frozen_file(context.frozen,output,data['files'][output]).read_bytes() for output in outputs}
+            previous={output:frozen_bytes(context.frozen,output,data['files'][output]) for output in outputs}
             if any(output in files and not xml_compare.file_equal(output,raw,files[output]) for output,raw in previous.items()):
                 continue
             predefined_rebinding.verify_unchanged_declaration(name,previous[name],refs,values)
@@ -276,7 +354,7 @@ def addressed_predefined_inputs(context,structure,unavailable_sources):
             continue
         if data['entries'][key]['outputs']!=[name] or data['files'].get(name,{}).get('owner_ids')!=[oid]:
             raise ValueError('Affected predefined resource differs from its source binding: '+name)
-        original=frozen_file(context.frozen,name,data['files'][name]).read_bytes()
+        original=frozen_bytes(context.frozen,name,data['files'][name])
         if target in files and not xml_compare.file_equal(target,original,files[target]):
             continue
         if any(values[ref]['after'] is None for ref in refs):
@@ -297,7 +375,7 @@ def plan(context,definitions,snapshot):
         context.declaration(key);definition=context.data['objects'][key]['definition']
         records[key]=dict(id=key,**definition,node=partial.metadata(context.frozen/definition['path'],key))
     result=plan_records(records,definitions,snapshot,entries=context.data['entries'])
-    require_ws_definition(result['routes'],snapshot)
+    require_ws_definition(result['routes'].values(),snapshot)
     return result
 
 
@@ -306,12 +384,14 @@ def plan_records(records,definitions,snapshot,*,entries=None):
     prior=routes(records);future=routes(definitions)
     # Also recognize existing source paths while the whole metadata selects a
     # different resource representation. A final full export must justify it.
+    before = RouteIndex(prior)
+    after = RouteIndex(future)
     bindings={};requested=set()
     for name in snapshot:
-        target={key for key,row in future.items() if matches(row,name)}
-        source={key for key,row in prior.items() if matches(row,name)};found=target|source
+        target = after.matching(name)
+        found = target | before.matching(name)
         if found:
-            selected=target or source;active=future if target else prior
+            selected=target or found;active=future if target else prior
             owners={active[key]['owner_id'] for key in selected}
             if len(owners)!=1:raise ValueError('Addressed file has ambiguous native resource ownership: '+name)
             bindings[name]=dict(owner_id=owners.pop(),streams=sorted(selected),target_streams=sorted(target));requested.update(found)
@@ -325,8 +405,6 @@ def plan_records(records,definitions,snapshot,*,entries=None):
 
 def scoped_module_paths(data,frozen,resources,selected,expected,*,root_routes=None):
     """Find changed whole BSL files with the same bound source and target key."""
-    from partial_compilation import frozen_file
-
     before={**resources['prior_routes'],**(root_routes or {})}
     after={**resources['routes'],**(root_routes or {})}
     paths={};baseline={}
@@ -338,7 +416,7 @@ def scoped_module_paths(data,frozen,resources,selected,expected,*,root_routes=No
                 or source['owner_id']!=entry['owner_id'] or target['owner_id']!=entry['owner_id']
                 or old not in entry['outputs'] or old not in data['files'] or name not in expected):
             continue
-        raw=frozen_file(frozen,old,data['files'][old]).read_bytes()
+        raw=frozen_bytes(frozen,old,data['files'][old])
         if not xml_compare.file_equal(name,raw,expected[name]):
             paths[key]=(old,name)
             baseline[old]=raw
@@ -382,6 +460,46 @@ def retired_streams(records,definitions,entries):
     return result
 
 
+def reoccupied_outputs(data,resources,*,moves=None):
+    """Release an output only when another verified stream under the same owner claims it."""
+    reused=set()
+    checked={}
+    origins={new:old for old,new in (moves or {}).items()}
+    routes=None
+    for key,prior in resources.get('retired',{}).items():
+        if prior.get('reason')!='retired-feature':continue
+        entry=data['entries'][key]
+        for path in entry['outputs']:
+            binding=resources['files'].get(path)
+            if binding is None and path in origins:
+                # A sparse input can retain a moved module from its own frozen stream.
+                if routes is None:routes=RouteIndex(resources['routes'])
+                candidates=routes.matching(path)
+                if len(candidates)==1:
+                    incoming,=candidates
+                    source=data['entries'].get(incoming)
+                    if (source and source.get('status')=='supported'
+                            and origins[path] in source['outputs']):
+                        binding=dict(owner_id=source['owner_id'],target_streams=[incoming])
+            targets=binding.get('target_streams',()) if binding else ()
+            if not targets:continue
+            owner=entry['owner_id']
+            if owner not in checked:
+                claims={}
+                for stream in data['objects'][owner]['entries']:
+                    for output in data['entries'][stream]['outputs']:
+                        claims.setdefault(output,set()).add(stream)
+                checked[owner]=claims
+            route=resources['routes'].get(targets[0]) if len(targets)==1 else None
+            if (not route or key in targets or checked[owner].get(path)!={key}
+                    or data['files'][path]['owner_ids']!=[owner] or binding['owner_id']!=owner
+                    or prior['owner_id']!=owner or route['owner_id']!=owner
+                    or not prior.get('path') or not matches(prior,path) or not matches(route,path)):
+                raise ValueError('Ambiguous retired resource output: '+path)
+            reused.add(path)
+    return reused
+
+
 def retired_files(data,resources):
     """Old files survive only when a target resource claims the same path."""
     claimed={name for name,row in resources['files'].items() if row.get('target_streams',set(row['streams']) & resources['routes'].keys())}
@@ -421,19 +539,18 @@ def complete_obsolete_template_files(old_files,old,target_files,target):
 
 def replaced_representation_files(data,resources,replacements,frozen,working,snapshot):
     """Only files unclaimed by the target representation become obsolete."""
-    from partial_compilation import frozen_file
     claimed={name for name,row in resources['files'].items() if row.get('target_streams')}
     obsolete=set()
     for key,route in replacements.items():
         before=resources['prior_routes'][key]
         for name in data['entries'][key]['outputs']:
-            raw=frozen_file(frozen,name,data['files'][name]).read_bytes()
+            raw=frozen_bytes(frozen,name,data['files'][name])
             relative=PurePosixPath(name).relative_to(PurePosixPath(before['path']).parent)
             projected=str(PurePosixPath(route['path']).parent/relative)
             for candidate in {name,projected}-claimed:
                 obsolete.add(candidate)
                 if candidate in snapshot:
-                    actual=frozen_file(working,candidate,snapshot[candidate]).read_bytes()
+                    actual=frozen_bytes(working,candidate,snapshot[candidate])
                     if not xml_compare.file_equal(candidate,raw,actual):raise ValueError('Obsolete resource representation has competing local edits: '+candidate)
     return obsolete
 
@@ -449,25 +566,25 @@ def relocated_files(data,resources):
         if before['owner_id']!=after['owner_id']:raise ValueError('Existing native stream UUID cannot move to another metadata owner: '+key)
         if (before['codec'],before['kind'],PurePosixPath(before['path']).suffix)!=(after['codec'],after['kind'],PurePosixPath(after['path']).suffix):continue
         if before.get('template_type')!=after.get('template_type'):continue
-        prefix=str(PurePosixPath(before['path']).with_suffix(''))+'/'
-        future_prefix=str(PurePosixPath(after['path']).with_suffix(''))+'/'
+        source_dir=companion_directory(before)
+        target_dir=companion_directory(after)
         for name in owners.get(before['owner_id'],()):
             if not matches(before,name):continue
             if name==before['path']:target=after['path']
-            elif before['codec']=='Module':target=str(PurePosixPath(after['path']).with_suffix('.bin'))
-            elif name.startswith(prefix):target=future_prefix+name[len(prefix):]
-            else:raise ValueError('Unmapped relocated resource file: '+name)
-            partial.relative(target)
+            elif before['codec']=='Module':target=module_binary_path(after['path'])
+            else:
+                target=(target_dir/PurePosixPath(name).relative_to(source_dir)).as_posix()
+                if not matches(after,target):raise ValueError('Unmapped relocated resource file: '+name)
+            relative_path(target)
             if name in result and result[name]!=target:raise ValueError('Conflicting relocated resource file: '+name)
             result[name]=target
     return result
 
 
 def verify_retired_files(data,resources,frozen,working,snapshot):
-    from partial_compilation import frozen_file
     names=retired_files(data,resources)
     for name in names & snapshot.keys():
-        before=frozen_file(frozen,name,data['files'][name]).read_bytes();after=frozen_file(working,name,snapshot[name]).read_bytes()
+        before=frozen_bytes(frozen,name,data['files'][name]);after=frozen_bytes(working,name,snapshot[name])
         if not xml_compare.file_equal(name,before,after):raise ValueError('Retired feature has competing local file edits: '+name)
     return names
 
@@ -486,10 +603,8 @@ def replaced_files(context,resources,definitions):
     return result
 
 
-def retained_form_modules(context,resources,snapshot):
+def retained_form_modules(context,resources,snapshot,*,removed=()):
     """Keep the original BSL when a whole form layout is submitted by itself."""
-    from partial_compilation import frozen_file
-
     kept={}
     for key in resources['whole'] & resources['prior_routes'].keys():
         target=resources['routes'][key]
@@ -501,13 +616,16 @@ def retained_form_modules(context,resources,snapshot):
             row=context.data['files'][old]
             if row['owner_ids']!=[target['owner_id']]:
                 raise ValueError('Form module differs from verified layout ownership: '+old)
-            kept[new]=target['owner_id'],frozen_file(context.frozen,old,row).read_bytes()
+            if (target['owner_id'], old) in removed:
+                continue
+            kept[new]=target['owner_id'],frozen_bytes(context.frozen,old,row)
     return kept
 
 
 def changed(context,resources,structure,*,projected_indexes=()):
     """Text/bundle changes; retired native links are handled by retargeted."""
-    previous={new:old for old,new in structure['plan'].get('renamed_paths',{}).items()}
+    plan=structure['plan']
+    previous=object_changes.file_origins(plan.get('renamed_paths',{}),structure['files'],plan.get('replaced_paths',()))
     result={key for key in resources['whole'] if key not in context.data['entries']};submitted=structure['files']
     original=structure.get('unprojected_files',{})
     for path,row in resources['files'].items():
@@ -515,7 +633,7 @@ def changed(context,resources,structure,*,projected_indexes=()):
         source=previous.get(path,path);raw=(context.frozen/source).read_bytes() if source in context.data['files'] else None
         target=original.get(path,submitted[path]) if path in projected_indexes else submitted[path]
         if not xml_compare.file_equal(path,raw,target):result.update(row['streams'])
-    relocated=structure['plan'].get('renamed_paths',{})
+    relocated=plan.get('renamed_paths',{})
     for key in resources['whole']:
         if any(relocated.get(path,path) not in submitted for path in context.data['entries'].get(key,{}).get('outputs',())):result.add(key)
     return result
@@ -741,8 +859,7 @@ def compilation_files(data,frozen,resources,files,clearing):
         # an existing exported resource solely as context, then discard that
         # native payload. No synthetic bytes or application writer are used.
         previous=data['entries'].get(key,{}).get('outputs',())
-        from partial_compilation import frozen_file
-        values=[frozen_file(frozen,name,data['files'][name]).read_bytes() for name in previous]
+        values=[frozen_bytes(frozen,name,data['files'][name]) for name in previous]
         previous_value=next((raw for raw in values if raw),None)
         if previous_value is None:
             from ibcmd_backend import CompilationRejected
@@ -901,7 +1018,7 @@ def source_values_equal(route,before,after):
 def verify_compiled_source(files, names, native_image, compiler, platform, work, compilation_inputs):
     """Prove resource values with the same stock inverse for every source."""
     import export_snapshot
-    import ibcmd_backend
+    import cf_records, ibcmd_backend
 
     empty_files = empty_source_files(files, names, native_image)
     source = compilation_inputs(dict(files, **empty_files))
@@ -911,8 +1028,8 @@ def verify_compiled_source(files, names, native_image, compiler, platform, work,
     candidate = work/'proof.cf'
     with ibcmd_backend.Compiler(compiler, base_free=True) as backend:
         backend.execute('cf','bootstrap',directory,candidate,'--platform',platform,'--base-free')
-    inventory, _ = ibcmd_backend.record_fingerprints(candidate)
-    rebuilt = ibcmd_backend.read_records(candidate, set(names) & inventory.keys())
+    inventory, _ = cf_records.record_fingerprints(candidate)
+    rebuilt = cf_records.read_records(candidate, set(names) & inventory.keys())
     planned = routes(xml_records(files))
     for name in names:
         route = planned[name]

@@ -1,0 +1,647 @@
+"""Local native generations exercise the public workspace initializer without a repository."""
+import copy
+import json
+import os
+from pathlib import Path
+import shutil
+import unittest
+from unittest import mock
+import uuid
+
+import test_partial_baseline as fixtures
+import agent_cli
+import cf_retention
+import cf_records
+import configuration_export as export
+import partial_baseline as partial
+import partial_delta
+import partial_refresh
+import partial_snapshot
+import repository_baseline as baseline
+import repository_cache as native
+
+
+class WorkspaceDeltaTests(unittest.TestCase):
+    def setUp(self):
+        c = self.case = fixtures.PartialBaselineTests()
+        c.setUp()
+        self.addCleanup(c.doCleanups)
+        self.cache = native.Cache(c.cache)
+        self.working = Path(c.request['working_directory'])
+        self.stream = c.selected + '.0'
+        self.module = next(row['outputs'][0] for row in c.rows if row['logical_key'] == self.stream)
+        self.image = cf_records.read_cf(c.cf)
+        self.image[self.stream] = b'\xef\xbb\xbf// original\r\n'
+        self.repository = mock.Mock()
+        self.repository.session.platform = c.state['platform']
+        self.repository.repository_id.return_value = c.state['repository_id']
+        self.repository.session.version.return_value = str(uuid.uuid4())
+        self.config = dict(cache_directory=str(c.cache))
+        self.params = dict(directory=str(self.working), allow_partial=True)
+
+    def start(self, form=False, dump=False):
+        c = self.case
+        if not dump:
+            (c.xml / 'ConfigDumpInfo.xml').unlink()
+            c.report['export']['files_written'] -= 1
+        if form:
+            self.form = str(uuid.uuid4())
+            self.form_key = self.form + '.0'
+            self.form_xml = 'CommonForms/Example/Ext/Form.xml'
+            self.form_module = 'CommonForms/Example/Ext/Form/Module.bsl'
+            version = str(uuid.uuid4())
+            c.state['objects'][self.form] = dict(local=version, original=version,
+                class_id='07ee8426-87f1-11d5-b99c-0050bae0a95d', parent_id=c.state['root_id'],
+                externals={self.form_key: version})
+            self.image[self.form] = b'form declaration'
+            self.image[self.form_key] = b'{3,{0},"// old"}'
+            (c.xml / self.form_module).parent.mkdir(parents=True)
+            (c.xml / self.form_module).write_bytes(b'\xef\xbb\xbf// old')
+            (c.xml / self.form_xml).write_bytes(b'<Form/>')
+            declaration = 'CommonForms/Example.xml'
+            (c.xml / declaration).write_text(
+                f'<MetaDataObject xmlns="{export.Q[1:-1]}"><Form uuid="{self.form}"/></MetaDataObject>', encoding='utf8')
+            for name, outputs in ((self.form, [declaration]), (self.form_key, [self.form_xml, self.form_module])):
+                c.rows.append(dict(logical_name=name, logical_key=name, part_count=1,
+                                   disposition='supported', outputs=outputs))
+            c.recount()
+            c.report['export'].update(files_written=c.report['export']['files_written']+3)
+            c.report['export']['storage'].update(physical_entries=len(c.rows), logical_entries=len(c.rows))
+        self.image['versions'] = native.service_versions(self.image, c.state['objects'])
+        cf_records.write_cf(c.cf, self.image)
+        c.state['cf_sha256'] = native.digest(c.cf.read_bytes())
+        c.initialize()
+        c.publish_current_cache()
+
+    def advance(self, *, layout=False, body=False, version_only=False):
+        state = copy.deepcopy(self.case.state)
+        state['repository_version'] = self.repository.session.version.return_value
+        image = self.image.copy()
+        if body:
+            image[self.case.selected] = b'new body'
+        if not version_only:
+            image[self.stream] = b'\xef\xbb\xbf// changed\r\n'
+        if hasattr(self, 'form'):
+            image[self.form_key] = b'{3,{1},"// new"}' if layout else b'{3,{0},"// new"}'
+        for oid in [self.case.selected] + ([self.form] if hasattr(self, 'form') else []):
+            obj = state['objects'][oid]
+            obj['local'] = str(uuid.uuid4())
+            obj['externals'][oid+'.0'] = str(uuid.uuid4())
+        image['versions'] = native.service_versions(image, state['objects'])
+        return self.cache.publish(image, state)
+
+    def run_init(self):
+        with mock.patch.object(baseline, 'initialize', side_effect=AssertionError('Full XML export')), \
+             mock.patch.object(native, 'refresh', side_effect=AssertionError('Full graph')), \
+             mock.patch('ibcmd_runtime.require', side_effect=AssertionError('Compiler')):
+            return baseline.initialize_workspace(self.repository, self.params, self.config)
+
+    def assert_original(self):
+        c = self.case
+        self.assertEqual(baseline.read(c.cache)['baseline_id'], c.identity)
+        self.assertTrue(c.cf.is_file())
+        partial.verify_working_directory(c.folder, self.working)
+        self.assertEqual(list(c.folder.parent.iterdir()), [c.folder])
+
+    def test_git_only_initial_snapshot_does_not_create_an_editable_tree(self):
+        result = self.case.initialize(workspace_layout='git', working_directory=None)
+        self.assertEqual(result['workspace_layout'], 'git')
+        self.assertIsNone(result['working_directory'])
+        self.assertFalse(result['working_directory_created'])
+        self.assertFalse((self.case.cache/'workspaces').exists())
+        self.assertTrue((Path(result['baseline_directory'])/partial.MARKER).exists())
+
+    def test_partial_xml_consumes_shared_snapshot_only_when_needed(self):
+        import shared_native
+        self.start()
+        self.config['shared_native_directory'] = str(self.case.cache.parent/'pool')
+        store = shared_native.SharedCache(self.case.cache, self.config['shared_native_directory'])
+        with mock.patch.object(self.cache, 'publish', side_effect=store.publish):
+            self.advance()
+        self.assertEqual(self.cache.load_index()['repository_version'], self.case.state['repository_version'])
+        with mock.patch.object(shared_native, '_restore', wraps=shared_native._restore) as restore:
+            result = self.run_init()
+            self.assertFalse(result['reused'])
+            self.assertEqual(self.cache.load_state()[0]['repository_version'], self.repository.session.version.return_value)
+            self.assertTrue(self.run_init()['reused'])
+            restore.assert_called_once()
+        self.repository.context_graph.assert_not_called()
+        self.repository.version_storage.assert_not_called()
+
+    def test_initial_git_export_is_temporary(self):
+        import git_baseline
+        import environment_snapshot as snapshot
+        c = self.case
+        self.start()
+        settings = dict(git_directory=c.cache.parent/'initial.git', environment='test')
+        def export(cf, target, platform, allow_partial):
+            shutil.copytree(c.xml,target,ignore=shutil.ignore_patterns(partial.MARKER))
+            return dict(c.report, input=str(cf), output_dir=str(target))
+        with mock.patch.object(partial.ibcmd_backend,'Compiler') as compiler:
+            compiler.return_value.__enter__.return_value.export_configuration.side_effect=export
+            result = partial.initialize(dict(cache_directory=c.cache, generation=c.state['generation'],
+                workspace_layout='git', git_export=settings, executable='unused'))
+        folder=c.cache/'baselines'/result['baseline_id']
+        self.assertFalse((folder/'xml').exists())
+        manifest=baseline.header(c.cache)
+        self.assertEqual(git_baseline.Source(manifest).blob(self.module),b'// original\r\n')
+        component=snapshot.partial_component(folder, profile='test', endpoint='tcp://localhost/test', number=1)
+        self.assertEqual(component[1].oid,manifest['git_xml']['tree'])
+        baseline.read(c.cache,verify_all_files=True)
+
+    def test_git_commit_delta_and_retry_without_xml_tree(self):
+        import git_baseline
+        import environment_snapshot as snapshot
+        import environment_sources
+        import rlm_workspace as view
+        from xml_git import Git
+
+        self.start()
+        self.config['environment_sync'] = {'environment':'test'}
+        self.params = {}
+        self.repository.session.version.return_value = self.case.state['repository_version']
+        self.run_init()
+        cache = self.cache.directory
+        source = cache.parent/'analysis'
+        config = dict(environment='test', git_directory=cache.parent/'test.git', source_directory=source)
+        main = dict(self.config, rlm=dict(directory=source/'cf', index_directory=cache.parent/'index'))
+        git = Git(config['git_directory'], 'storage/test')
+        git.initialize()
+
+        def publish(number):
+            manifest = baseline.header(cache)
+            folder = cache/'baselines'/manifest['baseline_id']
+            component = snapshot.partial_component(folder, binding=manifest, profile='test',
+                                                   endpoint='tcp://localhost/test', number=number)
+            commit = snapshot.publish(git,'test',[component],expected=git.head())
+            return folder, dict(branch=git.source_branch,commit=commit)
+
+        def refresh(*, fail=False):
+            def project(settings, basis):
+                manifest = baseline.header(cache)
+                folder = cache/'baselines'/manifest['baseline_id']
+                files,branches = view._inventory(folder,manifest)
+                state = dict(status='ready',files={k:r['sha256'] for k,r in files.items()})
+                marker=source/'state.json'
+                old=json.loads(marker.read_bytes()) if marker.exists() else None
+                view.project(git_baseline.source(folder,manifest),source/'cf',files,branches,marker,state,old)
+                view._save(marker,state)
+                return dict(status='failed',error='interrupted') if fail else dict(status='ready')
+            with mock.patch.object(view,'refresh',side_effect=project):
+                environment_sources.refresh(config,main,result)
+
+        folder,result = publish(1)
+        refresh()
+        before = baseline.header(cache)
+        self.assertEqual(before['git_xml']['commit'], result['commit'])
+        (folder/'xml').rename(folder/'offline')
+        self.assertTrue(self.run_init()['reused'])
+        baseline.read(cache,verify_all_files=True)
+        with self.assertRaises(ValueError):
+            git_baseline.Source(dict(before,git_xml=dict(before['git_xml'],tree='0'*40)))
+        self.repository.session.version.return_value=str(uuid.uuid4())
+        self.advance()
+        with mock.patch.object(partial_delta,'freeze',side_effect=AssertionError('XML tree')):
+            self.run_init()
+        next_folder,result=publish(2)
+        self.assertFalse((next_folder/'xml').exists())
+        with self.assertRaisesRegex(ValueError,'interrupted'):
+            refresh(fail=True)
+        self.assertIsNone(baseline.header(cache)['git_xml']['commit'])
+        self.assertEqual(json.loads((source/'.crs-sources.json').read_bytes())['status'],'pending')
+        refresh()
+        self.assertEqual(baseline.header(cache)['git_xml']['commit'],result['commit'])
+        self.assertEqual(git_baseline.Source(before).blob(self.module),b'// original\r\n')
+        self.assertEqual((source/'cf'/self.module).read_bytes(),b'// changed\r\n')
+        with self.assertRaises(ValueError):
+            git_baseline.Source(dict(before,git_xml=dict(before['git_xml'],commit=result['commit'])))
+        with self.assertRaisesRegex(ValueError,'modified'):
+            partial.frozen_bytes(git_baseline.Source(before),self.module,dict(sha256='0'*64,bytes=13))
+        baseline.read(cache,verify_all_files=True)
+
+    def test_clean_switch_reuse_and_delta_without_working_directory(self):
+        self.start()
+        self.config['environment_sync'] = {'environment':'test'}
+        self.params = {}
+        self.repository.session.version.return_value = self.case.state['repository_version']
+        prior = baseline.read(self.case.cache)
+        initial = self.run_init()
+        self.assertTrue(initial['reused'])
+        self.assertEqual(initial['baseline_id'], prior['baseline_id'])
+        self.assertIsNone(initial['working_directory'])
+        self.assertTrue(self.working.is_dir())
+        self.working.rename(self.working.with_name('saved'))
+        self.assertTrue(self.run_init()['reused'])
+        self.repository.session.version.return_value = str(uuid.uuid4())
+        self.advance()
+        with mock.patch.object(partial_refresh, 'plan', side_effect=AssertionError('Editable files')):
+            result = self.run_init()
+        self.assertEqual(result['workspace_layout'], 'git')
+        self.assertIsNone(result['working_directory'])
+        self.assertEqual(result['updated_files'], [])
+        self.assertEqual(result['changed_files'], [self.module])
+        self.assertFalse(self.working.exists())
+        self.assertTrue(self.run_init()['reused'])
+        with self.assertRaisesRegex(ValueError, 'workspace.create'):
+            partial.materialize(dict(cache_directory=str(self.case.cache), baseline_id=result['baseline_id'],
+                                     object_ids=[self.case.selected]))
+
+    def test_git_switch_preserves_local_changes(self):
+        self.start()
+        self.config['environment_sync'] = {'environment':'test'}
+        self.params = {}
+        self.repository.session.version.return_value = self.case.state['repository_version']
+        pointer = self.case.cache/'baseline.json'
+        original = pointer.read_bytes()
+        extra = self.working/'local'
+        extra.write_bytes(b'local')
+        with self.assertRaisesRegex(ValueError, 'clean working copy'):
+            self.run_init()
+        self.assertEqual(extra.read_bytes(), b'local')
+        extra.unlink()
+        (self.working/'Configuration.xml').write_bytes(b'local')
+        with self.assertRaisesRegex(ValueError, 'clean working copy'):
+            self.run_init()
+        self.assertEqual(pointer.read_bytes(), original)
+        self.assertEqual((self.working/'Configuration.xml').read_bytes(), b'local')
+
+    def test_directory_still_required_for_standalone(self):
+        self.params = {}
+        with self.assertRaisesRegex(ValueError, 'directory is required'):
+            self.run_init()
+        self.repository.session.version.assert_not_called()
+
+    def update_and_clean(self, **config):
+        settings = dict(self.config, limits={}, auto_remove_previous_cf=True, **config)
+        request = dict(action='workspace.init', profile='demo', params=self.params)
+        with mock.patch.object(agent_cli, 'python_repository_backend', side_effect=lambda req, cfg:
+                               baseline.initialize_workspace(self.repository, req['params'], cfg)):
+            return agent_cli.run_configured(request, settings)
+
+    def test_retire_after_delta_keeps_shared_xml_and_next_refresh(self):
+        self.start(form=True)
+        old = self.case.cf
+        size = old.stat().st_size
+        new = Path(self.advance()['base_cf'])
+        self.assertTrue(old.exists())  # native refresh alone is insufficient
+        with mock.patch.object(native.limits, 'file_digest', wraps=native.limits.file_digest) as hashed, \
+                mock.patch.object(partial_snapshot, 'SCAN_BATCH', 1):
+            result = self.update_and_clean()
+        for path in (old, new):
+            self.assertEqual(sum(call.args[0] == path for call in hashed.call_args_list), 1)
+        self.assertEqual(result['cf_cleanup'], dict(status='removed', removed=1, bytes_removed=size))
+        self.assertFalse(old.exists())
+        self.assertTrue((old.parent/'repository-state.json').exists())
+        self.assertTrue(new.is_file())
+        self.assertTrue((self.case.xml/self.module).exists())
+        baseline.read(self.case.cache, verify_all_files=True)
+        self.assertEqual(self.update_and_clean()['cf_cleanup']['status'], 'unchanged')
+        self.repository.session.version.return_value = str(uuid.uuid4())
+        self.advance(version_only=True)
+        second = self.update_and_clean()
+        self.assertEqual(second['cf_cleanup']['removed'], 1)
+        self.assertFalse(new.exists())
+        baseline.read(self.case.cache, verify_all_files=True)
+
+    def xml_update(self, **kw):
+        self.repository.session.version.return_value = str(uuid.uuid4())
+        self.advance()
+        with mock.patch.object(partial_snapshot, 'SCAN_BATCH', 1):
+            return self.update_and_clean(xml_compact_interval=3, **kw)
+
+    def start_shared(self):
+        self.start(form=True)
+        first = self.xml_update()
+        self.first_xml = Path(first['baseline_directory'])
+        self.assertGreater(first['shared_directories'], 0)
+        second = self.xml_update()
+        self.second_xml = Path(second['baseline_directory'])
+        links = partial.verify(self.second_xml.parent, second)['shared_directories']
+        self.assertIn(first['baseline_id'], links.values())
+        self.assertTrue(self.first_xml.exists())
+        self.assertFalse(second['xml_compacted'])
+        self.assertEqual(second['xml_cleanup']['removed'], 0)
+
+    def test_xml_compaction_retains_existing_snapshots_and_removes_only_registered_deltas(self):
+        self.start_shared()
+        expected = (self.first_xml/self.module).read_bytes()
+        third = self.xml_update()
+        self.assertTrue(third['xml_compacted'])
+        self.assertEqual(third['shared_directories'], 0)
+        self.assertEqual(third['xml_cleanup'], dict(status='removed', removed=2))
+        self.assertFalse(self.first_xml.parent.exists() or self.second_xml.parent.exists())
+        self.assertTrue(self.case.folder.is_dir())
+        current = Path(third['baseline_directory'])
+        self.assertTrue((current/self.form_xml).samefile(self.case.xml/self.form_xml))
+        self.assertEqual((current/self.module).read_bytes(), expected)
+        self.assertEqual(self.update_and_clean(xml_compact_interval=3)['xml_cleanup']['status'], 'unchanged')
+        self.assertGreater(self.xml_update()['shared_directories'], 0)
+        baseline.read(self.case.cache, verify_all_files=True)
+
+    def test_xml_cleanup_retries_after_failed_projection_and_interrupted_removal(self):
+        self.start_shared()
+        with mock.patch('rlm_workspace.refresh', return_value=dict(status='failed')):
+            failed = self.xml_update(rlm={'test': True})
+        self.assertEqual(failed['xml_cleanup']['status'], 'deferred')
+        self.assertTrue(self.first_xml.exists() and self.second_xml.exists())
+        with mock.patch('xml_retention.shutil.rmtree', side_effect=PermissionError()):
+            result = self.update_and_clean(xml_compact_interval=3)
+        self.assertEqual(result['xml_cleanup']['status'], 'deferred')
+        baseline.read(self.case.cache, verify_all_files=True)
+        staged = next(self.case.folder.parent.glob('.retiring-*'))
+        extra = staged/'xml'/'other.bsl'
+        extra.write_bytes(b'local')
+        self.assertEqual(self.update_and_clean(xml_compact_interval=3)['xml_cleanup']['status'], 'deferred')
+        self.assertEqual(extra.read_bytes(), b'local')
+        extra.unlink()
+        self.assertEqual(self.update_and_clean(xml_compact_interval=3)['xml_cleanup']['removed'], 2)
+
+    def test_xml_cleanup_stops_on_unregistered_consumer(self):
+        self.start_shared()
+        unknown = self.case.folder.parent/uuid.uuid4().hex
+        unknown.mkdir()
+        result = self.xml_update()
+        self.assertEqual(result['xml_cleanup']['reason'], 'unknown_snapshot')
+        self.assertTrue(self.first_xml.exists() and self.second_xml.exists() and unknown.exists())
+        unknown.rmdir()
+        self.assertEqual(self.update_and_clean(xml_compact_interval=3)['xml_cleanup']['removed'], 2)
+
+    def test_xml_cleanup_preserves_unknown_files_and_cf_pending_manifest(self):
+        self.start_shared()
+        extra = self.second_xml/'local.bsl'
+        with mock.patch('cf_retention.finish',return_value=dict(status='deferred')):
+            result = self.xml_update()
+        self.assertTrue(self.second_xml.exists())
+        self.assertEqual(result['xml_cleanup']['removed'], 0)
+        extra.write_bytes(b'local')
+        result = self.update_and_clean(xml_compact_interval=3)
+        self.assertEqual(result['xml_cleanup']['status'], 'deferred')
+        self.assertEqual(extra.read_bytes(), b'local')
+        self.assertTrue(self.first_xml.exists())
+        extra.unlink()
+        self.assertEqual(self.update_and_clean(xml_compact_interval=3)['xml_cleanup']['removed'], 2)
+
+    def test_compaction_fails_before_publication_on_modified_dependency(self):
+        self.start_shared()
+        before = (self.case.cache/'baseline.json').read_bytes()
+        (self.first_xml/self.module).write_bytes(b'bad')
+        with self.assertRaises(ValueError):
+            self.xml_update()
+        self.assertEqual((self.case.cache/'baseline.json').read_bytes(), before)
+        self.assertTrue(self.first_xml.exists() and self.second_xml.exists())
+
+    def test_automatic_cleanup_waits_for_rlm_and_retries_file_in_use(self):
+        self.start()
+        self.advance()
+        with mock.patch('rlm_workspace.refresh', return_value=dict(status='failed')):
+            result = self.update_and_clean(rlm={'test': True})
+        self.assertEqual(result['cf_cleanup']['status'], 'deferred')
+        self.assertTrue(self.case.cf.exists())
+        original = Path.unlink
+        def guarded(path, **kw):
+            if path == self.case.cf:
+                raise PermissionError('occupied')
+            original(path, **kw)
+        with mock.patch.object(Path, 'unlink', guarded):
+            with mock.patch('rlm_workspace.refresh', return_value=dict(status='ready')):
+                retry = self.update_and_clean(rlm={'test': True})
+        self.assertTrue(retry['reused'])
+        self.assertEqual(retry['cf_cleanup']['status'], 'deferred')
+        self.assertTrue(self.case.cf.exists())
+        with mock.patch('rlm_workspace.refresh', return_value=dict(status='ready')):
+            self.assertEqual(self.update_and_clean(rlm={'test': True})['cf_cleanup']['removed'], 1)
+        self.assertFalse(self.case.cf.exists())
+
+    def test_cleanup_rejects_replaced_cf_and_concurrent_generation(self):
+        self.start()
+        self.config['auto_remove_previous_cf'] = True
+        self.advance()
+        result = self.run_init()
+        old, new = self.case.cf, Path(result['base_cf'])
+        disabled = dict(self.config, auto_remove_previous_cf=False)
+        self.assertEqual(cf_retention.finish(disabled, result['baseline_id'])['status'], 'unchanged')
+        self.assertTrue(old.is_file())
+        def check():
+            status = cf_retention.finish(self.config, result['baseline_id'])
+            self.assertEqual(status['status'], 'deferred', status)
+            self.assertTrue(old.exists() and new.exists())
+        for path in (old, new):
+            raw = path.read_bytes()
+            path.write_bytes(b'changed')
+            check()
+            path.write_bytes(raw)
+        alias = old.with_name('another.cf')
+        os.link(old, alias)
+        check()
+        alias.unlink()
+        self.repository.session.version.return_value = str(uuid.uuid4())
+        self.advance()
+        check()
+
+    def test_git_failure_keeps_cf_until_verified_retry(self):
+        self.start()
+        self.advance()
+        environment = dict(environment='demo', components={'src/cf':'primary'})
+        settings = dict(self.config, limits={}, auto_remove_previous_cf=True, environment_sync=environment)
+        request = dict(action='workspace.init', params=self.params)
+        head = native.repository_binding(self.repository)
+        def execute(req, cfg):
+            self.assertEqual(req['action'], 'workspace.init')
+            self.assertEqual(cfg['expected_workspace_head'], head)
+            return baseline.initialize_workspace(self.repository, self.params, cfg)
+        with mock.patch.object(agent_cli, 'python_repository_backend', side_effect=execute), \
+                mock.patch('agent_sync.checked_plan', return_value=dict(components=[head])), \
+                mock.patch('agent_sync.publish_plan', side_effect=[
+                    agent_cli.CLIError('workspace_conflict', 'moved'), dict(ready=True)]):
+            result = agent_cli.run_configured(request, settings)
+            self.assertEqual(result['sync']['failed_stage'], 'git')
+            self.assertEqual(result['cf_cleanup']['status'], 'deferred')
+            self.assertTrue(self.case.cf.exists())
+            self.assertIn('pending_cf', json.loads((self.case.cache/'baseline.json').read_bytes()))
+            self.assertEqual(agent_cli.run_configured(request, settings)['cf_cleanup']['removed'], 1)
+        self.assertFalse(self.case.cf.exists())
+
+    def test_version_changed_since_plan_rejected_before_refresh(self):
+        self.start()
+        expected = native.repository_binding(self.repository)
+        self.repository.session.version.return_value = str(uuid.uuid4())
+        with mock.patch.object(native, 'refresh_delta', side_effect=AssertionError('unexpected refresh')), \
+                self.assertRaisesRegex(baseline.WorkspaceBindingError, 'since preview'):
+            baseline.initialize_workspace(self.repository, self.params, dict(self.config, expected_workspace_head=expected))
+
+    def test_two_modules_keeps_layout_and_sparse_edits_without_full_export(self):
+        self.start(form=True)
+        c = self.case
+        (self.working/'Configuration.xml').write_bytes(b'my local edits')
+        work = self.working/self.module
+        work.parent.mkdir(parents=True)
+        shutil.copyfile(c.xml/self.module, work)
+        with mock.patch.object(native, 'refresh_delta', side_effect=lambda *a, **k: self.advance()) as delta:
+            result = self.run_init()
+            delta.assert_called_once()
+            again = self.run_init()
+            delta.assert_called_once()
+        self.assertTrue(result['incremental'])
+        self.assertFalse(result['reused'])
+        self.assertEqual(result['linked_files'], result['file_count'] - 2)
+        self.assertTrue(again['reused'])
+        self.assertEqual(again['baseline_id'], result['baseline_id'])
+        self.assertEqual(result['changed_files'], sorted([self.module, self.form_module]))
+        self.assertEqual(result['updated_files'], [self.module])
+        dest = Path(result['baseline_directory'])
+        self.assertTrue(os.path.samefile(c.xml/self.form_xml, dest/self.form_xml))
+        self.assertTrue(os.path.samefile(c.xml/'Configuration.xml', dest/'Configuration.xml'))
+        self.assertFalse(os.path.samefile(c.xml/self.module, dest/self.module))
+        self.assertFalse(os.path.samefile(work, dest/self.module))
+        self.assertEqual(work.read_bytes(), b'// changed\r\n')
+        self.assertEqual((c.xml/self.module).read_bytes(), b'// original\r\n')
+        self.assertEqual((dest/self.form_module).read_bytes(), b'\xef\xbb\xbf// new')
+        self.assertEqual((self.working/'Configuration.xml').read_bytes(), b'my local edits')
+        self.assertFalse((self.working/self.form_module).exists())
+        self.assertTrue(c.cf.exists())
+        manifest = baseline.read(c.cache, verify_all_files=True)
+        data = partial.verify(dest.parent, manifest)
+        self.assertEqual({k:v['version'] for k,v in data['entries'].items() if v['owner_id']},
+                         native.record_versions(self.cache.load_index()['objects']))
+        partial.verify_working_directory(dest.parent, self.working)
+
+    def test_already_refreshed_cache_synchronizes_dump_info(self):
+        self.start(dump=True)
+        self.advance()
+        with mock.patch.object(native,'refresh_delta',side_effect=AssertionError('second fetch')):
+            result = self.run_init()
+        dest = Path(result['baseline_directory'])
+        dump = 'ConfigDumpInfo.xml'
+        self.assertEqual((dest/dump).read_bytes(), (self.working/dump).read_bytes())
+        self.assertNotEqual((dest/dump).read_bytes(), (self.case.xml/dump).read_bytes())
+        self.assertFalse(os.path.samefile(dest/dump, self.working/dump))
+        self.assertFalse((self.working/self.module).exists())
+
+    def test_version_only_keeps_all_files(self):
+        self.start()
+        self.advance(version_only=True)
+        result = self.run_init()
+        self.assertEqual(result['changed_files'], [])
+        self.assertEqual(result['linked_files'], result['file_count'])
+
+    def test_shared_baseline_materializes_independent_files_and_detects_damage(self):
+        self.start()
+        self.advance()
+        with mock.patch.object(partial_snapshot,'SCAN_BATCH',1):
+            result = self.run_init()
+        self.assertGreater(result['shared_files'],0)
+        self.assertEqual(result['linked_files']+result['shared_files']+len(result['changed_files']),result['file_count'])
+        folder = Path(result['manifest_file']).parent
+        data = partial.verify(folder,result,all_files=True)
+        name = 'Languages/Русский.xml'
+        oid, = data['files'][name]['owner_ids']
+        request = dict(cache_directory=str(self.cache.directory),baseline_id=result['baseline_id'],object_ids=[oid])
+        partial.materialize(request)
+        original = (self.case.xml/name).read_bytes()
+        self.assertEqual((self.working/name).read_bytes(),original)
+        self.assertFalse(os.path.samefile(self.working/name,self.case.xml/name))
+        (self.case.xml/name).write_bytes(b'damaged')
+        with self.assertRaises(ValueError):
+            partial.materialize(request)
+        with self.assertRaises(ValueError):
+            partial.verify(folder,result,all_files=True)
+        self.assertEqual((self.working/name).read_bytes(),original)
+
+    def test_shared_publication_failure_never_unlinks_source(self):
+        self.start()
+        self.advance()
+        with mock.patch.object(partial_snapshot,'SCAN_BATCH',1), \
+                mock.patch.object(baseline,'publish',side_effect=OSError('publish failed')), self.assertRaises(OSError):
+            self.run_init()
+        self.assert_original()
+        baseline.read(self.cache.directory,verify_all_files=True)
+
+    def test_no_silent_form_layout_change(self):
+        self.start(form=True)
+        self.advance(layout=True)
+        with self.assertRaisesRegex(partial_delta.UnsupportedDelta, 'module-only') as err:
+            self.run_init()
+        self.assertIn('layout', str(err.exception.__cause__))
+        self.assert_original()
+
+    def test_body_change_requires_separate_initialization(self):
+        self.start()
+        self.advance(body=True)
+        with self.assertRaises(partial_delta.UnsupportedDelta):
+            self.run_init()
+        self.assert_original()
+
+    def test_conflict_retains_input(self):
+        self.start()
+        self.advance()
+        path = self.working/self.module
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'local edit')
+        with self.assertRaises(partial_refresh.WorkspaceConflict) as error:
+            self.run_init()
+        self.assertEqual(error.exception.paths,[self.module])
+        self.assertEqual(path.read_bytes(), b'local edit')
+        self.assert_original()
+
+    def test_broken_link_and_stale_server_both_keep_previous_snapshot(self):
+        self.start()
+        self.advance()
+        with mock.patch('os.link',side_effect=OSError('no hardlinks')), self.assertRaises(partial_delta.UnsupportedDelta):
+            self.run_init()
+        self.assert_original()
+        self.repository.check_version.side_effect = ValueError('server advanced')
+        with self.assertRaisesRegex(ValueError,'server advanced'):
+            self.run_init()
+        self.assert_original()
+
+    def test_failed_publication_restores_marker(self):
+        self.start()
+        self.advance()
+        work = self.working / self.module
+        work.parent.mkdir(parents=True)
+        shutil.copyfile(self.case.xml/self.module, work)
+        with mock.patch.object(baseline,'publish',side_effect=OSError('publication failed')), self.assertRaises(OSError):
+            self.run_init()
+        self.assert_original()
+        self.assertEqual(work.read_bytes(), (self.case.xml/self.module).read_bytes())
+
+    def test_tampered_frozen_file_is_not_linked(self):
+        self.start()
+        self.advance()
+        (self.case.xml/'Languages/Русский.xml').write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError,'Frozen partial'):
+            self.run_init()
+        self.assert_original()
+
+    def test_publication_failure_does_not_replace_a_concurrent_edit(self):
+        self.start()
+        self.advance()
+        work = self.working / self.module
+        work.parent.mkdir(parents=True)
+        shutil.copyfile(self.case.xml/self.module, work)
+
+        def edit(*args):
+            self.assertEqual(work.read_bytes(), b'// changed\r\n')
+            work.write_bytes(b'local edit after update')
+            raise OSError('publish failed')
+
+        with mock.patch.object(baseline, 'publish', side_effect=edit), self.assertRaises(OSError):
+            self.run_init()
+        self.assert_original()
+        self.assertEqual(work.read_bytes(), b'local edit after update')
+
+    def test_previous_cf_and_sparse_marker_must_both_be_authentic(self):
+        self.start()
+        self.advance()
+        marker = self.working / partial.MARKER
+        before = marker.read_bytes()
+        marker.write_bytes(b'{}')
+        with self.assertRaisesRegex(ValueError, 'another partial baseline'):
+            self.run_init()
+        marker.write_bytes(before)
+        original = self.case.cf.read_bytes()
+        self.case.cf.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'baseline CF'):
+            self.run_init()
+        self.case.cf.write_bytes(original)
+        self.assert_original()

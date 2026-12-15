@@ -25,7 +25,7 @@ class AgentPartialTests(unittest.TestCase):
                          receipt_sha256='e'*64,executable='compiler',python=sys.executable,workspace_policy='update_clean_unselected_files')
         self.params=dict(directory=str(self.work),output_directory=str(self.output))
         changed=self.case.bound.changed
-        self.coverage=dict(entries={name:dict(owner_id=oid) for oid,names in changed.items() for name in names},objects={})
+        self.coverage=dict(entries={name:dict(owner_id=oid) for oid,names in changed.items() for name in names},objects={},files={})
         labels=metadata_identifiers.class_labels()
         for oid,frame in self.case.bound.frames.items():
             self.coverage['objects'][oid]=dict(definition=dict(kind=labels[s.val(frame.metadata[2])]),parent_id=s.val(frame.metadata[3]))
@@ -39,7 +39,7 @@ class AgentPartialTests(unittest.TestCase):
 
     def prepare(self,reader=None,compiled=None):
         with mock.patch.object(agent_partial.partial_compilation,'compile_xml',side_effect=self.compile if compiled is None else lambda _:compiled),\
-             mock.patch.object(agent_partial.partial_baseline,'verify',return_value=self.coverage),\
+             mock.patch.object(agent_partial.partial_baseline,'lookup',return_value=self.coverage),\
              mock.patch.object(agent_partial.partial_preparation,'bind',return_value=self.case.bound),\
              mock.patch.object(agent_partial.partial_receipts,'register',return_value=self.update),\
              mock.patch.object(agent_partial.repository_baseline,'read',return_value=self.basis):
@@ -63,6 +63,13 @@ class AgentPartialTests(unittest.TestCase):
         with mock.patch.object(cli,'backend',side_effect=AssertionError('No new RPC')):
             enriched=cli.enrich(request,result,self.config)
         self.assertEqual(enriched['prepared_directory'],str(self.output));self.assertTrue(enriched['prepared_sha256'])
+
+    def test_review_exposes_both_actions_for_a_replaced_stream(self):
+        name=self.compiled['changed_files'][0]
+        self.compiled['replaced_paths']=[name]
+        self.compiled['reoccupied_paths']=[name]
+        result=self.prepare()
+        self.assertEqual([item['action'] for item in result['files'] if item['path']==name],['delete','create'])
 
     def test_noop_does_not_read_sources_or_publish_a_packet(self):
         reader=mock.Mock(side_effect=AssertionError('No RPC for noop'))

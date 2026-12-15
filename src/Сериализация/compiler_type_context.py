@@ -50,22 +50,145 @@ def extension_context(configuration_xml, platform, purpose):
 
 def catalog(configuration, name, layout, *, reference_type=None):
     oid = str(uuid5(NAMESPACE_OID,name))
-    metadata = ET.Element(Q+'MetaDataObject',version=configuration.get('version'))
-    node = ET.SubElement(metadata,Q+CATALOG,uuid=oid)
-    info = ET.SubElement(node,Q+'InternalInfo')
+    pairs={}
     for category in native_object_profiles.reference_types(CATALOG).values():
-        generated = ET.SubElement(info,compiled_graph.XR+'GeneratedType',category=category,
-                                  name=native_object_profiles.generated_name(CATALOG,category,name))
-        for field in ('TypeId','ValueId'):
-            value = str(uuid5(NAMESPACE_OID,name+'/'+category+'/'+field))
-            if reference_type and (category,field)==('Ref','TypeId'):
-                value = reference_type
-            ET.SubElement(generated,compiled_graph.XR+field).text = value
+        type_id=str(uuid5(NAMESPACE_OID,name+'/'+category+'/TypeId'))
+        if reference_type and category=='Ref':type_id=reference_type
+        pairs[category]=(type_id,str(uuid5(NAMESPACE_OID,name+'/'+category+'/ValueId')))
+    return oid,owner_declaration(configuration,CATALOG,oid,name,layout,pairs)
+
+
+def owner_declaration(configuration,kind,oid,name,layout,pairs):
+    """Build a disposable compiler declaration. Never a source or target record."""
+    metadata = ET.Element(Q+'MetaDataObject',version=configuration.get('version'))
+    node = ET.SubElement(metadata,Q+native_object_profiles.xml_kind(kind),uuid=oid)
+    _generated_types(node,kind,name,pairs)
     props = ET.SubElement(node,Q+'Properties')
     ET.SubElement(props,Q+'Name').text = name
     for prop,value in layout['defaults'].items():
         ET.SubElement(props,Q+prop).text = value
-    return oid,metadata
+    return metadata
+
+
+def _generated_types(node,kind,name,pairs):
+    info = ET.SubElement(node,Q+'InternalInfo')
+    for category,(type_id,value_id) in pairs.items():
+        generated = ET.SubElement(info,compiled_graph.XR+'GeneratedType',category=category,
+                                  name=native_object_profiles.generated_name(kind,category,name))
+        ET.SubElement(generated,compiled_graph.XR+'TypeId').text=type_id
+        ET.SubElement(generated,compiled_graph.XR+'ValueId').text=value_id
+
+
+def _attribute_defaults(props):
+    defaults={'Indexing':'DontIndex','FillChecking':'DontCheck','FullTextSearch':'Use','DataHistory':'Use',
+              'Use':'ForItem','ChoiceFoldersAndItems':'Items'}
+    for field,value in defaults.items():
+        ET.SubElement(props,Q+field).text=value
+
+
+def _field_members(owner,proof,members):
+    """Keep attributes scoped to the owner or their proven section."""
+    groups={'':ET.SubElement(owner,Q+'ChildObjects')}
+    for name,oid,pairs in sorted(members.values()):
+        if not pairs:continue
+        section=ET.SubElement(groups[''],Q+'TabularSection',uuid=oid)
+        _generated_types(section,proof.kind,proof.name+'.'+name,
+                         {'TabularSection':pairs[:2],'TabularSectionRow':pairs[2:]})
+        props=ET.SubElement(section,Q+'Properties')
+        ET.SubElement(props,Q+'Name').text=name
+        ET.SubElement(props,Q+'FillChecking').text='DontCheck'
+        ET.SubElement(props,Q+'Use').text='ForItem'
+        ET.SubElement(props,Q+'LineNumberLength').text='9'
+        groups[name]=ET.SubElement(section,Q+'ChildObjects')
+    for path,oid,pairs in sorted(members.values()):
+        if pairs:continue
+        scope,_,name=path.rpartition('.')
+        if scope not in groups:raise ValueError('Missing field scope: '+path)
+        props=ET.SubElement(ET.SubElement(groups[scope],Q+'Attribute',uuid=oid),Q+'Properties')
+        ET.SubElement(props,Q+'Name').text=name
+        _attribute_defaults(props)
+
+
+def add_field_owners(files,bindings,platform,*,root_selected):
+    """Supply registered identities only in the isolated compiler workspace."""
+    if not bindings:return
+    raw=files['Configuration.xml'].decode('utf-8-sig')
+    root,scopes=xml_namespaces.parse(raw)
+    children=root[0].find(Q+'ChildObjects')
+    if children is None:raise ValueError('Missing compiler context registration list')
+    staged={}
+    identities={}
+    for proof in bindings.values():
+        kind=native_object_profiles.xml_kind(proof.kind)
+        path=configuration_export.folder(kind)+'/'+proof.name+'.xml'
+        if path in files:raise ValueError('Field context would replace a real declaration: '+path)
+        previous,members=staged.setdefault(path,(proof,{}))
+        if (previous.owner,previous.identities)!=(proof.owner,proof.identities):
+            raise ValueError('Conflicting field owner: '+path)
+        for member in proof.members():
+            name,oid,pairs=member
+            if (members.setdefault(name.casefold(),member)!=member
+                    or any(identities.setdefault(key,(path,name,i))!=(path,name,i)
+                           for i,key in enumerate((oid,*pairs)))):
+                raise ValueError('Conflicting field identity: '+path+'.'+name)
+    for path,(proof,members) in staged.items():
+        kind=native_object_profiles.xml_kind(proof.kind)
+        layout=native_object_profiles.layout(proof.kind,platform)
+        categories=layout.get('generated_categories',('Object','Ref','Selection','List','Manager'))
+        if len(proof.identities)!=2*len(categories):raise ValueError('Incomplete compiler context identities: '+path)
+        pairs={key:proof.identities[2*i:2*i+2] for i,key in enumerate(categories)}
+        declaration=owner_declaration(root,proof.kind,proof.owner,proof.name,layout,pairs)
+        if members:_field_members(declaration[0],proof,members)
+        if proof.name not in (node.text for node in children.findall(Q+kind)):
+            if root_selected:raise ValueError('Field context would change the selected configuration root')
+            ET.SubElement(children,Q+kind).text=proof.name
+        files[path]=ET.tostring(declaration,encoding='utf-8')
+    if not root_selected:files['Configuration.xml']=xml_namespaces.render(root,raw,scopes).encode('utf-8')
+
+
+def compile_attribute_presentations(compiler,configuration_xml,fields,platform):
+    """Compile localized property values with a disposable standard attribute owner."""
+    import cf_records
+    import owner_declaration_export as presentations
+
+    config=ET.fromstring(extension_context(configuration_xml,platform,'field-presentations'))
+    name='CRSFieldPresentations'
+    oid,owner=catalog(config,name,native_object_profiles.layout(CATALOG,platform))
+    ET.SubElement(config[0].find(Q+'ChildObjects'),Q+CATALOG).text=name
+    children=ET.SubElement(owner[0],Q+'ChildObjects')
+    for key,properties in fields.items():
+        attribute=ET.SubElement(children,Q+'Attribute',uuid=key)
+        props=ET.SubElement(attribute,Q+'Properties')
+        ET.SubElement(props,Q+'Name').text='CRSField'+key.replace('-','')
+        primitive=ET.SubElement(props,Q+'Type')
+        ET.SubElement(primitive,xml_type_text.Q+'Type',{'xmlns:xs':xml_qnames.XSD}).text='xs:boolean'
+        props.extend(deepcopy(node) for node in properties.values())
+        _attribute_defaults(props)
+    files={'Configuration.xml':ET.tostring(config,encoding='utf-8'),
+           'Catalogs/'+name+'.xml':ET.tostring(owner,encoding='utf-8')}
+    with TemporaryDirectory(prefix='compiled-field-presentations-',dir=compiler.work) as temporary:
+        work=Path(temporary)
+        source,output=work/'xml',work/'presentations.cf'
+        export_snapshot.write_files(source,files,exclusive=True)
+        compiler.execute('cf','bootstrap',source,output,'--platform',platform,'--base-free')
+        with cf_records.open_cf_records(output,file_backed=True) as read:
+            raw=read(oid)[1].decode('utf-8-sig')
+    parts=presentations.owner_parts(raw,oid,CATALOG)
+    if parts is None:
+        raise ValueError('Compiler did not return the presentation attribute owner')
+    result={}
+    for location,values in presentations.native_fields(parts,oid,CATALOG):
+        if len(location)!=2:
+            continue
+        _,key,field_name=location[1]
+        if key not in fields or key in result or field_name!='CRSField'+key.replace('-',''):
+            raise ValueError('Unexpected compiler field presentation identity: '+key)
+        common=compiled_graph.common_identity(parts[0],key,field_name)
+        values['Comment']=common[4]
+        result[key]={field:values[field] for field in fields[key]}
+    if result.keys()!=fields.keys():
+        raise ValueError('Compiler field presentation identities differ from the selected fields')
+    return result
 
 
 def defined_type(configuration, name, field, *, type_id=None):
@@ -131,7 +254,7 @@ class TypeProjection:
 
 def compile_patterns(compiler, configuration_xml, inventory, declarations, platform, *, label='Composite constant type'):
     """Compile complete Type fields with the stock DefinedType encoder."""
-    from ibcmd_backend import open_cf_records
+    from cf_records import open_cf_records
 
     config=ET.fromstring(configuration_xml)
     children=config[0].find(Q+'ChildObjects')
@@ -141,6 +264,7 @@ def compile_patterns(compiler, configuration_xml, inventory, declarations, platf
         name='CRSType'+key.replace('-','')
         projected=deepcopy(field)
         projection.bind(field,projected,scopes,local=True)
+        projected.tag=Q+'Type'
         oid,files['DefinedTypes/'+name+'.xml']=defined_type(config,name,projected)
         donors[key]=oid,name
     for identity,name in projection.references.items():
@@ -189,7 +313,7 @@ def restore_direct_reference_names(raw, names):
 
 def export_patterns(compiler, configuration_xml, patterns, references, platform):
     """Export whole native type patterns with the verified names of their owners."""
-    from ibcmd_backend import open_cf_records, replace_records
+    from cf_records import open_cf_records, replace_records
     from native_export_recovery import output_bytes
 
     config=ET.fromstring(configuration_xml)

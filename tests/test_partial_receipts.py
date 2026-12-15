@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
 import test_partial_compilation as fixture
-import export_snapshot,ibcmd_backend,partial_baseline as partial,partial_receipts as receipts
+import export_snapshot,cf_records, ibcmd_backend,partial_baseline as partial,partial_receipts as receipts
 import repository_baseline as baseline,repository_cache
 
 
@@ -35,7 +35,7 @@ class PartialReceiptTests(unittest.TestCase):
         return update
 
     def received(self,*,unrelated=False,wrong_version=False):
-        image=ibcmd_backend.read_cf(self.directory/'compiled.cf');state=copy.deepcopy(self.source.state)
+        image=cf_records.read_cf(self.directory/'compiled.cf');state=copy.deepcopy(self.source.state)
         state['repository_version']=str(uuid.uuid4());state['objects'][self.oid]['local']=str(uuid.uuid4()) if wrong_version else self.local
         if unrelated:image[self.source.missing]=b'concurrent new body'
         image['versions']=repository_cache.service_versions(image,state['objects'])

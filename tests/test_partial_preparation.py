@@ -5,7 +5,7 @@ from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
 import test_partial_baseline as fixture
 from test_repository_cache import context,snapshot
-import ibcmd_backend,metadata_context,native_metadata as s,partial_preparation as preparation,repository_cache
+import cf_records,metadata_context,native_metadata as s,partial_preparation as preparation,repository_cache
 import commit_artifacts,external_data,packet_builder
 
 
@@ -14,8 +14,8 @@ class PartialPreparationTests(unittest.TestCase):
         # The reader itself is checked against native-body fixtures separately.
         # Here a known result exercises both packet representations and review.
         import partial_dependencies
-        other=self.case.missing;image=ibcmd_backend.read_cf(self.directory/'compiled.cf')
-        image[self.oid]=self.target[:-1]+b','+other.encode()+b'}';ibcmd_backend.write_cf(self.directory/'compiled.cf',image)
+        other=self.case.missing;image=cf_records.read_cf(self.directory/'compiled.cf')
+        image[self.oid]=self.target[:-1]+b','+other.encode()+b'}';cf_records.write_cf(self.directory/'compiled.cf',image)
         self.review['compiled_cf_sha256']=repository_cache.digest((self.directory/'compiled.cf').read_bytes());self.save()
         relations=s.metadata_relations(self.objects[self.oid][0][14]);relations[other]=0
         row=[s.atom(len(relations))]+[s.atom(value) for value in relations]+[s.atom(flag) for flag in relations.values()]
@@ -45,11 +45,11 @@ class PartialPreparationTests(unittest.TestCase):
         self.source=('{3,{1,0,'+self.oid+'},"CRSAPI_TestDocument","old"}').encode()
         self.target=self.source.replace(b'"old"',b'"new"')
         self.module_source=b'\xef\xbb\xbf// old module\n'
-        image=ibcmd_backend.read_cf(case.cf);image[self.oid]=self.source;image[self.oid+'.0']=self.module_source;ibcmd_backend.write_cf(case.cf,image)
+        image=cf_records.read_cf(case.cf);image[self.oid]=self.source;image[self.oid+'.0']=self.module_source;cf_records.write_cf(case.cf,image)
         case.state['cf_sha256']=repository_cache.digest(case.cf.read_bytes());self.basis=case.initialize()
         (case.cf.parent/'repository-state.json').write_text(json.dumps(case.state),encoding='utf-8')
         self.directory=case.work/'artifact';self.directory.mkdir();image[self.oid]=self.target
-        ibcmd_backend.write_cf(self.directory/'compiled.cf',image);(self.directory/'changes.diff').write_bytes(b'whole XML diff')
+        cf_records.write_cf(self.directory/'compiled.cf',image);(self.directory/'changes.diff').write_bytes(b'whole XML diff')
         self.review=dict(schema=1,kind='partial-compilation',compilation_only=True,has_changes=True,
             repository_id=case.state['repository_id'],platform=case.state['platform'],baseline_id=self.basis['baseline_id'],
             cache_generation=case.state['generation'],source_cf_sha256=case.state['cf_sha256'],
@@ -73,6 +73,32 @@ class PartialPreparationTests(unittest.TestCase):
         self.assertEqual(end,len(envelope))
         return s.Parser(graph.decode('utf-8-sig')).documents()[0],external_data.records(storage)
 
+    def test_keyed_sqlite_and_full_read_produce_the_same_packet(self):
+        import workspace_index
+
+        raw=workspace_index.store(self.case.cf.parent/workspace_index.NATIVE,self.case.state)
+        self.review['source_state_sha256']=repository_cache.digest(raw)
+        self.save()
+        request=dict(self.request,repository='isolated')
+        resolve=workspace_index.resolve_reference
+
+        def run():
+            ids=(uuid.UUID(int=i,version=4) for i in range(1,100))
+            with mock.patch.object(uuid,'uuid4',side_effect=ids):
+                return preparation.prepare(request)
+
+        def full(path,ref,**options):
+            return resolve(path,ref)
+
+        with mock.patch.object(workspace_index,'resolve_reference',side_effect=full), \
+                mock.patch.object(workspace_index,'_unpack',wraps=workspace_index._unpack) as eager:
+            expected=run()
+        with mock.patch.object(workspace_index,'_unpack',wraps=workspace_index._unpack) as keyed:
+            actual=run()
+        self.assertLess(keyed.call_count,eager.call_count)
+        for field in ('data','review','verification','changed_ids','externals'):
+            self.assertEqual(actual[field],expected[field],field)
+
     def test_body_only_packet_preserves_every_stream_version_without_payload_reads(self):
         request=dict(self.request,repository='isolated')
         original=s.inflate;opaque=s.compress(self.module_source)
@@ -94,8 +120,8 @@ class PartialPreparationTests(unittest.TestCase):
         self.assertTrue(all(set(row)=={'name','version'} for row in result['verification'][0]['streams']))
 
     def test_changed_stream_packet_contains_only_delta_and_uses_mixed_readback_proof(self):
-        name=self.oid+'.0';image=ibcmd_backend.read_cf(self.case.cf);target=b'\xef\xbb\xbf// new module\n';image[name]=target
-        ibcmd_backend.write_cf(self.directory/'compiled.cf',image)
+        name=self.oid+'.0';image=cf_records.read_cf(self.case.cf);target=b'\xef\xbb\xbf// new module\n';image[name]=target
+        cf_records.write_cf(self.directory/'compiled.cf',image)
         self.review.update(changed_records=[name],compiled_cf_sha256=repository_cache.digest((self.directory/'compiled.cf').read_bytes()));self.save()
         self.request['snapshots'][self.oid]=snapshot(self.oid,self.objects[self.oid],self.source,{name:self.module_source})
         result=preparation.prepare(dict(self.request,repository='isolated'))
@@ -135,7 +161,7 @@ class PartialPreparationTests(unittest.TestCase):
         def inflate(value):
             if value==opaque:raise AssertionError('Unchanged stream was decoded')
             return original(value)
-        with mock.patch.object(s,'inflate',side_effect=inflate),mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Full CF decoded')):
+        with mock.patch.object(s,'inflate',side_effect=inflate),mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Full CF decoded')):
             bound=preparation.bind(self.request)
         self.assertTrue(bound.receipt['source_verified']);self.assertTrue(bound.receipt['reference_graph_unchanged'])
         self.assertFalse(bound.receipt['packet_ready']);self.assertFalse(bound.receipt['committed'])
@@ -169,12 +195,12 @@ class PartialPreparationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'artifact changed'):preparation.bind(self.request)
 
     def test_new_native_reference_and_renamed_native_identity_are_rejected(self):
-        image=ibcmd_backend.read_cf(self.directory/'compiled.cf')
+        image=cf_records.read_cf(self.directory/'compiled.cf')
         image[self.oid]=self.target[:-1]+b',77777777-7777-4777-8777-777777777777}'
-        ibcmd_backend.write_cf(self.directory/'compiled.cf',image)
+        cf_records.write_cf(self.directory/'compiled.cf',image)
         self.review['compiled_cf_sha256']=repository_cache.digest((self.directory/'compiled.cf').read_bytes());self.save()
         with self.assertRaisesRegex(ValueError,'reference changes require graph'):preparation.bind(self.request)
-        image[self.oid]=self.target.replace(b'CRSAPI_TestDocument',b'RenamedDocument');ibcmd_backend.write_cf(self.directory/'compiled.cf',image)
+        image[self.oid]=self.target.replace(b'CRSAPI_TestDocument',b'RenamedDocument');cf_records.write_cf(self.directory/'compiled.cf',image)
         self.review['compiled_cf_sha256']=repository_cache.digest((self.directory/'compiled.cf').read_bytes());self.save()
         with self.assertRaisesRegex(ValueError,'name differs'):preparation.bind(self.request)
 
@@ -185,8 +211,8 @@ class PartialPreparationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'review changed'):preparation.bind(self.request)
 
     def test_changed_stream_requires_matching_payload_and_preserves_body(self):
-        name=self.oid+'.0';image=ibcmd_backend.read_cf(self.case.cf);image[name]=b'\xef\xbb\xbf// new module\n'
-        ibcmd_backend.write_cf(self.directory/'compiled.cf',image)
+        name=self.oid+'.0';image=cf_records.read_cf(self.case.cf);image[name]=b'\xef\xbb\xbf// new module\n'
+        cf_records.write_cf(self.directory/'compiled.cf',image)
         self.review.update(changed_records=[name],compiled_cf_sha256=repository_cache.digest((self.directory/'compiled.cf').read_bytes()));self.save()
         with self.assertRaisesRegex(ValueError,'explicit current snapshot payloads'):preparation.bind(self.request)
         self.request['snapshots'][self.oid]=snapshot(self.oid,self.objects[self.oid],self.source,{name:self.module_source})
@@ -196,8 +222,8 @@ class PartialPreparationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'snapshot stream differs'):preparation.bind(self.request)
 
     def test_rehashed_artifact_cannot_hide_an_unreviewed_record_change(self):
-        image=ibcmd_backend.read_cf(self.directory/'compiled.cf');image[self.case.missing]=b'unreviewed'
-        ibcmd_backend.write_cf(self.directory/'compiled.cf',image)
+        image=cf_records.read_cf(self.directory/'compiled.cf');image[self.case.missing]=b'unreviewed'
+        cf_records.write_cf(self.directory/'compiled.cf',image)
         self.review['compiled_cf_sha256']=repository_cache.digest((self.directory/'compiled.cf').read_bytes());self.save()
         with self.assertRaisesRegex(ValueError,'outside reviewed records'):preparation.bind(self.request)
 

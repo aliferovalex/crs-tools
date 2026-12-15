@@ -1,7 +1,11 @@
 """Checked and extended Type values of adopted fields stored inside one owner."""
+from xml.etree import ElementTree as ET
+
 import compiled_graph
 import configuration_export
 import extension_adopted_type as types
+import metadata_type_references
+import metadata_type_sets
 import native_metadata as native
 import native_features
 import native_object_profiles
@@ -36,6 +40,43 @@ def adopted_fields(owner):
             raise ValueError('Duplicate adopted inline field identity: '+key[1])
         result[key]=field
     return result
+
+
+def explicit_types(owner):
+    return {key:field for key,field in adopted_fields(owner).items()
+            if field.find(PROPERTIES+Q+'Type') is not None or types.state_nodes(field)}
+
+
+def verify_type_expansion(addition,platform):
+    if addition is not None and platform_profiles.version_parts(platform)[:3]<(8,3,20):
+        raise ValueError('Expanding an adopted inline Type requires platform 8.3.20 or newer')
+
+
+def pattern_declarations(owner,fields,scopes,platform):
+    """Share the checked and added compiler inputs for first adoption and later edits."""
+    declarations={}
+    for (_,oid),node in fields.items():
+        checked,addition=types.declaration(node,scopes)
+        verify_type_expansion(addition,platform)
+        for suffix,value in (('Check',checked),('Extend',addition)):
+            if value is not None:
+                field=ET.Element(Q+'Type')
+                field.extend(value)
+                declarations[owner+oid+suffix]=field,scopes
+    return declarations
+
+
+def verify_added_type_ids(patterns,inventory,main_cf):
+    """Verify added reference types independently of the compiler round trip."""
+    wanted={type_id for key,pattern in patterns.items() if key.endswith('Extend')
+            for type_id in metadata_type_references.type_ids(pattern)}
+    wanted.difference_update(metadata_type_sets.profile().values())
+    if wanted:
+        wanted.difference_update(type_id for record in inventory().values()
+                                 for type_id in compiled_graph.generated_type_aliases(record).values())
+    wanted.difference_update(main_cf.reference_type_ids(wanted))
+    if wanted:
+        raise ValueError('Adopted inline Type ExtendValue contains an unverified TypeId: '+min(wanted))
 
 
 def changes(before, after):
@@ -73,11 +114,10 @@ def member(documents,kind,platform,key):
                   if native.val(native_tabular.common(entry)[1][2])==table)
         rows=native_tabular.attributes(section)
     row,=(entry for entry in rows if native_features.attribute_id(entry)==oid)
-    common,pattern=row[0][1][1][1:3]
-    if (native_object_reader.common_identity_uuid(common)!=oid or not isinstance(pattern,list)
-            or not pattern or native.render(pattern[0])!='"Pattern"'):
+    common=row[0][1][1][1]
+    if native_object_reader.common_identity_uuid(common)!=oid:
         raise ValueError('Unsupported native adopted inline Type field: '+oid)
-    return common,pattern
+    return common,native_features.attribute_pattern(row)
 
 
 def state(common,pattern,field,scopes,oid,platform):
@@ -86,11 +126,17 @@ def state(common,pattern,field,scopes,oid,platform):
     if (registration.binding!=field.findtext(PROPERTIES+Q+'ExtendedConfigurationObject')
             or registration.checked!=(checked is not None)
             or (registration.addition is None)!=(addition is None)
-            or not registration.checked and native.render(pattern)!=types.UNCHECKED_PATTERN):
+            or registration.addition is not None and not registration.checked
+            and native.render(pattern)!=types.UNCHECKED_PATTERN):
         raise ValueError('Adopted inline Type state or binding differs from the native field: '+oid)
-    if addition is not None and platform_profiles.version_parts(platform)[:3]<(8,3,20):
-        raise ValueError('Expanding an adopted inline Type requires platform 8.3.20 or newer')
+    verify_type_expansion(addition,platform)
     return registration
+
+
+def apply_patterns(common,pattern,registration,checked,addition):
+    if checked is None and addition is not None:
+        pattern[:]=native.Parser(types.UNCHECKED_PATTERN).documents()[0]
+    common[:]=types.apply_patterns(registration,list(registration.header),pattern,checked,addition)
 
 
 def install(raw,kind,platform,source_scopes,edits,patterns,owner):
@@ -100,7 +146,24 @@ def install(raw,kind,platform,source_scopes,edits,patterns,owner):
         registration=state(common,pattern,old,source_scopes,key[1],platform)
         checked=patterns.get(owner+key[1]+'Check')
         addition=patterns.get(owner+key[1]+'Extend')
-        common[:]=types.apply_patterns(registration,list(registration.header),pattern,checked,addition)
+        apply_patterns(common,pattern,registration,checked,addition)
+    return native.text_bytes(documents)
+
+
+def install_first(raw,kind,platform,fields,patterns,owner):
+    """Set explicit Type states after the original fields and their main bindings are verified."""
+    documents=native.Parser(raw.decode('utf-8-sig')).documents()
+    for key,field in fields.items():
+        common,pattern=member(documents,kind,platform,key)
+        registration=types.registration(common)
+        if (registration.binding!=field.findtext(PROPERTIES+Q+'ExtendedConfigurationObject')
+                or registration.checked or registration.addition is not None):
+            raise ValueError('Invalid native inline Type state before first adoption: '+key[1])
+        checked=patterns.get(owner+key[1]+'Check')
+        addition=patterns.get(owner+key[1]+'Extend')
+        if checked is not None and native.render(checked)!=native.render(pattern):
+            raise ValueError('Adopted inline Type CheckValue differs from the main CF: '+key[1])
+        apply_patterns(common,pattern,registration,checked,addition)
     return native.text_bytes(documents)
 
 

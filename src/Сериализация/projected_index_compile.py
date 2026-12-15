@@ -8,7 +8,7 @@ from xml.etree import ElementTree as ET
 import bootstrap_context
 import compiled_graph
 import configuration_export
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import projected_index_export
 import native_object_profiles
 import native_resource_references
@@ -162,7 +162,7 @@ def compile_streams(compiler, platform, root, read_bodies, routes, files):
         output = Path(temporary) / 'indexes.cf'
         ibcmd_backend.write_bootstrap_source(source, inputs)
         compiler.execute('cf', 'bootstrap', source, output, '--platform', platform, '--base-free')
-        compiled = ibcmd_backend.read_records(output, {'versions'} | set(result_keys.values()))
+        compiled = cf_records.read_records(output, {'versions'} | set(result_keys.values()))
     versions = repository_cache.versions(compiled['versions'])
     streams, final_versions = {}, {}
     for key, route in routes.items():

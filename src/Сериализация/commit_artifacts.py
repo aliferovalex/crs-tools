@@ -275,6 +275,45 @@ def validate_retained_languages(packet, descriptions, external_by_object):
             fail('Retained language proof requires saved stream versions')
 
 
+def reviewed_scope(data):
+    """Bind the plan to the source snapshot and the exact submitted descriptors."""
+    packet = data['packet']
+    sources = data['sources']
+    validate_targets(packet)
+    try:
+        commit_graph_check.validate_descriptions(packet, {row['id']: row for row in sources})
+        requested = commit_graph_check.request_index(packet)
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        fail(str(error) if isinstance(error, ValueError) else 'Invalid commit descriptor')
+    scope = dict(source_repository_version=packet['repository_version'], sources=sources,
+                 capture_ids=[row['id'] for row in sources], changes=packet['descriptions'],
+                 removed_ids=packet['removed_ids'])
+    retained = {row['id'] for row in packet.get('retained_language_verification', ())}
+    if retained:
+        scope['requested_only_languages'] = [row for oid, row in requested.items() if oid in retained]
+    update = data.get('baseline_update', {})
+    if update.get('kind') == 'partial-baseline-update':
+        effect = dict(updated=False, update_planned=True, receipt_id=update['receipt_id'])
+        if update.get('workspace_policy'):
+            effect.update(workspace_policy=update['workspace_policy'], preserve_local_edits=True)
+        else:
+            effect['preserve_working_files'] = True
+        if update.get('refresh_representations'):
+            effect['refresh_representations'] = True
+        scope['baseline_effect'] = effect
+    elif 'partial_basis' in data:
+        scope['baseline_effect'] = dict(updated=False, refresh_required=True,
+                                        baseline_id=data['partial_basis']['baseline_id'])
+    return scope
+
+
+def verify_scope(plan, expected):
+    for field in sorted(expected.keys() | {'requested_only_languages', 'baseline_effect'}):
+        if ((field in plan) != (field in expected)
+                or field in expected and commit_json.canonical_hash(plan[field]) != commit_json.canonical_hash(expected[field])):
+            fail('Approved scope differs from prepared packet: ' + field)
+
+
 def save(request):
     directory=Path(request['directory']).resolve()
     actual=_packet_digest(directory)
@@ -283,7 +322,7 @@ def save(request):
     if 'partial_basis' in request:data['partial_basis']=request['partial_basis']
     if request.get('baseline_update') is not None:data['baseline_update']=request['baseline_update']
     validate(data)
-    validate_targets(data['packet'])
+    reviewed_scope(data)
     path=directory/'prepared.json'
     if path.exists():fail('Prepared artifact already exists')
     value=seal(path,data)
@@ -317,6 +356,7 @@ def make_plan(params,config,runner):
     diff=review_diff(directory,reviewed)
     artifact_hash=limits.file_digest(directory/'prepared.json')
     data=artifact(directory,artifact_hash);compatible(data['binding'],config)
+    scope = reviewed_scope(data)
     label=params.get('label');comment=params['comment']
     task=re.match(r'^#?([A-Z][A-Z0-9]*-\d+):',comment)
     if task:
@@ -335,22 +375,11 @@ def make_plan(params,config,runner):
     plan=dict(schema=1,plan_id=key,prepared_directory=str(directory),prepared_sha256=artifact_hash,
               review_file=str(review),review_sha256=review_hash,packet_sha256=data['packet_sha256'],
               target=dict(data['binding'],username=config['username'],user_id=probe['user_id']),
-              source_repository_version=data['packet']['repository_version'],comment=comment,
+              comment=comment,
               label=dict(name=label,comment=comment if label else '',status='planned' if label else 'not_requested',existing=matches),
-              configuration_version=probe['configuration_version'],capture_ids=[r['id'] for r in data['sources']],
-              changes=data['packet']['descriptions'],removed_ids=data['packet']['removed_ids'],
-              sources=data['sources'],captures=probe['captures'],ready=probe['ready'],conflicts=conflicts,
-              operation_directory=str(operation),automatic_retry=False,**diff)
-    retained={row['id'] for row in data['packet'].get('retained_language_verification',())}
-    if retained:
-        plan['requested_only_languages']=[row for row in data['packet']['requested'] if row['id'] in retained]
-    if 'partial_basis' in data:plan['baseline_effect']=dict(updated=False,refresh_required=True,baseline_id=data['partial_basis']['baseline_id'])
-    if data.get('baseline_update',{}).get('kind')=='partial-baseline-update':
-        plan['baseline_effect']=dict(updated=False,update_planned=True,receipt_id=data['baseline_update']['receipt_id'])
-        policy=data['baseline_update'].get('workspace_policy')
-        if policy:plan['baseline_effect'].update(workspace_policy=policy,preserve_local_edits=True)
-        else:plan['baseline_effect']['preserve_working_files']=True
-        if data['baseline_update'].get('refresh_representations'):plan['baseline_effect']['refresh_representations']=True
+              configuration_version=probe['configuration_version'],captures=probe['captures'],
+              ready=probe['ready'],conflicts=conflicts,operation_directory=str(operation),
+              automatic_retry=False,**scope,**diff)
     plan_file=folder/'plan.json';sha=seal(plan_file,plan)
     # The native packet and its review must remain the exact prepared input.
     artifact(directory,artifact_hash)
@@ -386,7 +415,8 @@ def checked_result(result,already_executed=False):
 
 def execute(params,config,runner):
     if params.get('execute') is not True:fail('Explicit execute=true is required','approval_required')
-    plan=read_plan(params,config)
+    plan=read_plan(params,config,verify_inputs=False)
+    data=verify_plan_inputs(plan)
     if not plan['ready']:fail('Commit plan has unresolved conflicts')
     operation=Path(plan['operation_directory']);operation.mkdir(parents=True,exist_ok=True)
     with journal.locked(operation):
@@ -396,6 +426,7 @@ def execute(params,config,runner):
             if old['plan_sha256']!=params['approved_plan_sha256']:fail('This packet already has a commit attempt; inspect its status','operation_already_attempted')
             if result_file.exists():return checked_result(unseal(result_file),already_executed=True)
             fail('Commit attempt already started; inspect status, never resend automatically','outcome_unknown')
+        verify_scope(plan, reviewed_scope(data))
         seal(attempted,dict(plan_file=str(Path(params['plan_file']).resolve()),plan_sha256=params['approved_plan_sha256'],
                             repository_id=plan['target']['repository_id'],packet_sha256=plan['packet_sha256']))
         # A crash from this point is an inspect-only operation, including lost
@@ -766,7 +797,16 @@ def validate_packet_metadata(directory,packet,work_directory):
     return unresolved
 
 
-def verify_contents(source,oid,proof,*,descriptor_scope=None,source_metadata_revision=None):
+def written_stream_versions(packet):
+    """Versions bound to the approved packed bytes, grouped by object."""
+    versions = defaultdict(dict)
+    for row in packet.get('externals', ()):
+        if row['action'] == 1:
+            versions[row['object_id']][row['name']] = row['version']
+    return versions
+
+
+def verify_contents(source,oid,proof,*,descriptor_scope=None,source_metadata_revision=None,written_versions=None):
     """Verify full stream coverage, decoding only streams with content proofs."""
     validate_stream_proof(proof,source_metadata_revision=source_metadata_revision)
     validate_metadata_proof(proof)
@@ -796,6 +836,8 @@ def verify_contents(source,oid,proof,*,descriptor_scope=None,source_metadata_rev
             for name in hashes:
                 if versions[name]!=packed_hashes[name]:
                     raise ReadbackMismatch('stream_packed_sha1',name)
+                if written_versions is not None and name in written_versions and versions[name]!=written_versions[name]:
+                    raise ReadbackMismatch('stream_version',name)
         for name,expected in hashes.items():
             if digest(native.inflate(streams[name]))!=expected:raise ReadbackMismatch('stream_sha256',name)
 
@@ -803,9 +845,11 @@ def verify_contents(source,oid,proof,*,descriptor_scope=None,source_metadata_rev
 def verify_snapshot(request):
     plan=unseal(request['plan_file'],request['plan_sha256'])
     data=artifact(plan['prepared_directory'],plan['prepared_sha256']);oid=request['object_id']
-    proof=next(row for row in data['packet']['verification'] if row['id']==oid)
+    packet=data['packet']
+    proof=next(row for row in packet['verification'] if row['id']==oid)
     source=FileStorage(request['snapshot_file'])
-    verify_contents(source,oid,proof,source_metadata_revision=data['packet'].get('source_metadata_revision'))
+    verify_contents(source,oid,proof,source_metadata_revision=packet.get('source_metadata_revision'),
+                    written_versions=written_stream_versions(packet).get(oid))
     return dict(verified=True,object_id=oid)
 
 

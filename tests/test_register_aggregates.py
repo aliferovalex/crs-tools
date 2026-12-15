@@ -134,7 +134,7 @@ class RegisterAggregateTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(),submitted)
 
     def test_complete_aggregate_dimension_rename_keeps_stream_and_independent_edit(self):
-        import ibcmd_backend
+        import cf_records
         import metadata_context
         import repository_baseline
         import repository_cache
@@ -146,7 +146,7 @@ class RegisterAggregateTests(unittest.TestCase):
         model.executable=self.life.request['executable']
         model.objects=metadata_context.context_objects(self.case.ctx)
         state,source=model.cache.load_state()
-        old_version=repository_cache.versions(ibcmd_backend.read_records(source,{'versions'})['versions'])[self.key]
+        old_version=repository_cache.versions(cf_records.read_records(source,{'versions'})['versions'])[self.key]
         model.basis=repository_baseline.run(dict(mode='initialize',cache_directory=str(model.cache.directory),
             generation=state['generation'],executable=model.executable,
             working_directory=str(self.life.case.work/'complete-aggregates-working')))

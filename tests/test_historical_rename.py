@@ -107,7 +107,7 @@ class HistoricalRenameTests(unittest.TestCase):
         objects=dict(object_id=selection) if isinstance(selection,str) else dict(object_ids=selection)
         with (
             mock.patch('repository_history.History',return_value=FixtureHistory(repository)),
-            mock.patch('ibcmd_backend.read_cf',side_effect=AssertionError('No complete source CF')),
+            mock.patch('cf_records.read_cf',side_effect=AssertionError('No complete source CF')),
         ):
             result=agent_preparation.restore_object(repository,
                 dict(objects,version=1,restore_names=restore_names,restore_children=restore_children,

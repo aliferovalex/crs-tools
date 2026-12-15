@@ -4,7 +4,7 @@ from pathlib import Path
 import test_partial_dependencies as fixtures
 import test_object_resources as resource_fixtures
 import metadata_identifiers,xml_compare,object_resources
-import ibcmd_backend,repository_baseline as baseline,xml_namespaces,metadata_context,native_metadata as native,partial_preparation,repository_cache,partial_baseline as partial
+import cf_records, ibcmd_backend,repository_baseline as baseline,xml_namespaces,metadata_context,native_metadata as native,partial_preparation,repository_cache,partial_baseline as partial
 from test_repository_cache import snapshot
 
 
@@ -41,7 +41,7 @@ class PartialResourceTests(unittest.TestCase):
         self.assertNotIn(self.case.hidden,compiled['compilation_context']['object_ids'])
         self.assertNotIn(root,compiled['compilation_context']['selected_ids'])
         self.assertEqual(compiled['compilation_context']['owner_ids'],[root])
-        before,_=ibcmd_backend.record_fingerprints(self.case.cache.load_state()[1]);after,_=ibcmd_backend.record_fingerprints(compiled['compiled_cf'])
+        before,_=cf_records.record_fingerprints(self.case.cache.load_state()[1]);after,_=cf_records.record_fingerprints(compiled['compiled_cf'])
         self.assertEqual(before[root],after[root]);self.assertEqual(before[self.case.hidden],after[self.case.hidden])
         self.assertEqual(len(dto['externals']),2)
 
@@ -95,7 +95,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
         self.basis=baseline.run(dict(mode='initialize',allow_partial=True,cache_directory=str(self.cache.directory),generation=generation,
             working_directory=str(self.life.case.work/working_name),executable=self.life.request['executable']))
         if legacy:
-            folder=Path(self.basis['manifest_file']).parent;coverage=json.loads((folder/'coverage.json').read_text(encoding='utf-8'))
+            folder=Path(self.basis['manifest_file']).parent;coverage=partial.verify(folder,self.basis)
             for name,row in coverage['files'].items():
                 if oid in row['owner_ids'] and name.endswith('.png'):
                     row['owner_ids']=[]
@@ -122,7 +122,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
             self.assertIn(self.oid,dto['changed_ids']);self.assertEqual(compiled['compiler'],compiler or 'ibcmd-bootstrap-stored-lifecycle')
         else:
             self.assertEqual(dto['changed_ids'],[self.oid]);self.assertEqual(compiled['compiler'],compiler or 'ibcmd-bootstrap-resources')
-        before,_=ibcmd_backend.record_fingerprints(self.cache.load_state()[1]);after,_=ibcmd_backend.record_fingerprints(compiled['compiled_cf'])
+        before,_=cf_records.record_fingerprints(self.cache.load_state()[1]);after,_=cf_records.record_fingerprints(compiled['compiled_cf'])
         self.assertTrue(all(before[key]==after[key] for key in before.keys()-set(compiled['changed_records'])-set(compiled.get('removed_records',()))-{'versions'}))
         return dto,compiled
 
@@ -288,6 +288,31 @@ class PartialResourceFamilyTests(unittest.TestCase):
         result,_,_=self.agent_prepare()
         self.assertEqual([row for row in result['files'] if row['path']==name],[dict(path=name,action='delete')])
 
+    def test_attachment_deletion_requests_its_stream_also_with_a_root_edit(self):
+        from test_settings_storage import set_property
+
+        oid = self.resource.help_source(with_attachment=True)
+        self.initialize(oid)
+        root = self.state['root_id']
+        attachment = next(self.working.rglob('attachment.bin'))
+        name = attachment.relative_to(self.working).as_posix()
+        attachment.unlink()
+        request = dict(cache_directory=str(self.cache.directory), baseline_id=self.basis['baseline_id'])
+        single = baseline.run(dict(request, mode='plan_partial'))
+        partial.materialize(dict(request, object_ids=[root]))
+        set_property(self.working / 'Configuration.xml', 'Comment', 'another edit')
+        mixed = baseline.run(dict(request, mode='plan_partial'))
+        self.assertIn(oid, single['external_snapshot_ids'])
+        self.assertIn(oid, mixed['external_snapshot_ids'])
+        self.assertEqual(mixed['deleted_files'], [name])
+        self.assertIn(oid+'.1', {r['name'] for r in mixed['routed_records']})
+        dto, compiled = self.prepare(stored=True)
+        self.assertEqual(set(compiled['changed_records']), {root, oid+'.1'})
+        self.assertIn(name, Path(compiled['diff_file']).read_text('utf-8'))
+        self.advance(dto, compiled)
+        self.assertNotIn(name, self.coverage['files'])
+        self.assertNotIn(name, self.coverage['entries'][oid+'.1']['outputs'])
+
     def test_new_empty_help_is_noop_without_compiler_or_source_rpc(self):
         from unittest import mock
         oid,primary=self.add_help();primary.write_bytes(b'<Help xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.21"/>')
@@ -431,14 +456,14 @@ class PartialResourceFamilyTests(unittest.TestCase):
         frozen=Path(self.basis['baseline_directory'])
         original=(frozen/old).read_bytes()
         _,source=self.cache.load_state()
-        before,service=ibcmd_backend.record_fingerprints(source)
+        before,service=cf_records.record_fingerprints(source)
         plan=baseline.run(dict(mode='plan_partial',cache_directory=str(self.cache.directory),baseline_id=self.basis['baseline_id']))
         self.assertNotIn(oid,plan['external_snapshot_ids'])
         self.assertIn(dict(name=key,owner_id=oid,path=new,option='preserve-resource'),plan['routed_records'])
         dto,compiled=self.prepare(stored=True)
         self.assertEqual(compiled['changed_records'],[oid])
         self.assertEqual(compiled['renamed_paths'],{old:new})
-        after,compiled_service=ibcmd_backend.record_fingerprints(compiled['compiled_cf'])
+        after,compiled_service=cf_records.record_fingerprints(compiled['compiled_cf'])
         self.assertEqual(after[key],before[key])
         self.assertEqual(repository_cache.versions(compiled_service['versions'])[key],repository_cache.versions(service['versions'])[key])
         result=self.advance(dto,compiled)
@@ -511,7 +536,83 @@ class PartialResourceFamilyTests(unittest.TestCase):
         _,key,files=self.remove_embedded_command(replace=True);dto,compiled=self.prepare(stored=True)
         self.assertEqual(compiled['removed_records'],[key]);self.assertEqual(len(compiled['added_records']),1)
         self.assertNotEqual(compiled['added_records'][0],key);self.assertEqual(compiled['deleted_files'],[])
+        self.assert_replaced_module(compiled,Path(compiled['diff_file']).read_text(encoding='utf-8'),files[0],key)
         self.advance(dto,compiled);self.assertTrue(all((self.working/name).is_file() for name in files))
+        self.assertNotIn(key,self.coverage['entries'])
+        self.assertEqual(self.coverage['entries'][compiled['added_records'][0]]['outputs'],files)
+
+    def assert_replaced_module(self,review,diff,name,old_key):
+        self.assertEqual(review['replaced_paths'],[name])
+        self.assertIn(name,review['changed_files'])
+        self.assertIn('deleted file '+name+'\n',diff)
+        self.assertIn('added file '+name+'\n',diff)
+        self.assertNotIn('['+old_key+']',diff)
+
+    def check_move_onto_retired_module(self,*,addressed,edited,sparse=False):
+        oid=self.life.oid
+        q=partial.export.Q
+        if addressed:
+            tree,_=xml_namespaces.parse((self.life.working/self.life.model.name).read_text(encoding='utf-8-sig'))
+            keys={row.get('uuid')+'.2' for row in tree[0].find(q+'ChildObjects') if row.tag==q+'Command'}
+            data=self.resource.source_resource(oid,keys).data
+            work=self.life.working
+        else:
+            self.initialize(oid)
+            data,work=self.coverage,self.working
+        declaration=work/data['objects'][oid]['definition']['path']
+        raw=declaration.read_text(encoding='utf-8-sig')
+        tree,scopes=xml_namespaces.parse(raw)
+        children=tree[0].find(q+'ChildObjects')
+        first,second=[row for row in children if row.tag==q+'Command'][:2]
+        kept,retired=(row.get('uuid')+'.2' for row in (first,second))
+        previous,current=(data['entries'][key]['outputs'][0] for key in (kept,retired))
+        target=(work/previous).read_bytes()+(b'\n' if edited else b'')
+        children.remove(second)
+        first.find(q+'Properties/'+q+'Name').text=second.findtext(q+'Properties/'+q+'Name')
+        declaration.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
+        if sparse:(work/current).unlink()
+        else:(work/current).write_bytes(target)
+        (work/previous).unlink()
+        if addressed:
+            dto=self.life.prepare()
+            review=dto['review']
+            diff=review['diff']
+        else:
+            dto,review=self.prepare(stored=True)
+            diff=Path(review['diff_file']).read_text(encoding='utf-8')
+        self.assertEqual(dto['review']['file_moves'][current],dict(previous_path=previous,content_changed=edited))
+        self.assertEqual(dto['changed_ids'],[oid])
+        self.assertEqual({row['name']:row['action'] for row in dto['externals'] if row['name'] in (kept,retired)},
+                         {kept:int(edited)})
+        self.assertEqual(review['renamed_paths'][previous],current)
+        self.assertIn('deleted file '+current+'\n',diff)
+        self.assertIn('rename from '+previous+'\nrename to '+current+'\n',diff)
+        self.assertNotIn('['+retired+']',diff)
+        self.assertNotIn(current,review['deleted_files'])
+        if not addressed:
+            self.assertIn(retired,review['removed_records'])
+            self.advance(dto,review)
+            self.assertNotIn(retired,self.coverage['entries'])
+            self.assertEqual(self.coverage['entries'][kept]['outputs'],[current])
+            for directory in (work,Path(self.basis['baseline_directory'])):
+                if sparse and directory==work:self.assertFalse((directory/current).exists())
+                else:self.assertEqual((directory/current).read_bytes(),target)
+                self.assertFalse((directory/previous).exists())
+
+    def test_partial_move_onto_retired_module(self):
+        self.check_move_onto_retired_module(addressed=False,edited=False)
+
+    def test_sparse_move_onto_retired_module_uses_only_the_surviving_frozen_stream(self):
+        self.check_move_onto_retired_module(addressed=False,edited=False,sparse=True)
+
+    def test_partial_edit_while_moving_onto_retired_module(self):
+        self.check_move_onto_retired_module(addressed=False,edited=True)
+
+    def test_addressed_move_onto_retired_module(self):
+        self.check_move_onto_retired_module(addressed=True,edited=False)
+
+    def test_addressed_edit_while_moving_onto_retired_module(self):
+        self.check_move_onto_retired_module(addressed=True,edited=True)
 
     def addressed_command(self,*,keep_file=False,replace=False):
         oid=self.life.oid;path=self.life.working/self.life.model.name
@@ -538,6 +639,8 @@ class PartialResourceFamilyTests(unittest.TestCase):
         dto,key=self.addressed_command(keep_file=True,replace=True)
         new=[row['name'] for row in dto['externals'] if row['action']==1]
         self.assertEqual(len(new),1);self.assertNotEqual(new[0],key);self.assertEqual(dto['review']['deleted_files'],[])
+        module=self.resource.source_view.data['entries'][key]['outputs'][0]
+        self.assert_replaced_module(dto['review'],dto['review']['diff'],module,key)
 
     def addressed_rename(self,*,with_module=False,edit=False):
         oid=self.life.oid;path=self.life.working/self.life.model.name;q=partial.export.Q
@@ -642,6 +745,92 @@ class PartialResourceFamilyTests(unittest.TestCase):
         self.assertTrue(set(compiled['deleted_files'])<=self.coverage['files'].keys())
         self.assertIn('attachment.bin',Path(compiled['diff_file']).read_text(encoding='utf-8'))
         self.advance(dto,compiled);self.assertTrue(primary.is_file());self.assertNotIn(oid+'.1',self.coverage['entries'])
+
+    def omit_renamed_resource(self, oid, key, target):
+        source = self.coverage['objects'][oid]['definition']['path']
+        origin = Path(source).with_suffix('')
+        paths = {old:target / Path(old).relative_to(origin) for old in self.coverage['entries'][key]['outputs']}
+        for path in paths.values():
+            self.assertIn(self.working.resolve(), path.resolve().parents)
+            path.unlink()
+        return {old:path.relative_to(self.working).as_posix() for old,path in paths.items()}
+
+    def test_renamed_owner_preserves_fully_omitted_help(self):
+        self.verify_sparse_renamed_help(edit=False)
+
+    def test_renamed_owner_accepts_only_an_edited_existing_attachment(self):
+        self.verify_sparse_renamed_help(edit=True)
+
+    def verify_sparse_renamed_help(self, *, edit):
+        from functools import partial as bind
+        from unittest.mock import patch
+        import packet_builder
+
+        oid, primary = self.rename_help_owner(with_attachment=True)
+        key = oid+'.1'
+        attachment = primary.with_suffix('')/'_files/attachment.bin'
+        submitted = {}
+        if edit:
+            attachment.write_bytes(b'\x00\xffchanged existing attachment')
+            submitted[attachment.relative_to(self.working).as_posix()] = attachment.read_bytes()
+        # Match the generated IDs only. Content, CRC and source versions remain real.
+        version_for = bind(packet_builder.content_version, identifier=uuid.uuid4())
+        stream_version = packet_builder.external_version()
+        def plan():
+            return baseline.run(dict(mode='plan_partial', cache_directory=str(self.cache.directory),
+                                     baseline_id=self.basis['baseline_id']))
+
+        def prepare():
+            with patch.object(packet_builder, 'content_version', version_for), patch.object(
+                    packet_builder, 'external_version', return_value=stream_version):
+                return self.prepare(stored=True)
+
+        control = plan()
+        full, expanded = prepare()
+        moves = self.omit_renamed_resource(oid, key, primary.parent.parent)
+        self.assertEqual(len(moves), 3)
+        frozen = Path(self.basis['baseline_directory'])
+        expected = {new:(frozen/old).read_bytes() for old,new in moves.items()}
+        for name, raw in submitted.items():
+            (self.working/name).write_bytes(raw)
+            expected[name] = raw
+        version = self.coverage['entries'][key]['version']
+        sparse = plan()
+        for field in ('object_ids', 'external_snapshot_ids', 'routed_records', 'new_ids', 'removed_ids'):
+            self.assertEqual(sparse[field], control[field], field)
+        dto, compiled = prepare()
+        self.assertEqual(set(compiled['inherited_relocation_files']), expected.keys()-submitted.keys())
+        self.assertEqual(set(compiled['changed_records']), {oid,key} if edit else {oid})
+        self.assertEqual(dto['requested'], full['requested'])
+        self.assertEqual(dto['changed_ids'], full['changed_ids'])
+        self.assertEqual(dto['externals'], full['externals'])
+        self.assertEqual(dto['data'], full['data'])
+        self.assertEqual(cf_records.read_records(compiled['compiled_cf'], {oid,key}),
+                         cf_records.read_records(expanded['compiled_cf'], {oid,key}))
+        result = self.advance(dto, compiled)
+        self.assertEqual(self.coverage['entries'][key]['version'] != version, edit)
+        self.assertEqual(set(self.coverage['entries'][key]['outputs']), expected.keys())
+        for name, raw in expected.items():
+            self.assertEqual((Path(result['baseline_directory'])/name).read_bytes(), raw)
+            self.assertEqual((self.working/name).exists(), name in submitted)
+
+    def test_renamed_resource_cannot_add_unknown_file_alongside_known_edit_without_primary(self):
+        _, primary = self.rename_help_owner(with_attachment=True)
+        primary.unlink()
+        files = primary.with_suffix('')/'_files'
+        (files/'attachment.bin').write_bytes(b'changed existing')
+        (files/'new.bin').write_bytes(b'unregistered file')
+        with self.assertRaisesRegex(ValueError, 'New companion requires its whole primary'):
+            self.prepare(stored=True)
+
+    def test_renamed_resource_rejects_modified_frozen_companion(self):
+        oid, primary = self.rename_help_owner(with_attachment=True)
+        moves = self.omit_renamed_resource(oid, oid+'.1', primary.parent.parent)
+        attachment = Path(self.basis['baseline_directory'])/next(p for p in moves if p.endswith('attachment.bin'))
+        raw = attachment.read_bytes()
+        attachment.write_bytes(bytes([raw[0]^1])+raw[1:])
+        with self.assertRaisesRegex(ValueError, 'Frozen source file was modified'):
+            self.prepare(stored=True)
 
     def test_renamed_help_cannot_omit_companions_without_its_whole_primary(self):
         _,primary=self.rename_help_owner(with_attachment=True);primary.unlink()
@@ -821,8 +1010,8 @@ class PartialResourceFamilyTests(unittest.TestCase):
             result=execute(driver,*args)
             if args[:2]==('cf','bootstrap'):
                 output=Path(args[3]);replacement=output.with_suffix('.lost.cf')
-                old=ibcmd_backend.read_records(self.cache.load_state()[1],{oid+'.1'})
-                ibcmd_backend.replace_records(output,replacement,old);output.unlink();replacement.rename(output)
+                old=cf_records.read_records(self.cache.load_state()[1],{oid+'.1'})
+                cf_records.replace_records(output,replacement,old);output.unlink();replacement.rename(output)
             return result
         with mock.patch.object(ibcmd_backend.Compiler,'execute',lost):
             with self.assertRaisesRegex(ValueError,'file inventory.*new.bin'):self.prepare()
@@ -936,12 +1125,48 @@ class PartialResourceFamilyTests(unittest.TestCase):
         (self.working/old).write_bytes(b'competing old text')
         with self.assertRaisesRegex(ValueError,'Obsolete resource representation has competing local edits'):self.prepare(stored=True)
 
-    def test_template_rename_can_accompany_a_representation_change(self):
+    def rename_template(self, oid, name):
         from types import SimpleNamespace
         import test_partial_rename
-        oid,_=self.text_template_source();self.initialize(oid);helper=test_partial_rename.PartialRenameTests()
-        helper.case=SimpleNamespace(cache=self.cache,basis=self.basis,coverage=self.coverage,working=self.working)
-        _,path=helper.rename(oid,'RenamedBinaryTemplate')
+
+        self.initialize(oid)
+        helper = test_partial_rename.PartialRenameTests()
+        helper.case = SimpleNamespace(cache=self.cache,basis=self.basis,coverage=self.coverage,working=self.working)
+        return helper.rename(oid, name)[1]
+
+    def test_renamed_html_template_with_only_an_edited_page(self):
+        oid, _ = self.resource.html_template_source(with_attachment=True)
+        declaration = self.rename_template(oid, 'RenamedHtmlTemplate')
+        key = oid+'.0'
+        moves = self.omit_renamed_resource(oid, key, declaration.with_suffix(''))
+        page = next(name for name in moves.values() if name.endswith('/index.html'))
+        raw = b'<html><body>Edited relocated page</body></html>'
+        (self.working/page).write_bytes(raw)
+        dto, compiled = self.prepare(stored=True)
+        self.assertEqual(set(compiled['inherited_relocation_files']), set(moves.values())-{page})
+        self.assertEqual(set(compiled['changed_records']), {oid,key})
+        frozen = Path(self.basis['baseline_directory'])
+        expected = {new:(raw if new==page else (frozen/old).read_bytes()) for old,new in moves.items()}
+        result = self.advance(dto, compiled)
+        for path, content in expected.items():
+            self.assertEqual((Path(result['baseline_directory'])/path).read_bytes(), content)
+
+    def test_renamed_template_retains_omitted_text_stream(self):
+        oid, _ = self.text_template_source()
+        declaration = self.rename_template(oid, 'RenamedTextTemplate')
+        key = oid+'.0'
+        moves = self.omit_renamed_resource(oid, key, declaration.with_suffix(''))
+        version = self.coverage['entries'][key]['version']
+        dto, compiled = self.prepare(stored=True)
+        self.assertEqual(compiled['inherited_relocation_files'], sorted(moves.values()))
+        self.assertEqual(compiled['changed_records'], [oid])
+        self.advance(dto, compiled)
+        self.assertEqual(self.coverage['entries'][key]['version'], version)
+        self.assertEqual(self.coverage['entries'][key]['outputs'], sorted(moves.values()))
+
+    def test_template_rename_can_accompany_a_representation_change(self):
+        oid,_=self.text_template_source()
+        path=self.rename_template(oid,'RenamedBinaryTemplate')
         _,new=self.change_template_type(oid,'BinaryData',b'new binary payload',definition=path.relative_to(self.working).as_posix())
         dto,compiled=self.prepare(stored=True);self.assertEqual(compiled['added_records'],[]);self.assertEqual(compiled['removed_records'],[])
         self.advance(dto,compiled);self.assertIn(new,self.coverage['entries'][oid+'.0']['outputs'])
@@ -1291,7 +1516,10 @@ class PartialResourceFamilyTests(unittest.TestCase):
             self.advance(dto,compiled)
 
     def test_empty_additional_indexes_promote_then_allow_an_owner_metadata_edit(self):
-        oid,name=self.clear_xml_collection(self.resource.index_source);dto,compiled=self.prepare();self.advance(dto,compiled)
+        oid,name=self.clear_xml_collection(self.resource.index_source)
+        dto,compiled=self.prepare(compiler='ibcmd-information-indexes')
+        self.assertEqual(compiled['compiled_information_index_records'],[oid+'.3'])
+        self.advance(dto,compiled)
         path=self.working/self.coverage['objects'][oid]['definition']['path'];raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
         tree[0].find(partial.export.Q+'Properties/'+partial.export.Q+'Comment').text='Metadata after index clear'
         path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8');dto,compiled=self.prepare(compiler='ibcmd-overlay');self.advance(dto,compiled)
@@ -1334,8 +1562,8 @@ class PartialResourceFamilyTests(unittest.TestCase):
         compiled=baseline.run(dict(mode='compile_partial',cache_directory=str(self.cache.directory),baseline_id=self.basis['baseline_id'],
             executable=self.life.request['executable'],output_directory=str(self.life.case.work/'changed-proof')))
         directory=Path(compiled['review_file']).parent;proof=directory/'source-proof.cf';replacement=directory/'changed-source.cf'
-        image=ibcmd_backend.read_records(proof,{oid+'.1c'});rows=native.Parser(image[oid+'.1c'].decode('utf-8-sig')).documents();rows[0][0]=native.atom(999)
-        ibcmd_backend.replace_records(proof,replacement,{oid+'.1c':native.text_bytes(rows)});proof.unlink();replacement.rename(proof)
+        image=cf_records.read_records(proof,{oid+'.1c'});rows=native.Parser(image[oid+'.1c'].decode('utf-8-sig')).documents();rows[0][0]=native.atom(999)
+        cf_records.replace_records(proof,replacement,{oid+'.1c':native.text_bytes(rows)});proof.unlink();replacement.rename(proof)
         review=json.loads(Path(compiled['review_file']).read_text(encoding='utf-8'));review['source_proof']['cf_sha256']=limits.file_digest(proof)
         Path(compiled['review_file']).write_text(json.dumps(review),encoding='utf-8')
         with self.assertRaisesRegex(ValueError,'source proof changed native values'):
@@ -1354,7 +1582,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
                     {oid+'.1c'},self.life.case.work/'rejected-source')
 
     def omit_legacy_representation(self,key):
-        folder=Path(self.basis['manifest_file']).parent;data=json.loads((folder/'coverage.json').read_text(encoding='utf-8'))
+        folder=Path(self.basis['manifest_file']).parent;data=partial.verify(folder,self.basis)
         paths=list(data['entries'][key]['outputs'])
         for name in paths:
             data['files'].pop(name);(folder/'xml'/name).unlink()

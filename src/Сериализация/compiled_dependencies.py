@@ -195,7 +195,10 @@ def references(index,record,body,image,xml,*,check_common_availability=True,nati
         form=native_form_reader.bundle(streams[oid+'.0'])
         if check_common_availability:
             common_form_attributes.verify_xml_paths(xml,form,index)
-        result.update((key,1) for key in form_reference_paths.Resolver(index).bound_links(form,facts.parent_id))
+            if kind=='CommonForm':
+                import compiled_metadata
+                compiled_metadata.verify_foreign_paths(xml,form,index)
+        result.update((key,1) for key in form_reference_paths.Resolver(index).bound_links(form))
         result.update((key,1) for key in common_form_attributes.bound_links(form,index,check_availability=check_common_availability))
         native_types=metadata_type_references.type_ids(form)
         if metadata_type_sets.CONSTANTS_SET in declared:
@@ -207,8 +210,10 @@ def references(index,record,body,image,xml,*,check_common_availability=True,nati
             result.update((key,1) for key in form_attribute_types.dynamic_table_bindings(xml,form,index.metadata_path))
         if metadata_type_sets.REPORT_OBJECT in declared:
             form_attribute_types.verify_report_attributes(xml,form)
-        strong_groups=declared & metadata_type_sets.strong_form_groups()
-        if strong_groups:result.update((key,1) for key in index.object_ids_required(strong_groups))
+        # Concrete generated types bind the stored owner. Only platform
+        # groups need the separate feature-strength profile.
+        strong_types=declared.difference(metadata_type_sets.profile()) | (declared & metadata_type_sets.strong_form_groups())
+        result.update((key,1) for key in index.object_ids_required(strong_types) if key!=oid)
     else:
         declared=metadata_type_references.required(xml,index)
         native_types=metadata_type_references.type_ids(nodes)
@@ -222,8 +227,27 @@ def references(index,record,body,image,xml,*,check_common_availability=True,nati
     return result
 
 
+def check_explicit_type_ids(index,record,previous):
+    """A raw ID supplied by the caller must not bypass named dependency binding."""
+    from collections import Counter
+
+    def explicit(row):
+        if row is None:return Counter()
+        return Counter(compiled_graph.identifier(node.text or '')
+                       for node in row['node'].iter('{'+xml_namespaces.CORE+'}TypeId'))
+
+    target=explicit(record)
+    if not target:return
+    for value in target-explicit(previous):
+        if index.owner_for_generated(value) is None:
+            raise ValueError('Unverified explicit metadata TypeId, supply the qualified type name: '+value)
+
+
 def reconcile(request,change,body,image,previous=None,source_body=None,source_image=None):
     index=request['_compiled_types'];oid=change['object_id'];record=index.inventory[oid]
+    if not record['kind'].endswith('Form'):
+        original=request['_source_types'].inventory[oid] if source_body is not None else None
+        check_explicit_type_ids(index,record,original)
     final=references(index,record,body,image,change['object_xml'],
                      native_feature_owners=request.get('_compiled_native_feature_owners'))
     exact=(common_attribute_references.roles(s.Parser(body.decode('utf-8-sig')).documents())
@@ -234,8 +258,11 @@ def reconcile(request,change,body,image,previous=None,source_body=None,source_im
         validate_surviving_types(old,record)
         managed=references(source,old,source_body,source_image,configuration_export.object_xml(old),
                            check_common_availability=False,native_feature_owners=request.get('_source_native_feature_owners'))
-        for owner in managed:
+        for owner,old_flag in managed.items():
             if owner not in final and result.get(owner) in (0,1):result.pop(owner)
+            elif record['kind'].endswith('Form') and old_flag==1 and final.get(owner)==0:
+                # The last strong use disappeared, e.g. only a button remains.
+                result[owner]=0
     for owner,flag in final.items():
         if flag==1 or owner in exact:result[owner]=flag
         else:result.setdefault(owner,flag)

@@ -8,16 +8,17 @@ from xml.etree.ElementTree import ParseError
 from zlib import error as DeflateError
 
 import commit_artifacts
+from commit_graph_check import IDENTITY
 import configuration_version
 import external_data
 from metadata_identifiers import class_id
 import native_metadata as native
 import repository_metadata
-from repository_objects import MissingSnapshotStream, Q, _element, _value
+from repository_history import History, HistoryStateError, VERSION_LIST, version_filter, version_identities
+from repository_objects import MissingSnapshotStream, Q, _value
 
 
 SOURCE_FIELDS = ('original', 'local', 'version', 'own_version', 'class_id', 'parent_id', 'owner_id', 'name', 'pos')
-IDENTITY = ('class_id', 'parent_id', 'owner_id')
 
 
 def target_state(packet, sources, version, descriptions, states):
@@ -78,6 +79,7 @@ def _retained_records(repository, packet):
 def _verify_native_snapshots(repository, packet, version, descriptions, proofs):
     streams = {oid: {row['name'] for row in proof['streams'] if 'sha256' in row}
                for oid, proof in proofs.items()}
+    written = commit_artifacts.written_stream_versions(packet)
     seen = set()
     try:
         with closing(repository.readback_snapshots(descriptions, version, streams)) as snapshots:
@@ -86,7 +88,8 @@ def _verify_native_snapshots(repository, packet, version, descriptions, proofs):
                     raise ValueError('Unexpected object in readback snapshots')
                 try:
                     commit_artifacts.verify_contents(index,oid,proofs[oid],descriptor_scope=scope,
-                                                     source_metadata_revision=packet.get('source_metadata_revision'))
+                                                     source_metadata_revision=packet.get('source_metadata_revision'),
+                                                     written_versions=written.get(oid))
                 except commit_artifacts.ReadbackMismatch as error:
                     raise NativeReadbackMismatch(oid, error.field, error.stream) from error
                 seen.add(oid)
@@ -134,8 +137,6 @@ def observe_native_readback(repository, packet, version, descriptions):
 
 def verify_commit_history(repository,plan,packet,number):
     """Attribute an observed version to the approved operation after a lost reply."""
-    from repository_history import History,HistoryStateError,version_identities
-
     history=History(repository.session,repository.work)
     rows=history.versions(number,include_file=False)
     if (len(rows)!=1 or rows[0]['user'].lower()!=plan['target']['user_id']
@@ -203,21 +204,8 @@ def _configuration_version(repository, data, descriptions, version, directory):
 
 
 def _versions(repository, number, *, only_labels):
-    def params(root):
-        selector = _element(root, 'filter')
-        for name, value in (('mask', 0), ('beginDate', '0001-01-01T00:00:00'),
-                            ('endDate', '0001-01-01T00:00:00'), ('beginVerNum', number), ('endVerNum', number)):
-            _value(selector, name, value)
-        for name in ('userIDs', 'objRefs'):
-            _element(selector, name)
-        _value(selector, 'recursive', 'false')
-        _value(selector, 'labels', 'true')
-        _value(selector, 'onlyLabels', 'true' if only_labels else 'false')
-        _value(selector, 'configVersion', '')
-        for name in ('externals', 'noExternals'):
-            _element(selector, name)
-
-    response = repository.xml_reply('DevDepot_devDepotVersions', params, authenticated=False)
+    response = repository.xml_reply(VERSION_LIST, lambda root: version_filter(
+        root, number, only_labels=only_labels), authenticated=False)
     for entry in response.findall(f'{Q}versions/{Q}value/{Q}second'):
         info = entry.find(Q + 'info')
         if info is None:
@@ -300,14 +288,16 @@ def verify_source_streams(repository, unresolved, packet, descriptions, version)
         commit_artifacts.fail(f'Missing source snapshot while verifying streams: {min(selected.keys() - found)}')
 
 
-def inspect(open_repository, params, config, work_directory):
+def inspect(open_repository, params, config, work_directory, *, approved_plan=None):
     directory = params['prepared_directory']
     data = commit_artifacts.artifact(directory, params['prepared_sha256'])
     commit_artifacts.compatible(data['binding'], config)
     packet = data['packet']
     strict = params.get('strict_source', True)
     if strict:
-        commit_artifacts.validate_targets(packet)
+        scope = commit_artifacts.reviewed_scope(data)
+        if approved_plan is not None:
+            commit_artifacts.verify_scope(approved_plan, scope)
         unresolved=commit_artifacts.validate_packet_metadata(directory, packet, work_directory)
     repository = open_repository()
     version = repository.session.version()

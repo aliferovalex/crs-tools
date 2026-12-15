@@ -1,4 +1,5 @@
 """Bind support files without materializing them in the working directory."""
+from frozen_inputs import frozen_bytes
 import hashlib
 import mmap
 from pathlib import PureWindowsPath
@@ -8,7 +9,7 @@ from xml.etree import ElementTree as ET
 import zlib
 
 import cf_container
-import ibcmd_backend
+import cf_records
 import native_configuration_reader
 import native_metadata as native
 import native_streams
@@ -126,25 +127,10 @@ def opaque_parent_ids(raw):
     return tuple(sorted(ids))
 
 
-def inflate_chunks(chunks, limit):
-    decoder=zlib.decompressobj(-15)
-    size=0
-    for chunk in chunks:
-        while chunk:
-            block=decoder.decompress(chunk,1024*1024)
-            if decoder.unused_data:
-                raise ValueError('Unexpected data after vendor CF compressed stream')
-            size+=len(block)
-            if size>limit:raise ValueError('Inflated vendor CF exceeds expected size')
-            if block:yield block
-            chunk=decoder.unconsumed_tail
-    if not decoder.eof:raise ValueError('Truncated vendor CF compressed stream')
-
-
 def verify_payload(key, chunks, expected):
     checksum=hashlib.sha256();size=0
     try:
-        for block in inflate_chunks(chunks,expected['bytes']):
+        for block in native.inflate_chunks(chunks,expected['bytes']):
             checksum.update(block);size+=len(block)
     except (ValueError,zlib.error) as error:
         raise ValueError('Invalid compressed vendor CF record '+key+': '+str(error)) from error
@@ -156,7 +142,7 @@ def verify_native(cf, bindings, files, *, list_version=None, opaque_versions=Non
     """Verify the bound payloads against the export using bounded reads."""
     list_key=bindings[LIST_PATH]
     keys={list_key,'versions'} if list_version is not None or opaque_versions else {list_key}
-    records=ibcmd_backend.read_records(cf,keys)
+    records=cf_records.read_records(cf,keys)
     if repository_cache.digest(records[list_key])!=files[LIST_PATH]['sha256']:
         raise ValueError('Exported vendor support list differs from native record: '+list_key)
     if 'versions' in records:
@@ -169,14 +155,14 @@ def verify_native(cf, bindings, files, *, list_version=None, opaque_versions=Non
     if len(bindings)==1 and not opaque_versions:
         return
     with cf.open('rb') as backing,mmap.mmap(backing.fileno(),0,access=mmap.ACCESS_READ) as source:
-        offset=ibcmd_backend.primary_container_offset(source)
+        offset=cf_records.primary_container_offset(source)
         container=cf_container.detect_format(source,offset);container.read(source,offset)
         for key in opaque_versions or ():
             if key not in container.files or not container.files[key].size:
                 raise ValueError('Missing opaque vendor support record: '+key)
         for name,key in bindings.items():
             if name==LIST_PATH:continue
-            inner=inflate_chunks(container.files[key].data,limits.get('cf_bytes'))
+            inner=native.inflate_chunks(container.files[key].data,limits.get('cf_bytes'))
             verify_payload(key,inner,files[name])
 
 
@@ -388,11 +374,10 @@ def submitted_change(data, directory, snapshot, *, frozen=None):
     if unexpected:raise ValueError('Cannot edit vendor support file: '+min(unexpected))
     if LIST_PATH not in names:
         raise ValueError('Cannot edit vendor support file: '+min(changed)+'; missing companion '+LIST_PATH)
-    from partial_compilation import frozen_file
     row=snapshot[LIST_PATH]
     if row['bytes']>limits.get('record_bytes'):
         raise ValueError('Cannot edit vendor support file: '+LIST_PATH)
-    raw=frozen_file(directory,LIST_PATH,row).read_bytes()
+    raw=frozen_bytes(directory,LIST_PATH,row)
     if len(raw)!=row['bytes'] or repository_cache.digest(raw)!=row['sha256']:
         raise ValueError('Submitted vendor support file changed: '+LIST_PATH)
     try:
@@ -407,8 +392,8 @@ def submitted_change(data, directory, snapshot, *, frozen=None):
             import partial_baseline
             oid=data['root_id']
             name=data['objects'][oid]['definition']['path']
-            definition=frozen_file(frozen,name,saved[name])
-            _,list_key=root_identity(partial_baseline.metadata(definition,oid,saved[name]['sha256']))
+            definition=frozen_bytes(frozen,name,saved[name])
+            _,list_key=root_identity(partial_baseline.metadata_xml(definition,oid))
         target=support_bindings(oid,list_key,identity)
         delta=native_delta(source,target,unchanged)
         if delta['added'].keys() & data['entries'].keys():

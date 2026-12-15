@@ -62,6 +62,14 @@ class ResourceReferencesTests(unittest.TestCase):
         raw=('{4,{59,0,'+marker+'},"",{0}}').encode()
         self.assertEqual(dependencies.stream_ids('CommonForm',b'unused',raw),{marker})
 
+    def test_form_dispatch_table_excludes_only_its_event_uuid_slots(self):
+        event='9f2e5ddb-3492-4f5d-8f0d-416b8d1d5c5b'
+        table=f'{{1,{event},"",1,0,{event},0,2,"AfterHandler",1}}'
+        malformed=table.replace('AfterHandler",1','AfterHandler",7')
+        for dispatch,ordinary,expected in ((table,ROLE,{ROLE}),(table,event,{event}),(malformed,ROLE,{event,ROLE})):
+            layout=f'{{4,{{59,{dispatch},{ordinary}}},"",{{0}}}}'.encode()
+            self.assertEqual(dependencies.form_ids(layout),expected)
+
     def test_standalone_decoder_context_uses_one_real_sibling_module_and_prefers_loaded_data(self):
         owner=ROOT;keys={owner+'.f'};available={owner+'.f',owner+'.0',owner+'.6'}
         self.assertEqual(native_streams.decoder_context('Configuration',keys,available,{owner+'.6'}),{owner+'.6'})

@@ -3,7 +3,7 @@ import base64,copy,json,os,re,sys,tempfile,unittest,uuid
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import commit_artifacts,external_data,ibcmd_backend,native_metadata as native
+import commit_artifacts,external_data,cf_records, ibcmd_backend,native_metadata as native
 import packet_builder,partial_baseline as partial,partial_preparation,partial_receipts
 import repository_baseline as baseline,repository_cache,serialization_context as contexts
 
@@ -23,7 +23,7 @@ class NativeIncomingTests(unittest.TestCase):
             source=work/'source.cf';target=work/'target.cf'
             source.write_bytes(base64.b64decode(data['source_cf']));target.write_bytes(base64.b64decode(data['target_cf']))
             root,objects,_=repository_cache.inventory(data['context'])
-            source_image=ibcmd_backend.read_cf(source)
+            source_image=cf_records.read_cf(source)
             state=dict(repository_id=data['repository_id'],root_id=root,repository_version=data['repository_version'],platform=data['platform'],objects=objects)
             generation=cache.publish(source_image,state)['generation']
             basis=baseline.run(dict(mode='initialize',allow_partial=True,cache_directory=str(cache.directory),generation=generation,

@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
 import test_partial_receipts as fixture
-import ibcmd_backend,partial_baseline as partial,partial_refresh as refresh,partial_receipts as receipts
+import cf_records, ibcmd_backend,partial_baseline as partial,partial_refresh as refresh,partial_receipts as receipts
 import repository_baseline as baseline,repository_cache
 
 
@@ -20,7 +20,7 @@ class PartialRefreshTests(unittest.TestCase):
         self.case.advance['executable']=self.case.case.request['executable']
 
     def received(self,opaque=False):
-        image=ibcmd_backend.read_cf(self.case.directory/'compiled.cf');state=copy.deepcopy(self.source.state)
+        image=cf_records.read_cf(self.case.directory/'compiled.cf');state=copy.deepcopy(self.source.state)
         state['repository_version']=str(uuid.uuid4());state['objects'][self.case.oid]['local']=self.case.local
         oid=self.source.missing if opaque else self.root
         image[oid]=b'new concurrent native record';state['objects'][oid]['local']=str(uuid.uuid4())

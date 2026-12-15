@@ -80,7 +80,7 @@ def retain_indexed_files(proof, target):
 
 def compiled_assignment(read, root, name, platform):
     """Resolve the target in the final compiled registry and return the checked slot."""
-    from ibcmd_backend import root_identity
+    from cf_records import root_identity
 
     if str(root_identity(read('root')[1])) != root:
         raise ValueError('Compiler changed the Configuration UUID')
@@ -113,7 +113,7 @@ def compiled_root(read, root, name, platform):
 def bootstrap(execute, args):
     """Apply the native assignment after bootstrap has proved the object identities."""
     from graphical_template_compile import stage
-    from ibcmd_backend import open_cf_records, replace_records
+    from cf_records import open_cf_records, replace_records
 
     platform = str(args[args.index('--platform')+1])
     if not platform_profiles.legacy(platform):
@@ -193,7 +193,8 @@ def staged_index(directory, source, proof, base):
 def indexed_load(execute, directory, output, source, platform, proof):
     """Load the original indexed changes against a private, masked source CF."""
     from graphical_template_compile import stage
-    from ibcmd_backend import CompilationRejected, ExportMismatch, open_cf_records, replace_records
+    from cf_records import open_cf_records, replace_records
+    from ibcmd_backend import CompilationRejected, ExportMismatch
 
     if proof is None:
         return False

@@ -1,10 +1,11 @@
 """Compile whole root resources using an addressed, read-only compiler context."""
+from frozen_inputs import frozen_bytes
 from pathlib import Path
 
 import bootstrap_context
 import export_snapshot
 import external_dependencies
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import module_commit
 from native_content import BoundChanges
 import native_metadata as native
@@ -12,9 +13,7 @@ import native_streams
 import object_changes
 import object_resources
 import partial_baseline
-import partial_compilation
 from partial_resource_files import ROOT_RESOURCE_PLAN,root_resource_inputs,root_resource_requests
-import resource_limits as limits
 import scoped_cf_export
 import standalone_exchange
 import xml_compare
@@ -36,8 +35,8 @@ def compile_members(compiler,platform,work,name,files):
     export_snapshot.write_files(directory,files,exclusive=True)
     candidate=directory.with_suffix('.cf')
     compiler.execute('cf','bootstrap',directory,candidate,'--platform',platform,'--base-free')
-    records,_=ibcmd_backend.record_fingerprints(candidate)
-    return ibcmd_backend.read_records(candidate,records)
+    records,_=cf_records.record_fingerprints(candidate)
+    return cf_records.read_records(candidate,records)
 
 
 def source_members(members,old,versions):
@@ -89,13 +88,12 @@ def read_inputs(context,working,snapshot,slots,feature,removed):
         if existing and existing!={key}:
             raise ValueError('Root resource has no unique native slot: '+rule['path'])
         routes[key]=dict(rule,owner_id=root,kind='Configuration')
-    target={name:partial_compilation.frozen_file(working,name,row).read_bytes()
+    target={name:frozen_bytes(working,name,row)
             for name,row in snapshot.items() if name!=ROOT_RESOURCE_PLAN}
     for route in routes.values():
         if route['codec']=='Module':
             raw=target[route['path']]
-            if len(raw)>limits.get('module_bytes'):raise ValueError('Addressed BSL exceeds module_bytes')
-            module_commit.text(raw.decode('utf-8-sig'))
+            module_commit.addressed_text(raw)
     # One root snapshot must prove the old payload of every stream in the final delta.
     old=context.read((routes.keys()&versions.keys())|removed.keys())
     return routes,target,old,context.encoded[root]
@@ -267,7 +265,7 @@ class CombinedChanges:
             selection.include(standalone_exchange.selector_id(data,selector.text.strip()),'target standalone exchange plan')
 
     def verify(self,candidate,names):
-        compiled=ibcmd_backend.read_records(candidate,names) if self.routes else {}
+        compiled=cf_records.read_records(candidate,names) if self.routes else {}
         return verify_delta(self.request,self.context,self.routes,self.old,self.submitted,self.original,
             compiled,self.clearing,self.expected,self.proof,self.removed)
 

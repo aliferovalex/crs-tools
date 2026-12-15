@@ -108,7 +108,7 @@ def validate_graph(frame, oid, objects, *, allow_bound_dependency=False):
             raise ValueError('Invalid compiled source child identity')
 
 
-def verify_update_owner(frame, oid, objects, root, platform, read_parent):
+def verify_update_owner(frame, oid, objects, root, platform, read_parent, *, include_extension=False):
     """Prove a retained repository owner against the source parent body."""
     m=frame.metadata
     owner=s.val(m[4])
@@ -121,7 +121,7 @@ def verify_update_owner(frame, oid, objects, root, platform, read_parent):
     body=read_parent(parent)
     if kind is None or body is None:
         raise ValueError('Missing native parent for root-owned update')
-    plan=object_view_context.plan(body,parent,kind,platform)
+    plan=object_view_context.plan(body,parent,kind,platform,include_extension=include_extension)
     if not any(row['class_id']==s.val(m[2]) and oid in row['ids'] for row in plan['collections']):
         raise ValueError('Root-owned object is absent from its native parent collection')
 
@@ -159,7 +159,7 @@ def verify_child_delta(source, target, removed, added, moved=()):
         raise ValueError('Root-owned collection changed outside the verified plan')
 
 
-def project_renames(objects, records, source_descriptors):
+def project_renames(objects, records, source_descriptors, *, include_descendants=False):
     """Compute native paths from verified source names and target declarations."""
     result=dict(objects);changed=set();done={}
     def source_descriptor(oid):
@@ -173,20 +173,30 @@ def project_renames(objects, records, source_descriptors):
             if parent!=s.ZERO and s.val(objects[parent][0][2])!=native_configuration_reader.ROOT_CLASS:
                 before=source_descriptor(parent);after=descriptor(parent,seen+(oid,))
                 if before!=after:
-                    if not value.startswith(before):raise ValueError('Unrecognized source descriptor prefix for renamed owner: '+oid)
+                    suffix = s.val(m[2])+'.'+old_name
+                    if value not in (before+suffix, before+'.'+suffix):
+                        raise ValueError('Unrecognized source descriptor prefix for renamed owner: '+oid)
                     value=after+value[len(before):]
             if name!=old_name:
-                if not value.endswith(old_name):raise ValueError('Unrecognized source descriptor for renamed object: '+oid)
+                if not old_name or value.rpartition('.')[2]!=old_name:
+                    raise ValueError('Unrecognized source descriptor for renamed object: '+oid)
                 value=value[:-len(old_name)]+name
         done[oid]=value
-        if oid in records:
+        if oid in records or include_descendants and value!=old_value:
             header=list(m);header[9]=s.atom(name,True);header[15]=s.atom(value,True)
             result[oid]=[header,*objects[oid][1:]]
             if name!=old_name or value!=old_value:changed.add(oid)
         return value
-    for oid in records:
+    for oid in (objects if include_descendants else records):
         if oid in objects:descriptor(oid)
     return result,changed
+
+
+def apply_projected_identity(header, target):
+    """Apply name and path together after stream assembly has restored source fields."""
+    if any(s.val(header[i]) != s.val(target[i]) for i in (1, 2, 3, 4)):
+        raise ValueError('Projected object identity differs from packet header: '+s.val(header[1]))
+    header[9], header[15] = copy.deepcopy((target[9], target[15]))
 
 
 def implicit_owner_forms(candidates, objects, projected, changed, source_descriptors):
@@ -297,11 +307,12 @@ def require_native_paths(required, form, type_id):
         raise ValueError('Compiled form is missing a native reference path, aggregate or indexed binding')
 
 
-def foreign_indexed_paths(root, main, index, owner, type_name):
-    """Validate indexed paths whose main object belongs to a different owner."""
+def foreign_field_paths(root, main, index, owner, type_name):
+    """Prove crossings and indexed paths on a separately stored main object."""
     prefix=main.get('name','')+'.'
     paths=['Object.'+node.text[len(prefix):] for node in root.iter(FORM+'DataPath')
-           if node.text and node.text.startswith(prefix) and '[' in node.text]
+           if node.text and node.text.startswith(prefix)
+           and ('[' in node.text or '.' in node.text[len(prefix):])]
     if not paths:
         return set()
     import form_attribute_types,form_reference_paths
@@ -314,17 +325,18 @@ def foreign_indexed_paths(root, main, index, owner, type_name):
     for path in paths:
         binding=resolver.named_binding(fields,path,owner,columns=columns)
         if binding:
-            result.add(binding[0])
+            result.add(binding.components)
             continue
         collection=path.split('[',1)[0]
-        if collection in fields or fields.resolves(collection,table=True):
+        if (collection in fields or fields.resolves(collection,table=True) or
+                any(path.startswith(key+'.') for key in fields.references.keys()|fields.self_references)):
             raise ValueError('Compiled form references an unavailable final DataPath: '+prefix+path.removeprefix('Object.'))
     return result
 
 
-def verify_indexed_paths(xml, form, index):
-    """Check identifiable main collections of a form with no native owning object."""
-    if '[' not in xml:
+def verify_foreign_paths(xml, form, index):
+    """Check a common form against its registered main object."""
+    if 'DataPath' not in xml:
         return
     import form_attribute_types
     root,scopes=xml_namespaces.parse(xml)
@@ -334,7 +346,7 @@ def verify_indexed_paths(xml, form, index):
         alias=form_attribute_types.single_reference_type(main.find(FORM+'Type'),scopes)
         if alias in index.aliases:
             type_id,owner=index.aliases[alias]
-            needed=foreign_indexed_paths(root,main,index,owner,alias)
+            needed=foreign_field_paths(root,main,index,owner,alias)
             require_native_paths(needed,form,type_id)
 
 
@@ -362,7 +374,7 @@ def validate_form_paths(xml, owner, kind, *, index=None, parent=None, native_for
             common=common_form_attributes.declared_bindings(root,main[0],None,index,type_owner)
             common_form_attributes.verify(common,native_form,type_id)
             if type_owner in getattr(index,'inventory',{}):
-                needed=foreign_indexed_paths(root,main[0],index,type_owner,key)
+                needed=foreign_field_paths(root,main[0],index,type_owner,key)
                 require_native_paths(needed,native_form,type_id)
             return key,type_id
     paths = native_form_reader.object_paths(owner, kind)
@@ -396,7 +408,7 @@ def validate_form_paths(xml, owner, kind, *, index=None, parent=None, native_for
             indexed_columns=form_attribute_types.additional_column_bindings(main[0],paths)
         binding=resolver.named_binding(paths,path,parent,columns=indexed_columns)
         if binding:
-            required_bindings.add(binding[0])
+            required_bindings.add(binding.components)
             continue
         raise ValueError('Compiled form references an unavailable final DataPath: ' + value)
     require_native_paths(required_bindings,native_form,paths.main_types[key])
@@ -580,6 +592,15 @@ def content(request, change, objects, before, after, *, form_module_edit=None):
         xml = change.get('_form_interface', change.get('form_xml'))
         validate_form_interface(xml,owner,kind,after[name],request,parent=parent)
         storage = serialization_context.storage(request,'Oversized form storage')
-        docs[0][14] = metadata_references.form_relations(xml,request,parent,relations,before[name],storage,target_raw=after[name])
+        source_xml=None
+        if '_xml_inputs' in request:
+            import configuration_export
+
+            _,source_files,source_inventory,_=request['_xml_inputs'][0]
+            record=source_inventory[oid]
+            if record['path'][:-4]+'/Ext/Form.xml' in source_files:
+                source_xml=configuration_export.form_xml(record,source_files)
+        docs[0][14] = metadata_references.form_relations(xml,request,parent,relations,before[name],storage,
+            target_raw=after[name],form_id=oid,source_xml=source_xml)
     names={key for key in before.keys()|after.keys() if key.startswith(oid+'.')}
     return native_content.compiled_stream_changes(docs,frame.saved,after[oid],oid,before,after,names,platform=platform)

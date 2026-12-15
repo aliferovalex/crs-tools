@@ -239,6 +239,21 @@ def stage_form_order(text):
     return _stage_element_order(text,root,moves) if moves else text
 
 
+def stage_form_layout(path,raw):
+    """Stage an equivalent managed form with the compiler's XML spelling."""
+    if opaque_companion(path):
+        return raw
+    try:
+        ordered=stage_form_order(raw.decode('utf-8')).encode('utf-8')
+        root,scopes=xml_namespaces.parse(ordered.decode('utf-8-sig'))
+    except (UnicodeError,ElementTree.ParseError):
+        return raw
+    if root.tag!=FORM+'Form' or not known_version(root):
+        return raw
+    staged=indent_element_containers(ordered,root,scopes=scopes)
+    return staged if file_equal(path,raw,staged,document_form_defaults=False) else raw
+
+
 def stage_form_source(path,raw):
     """Present a whole equivalent Form.xml in the spelling ibcmd recognises."""
     from form_standard_pictures import compiler_source
@@ -460,12 +475,40 @@ def stage_metadata_layout(path, raw, *, xdto_types=False, child_groups=False):
     if staged != raw:
         raw = staged
         root, _ = xml_namespaces.parse(raw.decode('utf-8-sig'))
+    staged=indent_element_containers(raw,root)
+    return staged if file_equal(path,raw,staged,document_form_defaults=False) else raw
+
+
+def redundant_namespace_edits(raw,root,scopes,spans):
+    """Only remove actual declarations whose binding is inherited unchanged."""
+    for parent in root.iter():
+        for node in parent:
+            local=scopes.declarations[node]
+            if not local:
+                continue
+            redundant={b'xmlns'+(b':'+prefix.encode('utf-8') if prefix else b'')
+                       for prefix,uri in local.items() if scopes[parent].get(prefix)==uri}
+            if not redundant:
+                continue
+            start=spans[node][0]
+            begin=XML_TAG_NAME.match(raw,start).end()
+            end=XML_START_TAG.match(raw,start).end()
+            for attr in XML_ATTRIBUTE.finditer(raw,begin,end):
+                if attr[1] in redundant:
+                    left=attr.start()
+                    while left>begin and raw[left-1] in b' \t\r\n':
+                        left-=1
+                    yield left,attr.end(),b''
+
+
+def indent_element_containers(raw,root,*,scopes=None,selected=None):
+    """Stage structural whitespace and, when requested, inherited bindings in one pass."""
     spans = element_spans(raw, root, set(root.iter()))
-    edits = []
+    edits = [] if scopes is None else list(redundant_namespace_edits(raw,root,scopes,spans))
 
     def indent(node, depth, preserve=False):
-        preserve = node.get(XML_SPACE, 'preserve' if preserve else 'default') == 'preserve'
-        if len(node) and not preserve:
+        preserve = node.get(XML_SPACE, 'preserve' if preserve else 'default') != 'default'
+        if len(node) and not preserve and (selected is None or node in selected):
             start, end = spans[node]
             cursor = XML_START_TAG.match(raw, start).end()
             gaps = []
@@ -491,8 +534,7 @@ def stage_metadata_layout(path, raw, *, xdto_types=False, child_groups=False):
         parts.extend((raw[cursor:start], replacement))
         cursor = end
     parts.append(raw[cursor:])
-    staged = b''.join(parts)
-    return staged if file_equal(path, raw, staged, document_form_defaults=False) else raw
+    return b''.join(parts)
 
 
 def _stage_element_order(text,root,moves):

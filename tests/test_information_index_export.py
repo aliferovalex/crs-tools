@@ -24,7 +24,7 @@ import compiled_graph
 import compiled_image
 import configuration_export
 import agent_partial
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import projected_index_export
 import metadata_context
 import native_collections
@@ -65,7 +65,7 @@ class InformationRegisterIndexTests(unittest.TestCase):
         self.source.write_bytes(zlib.decompress(base64.b64decode(fixture['cf_zlib'])))
 
     def test_native_reader_matches_designer_and_rejects_an_unknown_selector(self):
-        records = ibcmd_backend.read_records(self.source, {self.oid, self.key})
+        records = cf_records.read_records(self.source, {self.oid, self.key})
         owner = dict(kind='InformationRegister', owner_id=self.oid, name='CRSAPI_TestInformationRegister')
         result = projected_index_export.render(owner, records[self.oid], records[self.key], '2.21')
         self.assertTrue(xml_compare.file_equal(self.relative, self.expected, result))
@@ -100,7 +100,7 @@ class InformationRegisterIndexTests(unittest.TestCase):
         path, key = owner['path'], owner['owner']+owner['suffix']
         source = self.work/'native-indexes.cf'
         source.write_bytes(zlib.decompress(base64.b64decode(fixture['cf_zlib'])))
-        image = ibcmd_backend.read_cf(source)
+        image = cf_records.read_cf(source)
         document, = native.Parser(image[key].decode('utf-8-sig')).documents()
         selected = [entry for entry in document[1][1:] if native.val(entry[2][4]) in ('ProbeNumber','ProbeDeletionMark')]
         document[1] = [native.atom(len(selected)), *selected]
@@ -108,7 +108,7 @@ class InformationRegisterIndexTests(unittest.TestCase):
         removed = {row['owner']+row['suffix'] for kind, row in fixture['owners'].items() if kind != 'Document'}
         compact_image = compiled_image.install_versioned_streams(
             image, {key:native.text_bytes([document])}, {key:str(uuid4())}, removed=removed)
-        ibcmd_backend.write_cf(compact, compact_image)
+        cf_records.write_cf(compact, compact_image)
 
         config = dict(compiler=dict(backend='ibcmd',executable=executable,base_cf=str(source)))
         with ibcmd_backend.Compiler(config) as tool:
@@ -145,8 +145,8 @@ class InformationRegisterIndexTests(unittest.TestCase):
         source.write_bytes(zlib.decompress(base64.b64decode(fixture['cf_zlib'])))
         compiler_config = dict(backend='ibcmd', executable=executable, base_cf=str(source))
         target = self.work / 'reference'
-        image = ibcmd_backend.read_cf(source)
-        root = str(ibcmd_backend.root_identity(image['root']))
+        image = cf_records.read_cf(source)
+        root = str(cf_records.root_identity(image['root']))
         versions = repository_cache.versions(image['versions'])
         with ibcmd_backend.Compiler(dict(compiler=compiler_config)) as tool:
             report = tool.export_configuration(source, target, self.platform, indexed=True)
@@ -285,11 +285,11 @@ class InformationRegisterIndexTests(unittest.TestCase):
         index_file.unlink()
         self.assertTrue(xml_compare.file_equal(self.relative, self.expected, (target / self.relative).read_bytes()))
 
-        image = ibcmd_backend.read_cf(self.source)
+        image = cf_records.read_cf(self.source)
         versions = repository_cache.versions(image['versions'])
         _, _, records, _ = configuration_export.inventory(target, file_backed=True)
         objects = self.descriptors(image, records, versions)
-        root = str(ibcmd_backend.root_identity(image['root']))
+        root = str(cf_records.root_identity(image['root']))
         snapshots = [snapshot(oid, objects[oid], image[oid],
                      {native.val(key): image[native.val(key)] for key in objects[oid][0][11][1::2]})
                      for oid in (root, self.oid)]
@@ -357,13 +357,13 @@ class InformationRegisterIndexTests(unittest.TestCase):
             tool.export_configuration(self.source,reference,self.platform)
         records=configuration_export.inventory(reference)[2]
         declaration=records[self.oid]['path']
-        root=str(ibcmd_backend.root_identity(ibcmd_backend.read_records(self.source,{'root'})['root']))
+        root=str(cf_records.root_identity(cf_records.read_records(self.source,{'root'})['root']))
         for mode,scenario in product(('full','partial','addressed'),('rename','edit-index','replace-uuid')):
             with self.subTest(mode=mode,scenario=scenario):
                 edit=scenario=='edit-index'
                 replace_uuid=scenario=='replace-uuid'
                 stream_changed=edit or replace_uuid
-                image=ibcmd_backend.read_cf(self.source)
+                image=cf_records.read_cf(self.source)
                 versions=repository_cache.versions(image['versions'])
                 original_index,=native_resource_references.additional_index_rows(image[self.key])
                 objects=self.descriptors(image,records,versions)
@@ -424,7 +424,7 @@ class InformationRegisterIndexTests(unittest.TestCase):
                     packet=lifecycle_fixtures.packet_objects(dto)
                     exported=(Path(compiled['review_file']).parent/'submitted'/self.relative).read_bytes()
                     if not stream_changed:
-                        saved=ibcmd_backend.read_records(compiled['compiled_cf'],{self.key,'versions'})
+                        saved=cf_records.read_records(compiled['compiled_cf'],{self.key,'versions'})
                         self.assertEqual(saved[self.key],image[self.key])
                         self.assertEqual(repository_cache.versions(saved['versions'])[self.key],versions[self.key])
                 else:
@@ -453,10 +453,10 @@ class InformationRegisterIndexTests(unittest.TestCase):
         with ibcmd_backend.Compiler(dict(compiler=compiler)) as tool:
             tool.export_configuration(self.source, target, self.platform)
         _, _, records, _ = configuration_export.inventory(target, file_backed=True)
-        native_image = ibcmd_backend.read_cf(self.source)
+        native_image = cf_records.read_cf(self.source)
         index = native_image[self.key]
         versions = repository_cache.versions(native_image['versions'])
-        root = str(ibcmd_backend.root_identity(native_image['root']))
+        root = str(cf_records.root_identity(native_image['root']))
 
         for scenario in ('replace-index', 'add-index', 'create-register'):
             image = dict(native_image)
@@ -616,13 +616,13 @@ class InformationRegisterIndexTests(unittest.TestCase):
         fixture, indexed, cleared = self.recorder_capture()
         oid, relative = fixture['owner'], fixture['path']
         key = oid + '.3'
-        records = ibcmd_backend.read_records(indexed, {oid, key})
+        records = cf_records.read_records(indexed, {oid, key})
         owner = dict(kind='InformationRegister', owner_id=oid, name='CRSMode7')
         rendered = projected_index_export.render(owner, records[oid], records[key], '2.21')
         self.assertTrue(xml_compare.file_equal(relative, fixture['indexes_xml'].encode('utf-8'), rendered))
         rows = native_resource_references.additional_index_rows(records[key])
         self.assertEqual([row.indexed_fields[-1] for row in rows], [-2, -3, -5, -4])
-        raw = ibcmd_backend.read_records(cleared, {key})[key]
+        raw = cf_records.read_records(cleared, {key})[key]
         self.assertEqual(native_resource_references.additional_index_rows(raw), [])
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
@@ -631,8 +631,8 @@ class InformationRegisterIndexTests(unittest.TestCase):
         executable = os.environ['CRS_IBCMD_TEST_EXE']
         oid, relative = fixture['owner'], fixture['path']
         key = oid + '.3'
-        image = ibcmd_backend.read_cf(indexed)
-        cleared_image = ibcmd_backend.read_records(cleared, {oid, key})
+        image = cf_records.read_cf(indexed)
+        cleared_image = cf_records.read_records(cleared, {oid, key})
         self.assertEqual(cleared_image[oid], image[oid])
         empty_stream = cleared_image[key]
         requested = b'<AdditionalIndexes xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.21"/>'
@@ -641,7 +641,7 @@ class InformationRegisterIndexTests(unittest.TestCase):
         with ibcmd_backend.Compiler(dict(compiler=compiler)) as tool:
             tool.export_configuration(indexed, target, self.platform)
         _, _, records, _ = configuration_export.inventory(target, file_backed=True)
-        root = str(ibcmd_backend.root_identity(image['root']))
+        root = str(cf_records.root_identity(image['root']))
 
         versions = repository_cache.versions(image['versions'])
         objects = self.descriptors(image, records, versions)
@@ -663,7 +663,7 @@ class InformationRegisterIndexTests(unittest.TestCase):
         empty_source = dict(image)
         empty_source[key] = empty_stream
         empty_versions = dict(versions)
-        cleared_versions = ibcmd_backend.read_records(cleared, {'versions'})['versions']
+        cleared_versions = cf_records.read_records(cleared, {'versions'})['versions']
         empty_versions[key] = repository_cache.versions(cleared_versions)[key]
         empty_objects = self.descriptors(empty_source, records, empty_versions)
         _, empty_rows, _ = repository_cache.inventory(context(empty_objects))
@@ -728,7 +728,7 @@ class InformationRegisterIndexTests(unittest.TestCase):
         replaced = source.with_suffix('.tampered.cf')
         bad_index = index.replace(b'ProbeCompositeIndex', b'TamperedIndex')
         self.assertNotEqual(bad_index, index)
-        ibcmd_backend.replace_records(source, replaced, {self.key: bad_index})
+        cf_records.replace_records(source, replaced, {self.key: bad_index})
         replaced.replace(source)
         review_file = Path(compiled['review_file'])
         review = json.loads(review_file.read_text(encoding='utf-8'))

@@ -43,7 +43,7 @@ def allocate(request,change,objects,image,root_saved,inventory,*,class_inventory
     names=native_streams.select(m,image)
     if form:
         if oid+'.0' not in image:raise ValueError('Created managed form has no interface stream')
-        native_form_reader.interface(image[oid+'.0'])
+        native_form_reader.interface(change.get('_form_layout',image[oid+'.0']))
     if packed_streams is not None:
         return native_content.compiled_stream_updates(docs,copy.deepcopy(docs),raw,oid,
             {name:image[name] for name in names},packed_versions=True,packed_updates=packed_streams,
@@ -52,16 +52,19 @@ def allocate(request,change,objects,image,root_saved,inventory,*,class_inventory
         packed_versions=repository_metadata.revision(root_saved[0])=='6',platform=request['platform'])
 
 
-def finalize(request,change,entry):
+def finalize(request,change,entry,*,weak_owners=None):
     if change['kind'].endswith('Form'):
         parent=s.val(entry.docs[0][3])
         reader=native_references.catalog(request)
         identity=next(row for row in reader.targets.targets if row.object_id==parent)
         owner=s.Parser(reader.load(identity,label='Form owner').body.decode('utf-8-sig')).documents()[0]
-        raw=next(s.inflate(value) for name,value in entry.streams if name==change['object_id']+'.0')
+        raw=change.get('_form_layout')
+        if raw is None:
+            raw=next(s.inflate(value) for name,value in entry.streams if name==change['object_id']+'.0')
         kind='CommonForm' if change['kind']=='CommonForm' else change['kind'][:-4]
         compiled_metadata.validate_form_interface(change['form_xml'],owner,kind,raw,request,parent=parent)
-        entry.docs[0][14]=metadata_references.form_relations(change['form_xml'],request,parent,{parent:1},target_raw=raw)
+        entry.docs[0][14]=metadata_references.form_relations(change['form_xml'],request,parent,{parent:1},
+            target_raw=raw,weak_owners=weak_owners,form_id=change['object_id'])
         return entry
     if '_compiled_types' in request:
         image={change['object_id']:entry.body}

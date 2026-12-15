@@ -337,9 +337,12 @@ class RepositoryObjects:
         if self.session.version() != expected:
             raise ValueError('Repository changed during object read')
 
+    def depot_identifiers(self, *, include_root=True):
+        from repository_cache import depot_identifiers
+        return depot_identifiers(self._xml(DEPOT_INFO).read_text(encoding='utf-8-sig'), include_root=include_root)
+
     def repository_id(self):
-        from repository_cache import identity
-        return identity(dict(repository_info=self._xml(DEPOT_INFO).read_text(encoding='utf-8-sig')))
+        return self.depot_identifiers(include_root=False)[0]
 
     def review_target(self, profile):
         return dict(profile=profile, url=self.session.url, repository=self.session.alias,
@@ -362,6 +365,21 @@ class RepositoryObjects:
         from metadata_context import read_context_file
         path = self.work / 'graph.bin'
         return read_context_file(path, self.download_context(version, path))
+
+    def context_delta(self, base, version, number):
+        from metadata_context import delta_objects, guid
+
+        base = guid(base)
+        self.check_version(version)
+        path = self.work / 'context-delta.bin'
+        with storage_decoder(path,context=True,context_target=(number,version)) as (write,proof):
+            self.session.receive(UPDATE_INFO,write,lambda params:_value(params,'verID',base))
+        try:
+            self.check_version(version)
+            objects = delta_objects(FileStorage(path)) if proof['bytes'] else {}
+            return objects, proof['removed'], proof['bytes']
+        finally:
+            path.unlink(missing_ok=True)
 
     def download_version(self, version, path):
         path = Path(path)

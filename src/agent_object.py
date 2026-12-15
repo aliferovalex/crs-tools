@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from uuid import UUID
 
 from agent_preparation import HistoricalRestoreError,publish_packet
-from agent_reports import publish_review,text_diff
+from agent_reports import publish_review,sparse_files,text_diff
 import export_snapshot,native_streams,object_commit,partial_baseline
 import metadata_identifiers,native_metadata,repository_metadata
 import metadata_type_references,metadata_references,xml_namespaces,xml_compare
@@ -119,7 +119,7 @@ def prepare(params,config,reader,checker,*,restored_from=None,restore_ids=()):
 
 def _prepare(params,config,reader,checker,packet_output,*,restored_from=None,restore_ids=()):
     directory=Path(params['directory']);snapshot=partial_baseline.scan(directory)
-    documents=[];metadata_count=0
+    documents={};metadata_count=0
     for name in snapshot:
         if not xml_compare.xml_source_file(name):continue
         text=(directory/name).read_text(encoding='utf-8-sig')
@@ -127,28 +127,38 @@ def _prepare(params,config,reader,checker,packet_output,*,restored_from=None,res
         root,scopes=xml_namespaces.parse(text)
         if root.tag=='{'+xml_namespaces.MD+'}MetaDataObject':
             metadata_count+=1
-        documents.append((text,root,scopes))
+        documents[name]=(text,root,scopes)
     compiled_inputs=params.keys()&{'form_cf','resource_cf'}
     form_files=native_streams.managed_form_files(snapshot,allow_module_only=not compiled_inputs)
+    template_files=native_streams.template_files(snapshot)
+    xdto_files=native_streams.xdto_schema_files(snapshot)
     donor_input=compiled_inputs=={'form_cf'} and form_files and not restored_from
-    form_probe=None
+    source_probe=None
     scoped_form_files=False
-    if not (compiled_inputs or restored_from) and form_files:
+    scoped_resource=None
+    if not (compiled_inputs or restored_from) and (form_files or template_files or xdto_files):
         oid=params['object_id']
-        form_probe=reader(dict(snapshot_ids=[oid],streams=[],include_context=False))
-        packed=native_metadata.decode_storage(form_probe['snapshots'][oid])
+        source_probe=reader(dict(snapshot_ids=[oid],streams=[],include_context=False))
+        packed=native_metadata.decode_storage(source_probe['snapshots'][oid])
         header,_=native_metadata.read_record(packed,12)
         metadata=repository_metadata.documents(header,oid)[0]
         kind=metadata_identifiers.class_labels().get(native_metadata.val(metadata[2]),'')
-        scoped_form_files=kind.endswith('Form') and repository_metadata.revision(metadata)=='6'
-    lifecycle=not donor_input and (bool(metadata_count or compiled_inputs) or ROOT_RESOURCE_PLAN in snapshot or ROOT_COLLECTION_PLAN in snapshot or bool(root_resource_inputs(snapshot))
+        revision_six=repository_metadata.revision(metadata)=='6'
+        scoped_form_files=form_files and kind.endswith('Form') and revision_six
+        if revision_six and (template_files and kind.endswith('Template') or xdto_files and kind=='XDTOPackage'):
+            import external_data
+            import object_xml_changes
+
+            (_,_,body,_),=external_data.iter_native(packed,{oid},partial_externals=True)
+            scoped_resource=object_xml_changes.adopted_resource_codec(kind,oid,native_metadata.inflate(body))
+    lifecycle=not (donor_input or scoped_resource) and (bool(metadata_count or compiled_inputs) or ROOT_RESOURCE_PLAN in snapshot or ROOT_COLLECTION_PLAN in snapshot or bool(root_resource_inputs(snapshot))
                or (not scoped_form_files and (native_streams.standalone_module_group(snapshot)
                    or any(native_streams.standalone_input(name) for name in snapshot))))
     names=set()
     # Whole declarations and explicit root plans use lifecycle ownership checks
     # and selected resources. Scoped all-asset export is unnecessary even
     # for one form or one ordinary object with BSL/Help/templates.
-    for text,root,scopes in (() if lifecycle else documents):
+    for text,root,scopes in (() if lifecycle else documents.values()):
         for node in root.iter():
             if node.tag in ('{http://v8.1c.ru/8.1/data/core}Type','{http://v8.1c.ru/8.1/data/core}TypeSet'):
                 value=metadata_type_references.declared_type(node,scopes)
@@ -159,22 +169,25 @@ def _prepare(params,config,reader,checker,packet_output,*,restored_from=None,res
     # The scoped reader accepts at most 255 names. Large whole files use the
     # coherent graph and lazy addressed source reads instead of inheriting
     # that transport selection limit as a compiler/preparation restriction.
-    append = None
+    compact_additions = None
     if ROOT_COLLECTION_PLAN in snapshot and not (compiled_inputs or restored_from):
         import root_append
 
-        append = root_append.candidate(directory/ROOT_COLLECTION_PLAN, documents, snapshot)
+        compact_additions = root_append.candidate(directory/ROOT_COLLECTION_PLAN, documents, snapshot)
     scoped_donor=False
-    if append:
-        checked=checker(params['object_id'])
-        scoped=reader(dict(snapshot_ids=[params['object_id']],streams=[],include_context=False,
-                           include_inventory=True,expected_repository_version=checked['repository_version']))
-        if (scoped['repository_id'],scoped['repository_version'],scoped['repository_version_after'])!=(
-                checked['repository_id'],checked['repository_version'],checked['repository_version']):
+    if compact_additions is not None:
+        from repository_objects import public_description
+
+        root=params['object_id']
+        scoped=reader(dict(snapshot_ids=[root],streams=[],include_context=False,include_inventory=True))
+        if scoped['repository_version_after']!=scoped['repository_version']:
             raise ValueError('Repository changed before compact root preparation')
         if scoped['platform']!=config['platform']:raise ValueError('Compact root context belongs to another platform')
-        current=dict(checked,repository=scoped['repository'],inventory=scoped['inventory'],
-                     snapshots=list(scoped['snapshots'].values()),descriptions={},context_unavailable=False)
+        if (set(scoped['snapshots'])!={root} or set(scoped['descriptions'])!={root}
+                or scoped['inventory'].get(root)!=scoped['descriptions'][root]):
+            raise ValueError('Inconsistent compact root source')
+        current=dict(scoped,description=public_description(scoped['descriptions'][root]),
+                     snapshots=[scoped['snapshots'][root]],descriptions={},context_unavailable=False)
     elif lifecycle or len(names)>255:
         graph=reader(dict(snapshot_ids=[],streams=[]));checked=checker(params['object_id'])
         if (graph['repository_id'],graph['repository_version'],graph['repository_version_after'])!=(checked['repository_id'],checked['repository_version'],checked['repository_version']):
@@ -184,13 +197,20 @@ def _prepare(params,config,reader,checker,packet_output,*,restored_from=None,res
     else:
         selection=dict(object_id=params['object_id'],format='xml',scoped=True,context_names=sorted(names))
         if donor_input:selection['managed_form_stream_only']=True
+        if scoped_resource=='Template':
+            import xml_metadata_references
+
+            primary=next((path for path in snapshot if path.endswith('/Ext/Template.xml')),None)
+            if primary is not None:
+                selection['template_providers']=xml_metadata_references.template_providers(
+                    (directory/primary).read_text(encoding='utf-8-sig'))
         current=reader(selection)
         scoped_donor=bool(donor_input and current['snapshots'])
-    if form_probe is not None:
-        if (form_probe['repository_version']!=form_probe['repository_version_after']
+    if source_probe is not None:
+        if (source_probe['repository_version']!=source_probe['repository_version_after']
                 or (current['repository_id'],current['repository_version'],current['repository'],config['platform'])!=(
-                    form_probe['repository_id'],form_probe['repository_version'],form_probe['repository'],form_probe['platform'])):
-            raise ValueError('Repository changed after checking the form metadata revision')
+                    source_probe['repository_id'],source_probe['repository_version'],source_probe['repository'],source_probe['platform'])):
+            raise ValueError('Repository changed after checking the addressed metadata revision')
     if config.get('repository') is not None and config['repository']!=current['repository']:raise ValueError('Addressed repository alias differs from profile')
     options=dict(object_id=params['object_id'],expected_version=params['expected_version'],sources=current,
         directory=str(directory),platform=config['platform'],executable=config['ibcmd'],
@@ -199,13 +219,25 @@ def _prepare(params,config,reader,checker,packet_output,*,restored_from=None,res
     if scoped_donor:options['_scoped_form_donor']=True
     if restored_from is not None:
         options['_historical_resource_removals']=restore_stream_proofs(restored_from,'resource_removals')
+        entries = restored_from.get('objects')
+        if entries is None:
+            # A single-object receipt carries the UUID in the request only.
+            entries = [dict(restored_from, object_id=params['object_id'])]
+        options['_historical_removed_files'] = {
+            (row['object_id'], path)
+            for row in entries
+            for path in row.get('file_inventory', {}).get('removed', ())
+        }
 
     def fetcher(ids,streams):
         if 'inventory' in current:
             raise object_bootstrap.ContextRequired('Compact root preparation requires additional source metadata')
         return reader(dict(snapshot_ids=ids,streams=streams,include_context=False,
                            expected_repository_version=current['repository_version']))
-    try:result=object_commit.prepare(options,fetcher=fetcher)
+    try:
+        if compact_additions and not compact_additions.isdisjoint(current['inventory']):
+            raise object_bootstrap.ContextRequired('A proposed branch contains an existing repository UUID')
+        result=object_commit.prepare(options,fetcher=fetcher)
     except object_bootstrap.ContextRequired:
         if current.get('context') is not None:raise
         graph=reader(dict(snapshot_ids=[],streams=[]))
@@ -238,8 +270,6 @@ def _prepare(params,config,reader,checker,packet_output,*,restored_from=None,res
     if result['has_changes']:
         path=publish_packet(output,result,current['repository_id'],result['source_descriptions'],config)
         originals=result['source_files'].keys()|result['review'].get('unavailable_source_xml',{}).keys()
-        files=[dict(path=name,action='modify' if name in originals else 'create') for name in result['review']['changed_files']]
-        files.extend(dict(path=name,action='delete') for name in result['review'].get('deleted_files',[]))
-        review.update(packet_file=path,files=files)
+        review.update(packet_file=path,files=sparse_files(result['review'],originals))
     publish_review(output,review)
     return review

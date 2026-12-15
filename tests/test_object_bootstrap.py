@@ -3,7 +3,7 @@ import base64,copy,json,os,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import commit_artifacts,ibcmd_backend,metadata_identifiers,native_metadata as native,object_commit
+import commit_artifacts,cf_records,metadata_identifiers,native_metadata as native,object_commit
 import object_bootstrap,partial_compilation,repository_cache
 import resource_limits
 import xml_namespaces,metadata_structure
@@ -24,7 +24,7 @@ class ObjectBootstrapTests(unittest.TestCase):
         selected={self.oid};parent=native.val(self.model.objects[self.oid][0][3])
         while parent!=native.ZERO:selected.add(parent);parent=native.val(self.model.objects[parent][0][3])
         self.model.sources['snapshots']=[encoded for encoded in self.model.sources['snapshots'] if native.val(native.Parser(native.read_record(native.decode_storage(encoded),12)[0].decode('utf-8-sig')).documents()[0][1]) in selected]
-        self.image=ibcmd_backend.read_cf(self.model.work/'source.cf');self.calls=[]
+        self.image=cf_records.read_cf(self.model.work/'source.cf');self.calls=[]
         self.name=next(name for name in self.model.original if name.endswith('.xml') and '/Ext/' not in name)
         self.path=self.model.directory/self.name
         self.inline=test_partial_inline.PartialInlineTests();self.inline.case=self.model
@@ -83,7 +83,7 @@ class ObjectBootstrapTests(unittest.TestCase):
 
     def test_add_attribute_compiles_without_base_cf_and_builds_one_packet(self):
         self.inline.add_attribute()
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('No complete source CF')):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('No complete source CF')):
             result=self.prepare()
         self.assertEqual(result['changed_ids'],[self.oid]);self.assertFalse(result['new_ids'] or result['removed_ids'])
         self.assertIn(self.inline.feature,result['verification'][0]['features'])
@@ -95,7 +95,7 @@ class ObjectBootstrapTests(unittest.TestCase):
 
     def test_complete_and_lazy_sources_share_the_same_bootstrap_and_packet_contents(self):
         self.inline.add_attribute()
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('No complete source CF')):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('No complete source CF')):
             complete=self.prepare();saved=self.model.sources['snapshots'];self.model.sources['snapshots']=[]
             try:lazy=self.prepare()
             finally:self.model.sources['snapshots']=saved
@@ -122,7 +122,8 @@ class ObjectBootstrapTests(unittest.TestCase):
         targets=set(sorted(reader.objects.keys()-{self.oid,reader.root})[:3])
         self.assertEqual(len(targets),3)
 
-        def plan(body,key,kind,platform,*,relations):
+        def plan(body,key,kind,platform,*,relations,include_extension):
+            self.assertFalse(include_extension)
             self.assertEqual(relations,native.metadata_relations(reader.objects[key][0][14]))
             return dict(references=targets if key==self.oid else {self.oid})
 

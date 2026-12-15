@@ -30,7 +30,10 @@ Q = export_coverage.Q
 XR = export_coverage.XR
 INLINE_DATA_OWNERS = {'Catalog','Document','DataProcessor','Report','InformationRegister','AccumulationRegister',
                       'AccountingRegister','CalculationRegister','BusinessProcess','ExchangePlan','Task'}
+REGISTER_FIELD_OWNERS={'InformationRegister','AccumulationRegister','AccountingRegister','CalculationRegister'}
+REGISTER_FIELDS=('Attribute','Dimension','Resource')
 ADOPTED_INLINE_DATA_COLLECTIONS = {
+    **dict.fromkeys(REGISTER_FIELD_OWNERS,REGISTER_FIELDS),
     'BusinessProcess': ('Attribute','TabularSection'),
     'Catalog': ('Attribute','TabularSection'),
     'DataProcessor': ('Attribute','TabularSection'),
@@ -154,25 +157,32 @@ def editable_inline_data(kind,before,after):
 
 
 def retained_adopted_rows(before,after,source_scopes,target_scopes,groups):
-    """Identify native rows or table shells that must survive own data changes."""
+    """Identify native rows or table shells that must survive inline data changes."""
     belonging=Q+'Properties/'+Q+'ObjectBelonging'
     if not groups or before.findtext(belonging)!='Adopted':
         return {}
+    registration_changes=before.tag.removeprefix(Q) in REGISTER_FIELD_OWNERS
     return {group:entries for group in groups
-            if (entries:=retained_adopted_entries(before,after,source_scopes,target_scopes,group))}
+            if (entries:=retained_adopted_entries(
+                before,after,source_scopes,target_scopes,group,registration_changes=registration_changes))}
 
 
-def retained_adopted_entries(before,after,source_scopes,target_scopes,group):
+def retained_adopted_entries(before,after,source_scopes,target_scopes,group,*,registration_changes=False):
     belonging=Q+'Properties/'+Q+'ObjectBelonging'
+    original,target=({compiled_graph.identifier(child.get('uuid')):child
+                      for child in owner.findall(Q+'ChildObjects/'+Q+group)} for owner in (before,after))
     old,new=(
-        {compiled_graph.identifier(child.get('uuid')):child for child in owner.findall(Q+'ChildObjects/'+Q+group)
+        {oid:child for oid,child in entries.items()
          if any(item.findtext(belonging) not in (None,'Own') for item in child.iter() if 'uuid' in item.attrib)}
-        for owner in (before,after))
+        for entries in (original,target))
     error='Adopted inline declarations must be retained for own data changes: '+group
     if old.keys()!=new.keys():
-        raise ValueError(error)
+        if not registration_changes or (old.keys()^new.keys()) & (original.keys()&target.keys()):
+            raise ValueError(error)
     retained={}
     for key,left in old.items():
+        if key not in new:
+            continue
         right=new[key]
         prior,next_value=(xml_compare.canonical(node,scopes) for node,scopes in
                           ((left,source_scopes),(right,target_scopes)))
@@ -247,23 +257,30 @@ def project_adopted_inline_data(before,after,oid,kind,name,platform):
         return after
     omitted={child for group,entries in retained.items() for child in right.findall(Q+'ChildObjects/'+Q+group)
              if compiled_graph.identifier(child.get('uuid')) in entries}
-    children=right.find(Q+'ChildObjects')
+    return omit_child_objects(after,root,right.find(Q+'ChildObjects'),omitted)
+
+
+def omit_child_objects(raw,root,children,omitted):
+    """Omit selected entries while retaining the surrounding XML."""
+    if not omitted:
+        return raw
     if (children is not None and omitted==set(children) and not children.attrib
             and not (children.text or '').strip() and all(not (child.tail or '').strip() for child in omitted)):
         # The compiler compares its export byte-for-byte, including the empty collection.
-        start,end=xml_compare.element_spans(after,root,{children})[children]
-        opening=xml_compare.XML_START_TAG.match(after,start).group()
-        return after[:start]+opening[:-1].rstrip()+b'/>'+after[end:]
-    for start,end in sorted(xml_compare.element_spans(after,root,omitted).values(),reverse=True):
-        after=after[:start]+after[end:]
-    return after
+        start,end=xml_compare.element_spans(raw,root,{children})[children]
+        opening=xml_compare.XML_START_TAG.match(raw,start).group()
+        return raw[:start]+opening[:-1].rstrip()+b'/>'+raw[end:]
+    for start,end in sorted(xml_compare.element_spans(raw,root,omitted).values(),reverse=True):
+        raw=raw[:start]+raw[end:]
+    return raw
 
 
 def verified_data_collections(documents,groups,expected,layout,oid,kind):
+    """Validate native collection shapes and compare identities when a declaration is available."""
     xml_kind=metadata_structure.xml_name(kind)
     if xml_kind in native_object_reader.DOCUMENT_COLLECTION_CHILDREN:
         _,group,rows=native_object_reader.document_collection_rows(documents,oid,xml_kind)
-        if tuple(rows)!=expected:
+        if expected is not None and tuple(rows)!=expected:
             raise ValueError('Native extension inline data order or identities differ from the whole declaration: '+oid)
         return {name:group for name in groups}
     supported=set(data_collections(kind))
@@ -277,9 +294,9 @@ def verified_data_collections(documents,groups,expected,layout,oid,kind):
                                                     command_collections=commands,structured_collections=structured))
     except (ValueError,TypeError,IndexError,AttributeError):
         raise ValueError('Unsupported native extension inline data layout: '+oid) from None
-    if set(observed)!=set(expected) or len(observed)!=len(expected):
+    if expected is not None and (set(observed)!=set(expected) or len(observed)!=len(expected)):
         raise ValueError('Native extension inline data identities differ from the whole declaration: '+oid)
-    if structured.keys()==supported and tuple(observed)!=expected:
+    if expected is not None and structured.keys()==supported and tuple(observed)!=expected:
         raise ValueError('Native extension inline data order differs from the whole declaration: '+oid)
     template=None
     result={}
@@ -368,17 +385,19 @@ def merge_adopted_rows(source,target,group,retained,rule=None,*,order=None,colum
 
 
 def install_adopted_inline_data(source_body,compiled_body,before,after,oid,kind,name,platform,*,compiled_xml,
-                                compiled_own=False,required=True):
-    """Keep the original adopted body outside the verified compiled child rows."""
+                                compiled_own=False,required=True,keep_compiled_owner=False):
+    """Merge verified child rows while retaining the selected owner body."""
     ((_,left_scopes,left),(_,right_scopes,right))=(declaration(raw,oid,kind,name) for raw in (before,after))
     eligible=editable_inline_data(kind,left,right)
-    changed=changed_data(kind,left,right,left_scopes,right_scopes,groups=eligible)
-    if not changed:
+    groups=eligible if keep_compiled_owner else changed_data(kind,left,right,left_scopes,right_scopes,groups=eligible)
+    if not groups:
         if required:
             raise ValueError('Missing adopted inline data change: '+oid)
         return source_body
-    retained=retained_adopted_rows(left,right,left_scopes,right_scopes,changed)
+    retained=retained_adopted_rows(left,right,left_scopes,right_scopes,groups)
     compiled=tuple(native.Parser(raw.decode('utf-8-sig')).documents() for raw in (source_body,compiled_body))
+    register=kind in REGISTER_FIELD_OWNERS
+    render_body=native.matching_body_writer(source_body,compiled[0]) if register else native.text_bytes
     binding=left.findtext(Q+'Properties/'+Q+'ExtendedConfigurationObject')
     original_binding,compiled_binding=(native_object_reader.extension_registration_target(
         compiled_graph.common_identity(body,oid,name)) for body in compiled)
@@ -386,19 +405,27 @@ def install_adopted_inline_data(source_body,compiled_body,before,after,oid,kind,
         raise ValueError('Compiled inline data changed the adoption binding: '+oid)
     layout=data_layout(kind,platform)
     _,_,compiled_node=declaration(compiled_xml,oid,kind,name)
-    left_rows,right_rows=(verified_data_collections(body,changed,inline_features(node,data_collections(kind)),layout,oid,kind)
+    left_rows,right_rows=(verified_data_collections(body,groups,inline_features(node,data_collections(kind)),layout,oid,kind)
                          for body,node in zip(compiled,(left,compiled_node)))
+    output_rows=right_rows if keep_compiled_owner else left_rows
     projected=compiled_xml!=after
-    for group in changed:
+    for group in groups:
         rule=layout.get('structured_collections',{}).get(group)
         entries=right.findall(Q+'ChildObjects/'+Q+group)
-        order=tuple(compiled_graph.identifier(child.get('uuid')) for child in entries) if compiled_own or projected and rule else None
+        keep=retained.get(group,{})
+        order=(tuple(compiled_graph.identifier(child.get('uuid')) for child in entries)
+               if register or compiled_own or projected and rule else None)
         column_orders=None
         if compiled_own and group=='TabularSection':
             column_orders={compiled_graph.identifier(table.get('uuid')):inline_features(table,('Attribute',)) for table in entries}
-        left_rows[group][1:]=merge_adopted_rows(left_rows[group],right_rows[group],group,retained.get(group,{}),rule,
-                                               order=order,column_orders=column_orders)
-    return native.text_bytes(compiled[0])
+        output_rows[group][1:]=merge_adopted_rows(left_rows[group],right_rows[group],group,keep,rule,
+                                                 order=order,column_orders=column_orders)
+        if register:
+            from extension_property_states import restore_inherited_register_rows
+
+            restore_inherited_register_rows(output_rows[group][2:],entries,layout['register_adoption'],group,oid,
+                                            retained=keep)
+    return render_body(compiled[1] if keep_compiled_owner else compiled[0])
 
 
 def verify_enum_values(documents, expected, layout, oid):
@@ -447,12 +474,13 @@ def transfer_common_properties(retained,compiled,before_xml,after_xml,oid,kind,n
     if not slots:
         return retained
     target,donor=(native.Parser(raw.decode('utf-8-sig')).documents() for raw in (retained,compiled))
+    render_body=native.matching_body_writer(retained,target)
     common,updated=(compiled_graph.common_identity(body,oid,name) for body in (target,donor))
     for field,slot in slots.items():
         if min(len(common),len(updated))<=slot:
             raise ValueError(f'Unsupported extension {field} layout: {oid}')
         common[slot]=updated[slot]
-    return native.text_bytes(target)
+    return render_body(target)
 
 
 def changes(before_xml, after_xml, oid, name, kind, fields, collections=(), *, masked_fields=(), assignments=None,
@@ -591,23 +619,14 @@ def mask_registration(node,collection):
 
 def preserve_report_layout(old_body, new_body, definition, oid):
     """Keep the verified empty 8.5 auxiliary variant form slot on an existing report."""
-    profile=native_form_roles.profiles()['Report']
     role='AuxiliaryVariantForm'
-    group,slot=profile['properties'][role]
     texts=(old_body.decode('utf-8-sig'),new_body.decode('utf-8-sig'))
     old,new=(native.Parser(text).documents() for text in texts)
-    for docs in (old,new):
-        if (len(docs)!=1 or not isinstance(docs[0],list) or len(docs[0])!=profile['body_size']
-                or not isinstance(docs[0][0],native.Atom) or docs[0][0].quoted
-                or native.val(docs[0][0])!=profile['body_version'] or not isinstance(docs[0][group],list)):
-            return None
-    previous,target=old[0][group],new[0][group]
-    if len(previous)!=slot+1 or len(target)!=slot:
+    layout=native_form_roles.report_variant_layout(old,new)
+    if layout is None:
         return None
+    previous,target,slot=layout
     source_marker,target_marker=previous[0],target[0]
-    if (not all(isinstance(marker,native.Atom) and not marker.quoted for marker in (source_marker,target_marker))
-            or native.val(source_marker)!=profile['header_version'] or native.val(target_marker)!='19'):
-        return None
     _,_,node=declaration(definition,oid,'Report',None)
     properties=Q+'Properties/'
     fields=node.findall(properties+Q+role)
@@ -644,7 +663,7 @@ def scalar_value(value, rule, field):
 
 
 def verify(before_xml, after_xml, old_body, new_body, oid, name, kind, platform, *,
-           collections=None, assignments=None, masked_fields=()):
+           collections=None, assignments=None, masked_fields=(), package_presence=None):
     layout=data_layout(kind,platform) if kind in DATA_OWNERS else (
         native_object_profiles.layout(kind,platform)
         if kind in {'CommonModule','Enum','DocumentNumerators','ChartOfAccounts'}|OWN_PROPERTY_PROFILES|METHOD_HANDLER_OWNERS|STRING_PROPERTY_OWNERS else {})
@@ -659,8 +678,16 @@ def verify(before_xml, after_xml, old_body, new_body, oid, name, kind, platform,
         fields.update(ROOT_SCALARS)
     if kind=='Language':
         fields.add('LanguageCode')
+    if kind in ('CommonTemplate','Template'):
+        fields.add('TemplateType')
     resource_state_edit=None
-    if kind=='Task' or b'PropertyState' in before_xml or b'PropertyState' in after_xml:
+    if package_presence is not None:
+        import extension_property_states
+
+        resource_state_edit=extension_property_states.mask_xdto_schema_edit(
+            (before_xml,after_xml),(old_body,new_body),oid,name,kind,package_presence)
+        before_xml,after_xml,old_body,new_body=resource_state_edit
+    elif kind=='Task' or b'PropertyState' in before_xml or b'PropertyState' in after_xml:
         import extension_property_states
 
         property_kind=metadata_structure.xml_name(kind)
@@ -676,9 +703,14 @@ def verify(before_xml, after_xml, old_body, new_body, oid, name, kind, platform,
         if member_type_edits:
             (before_xml,old_body),(after_xml,new_body)=extension_member_types.mask_verified_edit(
                 (before_xml,after_xml),(old_body,new_body),kind,platform,declarations,member_type_edits)
+    external_field_edits={}
+    if kind=='Table':
+        import extension_grouped_properties
+
+        before_xml,after_xml,external_field_edits=extension_grouped_properties.field_edits(before_xml,after_xml)
     definition, edits, enum, data_groups, data_features, commands, retained = changes(before_xml,after_xml,oid,name,kind,fields,collections or (),
                                  masked_fields=masked_fields,assignments=assignments,
-                                 verified_resource_states=resource_state_edit is not None or bool(member_type_edits))
+                                 verified_resource_states=resource_state_edit is not None or bool(member_type_edits or external_field_edits))
     if kind in OWN_PROPERTY_PROFILES and (scalars.keys()|localized.keys())&edits.keys() and definition.findtext(
             Q+'Properties/'+Q+'ObjectBelonging') not in (None,'Own'):
         raise ValueError(f'{kind} properties require an own declaration: {oid}')
@@ -705,6 +737,14 @@ def verify(before_xml, after_xml, old_body, new_body, oid, name, kind, platform,
     if 'Comment' in edits and min(len(old_common),len(new_common))<=COMMON_PROPERTY_SLOTS['Comment']:
         raise ValueError('Unsupported extension comment layout: '+oid)
     for field,(old,new) in edits.items():
+        if field=='TemplateType':
+            if definition.findtext(Q+'Properties/'+Q+'ObjectBelonging') not in (None,'Own'):
+                raise ValueError('TemplateType edit requires an own extension template: '+oid)
+            previous,current=(native_streams.template_content_field(kind,documents) for documents in (before,after))
+            if tuple(native_streams.TEMPLATE_TYPES.get(native.val(atom)) for atom in (previous,current))!=(old,new):
+                raise ValueError('Compiled extension body differs from the declared TemplateType: '+oid)
+            current.value=previous.value
+            continue
         if field=='Synonym':
             verified_synonym(new_common,new,oid)
             new_common[COMMON_PROPERTY_SLOTS[field]]=verified_synonym(old_common,old,oid)
@@ -834,6 +874,10 @@ def verify(before_xml, after_xml, old_body, new_body, oid, name, kind, platform,
                 fields=native_object_reader.functional_option_fields(documents,oid,kind)
                 for field in masked_fields:
                     fields[native_object_reader.FUNCTIONAL_OPTION_FIELDS[kind][field]]=native.atom(0)
+    if kind=='Table' and definition.findtext(Q+'Properties/'+Q+'ObjectBelonging')=='Adopted':
+        extension_grouped_properties.align_registration_order(before,after,oid,name,platform)
+        if external_field_edits:
+            extension_grouped_properties.verify_field_edits(before,after,external_field_edits,platform)
     if [native.render(row) for row in before] != [native.render(row) for row in after]:
         raise ValueError('Compiled extension body changed outside verified properties: '+oid)
     return data_features

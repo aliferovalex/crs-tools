@@ -1,5 +1,6 @@
 """Compile selected owner properties while retaining other native fields."""
 
+from frozen_inputs import frozen_bytes
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -161,8 +162,6 @@ def plan(oid, definition, before, after):
 
 
 def workspace_plan(data, frozen, owners, expected):
-    from partial_compilation import frozen_file
-
     edits = {}
     for oid in owners:
         definition = data['objects'][oid]['definition']
@@ -171,7 +170,7 @@ def workspace_plan(data, frozen, owners, expected):
         path = definition['path']
         if path not in expected:
             return {}
-        original = frozen_file(frozen, path, data['files'][path]).read_bytes()
+        original = frozen_bytes(frozen, path, data['files'][path])
         edit = plan(oid, definition, original, expected[path])
         if edit is None:
             return {}
@@ -249,7 +248,7 @@ def verify(source, target, edit):
 
 def compile_records(compiler, data, platform, source, edits):
     import bootstrap_context
-    import ibcmd_backend
+    import cf_records, ibcmd_backend
     import repository_cache
 
     root = data['root_id']
@@ -264,17 +263,17 @@ def compile_records(compiler, data, platform, source, edits):
         directory, candidate = Path(temporary)/'source', Path(temporary)/'owner.cf'
         ibcmd_backend.write_bootstrap_source(directory, files)
         compiler.execute('cf','bootstrap',directory,candidate,'--platform',platform,'--base-free')
-        compiled = ibcmd_backend.read_records(candidate, set(edits) | {'versions'})
+        compiled = cf_records.read_records(candidate, set(edits) | {'versions'})
     updates = {oid: transplant(source[oid], compiled[oid], edit) for oid, edit in edits.items()}
     return updates, repository_cache.versions(compiled['versions'])
 
 
 def compile_cf(compiler, data, platform, source, output, entries, edits):
-    import ibcmd_backend
+    import cf_records, ibcmd_backend
     import repository_cache
 
-    original = ibcmd_backend.read_records(source, set(edits) | {data['root_id'], 'versions'}, expected_names=entries)
+    original = cf_records.read_records(source, set(edits) | {data['root_id'], 'versions'}, expected_names=entries)
     updates, versions = compile_records(compiler, data, platform, original, edits)
     updates['versions'] = ibcmd_backend.updated_record_versions(original['versions'],
         repository_cache.version_bytes(versions), updates)
-    ibcmd_backend.replace_records(source, output, updates, expected_source=entries, file_backed=True)
+    cf_records.replace_records(source, output, updates, expected_source=entries, file_backed=True)

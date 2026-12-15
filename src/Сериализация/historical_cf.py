@@ -6,7 +6,7 @@ import tempfile
 
 import external_data
 from file_exchange import storage_decoder
-import ibcmd_backend
+import cf_records
 from native_storage_file import FileStorage, publish_new
 from repository_cache import _inventory, version_image
 from repository_history import HistoryStateError, version_identities
@@ -41,7 +41,7 @@ def export(history, number, output_file, *, expected_version_id=None):
             raise ValueError('Historical archive root differs from its receipt')
         image, packed_streams = version_image(index, root, records, objects, row['platform'])
         candidate = working / 'archive.cf'
-        ibcmd_backend.write_cf(candidate, image, file_backed=True, packed_members=packed_streams)
+        cf_records.write_cf(candidate, image, file_backed=True, packed_members=packed_streams)
         result = dict(file=str(target), sha256=resource_limits.file_digest(candidate), bytes=candidate.stat().st_size,
                       version=number, repository_version=version_id, root_id=root, objects=len(objects))
         history.check_version_identities(versions, first=number, last=number)

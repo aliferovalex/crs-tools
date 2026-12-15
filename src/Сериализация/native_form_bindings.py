@@ -66,7 +66,7 @@ def attach_types(paths,owner,kind):
     return paths
 
 
-def inline_fields(owner,groups,seen):
+def inline_fields(owner,groups,seen,*,slots=None):
     """Read measured inline groups within one field namespace."""
     names=set()
     for group in groups:
@@ -79,6 +79,7 @@ def inline_fields(owner,groups,seen):
             name=s.val(common[2]);oid=str(uuid.UUID(s.val(common[1][2])))
             if not re.fullmatch(r'[^\W\d]\w{0,79}',name,re.UNICODE) or name.casefold() in names or oid==s.ZERO or oid in seen:raise ValueError('Duplicate or invalid register field identity')
             names.add(name.casefold());seen.add(oid)
+            if slots is not None:slots[oid]=group['slot']
             yield name,oid,pattern
 
 
@@ -87,7 +88,7 @@ def register_fields(paths,owner,kind):
     profile=owners()[kind];seen=set();names=set()
     for check in profile.get('mode_checks',[]):
         if not matches(owner,[check]):raise ValueError('Unsupported register binding mode')
-    for name,oid,pattern in inline_fields(owner,profile['inline_groups'],seen):
+    for name,oid,pattern in inline_fields(owner,profile['inline_groups'],seen,slots=paths.inline_slots):
         names.add(name.casefold());key='Object.'+name
         paths[key]=[s.atom(2),[s.atom(1)],[s.atom(0),s.atom(oid)]]
         paths.set_value_type(key,pattern)

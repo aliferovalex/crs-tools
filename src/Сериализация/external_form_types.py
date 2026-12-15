@@ -30,19 +30,19 @@ def external(value):
     return value is not None and value.startswith('cfg:ExternalDataSource') and references.reference_definition(value)[0] in KINDS
 
 
-def project(text, resolve):
-    """Keep the original whole form for verification, stage only known type names."""
-    if 'ExternalDataSource' not in text:
+def project(text, resolve, *, accepts=external):
+    """Keep the original XML for verification, stage only known type names."""
+    if accepts is external and 'ExternalDataSource' not in text:
         return text
     root,scopes = xml_namespaces.parse(text)
-    if root.tag != Q+'Form':
+    if root.tag != Q+'Form' and (accepts is external or root.tag!='{'+xml_namespaces.MD+'}MetaDataObject'):
         return text
     changed = False
     for node in root.iter():
         if node.tag not in (CORE+'Type',CORE+'TypeSet'):
             continue
         value = references.declared_type(node,scopes)
-        if external(value):
+        if accepts(value):
             node.tag = TYPE_ID
             node.text = resolve(value)
             changed = True
@@ -128,7 +128,7 @@ def recover_addressed(raw, stream, image, root, platform):
 
 def supplement(source, directory, platform, report, *, indexed):
     from calculation_form_export import replace_index
-    from ibcmd_backend import open_cf_records, root_identity
+    from cf_records import open_cf_records, root_identity
 
     entries = report.get('export',{}).get('storage',{}).get('entries',())
     if not any(path.startswith('ExternalDataSources/') for row in entries for path in row.get('outputs',())):

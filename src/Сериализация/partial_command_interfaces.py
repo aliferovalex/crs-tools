@@ -1,11 +1,12 @@
 """Supply verified native references to the stock command-interface compiler."""
 
+from frozen_inputs import frozen_bytes
 from collections import defaultdict
 from pathlib import PurePosixPath
 from xml.etree import ElementTree as ET
 
 import configuration_export
-import ibcmd_backend
+import cf_records
 import metadata_identifiers
 import native_metadata as native
 import native_owner_paths
@@ -75,7 +76,7 @@ def stationary_inline_renames(data, target, prior):
 
 
 def renamed_inline_selectors(data, target, source, platform, raw, files, selectors, pending):
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         bindings = partial_resource_files.inline_root_commands(
             data,read,platform,raw,{value for code,value in selectors if code==0},set(),{})
     original = {(row['owner_id'],row['name']):value for value,row in bindings.items()}
@@ -143,7 +144,7 @@ def project_renamed_selectors(data, target, source, platform, key, raw, files, r
         edits.append((node,attribute,name+separator+command,slot,oid,codes))
     if not (edits or inline):
         return raw
-    links,commands = native_resource_references.command_interface_slots(ibcmd_backend.read_records(source,{key})[key])
+    links,commands = native_resource_references.command_interface_slots(cf_records.read_records(source,{key})[key])
     if inline:
         edits.extend(renamed_inline_selectors(data,target,source,platform,raw,files,commands,inline))
     for node,attribute,name,slot,oid,codes in edits:
@@ -157,19 +158,27 @@ def project_renamed_selectors(data, target, source, platform, key, raw, files, r
     return xml_namespaces.render(root,text,scopes).encode('utf-8')
 
 
+def stored_command(selector):
+    """Resolve the compiler action for a common or standard stored command."""
+    parts=selector.split('.')
+    if len(parts)==2 and parts[0]=='CommonCommand':
+        return (*parts,0)
+    if len(parts)==4 and parts[2]=='StandardCommand':
+        code=STANDARD_CODES.get(parts[0],{}).get(parts[3])
+        if code is not None:
+            return parts[0],parts[1],code
+    return None
+
+
 def stored_bindings(data,read,platform,names):
     """Match typed references by exact native class and registered path."""
     wanted=defaultdict(dict);kinds=set()
     for slot,selector in names:
         parts=selector.split('.')
         if slot=='Command':
-            if len(parts)==2 and parts[0]=='CommonCommand':
-                kind,name=parts;code=0
-            elif len(parts)==4 and parts[2]=='StandardCommand':
-                kind,name,_,command=parts
-                code=STANDARD_CODES.get(kind,{}).get(command)
-                if code is None:continue
-            else:continue
+            command=stored_command(selector)
+            if command is None:continue
+            kind,name,code=command
             path=configuration_export.folder(kind)+'/'+name+'.xml'
             proof=dict(slot=slot,codes=[code])
         else:
@@ -274,7 +283,7 @@ def opaque_registered_routes(data,paths,source,platform):
             if row['definition'] is None and row['class_id'] in classes]
     if not chains:return {}
     result={};matched=set()
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         for oid,kind,name,declaration in native_owner_paths.declarations(data,read,platform,chains,definitions,
                 label='Command interface'):
             suffix,=(suffix for suffix,rule in native_streams.routes(kind).items() if rule['codec']=='CommandInterface')
@@ -299,8 +308,6 @@ def opaque_routes(data,paths,source,platform):
 
 
 def routes(data,frozen,working,snapshot,source,platform,additions,opaque=None):
-    from partial_compilation import frozen_file
-
     if source is None:return {}
     hidden=any(row['definition'] is None for row in data['objects'].values())
     root=data['root_id']
@@ -313,8 +320,8 @@ def routes(data,frozen,working,snapshot,source,platform,additions,opaque=None):
         if route['codec']!='CommandInterface' or path not in snapshot or (route['owner_id']==root and not hidden):continue
         previous=data['files'].get(path)
         if previous is not None and snapshot[path]['sha256']==previous['sha256']:continue
-        old=frozen_file(frozen,path,previous).read_bytes() if previous is not None else None
-        target=frozen_file(working,path,snapshot[path]).read_bytes()
+        old=frozen_bytes(frozen,path,previous) if previous is not None else None
+        target=frozen_bytes(working,path,snapshot[path])
         if old is None or not xml_compare.file_equal(path,old,target):candidates[key]=(route,old,target)
     return prove_routes(data,source,platform,candidates)
 
@@ -325,7 +332,7 @@ def prove_routes(data,source,platform,candidates):
     hidden=any(row['definition'] is None for row in data['objects'].values())
     root=data['root_id']
     result={}
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         for key,(route,old,target) in candidates.items():
             original={}
             if hidden and old is not None:
@@ -365,7 +372,7 @@ def verify_bindings(data,target_data,source,target,platform,plans,objects,projec
     result=[]
     for coverage,cf,context,side in ((data,source,objects,'before'),(target_data,target,projected,'after')):
         owners={};named={};confirmed=set()
-        with ibcmd_backend.open_cf_records(cf,file_backed=True) as read:
+        with cf_records.open_cf_records(cf,file_backed=True) as read:
             for key,plan in plans.items():
                 if not plan[side]:continue
                 links,selectors=native_resource_references.command_interface_slots(read(key)[1])

@@ -3,6 +3,7 @@ import copy
 import hashlib
 from dataclasses import dataclass
 
+import compiled_metadata
 import configuration_commit
 import configuration_export
 import extension_image
@@ -39,12 +40,14 @@ class ModuleInventoryEdit:
 
 
 def changed_files(before, after, changes, bindings, *, object_records=(), resource_streams=(), unchanged_source_streams=(),
-                  rebound_bodies=(), renamed_command_modules=None, lifecycle_owners=(),
+                  rebound_bodies=(), renamed_command_modules=None, reused_command_modules=None, lifecycle_owners=(),
                   projected_reference_files=(), renames=None, reference_bodies=()):
     """Tie both directions of the XML diff to the verified native delta."""
     paths={name for name in before.keys() | after.keys()
            if not configuration_export.file_equal(name,before,after)}
     added,removed=set(changes['added']),set(changes['removed'])
+    resource_owners={key.partition('.')[0] for key in added|removed
+                     if resource_streams and resource_streams.get(key)=='RawBinary'}
     if any('.' not in key for key in (added | removed)-set(object_records)):
         raise ValueError('Extension preparation cannot add or remove stored objects')
     names=set(changes['changed']) | added | removed
@@ -52,14 +55,41 @@ def changed_files(before, after, changes, bindings, *, object_records=(), resour
     if not renames and bool(paths)!=bool(names):
         raise ValueError('Extension XML and native changes disagree')
     renamed_command_modules=renamed_command_modules or {}
+    reused_command_modules=reused_command_modules or {}
     explained=set(projected_reference_files)
-    explained.update(old for old,_ in renamed_command_modules.values())
-    explained.update(new for key,(_,new) in renamed_command_modules.items() if key not in names)
+    for path,(old,new) in reused_command_modules.items():
+        location=native_streams.module_source_path(path)
+        if (not location or not location[2] or old==new or path not in before or path not in after
+                or path in explained):
+            raise ValueError('Invalid reoccupied command module path: '+path)
+        for side,key,events in ((0,old,removed),(1,new,added)):
+            if key in events:
+                if bindings.get(key)!=[path]:
+                    raise ValueError('Reoccupied command module differs from its export: '+key)
+            elif key not in renamed_command_modules or renamed_command_modules[key][side]!=path:
+                raise ValueError('Reoccupied command module has no verified transition: '+key)
+        paths.add(path)
+    for key,(old,new) in renamed_command_modules.items():
+        if old not in before or new not in after or key in added or key in removed:
+            raise ValueError('Renamed command module is not present in both snapshots: '+key)
+        edited=not configuration_export.file_equal(new,before,after,before_name=old)
+        if edited!=(key in names) or (edited and bindings.get(key)!=[new]):
+            raise ValueError('Renamed command module disagrees with its native delta: '+key)
+        # Both endpoints may be occupied by different commands in the other snapshot.
+        if old not in after:
+            explained.add(old)
+        paths.add(new)
+        if not edited:
+            explained.add(new)
     bodies={}
     modules={}
     module_paths=set()
     for key in sorted(names):
         selected=paths.intersection(bindings[key])
+        for path in selected & reused_command_modules.keys():
+            previous,current=reused_command_modules[path]
+            if key!=(previous if key in removed else current):
+                raise ValueError('Competing command module binding: '+path)
         if key in renames:
             path=renames[key]['path']
             if bindings[key]!=[path] or path not in before or path not in after:
@@ -72,7 +102,7 @@ def changed_files(before, after, changes, bindings, *, object_records=(), resour
             continue
         if key in unchanged_source_streams and not selected:
             continue
-        if (key in rebound_bodies or key in lifecycle_owners or key in reference_bodies) and not selected:
+        if (key in rebound_bodies or key in lifecycle_owners or key in reference_bodies or key in resource_owners) and not selected:
             path,=bindings[key]
             if '.' in key or not path.endswith('.xml') or path not in before or path not in after:
                 raise ValueError('Extension body change requires a whole declaration: '+key)
@@ -83,7 +113,7 @@ def changed_files(before, after, changes, bindings, *, object_records=(), resour
         if key in resource_streams:
             explained.update(selected)
             continue
-        if selected & module_paths:
+        if (selected & module_paths)-reused_command_modules.keys():
             raise ValueError('Extension module inventory file has competing native bindings: '+key)
         location=native_streams.module_source_path(next(iter(selected))) if len(selected)==1 and '.' in key else None
         embedded=location is not None and location[2] is not None
@@ -95,13 +125,14 @@ def changed_files(before, after, changes, bindings, *, object_records=(), resour
             update=key not in added and key not in removed
             previous_path=renamed_command_modules[key][0] if key in renamed_command_modules else path
             current=key not in removed
+            reused=path in reused_command_modules
             if (location is None or location[1]==native_streams.FORM_MODULE_SUFFIX.lstrip('/')
-                    or (previous_path in before,path in after)!=(not add,current)):
+                    or (not reused and (previous_path in before,path in after)!=(not add,current))):
                 raise ValueError('Extension module file inventory differs from the native delta: '+path)
             owner=location[0]
             if owner not in before or owner not in after:
                 raise ValueError('Extension module requires an existing owner declaration: '+path)
-            if path in explained:
+            if path in explained and not reused:
                 raise ValueError('Extension module inventory file has competing native bindings: '+path)
             module_paths.add(path)
             files=after if current else before
@@ -155,7 +186,7 @@ def verify_stream_changes(oid, kind, before, after, *, body=None, checked_relati
             continue
         if role=='template-content':
             template_type=extension_lifecycle.verify_template_body(kind,body)
-            if template_type in extension_resource_relations.TEMPLATE_TYPES and not checked_relations:
+            if template_type in extension_resource_relations.STRUCTURED_TEMPLATES and not checked_relations:
                 raise ValueError('Missing verified extension template relations: '+name)
             continue
         if role=='web-service-definition' or (kind in ('CommonPicture','ScheduledJob') and name==oid+'.0'):
@@ -166,6 +197,30 @@ def verify_stream_changes(oid, kind, before, after, *, body=None, checked_relati
             raise ValueError('Unsupported extension stream change: '+name)
         if not checked_relations and external_dependencies.form_ids(before[name])!=external_dependencies.form_ids(after[name]):
             raise ValueError('Extension form references changed: '+name)
+
+
+def verify_stream_group(oid,kind,metadata,body,platform,before,after,resource_streams,module_inventory,
+                        *,checked_relations=False,previous_body=None,owner_name=None):
+    """Apply the same native slot, companion and relation checks in both scope sizes."""
+    routes=native_streams.routes(kind)
+    streams=before.keys()|after.keys()
+    verified=set()
+    for name in streams&resource_streams.keys():
+        owner,_,suffix=name.partition('.')
+        codec=resource_streams[name]
+        if owner!=oid or routes.get('.'+suffix,{}).get('codec')!=codec:
+            raise ValueError('Verified extension resource does not match the repository owner or native slot: '+name)
+        if codec in ('Help','Predefined','Flowchart','RawBinary'):
+            verified.add(name)
+    for name in streams & module_inventory.keys():
+        edit=module_inventory[name]
+        current=edit.add or edit.update
+        verify_module_inventory_edit(oid,kind,name,metadata,edit,(after if current else before)[name],
+                                     body=body if current else previous_body,platform=platform,owner_name=owner_name)
+        if edit.update:
+            module_commit.verify_companions(before[name],after[name])
+    verify_stream_changes(oid,kind,before,{name:after[name] for name in after.keys()-module_inventory.keys()},
+                          body=body,checked_relations=checked_relations,resource_streams=verified)
 
 
 def _registered_language_positions(binding, platform):
@@ -254,6 +309,7 @@ def prepare(binding, candidate, image, changed, *, repository, version, platform
         verify_body=oid in body_files
         projected_body=source_body
         edit=body_edits.get(oid)
+        streams=by_owner[oid]
         if oid in renames:
             projection=renames[oid]
             if projection['old_name']!=body_name:
@@ -274,16 +330,19 @@ def prepare(binding, candidate, image, changed, *, repository, version, platform
                 body=extension_properties.install_adopted_inline_data(
                     body,compiled_body,before_xml,after_xml,oid,kind,body_name,platform,
                     compiled_xml=after_xml,required=False)
+            if kind=='Table':
+                import extension_grouped_properties
+
+                body=extension_grouped_properties.transfer_field_presentations(
+                    body,compiled_body,before_xml,after_xml,platform)
             if edit is not None:
                 targets=extension_property_states.REFERENCE_TARGETS.get(kind,{})
                 content_edit=kind=='Subsystem' and edit.masked_fields=={'Content'} and not edit.assignments
-                assignments=(not edit.masked_fields and edit.assignments
-                             and all(targets.get(field) in extension_property_states.OWNED_REFERENCE_TARGETS
-                                     for field in edit.assignments))
-                if edit.rebound or not (content_edit or assignments):
+                verified_assignments=not edit.masked_fields and edit.assignments.keys()<=targets.keys()
+                if edit.rebound or not (content_edit or verified_assignments):
                     raise ValueError('Cannot combine adopted owner changes with child registration: '+oid)
-                if assignments:
-                    body=extension_property_states.transfer_owned_assignments(body,compiled_body,oid,kind,edit.assignments)
+                if edit.assignments:
+                    body=extension_property_states.transfer_assignments(body,compiled_body,oid,kind,edit.assignments)
             body=extension_properties.transfer_common_properties(
                 body,compiled_body,before_xml,after_xml,oid,kind,body_name)
             body_packed=native.compress(body)
@@ -292,32 +351,20 @@ def prepare(binding, candidate, image, changed, *, repository, version, platform
             if edit is not None:
                 assignments.update(edit.assignments)
             if edit is None or not edit.rebound:
+                package=oid+'.0'
+                presence=(package in binding.records,package in image.records)
+                package_edit=presence if (package in streams and resource_streams.get(package)=='RawBinary'
+                                          and presence[0]!=presence[1]) else None
                 inline_ids=extension_properties.verify(*body_files[oid],projected_body,body,oid,
                     body_name,kind,platform,
                     collections=collection.classes if collection is not None else None,
-                    assignments=assignments,masked_fields=edit.masked_fields if edit is not None else ())
-        streams=by_owner[oid]
-        routes=native_streams.routes(kind)
-        verified=set()
-        for name in streams&resource_streams.keys():
-            owner,_,suffix=name.partition('.')
-            codec=resource_streams[name]
-            if owner!=oid or routes.get('.'+suffix,{}).get('codec')!=codec:
-                raise ValueError('Verified extension resource does not match the repository owner or native slot: '+name)
-            if codec in ('Help','Predefined','Flowchart'):
-                verified.add(name)
+                    assignments=assignments,masked_fields=edit.masked_fields if edit is not None else (),
+                    package_presence=package_edit)
         packed={name:all_payloads.pop(name) for name in streams-removed}
         before={name:native.inflate(blob) for name,blob in previous.items()}
         after={name:native.inflate(blob) for name,blob in packed.items()}
-        for name in streams & module_inventory.keys():
-            edit=module_inventory[name]
-            current=edit.add or edit.update
-            verify_module_inventory_edit(oid,kind,name,metadata,edit,(after if current else before)[name],
-                                         body=body if current else projected_body,platform=platform,owner_name=body_name)
-            if edit.update:
-                module_commit.verify_companions(before[name],after[name])
-        verify_stream_changes(oid,kind,before,{name:after[name] for name in after.keys()-module_inventory.keys()},
-                              body=body,checked_relations=oid in stream_relations,resource_streams=verified)
+        verify_stream_group(oid,kind,metadata,body,platform,before,after,resource_streams,module_inventory,
+                            checked_relations=oid in stream_relations,previous_body=projected_body,owner_name=body_name)
         after.update(dict.fromkeys(streams & removed))
         docs=copy.deepcopy(saved)
         if renamed_to is not None:
@@ -353,6 +400,11 @@ def prepare(binding, candidate, image, changed, *, repository, version, platform
             docs[0][10]=native.atom(position)
         content=native_content.compiled_stream_updates(docs,saved,body,oid,after,
                                                        packed_versions=True,packed_updates=packed,platform=platform)
+        if renames:
+            target = graph_objects[oid][0]
+            if native.val(target[9]) != body_name:
+                raise ValueError('Projected extension name differs from the target body: '+oid)
+            compiled_metadata.apply_projected_identity(docs[0], target)
         original=repository_metadata.version_bytes(metadata,7)
         sources.append(source_description(metadata))
         position_only=position is not None and oid not in body_files and oid not in relation_updates and not streams
@@ -366,6 +418,8 @@ def prepare(binding, candidate, image, changed, *, repository, version, platform
         proof=content.verification()
         if renamed_to is not None:
             proof['metadata_name']=renamed_to
+        if native.val(docs[0][15]) != native.val(metadata[15]):
+            proof['descriptor'] = native.val(docs[0][15])
         if oid in body_files or oid in relation_updates:
             proof.update(features=[native.val(value) for value in docs[0][13][1:]],
                          relations=native.metadata_relations(docs[0][14]))
@@ -389,7 +443,8 @@ def prepare(binding, candidate, image, changed, *, repository, version, platform
         for oid in removed_ids:
             source=source_description(originals[oid][0])
             sources.append(source)
-        for oid,content in lifecycle.creations(created_ids,all_payloads,root_body,platform,candidate,image,renames=renames):
+        for oid,content in lifecycle.creations(created_ids,all_payloads,root_body,platform,candidate,image,
+                                               renames=renames, projected=graph_objects if renames else None):
             docs=content.docs
             metadata=docs[0]
             updated[oid]=docs

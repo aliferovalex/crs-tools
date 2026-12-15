@@ -7,7 +7,7 @@ import base64,copy,json,sys,tempfile,unittest
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import commit_artifacts,external_data,ibcmd_backend,metadata_context,native_metadata as s
+import commit_artifacts,external_data,cf_records,metadata_context,native_metadata as s
 import native_streams,packet_builder,partial_preparation,repository_cache,serialization_context as contexts
 
 
@@ -25,7 +25,7 @@ class NativePartialPacketTests(unittest.TestCase):
             owners=[oid for oid in selected if name==oid or name in native_streams.select(objects[oid][0],{name})]
             self.assertEqual(len(owners),1);changed[owners[0]].add(name)
         names=selected|set(self.review['changed_records'])
-        before=ibcmd_backend.read_records(source,names);after=ibcmd_backend.read_records(target,names)
+        before=cf_records.read_records(source,names);after=cf_records.read_records(target,names)
         frames={oid:contexts.read(dict(context=data['context'],snapshot=data['snapshots'][oid]),oid) for oid in selected}
         for oid,frame in frames.items():self.assertEqual(s.inflate(frame.data),before[oid])
         receipt=dict(schema=1,kind='partial-source-binding',packet_ready=False,captured=False,committed=False,

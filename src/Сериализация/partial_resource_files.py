@@ -4,6 +4,7 @@ An existing primary Help/Picture/XML-template file authorizes replacing its
 companions. Missing files of unchanged resources may be read from the basis.
 The compiler's complete inverse export must prove every proposed binding.
 """
+from frozen_inputs import frozen_bytes, frozen_file, relative as relative_path
 import copy
 from pathlib import PurePosixPath
 import re
@@ -40,14 +41,30 @@ def root_resource_inputs(paths):
     return {suffix:dict(routes[suffix],files=names) for suffix,names in groups.items()}
 
 
+class DeclarationPass:
+    """Share read-only XML within a single scan, never across scans or review."""
+    def __init__(self, data, frozen, working):
+        self.data, self.frozen, self.working = data, frozen, working
+        self._selection = None
+
+    def read(self, paths):
+        # Empty-file filtering, aliases and explicit removals can change the
+        # effective selection even within one pass. Keep only the latest set.
+        selection = {name:(row['bytes'], row['sha256']) for name,row in paths.items()}
+        if selection != self._selection:
+            self._source, self._target = declarations(self.data, self.frozen, self.working, paths)
+            self._selection = selection
+        # Lifecycle and retargeting extend their maps with different owners.
+        return self._source.copy(), self._target.copy()
+
+
 def declarations(data,frozen,working,paths):
-    from partial_compilation import frozen_file
     import xml_compare
     definitions={row['definition']['path']:oid for oid,row in data['objects'].items() if row.get('definition')}
     records={};targets={};candidates={}
     for name in paths:
         if name not in definitions and (name in data['files'] or not xml_compare.xml_source_file(name)):continue
-        raw=frozen_file(working,name,paths[name]).read_bytes()
+        raw=frozen_bytes(working,name,paths[name])
         if b'<!DOCTYPE' in raw.upper() or b'<!ENTITY' in raw.upper():raise ValueError('Unsafe partial resource owner XML')
         top=ET.fromstring(raw)
         if top.tag!=partial.export.Q+'MetaDataObject':
@@ -56,11 +73,11 @@ def declarations(data,frozen,working,paths):
         if len(top)!=1:raise ValueError('Invalid partial resource owner declaration')
         after=top[0];oid=after.get('uuid');row=data['objects'].get(oid)
         if not row or not row.get('definition'):continue
-        definition=row['definition'];old=definition['path'];source=frozen_file(frozen,old,data['files'][old])
-        before=partial.metadata(source,oid)
+        definition=row['definition'];old=definition['path'];source=frozen_bytes(frozen,old,data['files'][old])
+        before=partial.metadata_xml(source,oid)
         if before.tag!=after.tag:raise ValueError('Partial resource owner cannot change class')
         records[oid]=dict(id=oid,**definition,node=before)
-        changed=name!=old or not xml_compare.file_equal(name,source.read_bytes(),raw)
+        changed=name!=old or not xml_compare.file_equal(name,source,raw)
         candidates.setdefault(oid,[]).append((changed,dict(definition,id=oid,path=name,node=after)))
     for oid,rows in candidates.items():
         changed=[row for active,row in rows if active]
@@ -71,15 +88,17 @@ def declarations(data,frozen,working,paths):
     return records,targets
 
 
-def frozen_declarations(data,frozen,owners):
-    from partial_compilation import frozen_file
-
+def frozen_declarations(data,frozen,owners,*,known=None):
+    """Reuse only declarations verified against the same snapshot in this pass."""
     records = {}
     for oid in owners:
+        if known and oid in known:
+            records[oid] = known[oid]
+            continue
         definition = data['objects'][oid]['definition']
         if definition:
             path = definition['path']
-            node = partial.metadata(frozen_file(frozen,path,data['files'][path]),oid)
+            node = partial.metadata_xml(frozen_bytes(frozen,path,data['files'][path]),oid)
             records[oid] = dict(id=oid,**definition,node=node)
     return records
 
@@ -87,8 +106,6 @@ def frozen_declarations(data,frozen,owners):
 def frozen_predefined_resources(data,frozen,snapshot,declarations,changes,read_source):
     """Yield whole unchanged XML resources that use a changed native value."""
     import predefined_rebinding
-    from partial_compilation import frozen_file
-
     identities=tuple(row['before'].encode('ascii') for row in changes.values())
     for oid,(definition,saved) in declarations.items():
         record=data['objects'][oid]['definition']
@@ -113,21 +130,20 @@ def frozen_predefined_resources(data,frozen,snapshot,declarations,changes,read_s
                 continue
             refs=predefined_rebinding.xml_resource_references(codec,raw,changes)
             if refs:
-                files={path:frozen_file(frozen,path,data['files'][path]).read_bytes() for path in outputs}
+                files={path:frozen_bytes(frozen,path,data['files'][path]) for path in outputs}
                 predefined_rebinding.verify_unchanged_declaration(name,files[name],refs,changes)
-                files[definition]=frozen_file(frozen,definition,saved).read_bytes()
+                files[definition]=frozen_bytes(frozen,definition,saved)
                 yield key,dict(owner_id=oid,path=name,codec=codec),files
 
 
 def frozen_predefined_inputs(data,frozen,working,snapshot,source,platform,removed,*,relocated=()):
     """Supply frozen whole declarations and resources with affected native references."""
-    import ibcmd_backend
+    import cf_records
     import metadata_identifiers
     import native_predefined_reader
     import platform_profiles
     import predefined_rebinding
     import xml_compare
-    from partial_compilation import frozen_file
     from partial_structure import stationary_declarations
 
     if source is None or platform is None or not platform_profiles.legacy(platform):
@@ -143,9 +159,9 @@ def frozen_predefined_inputs(data,frozen,working,snapshot,source,platform,remove
     owners={oid for name in paths for oid in data['files'].get(name,{}).get('owner_ids',())
             if oid not in removed and data['objects'][oid]['class_id'] in provider_classes}
     providers=frozen_declarations(data,frozen,owners)
-    value_files={path:frozen_file(working,path,snapshot[path]).read_bytes() for path in paths}
+    value_files={path:frozen_bytes(working,path,snapshot[path]) for path in paths}
     def read(names):
-        return ibcmd_backend.read_records(source,names)
+        return cf_records.read_records(source,names)
 
     changes=predefined_rebinding.changes(providers,providers,data['entries'],value_files,read)
     if not changes:
@@ -166,8 +182,8 @@ def frozen_predefined_inputs(data,frozen,working,snapshot,source,platform,remove
         primary=route['path']
         if entry['outputs']!=[primary] or data['files'].get(primary,{}).get('owner_ids')!=[oid]:
             raise ValueError('Affected predefined resource differs from its source binding: '+primary)
-        original=frozen_file(frozen,primary,data['files'][primary]).read_bytes()
-        current=frozen_file(working,primary,snapshot[primary]).read_bytes() if primary in snapshot else original
+        original=frozen_bytes(frozen,primary,data['files'][primary])
+        current=frozen_bytes(working,primary,snapshot[primary]) if primary in snapshot else original
         if not xml_compare.file_equal(primary,original,current):
             continue
         if any(changes[ref]['after'] is None for ref in refs):
@@ -176,17 +192,17 @@ def frozen_predefined_inputs(data,frozen,working,snapshot,source,platform,remove
             raise ValueError('Predefined account retains a deleted subkonto name: '+primary)
         definition=record['path']
         result[primary]=oid,original
-        result[definition]=oid,frozen_file(frozen,definition,data['files'][definition]).read_bytes()
+        result[definition]=oid,frozen_bytes(frozen,definition,data['files'][definition])
         routes[key]=dict(owner_id=oid,path=primary)
     declarations={oid:(path,saved) for oid,path,saved in stationary_declarations(data,snapshot,set(removed)|set(relocated))}
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read_body:
+    with cf_records.open_cf_records(source,file_backed=True) as read_body:
         bodies=predefined_rebinding.body_references(((oid,read_body(oid)[1]) for oid in declarations),changes)
         for key,route,files in frozen_predefined_resources(data,frozen,snapshot,declarations,changes,read_body):
             routes[key]=route
             result.update((name,(route['owner_id'],raw)) for name,raw in files.items())
     for oid,refs in bodies.items():
         path,saved=declarations[oid]
-        raw=frozen_file(frozen,path,saved).read_bytes()
+        raw=frozen_bytes(frozen,path,saved)
         predefined_rebinding.verify_unchanged_declaration(path,raw,refs,changes)
         result[path]=oid,raw
     return result,routes,bodies
@@ -224,11 +240,21 @@ def resource_source_declarations(data,frozen,paths,definitions,materialized):
     return {oid:records[oid] for oid in owners}
 
 
-def frozen_resource_companions(data,frozen,snapshot,selected,allowed,*,new_routes=(),removed_modules=(),
-                               recompiled_declarations=()):
-    """Complete submitted resources and preserve their unedited owner files."""
-    from partial_compilation import frozen_file
+def _edited_companions(route, outputs, files, snapshot, moves=None):
+    """Compare a submitted companion with its own frozen output, even after a rename."""
+    if not object_resources.has_companions(route):
+        return False
+    for source in outputs:
+        target = moves[source] if moves is not None else source
+        if target in snapshot and source in files and snapshot[target]['sha256'] != files[source]['sha256']:
+            object_resources.require_ws_definition((route,), snapshot)
+            return True
+    return False
 
+
+def frozen_resource_companions(data,frozen,snapshot,selected,allowed,*,new_routes=(),removed_modules=(),
+                               recompiled_declarations=(),known=None):
+    """Complete submitted resources and preserve their unedited owner files."""
     files = data['files']
     changed = {name for name,current in snapshot.items() if current['sha256']!=files.get(name,{}).get('sha256')}
     owners = {route['owner_id'] for route in new_routes if route['codec']!='ManagedForm'
@@ -248,7 +274,7 @@ def frozen_resource_companions(data,frozen,snapshot,selected,allowed,*,new_route
     if not (candidates or owners):
         return {}
     completed = set()
-    routes = whole_resource_routes(frozen_declarations(data,frozen,candidates))
+    routes = whole_resource_routes(frozen_declarations(data,frozen,candidates,known=known))
     if data.get('root_id') in candidates:
         routes.update(opaque_root_routes(data))
     routes.update(opaque_help_routes(data,candidates))
@@ -261,7 +287,7 @@ def frozen_resource_companions(data,frozen,snapshot,selected,allowed,*,new_route
         outputs = entry['outputs']
         if name in snapshot:
             owners.add(owner)
-        elif object_resources.has_companions(route) and changed.intersection(outputs) and all(
+        elif _edited_companions(route, outputs, files, snapshot) and all(
                 path in allowed and path in files and files[path]['owner_ids']==[owner]
                 and object_resources.matches(route,path) for path in outputs):
             owners.add(owner)
@@ -275,38 +301,61 @@ def frozen_resource_companions(data,frozen,snapshot,selected,allowed,*,new_route
             continue
         for name in names:
             if name in allowed and name not in snapshot and name not in protected and files[name]['owner_ids']==[owner]:
-                result[name] = owner,frozen_file(frozen,name,files[name]).read_bytes()
+                result[name] = owner,frozen_bytes(frozen,name,files[name])
     return result
 
 
-def frozen_moved_modules(data,frozen,snapshot,selected,routes,renamed_paths):
-    """Use a frozen BSL file at the new path of its unchanged native key."""
-    from partial_compilation import frozen_file
-
-    prior,target = routes['prior_routes'],routes['routes']
+def frozen_moved_resources(data, frozen, snapshot, selected, lifecycle):
+    """Complete known outputs through same-format moves, respecting whole primary edits."""
+    routes = lifecycle['resources']
+    prior, target = routes['prior_routes'], routes['routes']
+    moves = lifecycle['renamed_paths']
+    submitted = {}
+    for path, binding in routes['files'].items():
+        for key in binding['target_streams']:
+            submitted.setdefault(key, set()).add(path)
+    excluded = routes['whole'] | lifecycle['clearing'] | routes['replacements'].keys()
     files = data['files']
     result = {}
-    for key in (prior.keys() & target.keys() & data['entries'].keys())-routes.get('retired',{}).keys():
-        before,after = prior[key],target[key]
-        old,name = before['path'],after['path']
+    for key in (prior.keys() & target.keys() & data['entries'].keys()) - excluded:
+        before, after = prior[key], target[key]
         entry = data['entries'][key]
         owner = entry['owner_id']
-        if (owner not in selected or owner!=before['owner_id'] or owner!=after['owner_id']
-                or before['codec']!='Module' or after['codec']!='Module' or not old.endswith('.bsl')
-                or renamed_paths.get(old)!=name or name in snapshot or entry.get('status')!='supported'
-                or entry['outputs']!=[old] or old not in files or files[old]['owner_ids']!=[owner]):
+        outputs = entry['outputs']
+        if (owner not in selected or owner != before['owner_id'] or owner != after['owner_id']
+                or before['codec'] == 'ManagedForm' or entry.get('status') != 'supported'
+                or before['path'] not in outputs or moves.get(before['path']) != after['path']):
             continue
-        result[name] = owner,frozen_file(frozen,old,files[old]).read_bytes()
+        if not all(name in moves and name in files and files[name]['owner_ids'] == [owner]
+                   and object_resources.matches(before, name) and object_resources.matches(after, moves[name])
+                   for name in outputs):
+            continue
+        if key in submitted:
+            if not submitted[key] <= {moves[name] for name in outputs}:
+                raise ValueError('New companion requires its whole primary: '+after['path'])
+            if not _edited_companions(after, outputs, files, snapshot, moves):
+                continue
+        for name in outputs:
+            if moves[name] in snapshot:
+                frozen_file(frozen, name, files[name])
+            else:
+                result[moves[name]] = owner, frozen_bytes(frozen, name, files[name])
     return result
 
 
-def empty_new_files(data,frozen,working,paths,*,source=None,platform=None):
+def empty_new_files(data,frozen,working,paths,*,source=None,platform=None,declaration_pass=None):
     """A new empty optional file without a native row changes no configuration."""
     names=set(paths)-data['files'].keys()
     if not names:return set()
-    from partial_compilation import frozen_file
-    records,targets=declarations(data,frozen,working,paths)
+    records,targets=(declaration_pass or DeclarationPass(data,frozen,working)).read(paths)
     resources=object_resources.plan_records(records,targets,paths);assets=native_streams.asset_owners(targets);ignored=set()
+
+    def ignore_empty(route):
+        name=route['path']
+        if any(path!=name and object_resources.matches(route,path) for path in paths):
+            raise ValueError('Empty resource has supplied companion files: '+name)
+        ignored.add(name)
+
     if source is not None:
         import opaque_help
         import opaque_indexes
@@ -316,17 +365,14 @@ def empty_new_files(data,frozen,working,paths,*,source=None,platform=None):
         empty_binary={name for name in names if name.endswith('/Ext/Template.bin') and paths[name]['bytes']==0}
         ignored.update(opaque_templates.vacant_binary_routes(data,source,platform,empty_binary))
         empty_indexes={name for name in names if name.endswith(opaque_indexes.SUFFIX)
-            and object_resources.empty_file(dict(path=name,codec='AdditionalIndexes'),frozen_file(working,name,paths[name]).read_bytes())}
+            and object_resources.empty_file(dict(path=name,codec='AdditionalIndexes'),frozen_bytes(working,name,paths[name]))}
         ignored.update(opaque_indexes.empty_unrepresented_paths(data,source,platform,empty_indexes))
         empty_help={name for name in names if opaque_help.is_help_path(name)
-            and object_resources.empty_file(dict(path=name,codec='Help'),frozen_file(working,name,paths[name]).read_bytes())}
+            and object_resources.empty_file(dict(path=name,codec='Help'),frozen_bytes(working,name,paths[name]))}
         for route in opaque_help.new_routes(data,empty_help,source,platform).values():
-            name=route['path']
-            if any(path!=name and object_resources.matches(route,path) for path in paths):
-                raise ValueError('Empty resource has supplied companion files: '+name)
-            ignored.add(name)
+            ignore_empty(route)
         empty_interfaces={name for name in names if name.endswith(partial_command_interfaces.OWNED_SUFFIX)
-            and object_resources.empty_file(dict(path=name,codec='CommandInterface'),frozen_file(working,name,paths[name]).read_bytes())}
+            and object_resources.empty_file(dict(path=name,codec='CommandInterface'),frozen_bytes(working,name,paths[name]))}
         ignored.update(route['path'] for key,route in partial_command_interfaces.opaque_registered_routes(
             data,empty_interfaces,source,platform).items() if key not in data['entries'])
     candidates,occupied=root_resource_candidates(data,paths)
@@ -334,19 +380,15 @@ def empty_new_files(data,frozen,working,paths,*,source=None,platform=None):
         name=route['path']
         if suffix in occupied or route['codec'] not in ('Module','Help'):continue
         if route['codec']=='Module' and paths[name]['bytes'] not in (0,3):continue
-        if object_resources.empty_file(route,frozen_file(working,name,paths[name]).read_bytes()):
-            if any(path!=name and object_resources.matches(route,path) for path in paths):
-                raise ValueError('Empty resource has supplied companion files: '+name)
-            ignored.add(name)
+        if object_resources.empty_file(route,frozen_bytes(working,name,paths[name])):
+            ignore_empty(route)
     for key in resources['whole']-data['entries'].keys():
         route=resources['routes'][key];name=route['path']
         if name not in names or native_streams.bootstrap_route(assets,key) is None:continue
         if route['codec'] not in ('Module','Help','Predefined','AdditionalIndexes','Aggregates','CommandInterface','Template'):continue
-        raw=frozen_file(working,name,paths[name]).read_bytes()
+        raw=frozen_bytes(working,name,paths[name])
         if object_resources.empty_file(route,raw):
-            companions={path for path in paths if path!=name and object_resources.matches(route,path)}
-            if companions:raise ValueError('Empty resource has supplied companion files: '+name)
-            ignored.add(name)
+            ignore_empty(route)
     return ignored
 
 
@@ -363,23 +405,22 @@ def scan_working(data,frozen,working,*,include_root_plan=False,source=None,platf
     return {name:row for name,row in paths.items() if name not in ignored}
 
 
-def retargeted_owners(data,frozen,working,paths,structure,source,platform):
+def retargeted_owners(data,frozen,working,paths,structure,source,platform,*,declaration_pass=None):
     """Select materialized owners whose readable metadata/resource links change UUID."""
-    from partial_compilation import frozen_file
-    import ibcmd_backend,xml_compare
-    records,targets=declarations(data,frozen,working,paths)
+    import cf_records,xml_compare
+    records,targets=(declaration_pass or DeclarationPass(data,frozen,working)).read(paths)
     removed=set(structure['plan']['removed_ids']) if structure else set()
     opaque=set(structure['plan'].get('opaque_root_removal_ids',())) if structure else set()
     removed_streams=structure['plan'].get('resource_lifecycle',{}).get('removed_streams',{}) if structure else {}
     if structure:targets.update(structure['records'])
     missing=removed-records.keys()-opaque
-    files={data['objects'][oid]['definition']['path']:frozen_file(frozen,
-        data['objects'][oid]['definition']['path'],data['files'][data['objects'][oid]['definition']['path']]).read_bytes() for oid in missing}
+    files={data['objects'][oid]['definition']['path']:frozen_bytes(frozen,
+        data['objects'][oid]['definition']['path'],data['files'][data['objects'][oid]['definition']['path']]) for oid in missing}
     records.update(object_resources.xml_records(files))
     resources=object_resources.plan_records(records,targets,paths,entries=data['entries'])
     def read(names):
         if source is None:raise ValueError('Resource reference selection requires the original CF')
-        return ibcmd_backend.read_records(source,names)
+        return cf_records.read_records(source,names)
     retired_ids=set(removed)
     if opaque:
         from opaque_root_removals import prove
@@ -393,7 +434,7 @@ def retargeted_owners(data,frozen,working,paths,structure,source,platform):
         for oid in records.keys()&targets.keys()-removed:
             before=records[oid]['path'];after=targets[oid]['path']
             if before==after and (after not in paths or xml_compare.file_equal(after,
-                    frozen_file(frozen,before,data['files'][before]).read_bytes(),frozen_file(working,after,paths[after]).read_bytes())):
+                    frozen_bytes(frozen,before,data['files'][before]),frozen_bytes(working,after,paths[after]))):
                 unchanged.add(oid)
     bodies=object_resources.retargeted_metadata(records,targets,unchanged,read,identities=identities)
     import predefined_rebinding
@@ -401,14 +442,14 @@ def retargeted_owners(data,frozen,working,paths,structure,source,platform):
     for key in resources['whole'] & data['entries'].keys():
         route=resources['routes'][key];name=route['path']
         if route['codec']!='Predefined':continue
-        raw=frozen_file(working,name,paths[name]).read_bytes()
-        if name in data['files'] and xml_compare.file_equal(name,frozen_file(frozen,name,data['files'][name]).read_bytes(),raw):continue
+        raw=frozen_bytes(working,name,paths[name])
+        if name in data['files'] and xml_compare.file_equal(name,frozen_bytes(frozen,name,data['files'][name]),raw):continue
         value_files[name]=raw
     if value_files:
         for key in resources['whole'] & data['entries'].keys():
             route=resources['routes'][key];name=route['path']
             if name.endswith('.xml') and route['codec'] not in ('Predefined','Help','Picture'):
-                value_files[name]=frozen_file(working,name,paths[name]).read_bytes()
+                value_files[name]=frozen_bytes(working,name,paths[name])
     values=predefined_rebinding.proof(records,targets,data['entries'],value_files,records.keys()-removed,read)
     root_retargets={}
     if identities and structure:
@@ -431,15 +472,14 @@ def opaque_exchange_content(data,paths,source,platform):
 
 
 def edited_exchange_content(data,frozen,working,snapshot,source,platform):
-    from partial_compilation import frozen_file
     import xml_compare
 
     paths={name for name,row in snapshot.items() if name in data['files']
            and row['sha256']!=data['files'][name]['sha256']}
     routes=opaque_exchange_content(data,paths,source,platform)
     return {key:row for key,row in routes.items() if not xml_compare.file_equal(row['path'],
-            frozen_file(frozen,row['path'],data['files'][row['path']]).read_bytes(),
-            frozen_file(working,row['path'],snapshot[row['path']]).read_bytes())}
+            frozen_bytes(frozen,row['path'],data['files'][row['path']]),
+            frozen_bytes(working,row['path'],snapshot[row['path']]))}
 
 
 TEMPLATE_RETARGET_ROLES={'DataCompositionSchema':('6','dcs-schema'),
@@ -486,10 +526,9 @@ def resource_retarget_proof(role,path,raw,replacements,read_native):
 
 def stationary_reference_retargets(data,frozen,snapshot,source,platform,replacements,excluded,excluded_streams):
     """Select whole frozen assets with the same named link and a matching native UUID."""
-    import ibcmd_backend
+    import cf_records
     from compiled_dependencies import UUID_BYTES
     from external_dependencies import DIRECT_RESOURCE_ROLES
-    from partial_compilation import frozen_file
     import partial_command_interfaces
     import partial_role_rights
 
@@ -510,7 +549,7 @@ def stationary_reference_retargets(data,frozen,snapshot,source,platform,replacem
     opaque_exchange = opaque_exchange_content(data,data['files'].keys(),source,platform)
     opaque_routes = native_root_routes|opaque_interfaces|opaque_rights|opaque_exchange
     proofs,files,owner_routes,interface_candidates,rights_candidates = {},{},{},{},{}
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         for key,entry in data['entries'].items():
             oid = entry['owner_id']
             prefix,dot,suffix = key.partition('.')
@@ -543,7 +582,7 @@ def stationary_reference_retargets(data,frozen,snapshot,source,platform,replacem
             else:
                 if oid not in owner_routes:
                     name = definition['path']
-                    node = partial.metadata(frozen_file(frozen,name,data['files'][name]),oid)
+                    node = partial.metadata_xml(frozen_bytes(frozen,name,data['files'][name]),oid)
                     owner_routes[oid] = object_resources.routes({oid:dict(id=oid,**definition,node=node)},codecs=codecs)
                 route = owner_routes[oid].get(key)
             if route is None or route['path'] not in outputs:
@@ -562,7 +601,7 @@ def stationary_reference_retargets(data,frozen,snapshot,source,platform,replacem
             else:
                 read_native = lambda: native
             path = route['path']
-            raw = frozen_file(frozen,path,data['files'][path]).read_bytes()
+            raw = frozen_bytes(frozen,path,data['files'][path])
             proof = resource_retarget_proof(role,path,raw,replacements,read_native)
             if proof:
                 proofs[key] = dict(proof,owner_id=oid)
@@ -571,7 +610,7 @@ def stationary_reference_retargets(data,frozen,snapshot,source,platform,replacem
                     interface_candidates[key] = route,raw,raw
                 if key in opaque_rights:
                     rights_candidates[key] = route,raw,raw
-                files.update((item,(oid,frozen_file(frozen,item,data['files'][item]).read_bytes()))
+                files.update((item,(oid,frozen_bytes(frozen,item,data['files'][item])))
                              for item in names-{path})
     interfaces = partial_command_interfaces.prove_routes(data,source,platform,interface_candidates)
     rights = partial_role_rights.prove_routes(data,source,platform,rights_candidates)
@@ -648,7 +687,7 @@ def root_resource_candidates(data,paths):
 
 def new_root_resource_routes(data,paths,source,platform):
     """Use the actual configuration feature UUID for new compiler-owned streams."""
-    import ibcmd_backend,native_configuration_reader as reader,native_metadata
+    import cf_records,native_configuration_reader as reader,native_metadata
 
     candidates,occupied=root_resource_candidates(data,paths)
     if not candidates:return {}
@@ -656,7 +695,7 @@ def new_root_resource_routes(data,paths,source,platform):
         names=[candidates[suffix]['path'] for suffix in sorted(candidates.keys()&occupied)]
         raise ValueError('Canonical root resource slot already has a native stream: '+', '.join(names))
     if source is None:raise ValueError('New root resource requires its source CF')
-    root=data['root_id'];raw=ibcmd_backend.read_records(source,{root})[root]
+    root=data['root_id'];raw=cf_records.read_records(source,{root})[root]
     docs=native_metadata.Parser(raw.decode('utf-8-sig')).documents()
     feature=reader.contained_objects(docs,root,platform)[reader.ROOT_FEATURE_CLASS]
     routes={}
@@ -674,9 +713,7 @@ def resource_removal_requests(paths,working):
     """Read the versioned removal document before resolving native owners."""
     if ROOT_RESOURCE_PLAN not in paths:return None,{}
     import repository_cache
-    from partial_compilation import frozen_file
-
-    raw=frozen_file(working,ROOT_RESOURCE_PLAN,paths[ROOT_RESOURCE_PLAN]).read_bytes()
+    raw=frozen_bytes(working,ROOT_RESOURCE_PLAN,paths[ROOT_RESOURCE_PLAN])
     if repository_cache.digest(raw)!=paths[ROOT_RESOURCE_PLAN]['sha256']:
         raise ValueError('Resource removal plan changed while reading')
     return raw,parse_resource_removal_requests(raw)
@@ -720,7 +757,7 @@ def nonroot_module_requests(removals):
 def standalone_module_removals(data,paths,requested,source,platform):
     """Bind canonical removals to native registrations and frozen versions."""
     if not requested:return {}
-    import ibcmd_backend,module_commit,native_commands,native_metadata as native
+    import cf_records,module_commit,native_commands,native_metadata as native
     import native_object_profiles,native_owner_paths
 
     if source is None:raise ValueError('Module removal requires the source CF')
@@ -738,7 +775,7 @@ def standalone_module_removals(data,paths,requested,source,platform):
         if definition is None and row['class_id'] not in classes:continue
         chain=native_owner_paths.owner_chain(data,oid)
         if tuple(partial.export.folder(kind) for _,kind,_ in chain) in folders:chains.append(chain)
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         owners={}
         for oid,kind,_,name in native_owner_paths.declarations(data,read,platform,chains,declarations,label='Module'):
             if owners.setdefault(name,(oid,kind))!=(oid,kind):
@@ -827,14 +864,19 @@ def verify_new_root_modules(routes,records,files):
             raise ValueError('New root module differs from the whole BSL or has nonstandard companions: '+key)
 
 
-def lifecycle(data,frozen,working,paths,*,root_additions=None,root_removals=None,module_removals=None,new_help=None,interface_additions=None):
+def lifecycle(data,frozen,working,paths,*,root_additions=None,root_removals=None,module_removals=None,new_help=None,interface_additions=None,
+              inherited_children=(),declaration_pass=None):
     """Infer explicit additions/clears, independently of bootstrap defaults."""
-    from partial_compilation import frozen_file
-    records,targets=declarations(data,frozen,working,paths)
+    records,targets=(declaration_pass or DeclarationPass(data,frozen,working)).read(paths)
+    for before, after in inherited_children:
+        oid = before['id']
+        if oid in targets or oid != after['id']:
+            raise ValueError('Conflicting inherited resource declaration: '+after['path'])
+        records[oid], targets[oid] = before, after
     resources=object_resources.plan_records(records,targets,paths,entries=data['entries']);assets=native_streams.asset_owners(targets)
     supported={key for key in resources['whole'] if native_streams.bootstrap_route(assets,key) is not None}
     clear_help={key:route for key,route in opaque_help_routes(data).items()
-        if route['path'] in paths and object_resources.empty_file(route,frozen_file(working,route['path'],paths[route['path']]).read_bytes())}
+        if route['path'] in paths and object_resources.empty_file(route,frozen_bytes(working,route['path'],paths[route['path']]))}
     root_additions=root_additions or {};new_help=new_help or {};interface_additions=interface_additions or {}
     for key,route in {**root_additions,**new_help,**clear_help,**interface_additions}.items():
         resources['routes'][key]=route
@@ -848,7 +890,7 @@ def lifecycle(data,frozen,working,paths,*,root_additions=None,root_removals=None
                 raise ValueError(label+' file has an existing owner: '+name)
             resources['files'][name]=dict(owner_id=route['owner_id'],streams=[key],target_streams=[key])
         supported.add(key)
-    raw={resources['routes'][key]['path']:frozen_file(working,resources['routes'][key]['path'],paths[resources['routes'][key]['path']]).read_bytes()
+    raw={resources['routes'][key]['path']:frozen_bytes(working,resources['routes'][key]['path'],paths[resources['routes'][key]['path']])
          for key in supported if object_resources.clears_as_removal(resources['routes'][key])}
     clearing=object_resources.clear_intents(resources,raw)&supported
     module_removals=module_removals or {}
@@ -879,17 +921,16 @@ def lifecycle(data,frozen,working,paths,*,root_additions=None,root_removals=None
 
 
 def source_documents(data,frozen,cf,keys,*,target_routes=None):
-    from partial_compilation import frozen_file
-    import ibcmd_backend
+    import cf_records
     import projected_index_export
     owners={data['entries'][key]['owner_id'] for key in keys};files={}
     for oid in owners:
         definition=data['objects'][oid]['definition']
         if definition is None:raise ValueError('Unrepresented resource owner has no source declaration: '+oid)
-        name=definition['path'];files[name]=frozen_file(frozen,name,data['files'][name]).read_bytes()
+        name=definition['path'];files[name]=frozen_bytes(frozen,name,data['files'][name])
     records=object_resources.xml_records(files)
     planned=object_resources.routes(records)
-    image=ibcmd_backend.read_records(cf,keys)
+    image=cf_records.read_records(cf,keys)
     candidate_indexes=[planned[key] for key in keys if key in planned and planned[key]['codec']=='AdditionalIndexes'
                        and planned[key]['kind'] in projected_index_export.ROUTES]
     index_routes=projected_index_export.workspace_routes(
@@ -898,7 +939,7 @@ def source_documents(data,frozen,cf,keys,*,target_routes=None):
         and data['entries'][key]['status']=='opaque' and not data['entries'][key]['outputs']}
     representations=object_resources.empty_source_files(files,keys-direct.keys(),image)
     if direct:
-        bodies=ibcmd_backend.read_records(cf,{route['owner_id'] for route in direct.values()})
+        bodies=cf_records.read_records(cf,{route['owner_id'] for route in direct.values()})
         for key,route in direct.items():
             oid=route['owner_id']
             representations[route['path']]=projected_index_export.render(
@@ -942,7 +983,7 @@ def prove_sources(request,data,frozen,cf,keys,work,*,target_routes=None):
 
 
 def validate_source_proof(review,data,frozen,cf,directory):
-    import ibcmd_backend
+    import cf_records
     routes=review.get('resource_lifecycle',{}).get('source_streams',{})
     keys=set(routes)
     if not keys:
@@ -958,7 +999,7 @@ def validate_source_proof(review,data,frozen,cf,directory):
             or not rebuild and (path.exists() or path.is_symlink())):
         raise ValueError('Unrepresented source proof differs from current native source')
     if not rebuild:return
-    inventory,_=ibcmd_backend.record_fingerprints(path);rebuilt=ibcmd_backend.read_records(path,rebuild&inventory.keys())
+    inventory,_=cf_records.record_fingerprints(path);rebuilt=cf_records.read_records(path,rebuild&inventory.keys())
     for key in rebuild:
         if key not in rebuilt:
             if planned[key]['codec']=='Help':continue
@@ -991,7 +1032,7 @@ def empty_omissions(cf,entries,data,selected,expected,found,*,proofs=None,root_r
     """Prove existing empty representations against the compiled native state."""
     missing=set(expected)-set(found)
     if not missing:return set()
-    import ibcmd_backend
+    import cf_records
     records={}
     for oid in selected:
         definition=data['objects'][oid]['definition']
@@ -1010,7 +1051,7 @@ def empty_omissions(cf,entries,data,selected,expected,found,*,proofs=None,root_r
         bindings[name]=dict(owner_id=route['owner_id'],streams=[key])
         if key in entries:needed.add(key)
     if not bindings:return set()
-    image=ibcmd_backend.read_records(cf,needed) if needed else {}
+    image=cf_records.read_records(cf,needed) if needed else {}
     _,admitted=object_resources.normalize_empty_exports(dict(routes=routes,files=bindings),
         {name:expected[name] for name in bindings},{},image,records)
     if proofs is not None:
@@ -1083,20 +1124,18 @@ def inline_root_commands(data,read,platform,xml,command_ids,affected,expected,*,
 
 def retained_root_resources(data,frozen,expected,source,platform,affected,excluded):
     """Prove unchanged whole root resources without requiring their declarations."""
-    import ibcmd_backend,native_resource_references,repository_cache,xml_compare
-    from partial_compilation import frozen_file
-
+    import cf_records,native_resource_references,repository_cache,xml_compare
     candidates={}
     for key,route in root_resource_routes(data).items():
         role=native_streams.route_role(route);name=route['path']
         if (key in excluded or role not in ('home-page','command-interface') or name not in expected
                 or data['entries'][key]['outputs']!=[name]):continue
-        original=frozen_file(frozen,name,data['files'][name]).read_bytes()
+        original=frozen_bytes(frozen,name,data['files'][name])
         if xml_compare.file_equal(name,original,expected[name]):candidates[key]=(role,name)
     if not candidates:return {}
     result={}
     known=data['objects'].keys()
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         for key,(role,name) in candidates.items():
             raw=read(key)[1]
             links=native_resource_references.unaffected_references(role,raw,known,affected)
@@ -1174,7 +1213,6 @@ def opaque_help_routes(data,owners=None):
 
 def needs_standalone_plan(data,frozen,working,paths):
     """Use the common resource adapter whenever a selected root includes .f."""
-    from partial_compilation import frozen_file
     import xml_compare
 
     route=native_streams.routes('Configuration')['.f'];name=route['path']
@@ -1187,7 +1225,7 @@ def needs_standalone_plan(data,frozen,working,paths):
     for path in candidates:
         before=data['files'][path];after=paths[path]
         if (before['sha256']!=after['sha256']
-                and not xml_compare.file_equal(path,frozen_file(frozen,path,before).read_bytes(),frozen_file(working,path,after).read_bytes())):
+                and not xml_compare.file_equal(path,frozen_bytes(frozen,path,before),frozen_bytes(working,path,after))):
             return True
     return False
 
@@ -1220,7 +1258,7 @@ def root_reference_delta(retargeted,links,*,retired):
 
 def opaque_root_scope(data,frozen,working,snapshot,compound,*,retargeted=()):
     """Select whole, already represented root streams for a structural build."""
-    from partial_compilation import frozen_file,opaque_resource_option
+    from partial_compilation import opaque_resource_option
     import xml_compare
 
     root=data['root_id'];routes=opaque_root_routes(data);keys_by_path={}
@@ -1232,8 +1270,8 @@ def opaque_root_scope(data,frozen,working,snapshot,compound,*,retargeted=()):
     for path,current in snapshot.items():
         row=compound['files'].get(path)
         if row is None or root not in row['owner_ids'] or current['sha256']==row.get('sha256'):continue
-        source=frozen_file(frozen,path,data['files'][path]).read_bytes() if path in data['files'] else b''
-        target=frozen_file(working,path,current).read_bytes()
+        source=frozen_bytes(frozen,path,data['files'][path]) if path in data['files'] else b''
+        target=frozen_bytes(working,path,current)
         if xml_compare.file_equal(path,source,target):continue
         keys=keys_by_path.get(path,())
         if row['owner_ids']!=[root] or len(keys)!=1 or opaque_resource_option(routes,keys[0],path) is None:
@@ -1249,33 +1287,35 @@ def opaque_root_scope(data,frozen,working,snapshot,compound,*,retargeted=()):
     return sorted(selected),paths
 
 
-def resolve(data,frozen,paths,*,allow_unknown=False,target_routes=None,renamed_paths=None):
-    from partial_compilation import frozen_file
-    if target_routes is None:
-        definitions={row['definition']['path']:oid for oid,row in data['objects'].items() if row.get('definition')}
-        records=frozen_declarations(data,frozen,{definitions[path] for path in paths.keys() & definitions.keys()})
-        records.update(resource_source_declarations(data,frozen,paths,definitions,records))
-        routes=whole_resource_routes(records)
-    else:routes=target_routes
+def source_routes(data,frozen,paths,known=None):
+    """Reuse declarations already verified in this scan, only for materialized owners."""
+    definitions={row['definition']['path']:oid for oid,row in data['objects'].items() if row.get('definition')}
+    owners={definitions[path] for path in paths.keys() & definitions.keys()}
+    records=frozen_declarations(data,frozen,owners,known=known)
+    records.update(resource_source_declarations(data,frozen,paths,definitions,records))
+    return whole_resource_routes(records)
+
+
+def resolve(data,frozen,paths,*,allow_unknown=False,target_routes=None,renamed_paths=None,reoccupied=()):
+    routes=source_routes(data,frozen,paths) if target_routes is None else target_routes
     routes={**routes,**opaque_root_routes(data),**opaque_help_routes(data)}
     assets={key.partition('.')[0]:dict(kind=row['kind']) for key,row in routes.items()}
     routes={key:row for key,row in routes.items() if key in data['entries']
             and native_streams.bootstrap_route(assets,key) is not None
             and row['codec']!='ManagedForm' and object_resources.has_companions(row)}
     whole={key:row for key,row in routes.items() if row['path'] in paths}
-    prefixes={}
-    for key,row in whole.items():prefixes.setdefault(str(object_resources.companion_directory(row)),set()).add(key)
+    companions = object_resources.RouteIndex(whole, companions_only=True)
     renamed_paths=renamed_paths or {};bindings={};rows={};omitted={}
     for name,row in data['files'].items():
+        if name in reoccupied:continue
         target=renamed_paths.get(name,name)
         if target in rows:raise ValueError('Compound resource has conflicting relocated source files: '+target)
         rows[target]=row
     for name in sorted(set(paths)-rows.keys()):
-        keys={key for parent in PurePosixPath(name).parents for key in prefixes.get(str(parent),())
-              if object_resources.matches(whole[key],name)}
+        keys = companions.matching(name)
         if not keys:continue
         if len(keys)!=1:raise ValueError('Ambiguous partial compound resource: '+name)
-        key=keys.pop();owner=whole[key]['owner_id'];partial.relative(name)
+        key=keys.pop();owner=whole[key]['owner_id'];relative_path(name)
         rows[name]=dict(owner_ids=[owner]);bindings[name]=key
     for key,route in whole.items():
         for source in data['entries'][key]['outputs']:
@@ -1285,7 +1325,8 @@ def resolve(data,frozen,paths,*,allow_unknown=False,target_routes=None,renamed_p
             if data['files'][source]['owner_ids']!=[route['owner_id']]:raise ValueError('Shared partial compound resource: '+name)
             frozen_file(frozen,source,data['files'][source])
             omitted[name]=key;rows.pop(name)
-    virtual=dict(data,files=rows)
+    # Keep the original coverage identity when no file was moved, added or omitted.
+    virtual=dict(data,files=rows) if renamed_paths or reoccupied or bindings or omitted else data
     if allow_unknown:
         allowed=partial_form_files.modules(virtual)
         known={name for name in paths if name in rows or name in allowed}
@@ -1311,8 +1352,7 @@ def apply_submission(data,submitted,frozen):
 
 def restore_empty_files(cf,current,reference,received,submitted,pending,source,*,platform=None):
     """Retain whole empty files after proving absent or actually empty rows."""
-    from partial_compilation import frozen_file
-    import ibcmd_backend
+    import cf_records
     import opaque_help
     import opaque_indexes
     import opaque_templates
@@ -1322,7 +1362,7 @@ def restore_empty_files(cf,current,reference,received,submitted,pending,source,*
     for oid in owners:
         definition=current['objects'].get(oid,{}).get('definition')
         if not definition:continue
-        name=definition['path'];node=partial.metadata(frozen_file(received,name,current['files'][name]),oid)
+        name=definition['path'];node=partial.metadata_xml(frozen_bytes(received,name,current['files'][name]),oid)
         records[oid]=dict(id=oid,**definition,node=node)
     total=sum(row['bytes'] for row in current['files'].values())
     root_routes={key:route for key,route in opaque_root_routes(reference).items() if key in current['entries']}
@@ -1341,13 +1381,13 @@ def restore_empty_files(cf,current,reference,received,submitted,pending,source,*
             if entry['owner_id']!=route['owner_id']:raise ValueError('Empty resource native owner changed')
             if entry['outputs']:continue
         root=pending/'submitted' if name in submitted else source/'xml';selected=submitted.get(name,row)
-        raw=frozen_file(root,name,selected).read_bytes()
+        raw=frozen_bytes(root,name,selected)
         if not object_resources.empty_file(route,raw):continue
         if key in help_routes:opaque_help.source_owners(current,platform,cf,{key:route})
         if key in index_routes:
-            with ibcmd_backend.open_cf_records(cf,file_backed=True) as read:
+            with cf_records.open_cf_records(cf,file_backed=True) as read:
                 opaque_indexes.verify_owners(current,read,platform,{key:route})
-        image=ibcmd_backend.read_records(cf,{key}) if entry is not None else {}
+        image=cf_records.read_records(cf,{key}) if entry is not None else {}
         resources=dict(routes={key:route},files={name:dict(owner_id=route['owner_id'],streams=[key])})
         _,admitted=object_resources.normalize_empty_exports(resources,{name:raw},{},image,records)
         if admitted!=[name]:raise ValueError('Empty resource representation has no native proof: '+name)

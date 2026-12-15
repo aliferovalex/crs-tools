@@ -9,6 +9,7 @@ import tempfile
 import uuid
 from xml.etree import ElementTree as E
 
+import xml_namespaces
 import external_data
 import external_dependencies
 from export_coverage import OmittedPredefinedExport, declaration_node
@@ -126,6 +127,46 @@ def stored_parent(image,frames,oid,platform):
         raise ExportUnavailable('Stored object is absent from its native parent collection')
     compiled_graph.common_identity(s.Parser(image[oid].decode('utf-8-sig')).documents(),oid,s.val(m[9]))
     return parent
+
+
+def adopted_template(kind, oid, body):
+    """Select the extension exporter from the native adoption registration."""
+    import metadata_structure
+
+    if metadata_structure.xml_name(kind) not in ('CommonTemplate','Template'):
+        return False
+    import extension_property_states
+
+    state=extension_property_states.native_state(body,oid)
+    return state is not None and state[3].get(extension_property_states.STATE_IDS['Template']) in ('0','3')
+
+
+def adopted_resource_codec(kind,oid,body):
+    if adopted_template(kind,oid,body):
+        return 'Template'
+    if kind=='XDTOPackage':
+        import extension_property_states
+
+        if extension_property_states.native_state(body,oid) is not None:
+            return 'RawBinary'
+    return None
+
+
+def stored_extension_scope(image, frames, oid, platform):
+    """Verify ownership and project the extension to the available bodies."""
+    return project_extension_scope(image,frames,{oid},platform)
+
+
+def project_extension_scope(image,frames,children,platform):
+    import native_collections
+
+    parents={stored_parent(image,frames,key,platform) for key in children}
+    root,=(key for key,frame in frames.items() if s.val(frame[3])==s.ZERO)
+    labels=metadata_identifiers.class_labels()
+    projected={key:native_collections.project_members(
+        image[key],key,labels[s.val(frames[key][2])],platform,image,include_extension=True)
+        for key in parents|{root}}
+    return root,projected
 
 
 def metadata_path(frames,oid):
@@ -309,23 +350,55 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
             path=metadata_path(frames,oid).removesuffix('.xml')+'/Ext/Form.xml'
             if path in files and oid+'.0' in image:
                 import external_form_types
-                from ibcmd_backend import root_identity
+                from cf_records import root_identity
 
                 root=str(root_identity(image['root']))
                 files[path]=external_form_types.recover_addressed(files[path],image[oid+'.0'],image,root,platform)
         return files
 
-    def cf_fragment(keys,*,project_root=False,exact_streams=(),inverse_streams=(),declarations=None,temporary_rows=None):
+    def cf_fragment(keys,*,project_root=False,exact_streams=(),inverse_streams=(),declarations=None,temporary_rows=None,
+                    extension_root=None):
         import scoped_cf_export
         export_image=image if temporary_rows is None else {**image,**temporary_rows}
         if allow_external_source_projection and kind=='ExternalDataSource':
             export_image=external_source_proof_image(export_image,frames,oid,platform)
         files=scoped_cf_export.selected(executable,platform,export_image,oid,keys,context_plan,descriptions,
             kind=kind,definition=metadata_path(frames,oid),expected_name=s.val(frames[oid][9]) if kind!='Configuration' else None,
-            project_root=project_root,exact_streams=exact_streams,inverse_streams=inverse_streams,declarations=declarations)
+            project_root=project_root,exact_streams=exact_streams,inverse_streams=inverse_streams,declarations=declarations,
+            extension_root=extension_root)
         return qualify_references(files)
 
     layout_key=oid+'.0'
+    adopted=adopted_resource_codec(kind,oid,image[oid])
+    if adopted:
+        import extension_property_states
+
+        try:
+            root,temporary=stored_extension_scope(image,frames,oid,platform)
+            keys=set() if declaration_only else (owned_streams if scoped_assets is None else scoped_assets)
+            if adopted=='RawBinary':
+                if owned_streams-{layout_key}:
+                    raise ValueError('Unknown native stream in the adopted XDTO inventory')
+                if layout_key in owned_streams-keys:
+                    if layout_key in image:
+                        raise ValueError('Unselected XDTO schema is still present in the compiler scope')
+                    docs,common,_,_=extension_property_states.native_state(image[oid],oid)
+                    temporary[oid]=extension_property_states.write_states(
+                        docs,common,{extension_property_states.XDTO_PACKAGE_STATE:None})
+            files=cf_fragment(keys,temporary_rows=temporary,extension_root=root,
+                              exact_streams=keys if adopted=='RawBinary' else ())
+            path=metadata_path(frames,oid)
+            name=s.val(frames[oid][9])
+            if adopted=='RawBinary':
+                extension_property_states.verified_xdto_state(files[path],image[oid],oid,name,kind,layout_key in owned_streams)
+            else:
+                record=dict(id=oid,name=name,kind=kind,node=E.fromstring(files[path])[0])
+                extension_property_states.verify_template_override(record,image[oid],layout_key in owned_streams,platform)
+            return files
+        except ValueError as error:
+            label='XDTO package' if adopted=='RawBinary' else 'template'
+            raise ExportUnavailable('Compiler cannot verify the adopted '+label+' fragment: '+str(error)) from error
+
     if kind=='Task' or selected.startswith('Task.') and kind=='Template':
         from task_template_export import project
 
@@ -379,15 +452,17 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
         from form_conditional_appearance import has_verified_rules
         from form_layout_properties import UnknownNativeValue, has_explicit_native
         from legacy_form_visual_export import UnverifiedLegacyLayout, project, project_column_groups
+        from native_form_reader import adopted_layout
 
         try:
+            inherited=adopted_layout(image[layout_key]) is not None
             legacy_layout=project(image[layout_key],strict=True)
             scoped_layout=(legacy_layout is None and platform_profiles.legacy(platform)
                            and (has_explicit_native(image[layout_key]) or has_verified_rules(image[layout_key])
                                 or bool(project_column_groups(image[layout_key])[1])))
         except (UnverifiedLegacyLayout,UnknownNativeValue) as error:
             raise ExportUnavailable('Compiler cannot verify the managed form layout: '+str(error)) from error
-        if legacy_layout is not None or scoped_layout:
+        if inherited or legacy_layout is not None or scoped_layout:
             import native_collections
 
             keys=owned_streams if scoped_assets is None else scoped_assets
@@ -395,7 +470,8 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
             root,=(key for key,frame in frames.items() if s.val(frame[3])==s.ZERO)
             labels=metadata_identifiers.class_labels()
             temporary={key:native_collections.project_members(
-                image[key],key,labels[s.val(frames[key][2])],platform,image) for key in {owner,root}}
+                image[key],key,labels[s.val(frames[key][2])],platform,image,include_extension=inherited)
+                for key in {owner,root}}
             try:
                 return cf_fragment(keys,temporary_rows=temporary)
             except ValueError as error:
@@ -737,7 +813,7 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
         if total > s.MAX_STORAGE_BYTES: raise ValueError('Oversized selected export')
         if not declaration_only:files[name.replace('\\', '/')] = raw
         if xml_compare.xml_source_file(name):
-            if b'<!DOCTYPE' in raw.upper(): raise ValueError('DOCTYPE is unsupported')
+            xml_namespaces.check_declarations(raw, 'DOCTYPE is unsupported', forbid_entities=False)
             node = E.fromstring(raw)
             for child in node if node.tag=='{http://v8.1c.ru/8.3/MDClasses}MetaDataObject' else ():
                 key=child.get('uuid')
@@ -829,7 +905,7 @@ def owned_files(files,oid):
 
 def properties(raw):
     if raw is None: return {}
-    if b'<!DOCTYPE' in raw.upper(): raise ValueError('DOCTYPE is unsupported')
+    xml_namespaces.check_declarations(raw, 'DOCTYPE is unsupported', forbid_entities=False)
     result = {}; seen = set()
     def visit(node, path):
         if path in seen: raise ValueError('Ambiguous XML child identity')
@@ -882,6 +958,10 @@ def snapshot_context(oid, platform, body, metadata, streams):
     relations=s.metadata_relations(metadata[14])
     result=object_view_context.plan(body,oid,kind,platform,relations=relations)
     resource_refs=set()
+    if streams and kind.endswith('Template') and adopted_template(kind,oid,body):
+        # The native descriptor already resolves style names and generated type
+        # references to their stored provider objects, including weak links.
+        resource_refs.update(relations)
     if kind=='ChartOfAccounts' and streams:
         import native_predefined_reader
 

@@ -3,7 +3,7 @@ import copy,json,os,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import ibcmd_backend,metadata_context,metadata_identifiers as ids,native_collections,native_metadata as native
+import cf_records,metadata_context,metadata_identifiers as ids,native_collections,native_metadata as native
 import object_bootstrap,partial_baseline,partial_preparation,repository_cache,xml_namespaces
 import test_object_lifecycle as addressed_fixture
 import test_partial_dependencies as partial_fixture
@@ -28,7 +28,7 @@ class AddressedClassTests(unittest.TestCase):
             return declaration(context,key)
         with mock.patch.object(self.life.model,'fetch',side_effect=bounded),\
              mock.patch.object(object_bootstrap.Context,'declaration',needed),\
-             mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
+             mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
             result=self.life.prepare()
         context=result['review']['compilation_context'];oid=self.life.oid
         self.assertNotIn(self.hidden,context['object_ids'])
@@ -63,12 +63,12 @@ class PartialClassTests(unittest.TestCase):
         self.fixture.root=self.case.materialize('Configuration')
 
     def prepare(self):
-        read=ibcmd_backend.read_records
+        read=cf_records.read_records
         def bounded(path,names,**kwargs):
             self.assertNotIn(self.case.hidden,set(names),'Unrepresented native body decoded')
             return read(path,names,**kwargs)
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete source CF decoded')),\
-             mock.patch.object(ibcmd_backend,'read_records',side_effect=bounded):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete source CF decoded')),\
+             mock.patch.object(cf_records,'read_records',side_effect=bounded):
             compiled=self.fixture.compile();context=compiled['compilation_context']
             required=set(context['object_ids'])-set(compiled['new_ids'])|set(compiled['removed_ids'])
             objects=metadata_context.context_objects(self.case.data['context'])
@@ -79,7 +79,7 @@ class PartialClassTests(unittest.TestCase):
             self.request=request;result=partial_preparation.prepare(request)
         self.assertNotIn(self.case.hidden,context['object_ids'])
         self.assertIsNone(self.case.coverage['objects'][self.case.hidden]['definition'])
-        before,_=ibcmd_backend.record_fingerprints(self.case.cache.load_state()[1]);after,_=ibcmd_backend.record_fingerprints(compiled['compiled_cf'])
+        before,_=cf_records.record_fingerprints(self.case.cache.load_state()[1]);after,_=cf_records.record_fingerprints(compiled['compiled_cf'])
         self.assertEqual(before[self.case.hidden],after[self.case.hidden])
         self.native_preserved=self.case.hidden_files
         return result,compiled

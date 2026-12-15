@@ -10,6 +10,13 @@ import metadata_identifiers as ids
 
 
 class ConfigurationExportTests(unittest.TestCase):
+    def test_replacements_require_both_a_retired_and_a_created_owner(self):
+        source=[('old','same'),('old','incoming'),('moved','outgoing'),('old','gone')]
+        target=[('new','same'),('moved','incoming'),('new','outgoing'),('new','added')]
+        self.assertEqual(export.replaced_object_paths(['old'],['new'],source,target),{'same'})
+        with self.assertRaisesRegex(ValueError,'retained object'):
+            export.replaced_object_paths(['moved'],['moved'],source,target)
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.dir=Path(self.temp.name)
         self.old=self.dir/'old';self.new=self.dir/'new';self.old.mkdir()
@@ -171,6 +178,9 @@ class ConfigurationExportTests(unittest.TestCase):
 
     def test_form_rename_keeps_its_module_and_interface_as_unchanged_companions(self):
         oid=self.fixture['remaining_form_id'];target=self.rename(oid,'RenamedForm');result=self.plan()
+        old=self.paths[oid].with_suffix('')/'Ext/Form/Module.bsl'
+        new=target.relative_to(self.new).with_suffix('')/'Ext/Form/Module.bsl'
+        self.assertEqual(result['renamed_paths'][old.as_posix()],new.as_posix())
         operation=next(op for op in result['operations'] if op['object_id']==oid)
         self.assertEqual(operation['changed_files'],[target.relative_to(self.new).as_posix()])
         self.assertNotIn('clear_module_text',operation)

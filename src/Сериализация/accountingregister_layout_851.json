@@ -1,4 +1,10 @@
 {
+  "register_adoption": {
+    "shape": [9,30,21,6],
+    "defaults": {"16":1,"21":1},
+    "inline_rows": {"Attribute":[3,6,3], "Dimension":[6,7,2,6], "Resource":[2,6,2,5]},
+    "numeric_resource": true
+  },
   "defaults": {
     "UseStandardCommands": "true",
     "IncludeHelpInContents": "false",

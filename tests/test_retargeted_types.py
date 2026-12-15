@@ -3,7 +3,7 @@ import json,os,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import compiled_graph,ibcmd_backend,object_bootstrap,partial_baseline,partial_preparation,repository_cache,xml_namespaces
+import compiled_graph,cf_records,object_bootstrap,partial_baseline,partial_preparation,repository_cache,xml_namespaces
 import test_template_resources as fixtures
 import test_partial_resources as partial_fixture
 from test_partial_structure_preparation import packet_objects
@@ -36,7 +36,7 @@ class ReplacedTypeTests(unittest.TestCase):
         return new,set(generated),files
 
     def prepare(self,catalog,owner,stream,generated,files):
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete source CF decoded')):
             result=self.life.prepare()
         new=result['new_ids'][0];self.assertEqual(result['removed_ids'],[catalog])
         self.assertTrue(set(result['review']['retargeted_streams'][stream])&generated)

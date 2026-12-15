@@ -8,6 +8,7 @@ import configuration_export
 import extension_adopted_type
 import extension_assignments
 import extension_image
+import extension_predefined
 import extension_properties
 import extension_property_states
 import extension_task_addressing
@@ -459,7 +460,7 @@ def prepare(binding,source,candidate,image,before,after,body_files,platform,*,ob
     if not selected:
         return {},objects
     inventories=[configuration_export.inventory(files.base,file_backed=True,files=files)[2] for files in (before,after)]
-    redirects=extension_properties.enum_redirects(*inventories) if rebound else {}
+    redirects=extension_predefined.value_redirects(source,binding.image,before,after,*inventories) if rebound else {}
     edits={}
     with extension_image.open_records(source,binding.image) as original, extension_image.open_records(candidate,image) as compiled:
         old_index,new_index=(compiled_graph.TypeIndex(inventory,records,platform,include_extension=True)

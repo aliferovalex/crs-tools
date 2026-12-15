@@ -9,7 +9,7 @@ from xml.etree import ElementTree as E
 
 import test_shared_assignment_renames as shared
 from test_settings_storage import Q
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import native_collections
 import native_configuration_reader
 import native_metadata as native
@@ -57,7 +57,7 @@ class DynamicListSettingsExportTests(unittest.TestCase):
             index = (target/'.ibcmd/index.tsv').read_text(encoding='utf-8').splitlines()
             self.assertEqual(index[1], 'base\t'+before)
             self.assertIn(f'{sha256(declaration).hexdigest()}\t{root}\t0.0\tConfiguration.xml', index)
-            self.assertEqual(ibcmd_backend.read_records(source,{root})[root],body)
+            self.assertEqual(cf_records.read_records(source,{root})[root],body)
 
         for allow_partial in (False, True):
             with self.subTest(allow_partial=allow_partial):
@@ -71,6 +71,6 @@ class DynamicListSettingsExportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             foreign = Path(name)/'foreign.cf'
             wrong = native_collections.splice(prior, text, [(assignment.start, assignment.end, str(uuid4()))])
-            ibcmd_backend.replace_records(source, foreign, {root: wrong}, file_backed=True)
+            cf_records.replace_records(source, foreign, {root: wrong}, file_backed=True)
             with self.assertRaisesRegex(ValueError, 'outside the native SettingsStorage collection'):
                 root_prefix_projection.export_body(foreign, platform)

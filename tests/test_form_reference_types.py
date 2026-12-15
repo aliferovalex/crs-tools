@@ -348,7 +348,7 @@ class FormReferenceTypesTests(unittest.TestCase):
         index=types.SimpleNamespace(
             facts=lambda _:types.SimpleNamespace(features=(),generated=(),children={},parent_id=ROOT),
             inventory={},feature_owners={},owner_for_generated=lambda _:None,reference=lambda _:None,
-            resolve_required=lambda _:dict(catalog=OLD),object_ids_required=lambda _:{OTHER})
+            resolve_required=lambda _:dict(catalog=OLD),object_ids_required=lambda refs:{OTHER} if refs else set())
         pattern=[a('Pattern',True),[a('#',True),a(OLD)]]
         body=s.text_bytes([pattern])
         stream=CHILD+'.0'
@@ -359,7 +359,9 @@ class FormReferenceTypesTests(unittest.TestCase):
                 compiled_dependencies.references(index,record,body,{stream:s.text_bytes([native_form])},declaration)
             graph=compiled_dependencies.references(index,record,body,
                 {stream:s.text_bytes([native_form+[pattern]])},declaration)
-        self.assertEqual(graph,{OTHER:0,ROOT:1})
+            ordinary=compiled_dependencies.references(index,dict(record,kind='Catalog'),body,{},declaration)
+        self.assertEqual(graph,{OTHER:1,ROOT:1})
+        self.assertEqual(ordinary,{OTHER:0,ROOT:1})
 
     def test_reference_namespace_is_independent_of_prefix_spelling(self):
         xml=form('cfg:CatalogRef.Test').replace('xmlns:cfg=', 'xmlns:project=').replace(

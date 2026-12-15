@@ -1,11 +1,12 @@
 """Use native target identities as source context for ibcmd-rs Rights.xml."""
+from frozen_inputs import frozen_bytes
 from collections import defaultdict
 from contextlib import nullcontext
 from xml.etree import ElementTree as ET
 
 import compiled_graph
 import configuration_export as export
-import ibcmd_backend
+import cf_records
 import metadata_identifiers
 import metadata_structure
 import native_metadata as native
@@ -68,8 +69,6 @@ def opaque_routes(data,paths,source,platform):
 
 
 def routes(data,frozen,working,snapshot,source,platform,targets,*,unprojected=None):
-    from partial_compilation import frozen_file
-
     paths={path for path in snapshot if path.endswith(RIGHTS_SUFFIX)}
     changed_roles={oid for oid,row in targets.items() if row['kind']=='Role'}
     paths.update(row['path'][:-4]+RIGHTS_SUFFIX for oid,row in targets.items()
@@ -93,9 +92,9 @@ def routes(data,frozen,working,snapshot,source,platform,targets,*,unprojected=No
             if not entry or entry['owner_id']!=owner or entry['outputs']!=[path] or old['owner_ids']!=[owner]:
                 raise ValueError('Role rights source ownership differs: '+path)
             if owner not in changed_roles and snapshot[path]['sha256']==old['sha256']:continue
-        prior=frozen_file(frozen,path,old).read_bytes() if old is not None else None
+        prior=frozen_bytes(frozen,path,old) if old is not None else None
         raw=(unprojected or {}).get(path)
-        if raw is None:raw=frozen_file(working,path,snapshot[path]).read_bytes() if path in snapshot else prior
+        if raw is None:raw=frozen_bytes(working,path,snapshot[path]) if path in snapshot else prior
         if owner not in changed_roles and prior is not None and xml_compare.file_equal(path,prior,raw):continue
         candidates[key]=(route,prior,raw)
     return prove_routes(data,source,platform,candidates)
@@ -113,7 +112,7 @@ def prove_routes(data,source,platform,candidates):
         names.update(before|after)
         parsed[key]=(route,before,after)
     result={}
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         registered=registered_targets(data,read,platform,names)
         for key,(route,old,new) in parsed.items():
             before={name:registered[name] for name in old&registered.keys()}
@@ -181,7 +180,7 @@ def compiler_owner_context(data,inputs,source,platform,plans,*,extra_targets=(),
         if row['parent_id'] in scope:
             found=scope.get(oid) or row['definition']
             if found:children[row['parent_id']].add((found['kind'],found['name']))
-    reader=ibcmd_backend.open_cf_records(source,file_backed=True) if read_record is None else nullcontext(read_record)
+    reader=cf_records.open_cf_records(source,file_backed=True) if read_record is None else nullcontext(read_record)
     with reader as read:
         dependencies,overrides=register_context(data,read,platform,scope)
         scope.update(dependencies)
@@ -220,7 +219,7 @@ def verify_bindings(data,target_data,source,target,platform,plans,objects,projec
     result=[]
     for coverage,cf,context,side in ((data,source,objects,'before'),(target_data,target,projected,'after')):
         bound={};checked=set();owners={}
-        with ibcmd_backend.open_cf_records(cf,file_backed=True) as read:
+        with cf_records.open_cf_records(cf,file_backed=True) as read:
             for key,plan in plans.items():
                 proof=plan[side]
                 if proof:verify_stream(read(key)[1],proof)

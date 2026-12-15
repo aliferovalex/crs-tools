@@ -61,7 +61,10 @@ class Fixture:
         params = call.find(Q + 'params')
         if method == 'DevDepot_depotInfo':
             element(root, 'ok', 'true')
-            element(element(element(root, 'info'), 'info'), 'depotID', OLD)
+            info = element(element(root, 'info'), 'info')
+            element(info, 'depotID', OLD)
+            if self.mode != 'no_root_id':
+                element(info, 'rootID', CHILD if self.mode == 'wrong_root' else ROOT)
         elif method == 'DevDepot_latestVerID':
             self.versions += 1
             raced = self.mode == 'repository_race' and self.versions == 2
@@ -112,6 +115,13 @@ class Fixture:
             requested = params.find(f'{Q}requested/{Q}value/{Q}second')
             self.snapshots.append((params.find(Q + 'clientVerID').get('value'), requested.find(Q + 'verNum').get('value'),
                                    change.find(f'{Q}_super/{Q}verNum').get('value'), streams))
+            if params.find(f'{Q}requested/{Q}value/{Q}first').get('value') == ROOT:
+                from test_configuration_root import body
+
+                children = () if self.mode == 'absent_member' else (CHILD,)
+                encoded = snapshot(ROOT, self.root, native.text_bytes(body(children=children)))
+                element(element(root, 'snapshots'), 'data').text = encoded
+                return 200, ET.tostring(root, encoding='utf-8')
             payload = {self.stream: b'Module'} if streams and self.mode != 'missing_stream' else {}
             body = b'Changed' if streams and self.mode == 'body_changed' else b'Object body'
             description = self.child if self.mode != 'wrong_hash' else docs(CHILD, ROOT, version=NEW, streams={self.stream: OLD})
@@ -164,14 +174,15 @@ class DirectObjectReadTests(unittest.TestCase):
 
 
 class RepositoryObjectTests(unittest.TestCase):
-    def call(self, scheme, mode, operations, *, platform='8.5.1.1529'):
+    def call(self, scheme, mode, operations, *, platform='8.5.1.1529', cache=None):
         fixture = Fixture(mode)
         methods = ('DevDepot_depotInfo', 'DevDepot_latestVerID', 'DevDepot_devObjectsStatistic',
                    'DevDepot_versionObjects', 'DevDepot_updateObjects')
         with tempfile.TemporaryDirectory() as tmp, protocol.repository_socket(
                 scheme, dict.fromkeys(methods, fixture.reply)) as (url, calls), mock.patch.dict(
                 os.environ, CRS_MCP_EMPTY_PASSWORD=''):
-            config = protocol.connection_config(Path(tmp), url)
+            profile_options = {'cache_directory': str(cache)} if cache else {}
+            config = protocol.connection_config(Path(tmp), url, **profile_options)
             if platform != '8.5.1.1529':
                 profile = json.loads(config.read_text(encoding='utf-8'))
                 profile['repositories']['lab']['platform'] = platform
@@ -189,6 +200,67 @@ class RepositoryObjectTests(unittest.TestCase):
             replies = {row['id']: row['result']['structuredContent'] for row in messages if row['id'] != 1}
             actual_methods = [call.get('name') for _, call, _ in calls]
         return fixture, replies, actual_methods
+
+    def test_root_template_without_graph_reads_only_root_body(self):
+        for scheme,mode in [('http','success'),('tcp','no_root_id')]:
+            with self.subTest(scheme=scheme):
+                fixture,replies,calls=self.call(scheme,mode,[('objects_root_collections',{})])
+                self.assertTrue(replies[2]['ok'],replies)
+                result=replies[2]['result']
+                self.assertEqual((result['object_id'],result['object_version'],result['repository_version']),(ROOT,1,NEW))
+                self.assertEqual(result['plan']['collections']['Catalog'],dict(before=[CHILD],after=[CHILD]))
+                self.assertEqual(fixture.snapshots,[(NEW,'-1','1',[])])
+                self.assertCountEqual(fixture.requested_versions,[1,3])
+                self.assertNotIn('DevDepot_updateInfo',calls)
+                self.assertNotIn('DevDepot_devObjectsVersionEx',calls)
+
+    def test_root_template_requires_current_identity_and_membership(self):
+        for mode in ('wrong_root','repository_race','statistics_race','absent_member'):
+            with self.subTest(mode=mode):
+                _,replies,_=self.call('tcp',mode,[('objects_root_collections',{})])
+                self.assertFalse(replies[2]['ok'],replies)
+                self.assertNotIn('result',replies[2])
+
+    def test_root_template_uses_only_same_generation_ownership_and_no_cached_cf(self):
+        import repository_cache
+        from test_repository_cache import context
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture=Fixture('success')
+            _,objects,_=repository_cache.inventory(context({ROOT:fixture.root,CHILD:fixture.child}),compact=True)
+            generation='b'*32
+            directory=Path(tmp)/'generations'/generation
+            directory.mkdir(parents=True)
+            state=dict(schema=1,generation=generation,repository_id=OLD,root_id=ROOT,
+                       platform='8.5.1.1529',repository_version=NEW,objects=objects)
+            for case in ('match','foreign','stale','bad_hash','wrong_id','wrong_token','generation','wrong_platform',
+                         'packed_match','packed_tail'):
+                with self.subTest(case=case):
+                    value=copy.deepcopy(state)
+                    mode='extension' if case.startswith('packed_') else 'success'
+                    if mode=='extension':
+                        packed=Fixture(mode)
+                        _,value['objects'],_=repository_cache.inventory(
+                            context({ROOT:packed.root,CHILD:packed.child}),compact=True)
+                        if case=='packed_tail':
+                            token=value['objects'][ROOT]['local']
+                            value['objects'][ROOT]['local']=token[:32]+'ff'*4
+                    if case=='foreign':value['repository_id']=NEW
+                    if case=='stale':value['repository_version']=OLD
+                    if case=='wrong_id':value['root_id']=CHILD
+                    if case=='wrong_token':value['objects'][ROOT]['local']=NEW
+                    if case=='generation':value['generation']='a'*32
+                    if case=='wrong_platform':value['platform']='8.3.27.1936'
+                    raw=json.dumps(value).encode('utf-8')
+                    (directory/'repository-state.json').write_bytes(raw)
+                    checksum='a'*64 if case=='bad_hash' else repository_cache.digest(raw)
+                    (Path(tmp)/'current.json').write_text(json.dumps(dict(generation=generation,state_sha256=checksum)))
+                    fixture,replies,calls=self.call('tcp',mode,[('objects_root_collections',{})],cache=tmp)
+                    self.assertTrue(replies[2]['ok'],replies)
+                    self.assertEqual(replies[2]['result']['plan']['collections']['Catalog']['before'],[CHILD])
+                    self.assertEqual(fixture.snapshots,[(NEW,'-1','1',[])])
+                    self.assertEqual(3 in fixture.requested_versions,case not in ('match','packed_match'))
+                    self.assertNotIn('DevDepot_updateInfo',calls)
 
     def test_search_describe_and_native_over_http_and_tcp(self):
         actions = [('objects_search', dict(query='Products', kind='Catalog', limit=1)),

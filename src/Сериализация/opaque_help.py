@@ -1,12 +1,13 @@
 """Compile Help in stock ibcmd using verified native ownership paths."""
 
+from frozen_inputs import frozen_bytes
 from xml.etree import ElementTree as ET
 
 import bootstrap_context
 import compiled_graph
 import configuration_export as export
 import export_snapshot
-import ibcmd_backend
+import cf_records
 import native_form_reader
 import native_metadata as native
 import native_owner_paths
@@ -78,7 +79,7 @@ def new_routes(data,paths,source,platform):
     if not chains:return {}
     if source is None:raise ValueError('New Help requires its source CF')
     result={}
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         for key,route,_ in native_routes(data,read,platform,chains,names):
             path=route['path']
             if key in data['entries']:
@@ -104,7 +105,6 @@ def empty_candidates(data,candidates):
 
 def edited_routes(data,frozen,expected,selected,omitted,file_owners,*,other_files=()):
     """Derive stream-only edits from the same complete bundles used for compilation."""
-    from partial_compilation import frozen_file
     from partial_resource_files import opaque_help_routes
 
     candidates=opaque_help_routes(data,selected)
@@ -119,7 +119,7 @@ def edited_routes(data,frozen,expected,selected,omitted,file_owners,*,other_file
         if key is None:continue
         row=data['files'].get(name)
         if row and row['sha256']==repository_cache.digest(raw):continue
-        if row and xml_compare.file_equal(name,frozen_file(frozen,name,row).read_bytes(),raw):continue
+        if row and xml_compare.file_equal(name,frozen_bytes(frozen,name,row),raw):continue
         if not object_resources.matches(candidates[key],name):
             raise ValueError('Partial file requires the source metadata declaration: '+name)
         changed.add(key)
@@ -132,8 +132,6 @@ def verify_snapshot(key,route,frame,snapshot,before,after):
 
 def carried_changes(data,frozen,working,snapshot,forms,renamed_paths,carried_exports):
     """Resolve whole Help bundles against the paths of verified native forms."""
-    from partial_compilation import frozen_file
-
     working_help={}
     for path in snapshot:
         prefix,separator,_=path.partition('/Ext/Help/')
@@ -158,10 +156,10 @@ def carried_changes(data,frozen,working,snapshot,forms,renamed_paths,carried_exp
                 moved=renamed_paths.get(name)
                 if not moved or carried_exports.get(moved)!=key or not object_resources.matches(target,moved):
                     raise ValueError('Relocated Help file has an unverified target path: '+name)
-                originals[moved]=frozen_file(frozen,name,data['files'][name]).read_bytes()
+                originals[moved]=frozen_bytes(frozen,name,data['files'][name])
         if not originals and new_path not in paths:
             raise ValueError('First relocated Help needs its complete Help.xml: '+new_path)
-        submitted={name:frozen_file(working,name,snapshot[name]).read_bytes() for name in paths}
+        submitted={name:frozen_bytes(working,name,snapshot[name]) for name in paths}
         bundle=submitted if new_path in submitted else originals|submitted
         if bundle.keys()==originals.keys() and all(xml_compare.file_equal(name,raw,originals[name]) for name,raw in bundle.items()):
             continue
@@ -175,7 +173,7 @@ def source_owners(data,platform,source,routes):
     root=data['root_id']
     chains=[native_owner_paths.owner_chain(data,route['owner_id']) for route in routes.values()]
     if not all(chains):raise ValueError('Help owner has no canonical native registration')
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         root_body=read(root)[1]
         found=list(native_routes(data,read,platform,chains,{route['path'] for route in routes.values()},root_body=root_body))
     if {key:route for key,route,_ in found}!=routes:
@@ -256,19 +254,17 @@ def compiler_declarations(data,platform,source,routes):
 
 
 def compile_help(compiler,source,work,platform,data,frozen,expected,routes,*,removed=(),target_paths=None):
-    from partial_compilation import frozen_file
-
     declarations,prefixes=compiler_declarations(data,platform,source,routes)
     names={key:route['owner_id']+'.1' for key,route in routes.items()}
     existing=routes.keys()&data['entries'].keys()
     removed=set(removed)
-    original=ibcmd_backend.read_records(source,existing) if existing else {}
+    original=cf_records.read_records(source,existing) if existing else {}
     target_paths=target_paths or {}
     before={};after={}
     for key,route in routes.items():
         length=len(route['path'])-len('.xml')
         for name in data['entries'].get(key,{}).get('outputs',()):
-            before[prefixes[key]+name[length:]]=frozen_file(frozen,name,data['files'][name]).read_bytes()
+            before[prefixes[key]+name[length:]]=frozen_bytes(frozen,name,data['files'][name])
         if key not in removed:
             target=dict(route,path=target_paths.get(key,route['path']))
             target_length=len(target['path'])-len('.xml')
@@ -280,7 +276,7 @@ def compile_help(compiler,source,work,platform,data,frozen,expected,routes,*,rem
         output=work/(label+'-help.cf')
         export_snapshot.write_files(directory,declarations|files,exclusive=True)
         compiler.execute('cf','bootstrap',directory,output,'--platform',platform,'--base-free')
-        return ibcmd_backend.read_records(output,records)
+        return cf_records.read_records(output,records)
 
     if existing:
         proved=build('original',before,{names[key] for key in existing})
@@ -288,7 +284,7 @@ def compile_help(compiler,source,work,platform,data,frozen,expected,routes,*,rem
             if not object_resources.source_values_equal(routes[key],original[key],proved[names[key]]):
                 raise ValueError('Frozen XML does not reproduce the native Help stream: '+key)
     compiled_names={key:name for key,name in names.items() if key not in removed}
-    if not compiled_names:return ibcmd_backend.read_records(source,{'root','versions'}),{}
+    if not compiled_names:return cf_records.read_records(source,{'root','versions'}),{}
     compiled=build('edited',after,set(compiled_names.values())|{'root','versions'})
     updates={key:compiled[artifact] for key,artifact in compiled_names.items()}
     return dict(updates,root=compiled['root'],versions=compiled['versions']),compiled_names

@@ -8,7 +8,7 @@ import unittest
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import ibcmd_backend
+import cf_records
 import module_asset_export
 import native_metadata as native
 import resource_limits as limits
@@ -48,7 +48,7 @@ class ModuleAssetExportTests(unittest.TestCase):
         stamps = [atom for key in versions for atom in (native.atom(key, True), native.atom(VERSION))]
         definition = native.text_bytes([[native.atom(3),
             [native.atom(1), native.atom(0), native.atom(self.oid)], native.atom(name, True)]])
-        ibcmd_backend.write_cf(self.source, {
+        cf_records.write_cf(self.source, {
             'root': native.text_bytes([[native.atom(2), native.atom(self.oid)]]),
             'version': b'service',
             'versions': native.text_bytes([[native.atom(1), native.atom(len(versions)), *stamps]]),

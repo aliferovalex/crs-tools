@@ -1,4 +1,5 @@
 """Project readable subprocess links for verified stable-UUID renames."""
+from frozen_inputs import frozen_bytes
 import metadata_identifiers
 import native_streams
 import native_resource_references
@@ -106,8 +107,6 @@ def process_declarations(data):
 
 def project_covered(data, target, frozen, originals, read):
     """Use only the bound existing graphical records in a scoped submission."""
-    from partial_compilation import frozen_file
-
     candidates = {name: codec for name in originals if (codec := resource_codec(name))}
     if not candidates:
         return {}
@@ -142,7 +141,7 @@ def project_covered(data, target, frozen, originals, read):
         file = data['files'][old_path]
         if file['owner_ids'] != [owner]:
             raise ValueError('Unverified graphical resource ownership: ' + path)
-        old_raw = frozen_file(frozen, old_path, file).read_bytes()
+        old_raw = frozen_bytes(frozen, old_path, file)
         new_raw = originals[path]
         _, effective = project_file(renames, old_raw, new_raw, codec, lambda: read(key))
         if effective != new_raw:

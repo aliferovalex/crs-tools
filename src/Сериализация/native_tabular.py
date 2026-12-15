@@ -58,14 +58,20 @@ def feature_ids(entry):
     return [s.val(common(entry)[1][2])]+[s.val(a[0][1][1][1][1][2]) for a in attributes(entry)]
 
 
-def generated_types(body,kind,identity,features):
+def generated_types(body,kind,identity,features,*,owner_ids=()):
     """Read the section and row TypeId/ValueId pairs from a proven owner."""
+    groups=section_identities(body,kind,identity,features,owner_ids=owner_ids)
+    return {name:pairs for name,(_,pairs) in groups.items()}
+
+
+def section_identities(body,kind,identity,features,*,owner_ids=()):
+    """Read each section UUID and its ordered generated pairs together."""
     import native_form_profiles
     owner=native_form_profiles.owner_common(body,kind)
     try:actual=(str(uuid.UUID(s.val(owner[1][2]))),s.val(owner[2]))
     except (IndexError,TypeError):raise ValueError('Invalid native tabular owner identity') from None
     if actual!=(identity.object_id,identity.name):raise ValueError('Native tabular owner identity differs from metadata')
-    result={};names=set();section_ids=set();seen={s.ZERO,identity.object_id,*features}
+    result={};names=set();section_ids=set();seen={s.ZERO,identity.object_id,*features,*owner_ids}
     for section in collection(body,kind):
         node=common(section)
         if (not isinstance(node,list) or len(node)<3 or s.val(node[0])!='3'
@@ -80,5 +86,5 @@ def generated_types(body,kind,identity,features):
             raise ValueError('Invalid native tabular generated UUIDs')
         values=tuple(str(uuid.UUID(s.val(value))) for value in slots)
         if len(set(values))!=4 or seen.intersection(values):raise ValueError('Invalid native tabular generated UUIDs')
-        section_ids.add(oid);names.add(name.casefold());seen.update(values);result[name]=values
+        section_ids.add(oid);names.add(name.casefold());seen.update(values);result[name]=(oid,values)
     return result

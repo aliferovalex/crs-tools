@@ -7,7 +7,7 @@ import base64,copy,hashlib,os,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import external_data,ibcmd_backend,native_metadata as native,partial_baseline as partial
+import external_data,cf_records, ibcmd_backend,native_metadata as native,partial_baseline as partial
 import repository_baseline as baseline,repository_cache,partial_receipts,metadata_context,partial_form_files
 from test_repository_cache import context,snapshot
 import test_partial_dependencies as fixtures
@@ -47,7 +47,7 @@ class PartialFormModuleTests(unittest.TestCase):
             module=tree/self.module_path;module.parent.mkdir(parents=True)
             module.write_bytes(b'// existing form module\r\n')
             driver.execute('cf','load',tree,target,'--base',cf,'--platform',state['platform'])
-            case.image.update(ibcmd_backend.read_records(target,{self.key}))
+            case.image.update(cf_records.read_records(target,{self.key}))
         case.image['versions']=repository_cache.service_versions(case.image,state['objects'])
         case.cache.publish(case.image,state);case.initialize();case.materialize('CommonForm')
         self.module=case.working/self.module_path;self.form=case.working/self.form_path
@@ -71,7 +71,7 @@ class PartialFormModuleTests(unittest.TestCase):
         self.assertEqual(compiled['changed_files'],[self.module_path]);self.assertEqual(result['changed_ids'],[self.oid])
         self.assertTrue(result['review']['reference_graph_unchanged']);self.assertEqual(self.form.read_bytes(),before)
         self.assertEqual([row['name'] for row in result['externals'] if row['action']==1],[self.key])
-        a,_=ibcmd_backend.record_fingerprints(self.case.cache.load_state()[1]);b,_=ibcmd_backend.record_fingerprints(compiled['compiled_cf'])
+        a,_=cf_records.record_fingerprints(self.case.cache.load_state()[1]);b,_=cf_records.record_fingerprints(compiled['compiled_cf'])
         self.assertEqual(a[self.case.hidden],b[self.case.hidden])
 
     def test_layout_and_module_share_one_record_and_are_both_verified(self):
@@ -96,7 +96,7 @@ class PartialFormModuleTests(unittest.TestCase):
         _,compiled=self.case.prepare()
         original=self.case.cache.load_state()[1]
         donor=self.case.work/'donor.cf'
-        ibcmd_backend.replace_records(compiled['compiled_cf'],donor,{self.case.hidden:b'foreign donor content'})
+        cf_records.replace_records(compiled['compiled_cf'],donor,{self.case.hidden:b'foreign donor content'})
         output=self.case.work/'supplied-form'
         output.mkdir()
         config=dict(cache_directory=str(self.case.cache.directory),platform=self.case.data['platform'],
@@ -110,16 +110,16 @@ class PartialFormModuleTests(unittest.TestCase):
         packet=commit_artifacts.artifact(output)['packet']
         self.assertEqual(packet['changed_ids'],[self.oid])
         self.assertEqual([row['name'] for row in packet['externals'] if row['action']==1],[self.key])
-        before,_=ibcmd_backend.record_fingerprints(original)
-        after,_=ibcmd_backend.record_fingerprints(output/'compiled'/'compiled.cf')
+        before,_=cf_records.record_fingerprints(original)
+        after,_=cf_records.record_fingerprints(output/'compiled'/'compiled.cf')
         self.assertEqual({key for key in before if before[key]!=after[key]},{self.key,'versions'})
 
         wrong_owner=self.case.work/'wrong-owner.cf'
-        body=ibcmd_backend.read_records(donor,{self.oid})[self.oid]
-        ibcmd_backend.replace_records(donor,wrong_owner,{self.oid:body+b'\n'})
+        body=cf_records.read_records(donor,{self.oid})[self.oid]
+        cf_records.replace_records(donor,wrong_owner,{self.oid:body+b'\n'})
         wrong_root=self.case.work/'wrong-root.cf'
         root=('\ufeff{2,'+str(uuid.uuid4())+',}').encode('utf-8')
-        ibcmd_backend.replace_records(donor,wrong_root,{'root':root})
+        cf_records.replace_records(donor,wrong_root,{'root':root})
         params=dict(mode='compile_partial',cache_directory=str(self.case.cache.directory),
                     baseline_id=self.case.basis['baseline_id'],executable=self.case.compiler)
         for supplied,message in ((original,'differs from whole target file'),
@@ -138,7 +138,7 @@ class PartialFormModuleTests(unittest.TestCase):
         text=self.form.read_text(encoding='utf-8-sig')
         self.form.write_text(text.replace('<AutoCommandBar','<AutoTitle>false</AutoTitle><AutoCommandBar'),encoding='utf-8')
         _,donor=self.case.prepare()
-        donor_stream=ibcmd_backend.read_records(donor['compiled_cf'],{self.key})[self.key]
+        donor_stream=cf_records.read_records(donor['compiled_cf'],{self.key})[self.key]
         catalog=self.case.materialize('Catalog')
         catalog_id=self.case.ids['Catalog']
         text=catalog.read_text(encoding='utf-8-sig')
@@ -176,13 +176,13 @@ class PartialFormModuleTests(unittest.TestCase):
                 if field=='stream':
                     records={self.key:b'Unexpected ordinary output'}
                 else:
-                    service=ibcmd_backend.read_records(output,{'versions'})['versions']
+                    service=cf_records.read_records(output,{'versions'})['versions']
                     row,=native.Parser(service.decode('utf-8-sig')).documents()
                     index=next(i for i in range(2,len(row),2) if native.val(row[i])==self.key)
                     row[index+1]=native.atom(str(uuid.uuid4()))
                     records={'versions':native.text_bytes([row])}
                 changed=output.with_name('changed-form.cf')
-                ibcmd_backend.replace_records(output,changed,records)
+                cf_records.replace_records(output,changed,records)
                 changed.replace(output)
                 return context
 
@@ -230,12 +230,12 @@ class PartialFormModuleTests(unittest.TestCase):
 
     def test_module_route_cannot_change_an_unselected_native_record(self):
         self.edit();execute=ibcmd_backend.Compiler.execute
-        read_fixture=ibcmd_backend.read_cf
+        read_fixture=cf_records.read_cf
         def foreign(driver,*args):
             result=execute(driver,*args)
             if args[:2]==('cf','load'):
                 output=Path(args[3]);image=read_fixture(output)
-                image[self.case.hidden]=b'changed unselected body';ibcmd_backend.write_cf(output,image)
+                image[self.case.hidden]=b'changed unselected body';cf_records.write_cf(output,image)
             return result
         with mock.patch.object(ibcmd_backend.Compiler,'execute',foreign):
             with self.assertRaisesRegex(ValueError,'changed unselected native CF records'):self.case.prepare()
@@ -258,7 +258,7 @@ class PartialFormModuleTests(unittest.TestCase):
         self.module.write_bytes(b'');dto,compiled=self.case.prepare()
         self.assertEqual(dto['changed_ids'],[self.oid]);self.assertEqual(compiled['changed_records'],[self.key])
         self.assertNotIn('unmaterialized_form_modules',compiled)
-        raw=ibcmd_backend.read_records(compiled['compiled_cf'],{self.key})[self.key]
+        raw=cf_records.read_records(compiled['compiled_cf'],{self.key})[self.key]
         import export_coverage
         self.assertEqual(export_coverage._form_module(raw),'')
 
@@ -271,7 +271,7 @@ class PartialFormModuleTests(unittest.TestCase):
         self.assertEqual(dto['changed_ids'],[self.oid])
         self.assertEqual(compiled['changed_files'],[self.form_path])
         self.assertEqual(compiled['unmaterialized_form_modules'],[self.module_path])
-        raw=ibcmd_backend.read_records(compiled['compiled_cf'],{self.key})[self.key]
+        raw=cf_records.read_records(compiled['compiled_cf'],{self.key})[self.key]
         self.assertTrue(xml_compare.file_equal(self.module_path,self.original,export_coverage._form_module(raw).encode()))
         self.assertFalse(self.module.exists())
 
@@ -326,7 +326,7 @@ class PartialFormModuleTests(unittest.TestCase):
         dto,compiled=self.case.prepare()
         self.assertEqual(dto['changed_ids'],[self.case.ids['Configuration']])
         self.assertEqual(compiled['unmaterialized_form_modules'],[self.module_path])
-        self.assertEqual(ibcmd_backend.read_records(compiled['compiled_cf'],{self.key})[self.key],self.case.image[self.key])
+        self.assertEqual(cf_records.read_records(compiled['compiled_cf'],{self.key})[self.key],self.case.image[self.key])
 
 
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
@@ -355,7 +355,7 @@ class OptionalPartialFormModuleTests(unittest.TestCase):
             review_sha256=compiled['review_sha256'],executable=self.case.compiler,python=sys.executable)
         update=partial_receipts.register(request,dto,payload)
         state,_=self.case.cache.load_state();state=copy.deepcopy(state)
-        image=ibcmd_backend.read_cf(directory/'compiled.cf');state['repository_version']=str(uuid.uuid4())
+        image=cf_records.read_cf(directory/'compiled.cf');state['repository_version']=str(uuid.uuid4())
         from repository_metadata import cached_version
 
         packed=dto.get('source_metadata_revision')==6
@@ -369,10 +369,10 @@ class OptionalPartialFormModuleTests(unittest.TestCase):
             import re
             raw,count=re.subn(b'<Comment(?:\\s*/>|>.*?</Comment>)',b'<Comment>unrelated incoming edit</Comment>',raw,count=1,flags=re.S)
             self.assertEqual(count,1);source.write_bytes(raw)
-            current=self.case.work/('before-incoming-'+uuid.uuid4().hex+'.cf');ibcmd_backend.write_cf(current,image)
+            current=self.case.work/('before-incoming-'+uuid.uuid4().hex+'.cf');cf_records.write_cf(current,image)
             with ibcmd_backend.Compiler(dict(compiler=dict(backend='ibcmd',executable=self.case.compiler,base_cf=str(current)))) as compiler:
                 output=compiler.work/'received.cf';compiler.execute('cf','overlay',current,output,'--platform',state['platform'],'--metadata-xml',root+'='+str(source))
-                image[root]=ibcmd_backend.read_records(output,{root})[root]
+                image[root]=cf_records.read_records(output,{root})[root]
             state['objects'][root]['local']=str(uuid.uuid4())
         image['versions']=repository_cache.service_versions(image,state['objects'])
         published=self.case.cache.publish(image,state)

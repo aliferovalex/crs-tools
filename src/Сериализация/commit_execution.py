@@ -3,17 +3,14 @@ from datetime import datetime
 from http.client import HTTPException
 import os
 from pathlib import Path
-import re
 import time
-from uuid import UUID
 from xml.etree.ElementTree import ParseError
 
 import commit_artifacts as artifacts
+import commit_graph_check
 import commit_inspection
 import commit_journal
-from commit_inspection import IDENTITY
 from file_exchange import RepositoryHTTPError
-from metadata_identifiers import class_id
 from platform_profiles import version_parts
 from repository_locks import owns_capture
 import repository_commit_rpc as rpc
@@ -29,34 +26,6 @@ class CommitNotVisible(ValueError):
     pass
 
 
-def _validate_descriptions(packet, sources):
-    root = class_id('Configuration')
-    language = class_id('Language')
-    positioned_languages = {proof['id']: proof['position'] for proof in packet['verification']
-                            if 'position' in proof and not proof['streams']}
-    for row in [*sources.values(), *packet['descriptions'], *packet['requested']]:
-        for field in ('id', *IDENTITY):
-            UUID(row[field])
-        if (not isinstance(row['name'], str) or type(row['pos']) is not int or row['pos'] < 0
-                or row.get('deleted', False) is not False
-                or any(not re.fullmatch('[0-9a-f]{40}', row[key]) for key in ('original', 'local'))):
-            raise ValueError('Invalid commit descriptor')
-    for row in packet['descriptions']:
-        if row['id'] in sources:
-            source = sources[row['id']]
-            language_reordered = (row['class_id'] == language and row['name'] == source['name']
-                                  and row['pos'] != source['pos']
-                                  and positioned_languages.get(row['id']) == row['pos']
-                                  and row['local'] == source['local'])
-            if (any(row[key] != source[key] for key in (*IDENTITY, 'original'))
-                    or row['local'] == row['original'] and not language_reordered):
-                raise ValueError('Commit descriptor boundary differs from the source')
-        elif row['class_id'] == root or row['original'] != row['local']:
-            raise ValueError('Invalid new commit descriptor')
-    if any(sources[oid]['class_id'] == root for oid in packet['removed_ids']):
-        raise ValueError('Cannot remove the configuration root')
-
-
 class Execution:
     def __init__(self, repository, params, config):
         self.repo = repository
@@ -70,7 +39,6 @@ class Execution:
         self.data = artifacts.verify_plan_inputs(self.plan)
         self.packet = self.data['packet']
         self.sources = {row['id']: row for row in self.data['sources']}
-        _validate_descriptions(self.packet, self.sources)
         self.operation = Path(self.plan['operation_directory'])
         self.approved = params['plan_sha256']
         attempt = artifacts.unseal(self.operation / 'attempt.json')
@@ -109,7 +77,8 @@ class Execution:
 
     def _preflight(self):
         now = commit_inspection.inspect(lambda: self.repo,
-            dict(prepared_directory=self.directory, prepared_sha256=self.checksum), self.config, self.repo.work)
+            dict(prepared_directory=self.directory, prepared_sha256=self.checksum), self.config, self.repo.work,
+            approved_plan=self.plan)
         approved = self.plan['captures']
         if (not now['ready'] or now['user_id'] != self.user_id or
                 now['configuration_version'] != self.plan['configuration_version'] or len(approved) != len(now['captures'])
@@ -273,6 +242,7 @@ class Execution:
         return dict(released=released, retained=list(dict.fromkeys(retained)))
 
     def cleanup(self):
+        commit_graph_check.validate_descriptions(self.packet, self.sources)
         number=artifacts.cleanup_version(self.operation)
         data=artifacts.unseal(self.operation/'journal.json')
         self.log,snapshot,send_recorded=commit_journal.EventWriter.resume(self.operation,data,self.approved)
@@ -346,10 +316,10 @@ class Execution:
         self.label.update(status='verified', observed=rows[0])
 
     def _advance(self):
-        import agent_preparation
+        import repository_cache
         import repository_baseline
         settings = self.data['baseline_update']
-        _, state, _ = agent_preparation.refresh_cache(self.repo, dict(self.config, cache_directory=settings['cache_directory']))
+        _, state, _ = repository_cache.refresh(self.repo, settings['cache_directory'])
         result = repository_baseline.advance(dict(settings, generation=state['generation']),
                                              packet_sha256=self.data['packet_sha256'])
         self.result['baseline_updated'] = result['updated']

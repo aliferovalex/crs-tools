@@ -1,5 +1,7 @@
 """Refresh verified metadata selectors in existing command interfaces."""
+from frozen_inputs import frozen_bytes
 from collections import Counter
+from typing import NamedTuple
 
 import native_resource_references
 import native_streams
@@ -53,18 +55,18 @@ def rewrite(raw, xml, renames):
     return xml_namespaces.render(root, text, scopes).encode('utf-8')
 
 
-def selector(names, slot, value):
-    """Return the renamed part and its native slot requirements."""
+def selector(available, slot, value):
+    """Resolve a verified name and its native action codes for a rename or a replacement."""
     if slot != 'Command':
-        return (value, '', set()) if value in names.renamed and value.partition('.')[0] == slot else None
+        return (value, '', set()) if value in available and value.partition('.')[0] == slot else None
     owner, separator, action = value.partition('.StandardCommand.')
     if separator:
         from partial_command_interfaces import standard_selector_codes
 
-        if owner in names.renamed and (codes := standard_selector_codes(owner.partition('.')[0], action)):
+        if owner in available and (codes := standard_selector_codes(owner.partition('.')[0], action)):
             return owner, separator+action, codes
         return None
-    if value in names.renamed and (value.startswith('CommonCommand.') or names.old[value][2][:1] == ('Command',)):
+    if value in available and (value.startswith('CommonCommand.') or value.rpartition('.')[0].endswith('.Command')):
         return value, '', {0}
     return None
 
@@ -75,7 +77,7 @@ def project_file(names, old_raw, new_raw, old_path, path, read):
         return old_raw,new_raw
     original = interface_xml(old_raw, old_path, managed)
     candidates = {(panel,slot,value): binding for panel,slot,_,_,value in original[3]
-                  if (binding := selector(names, slot, value))}
+                  if (binding := selector(names.renamed, slot, value))}
     if not candidates:
         return old_raw, new_raw
     native=read()
@@ -114,6 +116,158 @@ def native_slots(raw, managed, candidates):
         except (ValueError,UnicodeError):
             pass
     return panels,buttons
+
+
+def bound_form_commands(path, xml, raw, commands):
+    """Match typed command fields to XML by panel or unique button identity."""
+    return bound_form_slots(path,interface_xml(xml,path,True)[3],raw,commands)
+
+
+def bound_form_slots(path, slots, raw, commands):
+    from form_layout_properties import button_command_slots
+
+    expected={}
+    for scope,kind,_,_,value in slots:
+        binding=selector(commands,kind,value)
+        if binding:
+            name,_,codes=binding
+            for code in codes or {None}:
+                expected[scope,kind,code,commands[name]]=slot_key(scope,kind,value)
+    sites=[]
+    scopes={entry[0] for entry in expected}
+    if any(isinstance(scope,tuple) for scope in scopes):
+        atoms={}
+        for key,(code,oid) in button_command_slots(raw,command_atoms=atoms).items():
+            sites.append((('Button',*key),'Command',code,oid,atoms[key]))
+    if any(isinstance(scope,str) for scope in scopes):
+        native_resource_references.form_command_interface_slots(raw,selector_atoms=sites)
+    missing=set(expected.values())
+    for scope,kind,code,oid,atom in sites:
+        key=scope,kind,code,oid
+        if key in expected:
+            missing.discard(expected[key])
+            yield expected[key],oid,atom
+    if missing:
+        raise ValueError('Form selector does not match its native field or action: '+path)
+
+
+class FormTarget(NamedTuple):
+    reference: str
+    owner: str
+
+
+def stored_slots(xml):
+    """Return selectors whose identities can be checked in a stored owner."""
+    import native_commands
+    from partial_command_interfaces import stored_command
+
+    for scope,slot,_,_,value in xml[3]:
+        if slot in ('Role','CommandGroup'):
+            kind,_,name=value.partition('.')
+            if kind!=slot or not name or '.' in name:continue
+            code=None
+        elif slot=='Command' and (command:=stored_command(value)):
+            kind,name,code=command
+        elif slot=='Command' and '.Command.' in value:
+            parts=value.split('.')
+            if len(parts)!=4 or parts[2]!='Command' or not all(parts) or parts[0] not in native_commands.owner_profiles():
+                continue
+            kind,name,code=parts[0],parts[1],0
+        else:continue
+        yield slot_key(scope,slot,value),kind,name,code
+
+
+def form_targets(xml,owners,read,platform,objects=None):
+    """The layout names a feature, while the repository depends on its owner."""
+    import native_commands,native_metadata as native
+
+    targets={};commands={}
+    for key,kind,name,_ in stored_slots(xml):
+        owner=owners.get(kind+'.'+name)
+        if not owner:continue
+        selector=key[2].partition('.StandardCommand.')[0]
+        _,inline,title=selector.partition('.Command.')
+        reference=owner
+        if inline:
+            if owner not in commands:
+                body=native.Parser(read(owner).decode('utf-8-sig')).documents()
+                metadata=objects[owner][0] if objects is not None else None
+                names=native_commands.owner_names(body,owner,name,kind,platform,metadata=metadata)
+                commands[owner]={label:oid for oid,label in names.items()}
+            reference=commands[owner].get(title)
+            if not reference:raise ValueError('Form command differs from its native owner: '+selector)
+        targets[selector]=FormTarget(reference,owner)
+    return targets
+
+
+def stage_stored_slots(raw,xml,targets):
+    edits={}
+    for key,_,_,code in stored_slots(xml):
+        target=targets.get(key[2].partition('.StandardCommand.')[0])
+        if target:edits[key]=(str(code)+':' if code is not None else '')+target.reference
+    return rewrite(raw,xml,edits)
+
+
+def selector_dependencies(request,path,xml,layout,*,source=False):
+    """Resolve external selectors in one snapshot, then prove each typed native slot."""
+    import native_commands,native_references
+
+    if 'CommandInterface' not in xml and 'CommandName' not in xml:
+        return {}
+    slots=interface_xml(xml.encode('utf-8'),path,True)[3]
+    if not slots:
+        return {}
+    index=request['_source_types' if source else '_compiled_types']
+    reader=native_references.catalog(request)
+    if source:
+        reader=reader.original
+    names={}
+    owners={}
+    inline={}
+    for scope,_,_,_,value in slots:
+        name=value.partition('.StandardCommand.')[0]
+        if name in names:
+            continue
+        prefix,separator,command=name.partition('.Command.')
+        kind,_,title=prefix.partition('.')
+        owner=reader.select(kind,title,label='Form selector').object_id
+        if owner not in index.inventory:
+            target=request.get('_native_form_targets',{}).get(name)
+            if not target or target.owner!=owner:
+                raise ValueError('Form selector differs from its native owner: '+prefix)
+            names[name]=target.reference
+            owners[target.reference]=owner
+            continue
+        if index.metadata_path(owner)!=prefix:
+            raise ValueError('Form selector differs from its native owner: '+prefix)
+        oid=owner
+        if separator:
+            if owner not in inline:
+                verified=native_commands.verified_inline_commands(index,owner)
+                inline[owner]={title:key for key,title in verified.items()}
+            oid=inline[owner].get(command)
+            if not oid or index.owner_for_feature(oid)!=owner:
+                raise ValueError('Form command differs from its native owner: '+name)
+        names[name]=oid
+        owners[oid]=owner
+    return {oid:owners[oid] for _,oid,_ in bound_form_slots(path,slots,layout,names)}
+
+
+def form_command_substitutions(path, xml, raw, names, *, target=None):
+    """For an edited layout require the same selector to bind the new command."""
+    commands={name:old for old,(_,name) in names.items()}
+    if not commands:
+        return {},[]
+    final=None
+    if target is not None:
+        new={name:names[old][0] for name,old in commands.items()}
+        final={slot for slot,_,_ in bound_form_commands(path,*target,new)}
+    pairs,edits={},[]
+    for slot,oid,atom in bound_form_commands(path,xml,raw,commands):
+        if final is None or slot in final:
+            pairs[oid]=names[oid][0]
+            edits.append((atom.start,atom.end,pairs[oid]))
+    return pairs,edits
 
 
 def project_complete(names, before, bindings, source, target, baseline_files, target_files):
@@ -156,8 +310,6 @@ def covered_path(data, key, stream):
 
 
 def project_covered(names, data, target, frozen, originals, read):
-    from partial_compilation import frozen_file
-
     candidates = {path for path in originals if accepts(path)}
     if not candidates:
         return {}
@@ -173,7 +325,7 @@ def project_covered(names, data, target, frozen, originals, read):
         file = data['files'].get(old_path)
         if file is None or file['owner_ids'] != [entry['owner_id']]:
             raise ValueError('Unverified command interface ownership: '+old_path)
-        old = frozen_file(frozen, old_path, file).read_bytes()
+        old = frozen_bytes(frozen, old_path, file)
         new = originals[path]
         _, effective = project_file(names, old, new, old_path, path, lambda: read(key))
         if effective != new:

@@ -14,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'Сериализация'))
 import configuration_commit as commit
 import compiled_metadata
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import metadata_context
 import native_metadata as s
 import serialization_context
@@ -28,7 +28,8 @@ class ConfigurationCommitTests(unittest.TestCase):
         self.request = copy.deepcopy(self.case['request'])
         for key in ('directory', 'baseline_directory'):
             self.request[key] = str(self.fixture / self.request[key])
-        for oid,docs in metadata_context.context_objects(self.request['context']).items():
+        objects = metadata_context.context_objects(self.request['context'])
+        for oid,docs in objects.items():
             if oid not in self.request['snapshots']:
                 self.request['snapshots'][oid]=base64.b64encode(s.storage([s.text_bytes(docs),s.compress(s.native_body_bytes([[s.atom(oid)]]))],s.text_bytes([[s.atom(0)]]))).decode()
                 self.request['originals'][oid]=uuid.UUID(s.val(docs[0][7])).bytes_le.hex()+'00000000'
@@ -36,9 +37,15 @@ class ConfigurationCommitTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         placeholder = Path(self.temp.name) / 'compiler'
         placeholder.write_bytes(b'placeholder')
-        self.request['compiler'] = dict(backend='ibcmd', executable=str(placeholder), base_cf=str(placeholder))
+        self.root_id = next(oid for oid, docs in objects.items() if s.val(docs[0][3]) == s.ZERO)
+        self.image = {oid: s.inflate(serialization_context.complete_frame(self.request, oid, objects).data)
+                      for oid in objects}
+        self.image.update(root=s.text_bytes([[s.atom(2), s.atom(self.root_id)]]), version=b'v', versions=b'vs')
+        base = Path(self.temp.name)/'base.cf'
+        cf_records.write_cf(base, self.image)
+        self.request['compiler'] = dict(backend='ibcmd', executable=str(placeholder), base_cf=str(base))
 
-    def prepared(self, compiler, request, plan, changes, objects):
+    def prepared(self, compiler, request, plan, changes, objects, root):
         compiler.object_ids = {row['object_id'] for row in changes}
         compiler.before = {key: value.encode('utf-8') for key, value in self.case['before'].items()}
         compiler.after = {key: value.encode('utf-8') for key, value in self.case['after'].items()}
@@ -148,8 +155,8 @@ class ConfigurationCommitTests(unittest.TestCase):
         shutil.copytree(request['directory'],work)
         request['directory']=str(work)
         output=Path(self.temp.name)/'packet.bin'
-        def mutate(compiler,request,plan,changes,objects):
-            self.prepared(compiler,request,plan,changes,objects)
+        def mutate(compiler,request,plan,changes,objects,root):
+            self.prepared(compiler,request,plan,changes,objects,root)
             (work/'Ext').mkdir(exist_ok=True)
             (work/'Ext/new.bin').write_bytes(b'changed after compilation')
         with mock.patch.object(ibcmd_backend.Compiler,'prepare',autospec=True,side_effect=mutate):
@@ -196,8 +203,8 @@ class ConfigurationCommitTests(unittest.TestCase):
         self.request['directory']=str(target)
         self.request['target_fingerprint']=commit.export.plan(self.request)['target_fingerprint']
         oid=next(iter(self.case['after']))
-        def prepare(compiler,request,plan,changes,objects):
-            self.prepared(compiler,request,plan,changes,objects)
+        def prepare(compiler,request,plan,changes,objects,root):
+            self.prepared(compiler,request,plan,changes,objects,root)
             compiler.after[oid]=compiler.after[oid].replace(old.encode(),new.encode())
         context_read=commit.contexts.read
         for empty_descriptor in (False,True):
@@ -226,8 +233,8 @@ class ConfigurationCommitTests(unittest.TestCase):
         changed_body=s.native_body_bytes([[s.atom(dependent),s.atom(1)]])
         source_body=s.native_body_bytes([[s.atom(dependent),s.atom(0)]])
         original_content=ibcmd_backend.Compiler.content
-        def prepare(compiler,request,plan,changes,objects):
-            self.prepared(compiler,request,plan,changes,objects)
+        def prepare(compiler,request,plan,changes,objects,root):
+            self.prepared(compiler,request,plan,changes,objects,root)
             compiler.before[dependent]=source_body
             compiler.after[dependent]=changed_body
             compiler.delta=compiled_image.Delta(compiler.before,compiler.after,compiler.before,compiler.after,{})
@@ -254,7 +261,10 @@ class ConfigurationCommitTests(unittest.TestCase):
                 payloads.append(packed)
         path=Path(self.temp.name)/'version.bin'
         write(path,payloads,s.text_bytes([manifest]))
-        cached=dict(self.request,cached_version_source=True,storage_file=str(path))
+        cached_base = path.with_suffix('.cf')
+        cf_records.write_cf(cached_base, {**self.image, dependent:source_body})
+        cached=dict(self.request,cached_version_source=True,storage_file=str(path),
+                    compiler=dict(self.request['compiler'],base_cf=str(cached_base)))
         for key in ('snapshots','originals','storage'):
             cached.pop(key,None)
 
@@ -272,8 +282,8 @@ class ConfigurationCommitTests(unittest.TestCase):
                     self.assertIn(dependent,{row['id'] for row in result['source_descriptions']})
 
     def test_xml_change_without_native_or_position_change_does_not_make_a_packet(self):
-        def prepare(compiler,request,plan,changes,objects):
-            self.prepared(compiler,request,plan,changes,objects)
+        def prepare(compiler,request,plan,changes,objects,root):
+            self.prepared(compiler,request,plan,changes,objects,root)
             compiler.after=dict(compiler.before)
             compiler.delta=compiled_image.Delta(compiler.before,compiler.after,compiler.before,compiler.after,{})
         with mock.patch.object(ibcmd_backend.Compiler,'prepare',autospec=True,side_effect=prepare),mock.patch.object(commit.packets,'assemble') as assemble:
@@ -287,6 +297,68 @@ class ConfigurationCommitTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 commit.serialize(self.request)
             prepare.assert_not_called()
+
+    def test_source_admission_reads_each_snapshot_once_before_compiling(self):
+        base = Path(self.temp.name)/'extended-root.cf'
+        cf_records.write_cf(base, dict(self.image, root=f'{{2,{self.root_id},QUJDRA==}}'.encode()))
+        self.request['compiler']['base_cf'] = str(base)
+        with mock.patch.object(serialization_context, 'complete_frame',
+                               wraps=serialization_context.complete_frame) as read, \
+                mock.patch.object(ibcmd_backend.Compiler, 'prepare', side_effect=RuntimeError('bound')):
+            with self.assertRaisesRegex(RuntimeError, 'bound'):
+                commit.serialize(self.request)
+        self.assertCountEqual([call.args[1] for call in read.call_args_list], self.request['snapshots'])
+
+    def test_foreign_root_cannot_be_hidden_by_an_extra_field(self):
+        foreign = str(uuid.uuid4())
+        for fields in ([s.atom(foreign)], [s.atom(foreign), s.atom(self.root_id, True)],
+                       [s.atom(self.root_id, True)]):
+            with self.subTest(fields=fields), mock.patch.object(ibcmd_backend.Compiler,'prepare') as compile_cf, \
+                    mock.patch.object(serialization_context,'complete_frame') as read:
+                root = s.text_bytes([[s.atom(2), *fields]])
+                path = Path(self.temp.name)/(uuid.uuid4().hex+'.cf')
+                cf_records.write_cf(path, dict(self.image, root=root))
+                self.request['compiler']['base_cf'] = str(path)
+                with self.assertRaisesRegex(ValueError, 'CF root'):
+                    commit.serialize(self.request)
+                read.assert_not_called()
+                compile_cf.assert_not_called()
+
+    def test_external_records_are_checked_in_sequence_and_form_owner_is_bound(self):
+        from test_repository_cache import ROOT, CHILD, OLD, docs, snapshot, joined_snapshots
+        import external_data
+
+        keys = [CHILD+'.0', CHILD+'.1']
+        streams = {key: key.encode() for key in keys}
+        objects = {ROOT: docs(ROOT, s.ZERO, streams={ROOT+'.0': OLD}),
+                   CHILD: docs(CHILD, ROOT, streams=dict.fromkeys(keys, OLD))}
+        saved = snapshot(CHILD, objects[CHILD], b'form', streams)
+        owner = snapshot(ROOT, objects[ROOT], b'owner', {ROOT+'.0': b'unselected'})
+        request = dict(snapshots={CHILD: saved}, originals={CHILD:uuid.UUID(OLD).bytes_le.hex()+'00000000'},
+                       storage=joined_snapshots([saved, owner]))
+        changes = [dict(kind='CatalogForm', object_id=CHILD)]
+        image = {ROOT:b'owner', CHILD:b'form', **streams}
+        index = external_data.VersionIndex(serialization_context.storage(request))
+        request['_version_index'] = index
+        reads = []
+        hashes = {digest: name for _, _, _, entries in index.select(None) for name, digest in entries.items()}
+        class Payloads(dict):
+            def __getitem__(self, digest):
+                if digest in hashes:
+                    reads.append(('archive', hashes[digest]))
+                return super().__getitem__(digest)
+        class Image(dict):
+            def get(self, name):
+                if name in streams:
+                    reads.append(('cf', name))
+                return super().get(name)
+        index.payloads = Payloads(index.payloads)
+        paths = serialization_context.bind_cf_records(request, Image(image), [CHILD], objects, changes)
+        self.assertEqual(paths, {CHILD:s.val(objects[CHILD][0][15])})
+        self.assertEqual(reads, [(kind, name) for name in keys for kind in ('archive', 'cf')])
+        for name, detail in ((ROOT, 'form owner CF'), (keys[-1], 'base CF stream')):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, detail):
+                serialization_context.bind_cf_records(request, {**image, name:b'stale'}, [CHILD], objects, changes)
 
     def test_context_and_snapshot_mismatch_rejected(self):
         oid = next(iter(self.request['snapshots']))
@@ -388,7 +460,7 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.objects[self.root]=source_docs(packet_objects(dto)[self.root][0])
         self.state['objects']=repository_cache.inventory(context(self.objects))[1]
         self.state['repository_version']=str(uuid.uuid4())
-        self.image=ibcmd_backend.read_cf(compiled['compiled_cf'])
+        self.image=cf_records.read_cf(compiled['compiled_cf'])
         self.image['versions']=repository_cache.service_versions(self.image,self.state['objects'])
         generation=self.cache.publish(self.image,self.state)['generation']
         self.basis=repository_baseline.run(dict(mode='initialize',cache_directory=str(self.cache.directory),
@@ -419,6 +491,7 @@ class CompleteStandaloneTests(unittest.TestCase):
         if form_cf is not None:request['form_cf']=str(form_cf)
         if resource_cf is not None:request['resource_cf']=str(resource_cf)
         plan,_=commit.prepare(request)
+        self.last_plan=plan
         request.update(target_fingerprint=plan['target_fingerprint'],baseline_fingerprint=plan['baseline_fingerprint'])
         if not direct_cache:
             source_request=dict(request,snapshot_ids=[] if file_storage else plan['snapshot_ids'])
@@ -457,6 +530,69 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.basis=repository_baseline.advance(dict(dto['baseline_update'],generation=generation,packet=dto['data']))
         self.state=state;self.image=image
         return dto,sent
+
+    @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
+    def test_complete_inline_command_review_follows_stream_identity(self):
+        import xml_namespaces
+
+        path=self.catalog_path
+        q=commit.export.Q
+        for edit in (False,True):
+            with self.subTest(edit=edit):
+                raw=path.read_text(encoding='utf-8-sig')
+                tree,scopes=xml_namespaces.parse(raw)
+                command=next(row for row in tree[0].find(q+'ChildObjects') if row.tag==q+'Command')
+                key=command.get('uuid')+'.2'
+                name=command.find(q+'Properties/'+q+'Name')
+                commands=path.with_suffix('')/'Commands'
+                previous=commands/name.text/'Ext/CommandModule.bsl'
+                name.text+='Renamed'
+                path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
+                target=commands/name.text/'Ext/CommandModule.bsl'
+                target.parent.mkdir(parents=True)
+                previous.rename(target)
+                if edit:
+                    target.write_bytes(target.read_bytes()+b'\r\n')
+                dto,_=self.prepare_and_advance(direct_cache=True)
+                self.assertEqual(self.last_plan['renamed_paths'],
+                                 {previous.relative_to(self.working).as_posix():target.relative_to(self.working).as_posix()})
+                self.assertEqual([row['action'] for row in dto['externals'] if row['name']==key],[int(edit)])
+
+    def test_complete_inline_command_replacement_preserves_path_but_replaces_stream(self):
+        import xml_namespaces
+
+        raw=self.catalog_path.read_text(encoding='utf-8-sig')
+        tree,scopes=xml_namespaces.parse(raw)
+        q=commit.export.Q
+        command=tree[0].find(q+'ChildObjects/'+q+'Command')
+        old,new=command.get('uuid'),str(uuid.uuid4())
+        module=self.catalog_path.with_suffix('')/'Commands'/command.findtext(q+'Properties/'+q+'Name')/'Ext/CommandModule.bsl'
+        command.set('uuid',new)
+        self.catalog_path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
+        dto,_=self.prepare_and_advance(direct_cache=True)
+        self.assertEqual(self.last_plan['replaced_paths'],[module.relative_to(self.working).as_posix()])
+        self.assertEqual([row['name'] for row in dto['externals'] if row['action']==1],[new+'.2'])
+        self.assertNotIn(old+'.2',self.image)
+
+    def test_complete_inline_commands_exchange_names_at_occupied_module_paths(self):
+        import xml_namespaces
+
+        path=self.catalog_path
+        raw=path.read_text(encoding='utf-8-sig')
+        tree,scopes=xml_namespaces.parse(raw)
+        q=commit.export.Q
+        commands=[c for c in tree[0].find(q+'ChildObjects') if c.tag==q+'Command'][:2]
+        a,b=(c.find(q+'Properties/'+q+'Name') for c in commands)
+        keys={c.get('uuid')+'.2' for c in commands}
+        modules=[path.with_suffix('')/'Commands'/n.text/'Ext/CommandModule.bsl' for n in (a,b)]
+        self.assertNotEqual(modules[0].read_bytes(),modules[1].read_bytes())
+        first,second=(module.relative_to(self.working).as_posix() for module in modules)
+        a.text,b.text=b.text,a.text
+        path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
+        # Both modules now have different contents despite zero BSL file edits.
+        dto,_=self.prepare_and_advance(direct_cache=True)
+        self.assertEqual(self.last_plan['renamed_paths'],{first:second,second:first})
+        self.assertEqual({row['name'] for row in dto['externals'] if row['action']==1},keys)
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_complete_configuration_name_prefix_is_read_and_written_in_native_slot(self):
@@ -817,7 +953,7 @@ class CompleteStandaloneTests(unittest.TestCase):
             return dict(object_id=register,expected_version=description['version'],platform=state['platform'],sources=sources,
                 executable=self.executable,directory=str(addressed))
 
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('No complete source CF')):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('No complete source CF')):
             result=object_commit.prepare(request(),fetcher=fetch)
             self.assertEqual(result['changed_ids'],[register])
             self.assertFalse(result['review']['complete_cf_required'])
@@ -851,7 +987,7 @@ class CompleteStandaloneTests(unittest.TestCase):
         doc,bindings=xml_namespaces.parse(explicit.decode('utf-8'))
         doc[0].find(q+'ChildObjects/'+q+'Attribute/'+q+'Properties/'+q+'Name').text='RenamedAddressedNotes'
         target.write_text(xml_namespaces.render(doc,explicit.decode('utf-8'),bindings),encoding='utf-8')
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('No complete source CF')):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('No complete source CF')):
             result=object_commit.prepare(request(captured=False),fetcher=fetch)
         self.assertEqual(result['review']['compiler'],'ibcmd-bootstrap-addressed-lifecycle')
         self.assertEqual(set(result['changed_ids']),{register,self.catalog})
@@ -1556,9 +1692,9 @@ class CompleteStandaloneTests(unittest.TestCase):
             commit.compile_configuration(request,driver,cache_source=(self.cache,state['generation']))
             shutil.copyfile(driver.work/'target.cf',donor)
         selected={form+'.0',created+'.0'}
-        streams=ibcmd_backend.read_records(donor,selected)
+        streams=cf_records.read_records(donor,selected)
         wrong=donor.with_name('wrong-retained-form.cf')
-        ibcmd_backend.replace_records(donor,wrong,{form+'.0':self.image[form+'.0']})
+        cf_records.replace_records(donor,wrong,{form+'.0':self.image[form+'.0']})
         with self.assertRaisesRegex(ValueError,'differs'):
             self.prepare_and_advance(direct_cache=True,form_cf=wrong)
         self.assertEqual(self.cache.load_state()[0]['generation'],state['generation'])
@@ -1573,7 +1709,7 @@ class CompleteStandaloneTests(unittest.TestCase):
         layout.write_bytes(original)
         reverted,packet=self.prepare_and_advance(direct_cache=True,form_cf=wrong,expected_route='compiled-form-cf')
         self.assertEqual(reverted['changed_ids'],[form])
-        self.assertEqual(packet[form][2],ibcmd_backend.read_records(wrong,{form+'.0'}))
+        self.assertEqual(packet[form][2],cf_records.read_records(wrong,{form+'.0'}))
 
     def test_whole_form_binds_constants_set_and_retires_its_native_links(self):
         import metadata_references
@@ -1710,11 +1846,11 @@ class CompleteStandaloneTests(unittest.TestCase):
             report=execute(driver,*args)
             if args[:2] in (('cf','load'),('cf','bootstrap')):
                 output=Path(args[3])
-                image=ibcmd_backend.read_cf(output)
+                image=cf_records.read_cf(output)
                 stream=image[stream_key]
                 self.assertTrue(stream.startswith(b'\xef\xbb\xbf{4,'))
                 image[stream_key]=stream.replace(b'{4,',b'{3,',1)
-                ibcmd_backend.write_cf(output,image)
+                cf_records.write_cf(output,image)
             return report
 
         # Change just the outer revision of a real compiler-produced stream.
@@ -1834,12 +1970,12 @@ class CompleteStandaloneTests(unittest.TestCase):
             report=execute(driver,*args)
             if args[:2] in (('cf','load'),('cf','bootstrap')):
                 path=Path(args[3])
-                image=ibcmd_backend.read_cf(path)
+                image=cf_records.read_cf(path)
                 body=s.Parser(image[record['id']].decode('utf-8-sig')).documents()[0]
                 native,=native_tabular.collection(body,'Document')
                 native[0][:]=[s.atom(1),native[0][1]]
                 image[record['id']]=s.native_body_bytes([body])
-                ibcmd_backend.write_cf(path,image)
+                cf_records.write_cf(path,image)
             return report
 
         # ibcmd-rs reverse-exports the actual compact native variant before packaging.
@@ -2988,6 +3124,8 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertTrue(root_change['child_membership_changed'])
         self.assertEqual(root_change['changed_files'],[])
         self.assertIn(self.root,plan['capture_ids'])
+        self.assertEqual(plan['replaced_paths'],sorted(form['files']))
+        self.assertIn(form['path'][:-4]+'/Ext/Form.xml',plan['replaced_paths'])
 
         dto,sent=self.prepare_and_advance(use_git=shutil.which('git') is not None)
         self.assertEqual(dto['new_ids'],[new]);self.assertEqual(dto['removed_ids'],[old])

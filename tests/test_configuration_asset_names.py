@@ -3,7 +3,7 @@ import sys,tempfile,unittest,uuid
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import ibcmd_backend as backend,native_configuration_reader as reader,repository_cache,native_metadata as native
+import cf_records, ibcmd_backend as backend,native_configuration_reader as reader,repository_cache,native_metadata as native
 
 ROOT='11111111-1111-4111-8111-111111111111';FEATURE='22222222-2222-4222-8222-222222222222'
 
@@ -22,16 +22,16 @@ class ConfigurationAssetNamesTests(unittest.TestCase):
     def write(self):
         streams={name:str(uuid.uuid4()) for name in self.image if name.startswith(ROOT+'.') or name.startswith(FEATURE+'.')}
         self.image['versions']=repository_cache.service_versions(self.image,{ROOT:dict(local=str(uuid.uuid4()),externals=streams)})
-        backend.write_cf(self.cf,self.image)
+        cf_records.write_cf(self.cf,self.image)
 
     def normalize(self):return backend.normalize_configuration_assets(self.source,self.cf,'8.5.1.1529')
 
     def test_move_only_known_asset_keys_and_service_versions_without_reading_a_whole_image(self):
-        before,_=backend.record_fingerprints(self.cf);versions=repository_cache.versions(self.image['versions'])
+        before,_=cf_records.record_fingerprints(self.cf);versions=repository_cache.versions(self.image['versions'])
         with mock.patch.object(reader,'contained_objects',return_value={reader.ROOT_FEATURE_CLASS:FEATURE}),\
-                mock.patch.object(backend,'read_cf',side_effect=AssertionError('No complete image read')):
+                mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('No complete image read')):
             self.assertEqual(self.normalize(),{ROOT+'.8':FEATURE+'.8'})
-        image=backend.read_cf(self.cf);after,_=backend.record_fingerprints(self.cf)
+        image=cf_records.read_cf(self.cf);after,_=cf_records.record_fingerprints(self.cf)
         self.assertNotIn(ROOT+'.8',image);self.assertEqual(image[FEATURE+'.8'],self.payload)
         for name in ('root','version',ROOT,ROOT+'.future'):self.assertEqual(before[name],after[name])
         updated=repository_cache.versions(image['versions']);self.assertNotIn(ROOT+'.8',updated)
@@ -40,7 +40,7 @@ class ConfigurationAssetNamesTests(unittest.TestCase):
 
     def test_already_canonical_output_is_not_repacked(self):
         self.image[FEATURE+'.8']=self.image.pop(ROOT+'.8');self.write();before=self.cf.read_bytes()
-        with mock.patch.object(backend,'replace_records',side_effect=AssertionError('No unnecessary rewrite')):
+        with mock.patch.object(cf_records,'replace_records',side_effect=AssertionError('No unnecessary rewrite')):
             self.assertEqual(self.normalize(),{})
         self.assertEqual(self.cf.read_bytes(),before)
 

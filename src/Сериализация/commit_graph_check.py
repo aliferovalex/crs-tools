@@ -1,15 +1,65 @@
 """Verify reviewed fields of the native commit graph without loading it as a tree."""
 import hashlib
+import re
 from uuid import UUID
 
+from metadata_identifiers import class_id
 import native_metadata as native
 import packet_builder
 import repository_metadata
 
 
+IDENTITY = ('class_id', 'parent_id', 'owner_id')
+WIRE_FIELDS = (*IDENTITY, 'name', 'pos', 'original', 'local')
 _HEADER_FIELDS = {1:'features', 2:'relations', 5:'children', 7:'externals'}
 _OBJECT_FIELDS = {0:'descriptor', 3:'parent_id', 4:'presence'}
 _OPERATION_FIELDS = {8:'active', 9:'requested'}
+
+
+def validate_descriptions(packet, sources):
+    root = class_id('Configuration')
+    language = class_id('Language')
+    positioned_languages = {proof['id']: proof['position'] for proof in packet['verification']
+                            if 'position' in proof and not proof['streams']}
+    for row in [*sources.values(), *packet['descriptions'], *packet['requested']]:
+        for field in ('id', *IDENTITY):
+            UUID(row[field])
+        if (not isinstance(row['name'], str) or type(row['pos']) is not int or row['pos'] < 0
+                or row.get('deleted', False) is not False
+                or any(not re.fullmatch('[0-9a-f]{40}', row[key]) for key in ('original', 'local'))):
+            raise ValueError('Invalid commit descriptor')
+    for row in packet['descriptions']:
+        if row['id'] in sources:
+            source = sources[row['id']]
+            language_reordered = (row['class_id'] == language and row['name'] == source['name']
+                                  and row['pos'] != source['pos']
+                                  and positioned_languages.get(row['id']) == row['pos']
+                                  and row['local'] == source['local'])
+            if (any(row[key] != source[key] for key in (*IDENTITY, 'original'))
+                    or row['local'] == row['original'] and not language_reordered):
+                raise ValueError('Commit descriptor boundary differs from the source')
+        elif row['class_id'] == root or row['original'] != row['local']:
+            raise ValueError('Invalid new commit descriptor')
+    if any(sources[oid]['class_id'] == root for oid in packet['removed_ids']):
+        raise ValueError('Cannot remove the configuration root')
+
+
+def request_index(packet):
+    """Match the two RPC lists by UUID without conflating context with writes."""
+    requested = {}
+    for row in packet['requested']:
+        oid = row['id']
+        if oid in requested or str(UUID(oid)) != oid:
+            raise ValueError('Invalid or duplicate requested descriptor: ' + oid)
+        requested[oid] = row
+    for target in packet['descriptions']:
+        oid = target['id']
+        if oid not in requested:
+            raise ValueError('Missing requested descriptor: ' + oid)
+        for field in WIRE_FIELDS:
+            if requested[oid][field] != target[field]:
+                raise ValueError(f'Requested {field} differs from written descriptor: {oid}')
+    return requested
 
 
 def _row_digest(row):
@@ -67,7 +117,9 @@ def _descriptor(oid, row):
 
 def verify(raw, packet, headers):
     removed = set(packet['removed_ids'])
-    requested = {row['id']: row for row in packet['requested'] if row['id'] not in removed}
+    requested = request_index(packet)
+    for oid in removed:
+        requested.pop(oid, None)
     for row in packet.get('retained_form_verification', ()):
         requested[row['id']] = dict(class_id=row['class_id'], parent_id=row['parent_id'],
                                     owner_id=row['owner_id'], name=row['metadata_name'], pos=row['position'])

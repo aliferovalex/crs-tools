@@ -4,7 +4,7 @@ from pathlib import Path
 from xml.etree import ElementTree as E
 from unittest.mock import patch
 import test_template_resources as fixtures
-import ibcmd_backend,metadata_identifiers,metadata_structure,native_metadata as native,object_xml_changes,xml_namespaces
+import cf_records, ibcmd_backend,metadata_identifiers,metadata_structure,native_metadata as native,object_xml_changes,xml_namespaces
 from test_partial_structure_preparation import packet_objects
 
 
@@ -94,7 +94,7 @@ class OwnedTemplateTests(unittest.TestCase):
         self.assertEqual(dto['changed_ids'],[oid]);self.assertEqual([row['name'] for row in dto['externals'] if row['action']==1],[oid+'.0'])
         self.assertEqual(native.val(packet_objects(dto)[oid][0][0][3]),parent)
 
-    @patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete CF read is forbidden'))
+    @patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete CF read is forbidden'))
     def test_document_spreadsheet_template_changes_without_the_parent_streams(self,_read_cf):
         parent,oid,_=self.create('Document','SpreadsheetDocument',fixtures.spreadsheet_xml())
         self.assertFalse(any(name.startswith(parent+'.') for name in self.resource.source_view.image))
@@ -106,7 +106,7 @@ class OwnedTemplateTests(unittest.TestCase):
         primary=next(self.life.working.rglob('Template.xml'));primary.write_bytes(primary.read_bytes().replace('ВЫБРАТЬ 1 КАК Code'.encode(),'ВЫБРАТЬ 2 КАК Code'.encode()))
         dto=self.life.prepare();self.assertEqual(dto['changed_ids'],[oid])
 
-    @patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Complete CF read is forbidden'))
+    @patch.object(cf_records,'read_cf',side_effect=AssertionError('Complete CF read is forbidden'))
     def test_owned_dcs_adds_and_retires_a_proven_reference(self,_read_cf):
         _,oid,primary=self.create('Document','DataCompositionSchema',fixtures.schema_xml())
         catalog=next(key for key,docs in self.life.case.objects.items() if native.val(docs[0][2])==metadata_identifiers.class_id('Catalog'))

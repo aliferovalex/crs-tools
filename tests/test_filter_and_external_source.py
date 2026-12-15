@@ -17,7 +17,7 @@ from test_repository_cache import context, docs
 from test_settings_storage import Q, XR, set_property
 from test_web_services import register
 from test_ws_reference import write
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import metadata_identifiers
 import native_metadata as native
 import native_collections
@@ -563,10 +563,10 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         image['versions'] = repository_cache.service_versions(image, rows)
         old = life.case.work/'old-functions.cf'
         donor = life.case.work/'updated-functions.cf'
-        ibcmd_backend.write_cf(old,image)
+        cf_records.write_cf(old,image)
         changed = original.replace(b'schema.function_0(',b'schema.crs_changed(')
         self.assertNotEqual(changed,original)
-        ibcmd_backend.replace_records(old,donor,{oid:changed})
+        cf_records.replace_records(old,donor,{oid:changed})
 
         self.fixture.source_resource(oid,set())
         target = life.working/path
@@ -604,7 +604,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         register(configuration,'ExternalDataSource',Path(path).stem)
         write(life.working,path,desired)
         unregistered = life.case.work/'unregistered-functions.cf'
-        ibcmd_backend.replace_records(donor,unregistered,{root:life.model.image[root]})
+        cf_records.replace_records(donor,unregistered,{root:life.model.image[root]})
         life.request['resource_cf'] = str(unregistered)
         with self.assertRaisesRegex(ValueError,'did not register'):
             life.prepare()
@@ -752,12 +752,12 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             partial_preparation.prepare(request)
 
         compiled_cf = Path(compiled['compiled_cf'])
-        tampered = ibcmd_backend.read_records(compiled_cf, {oid})[oid]
+        tampered = cf_records.read_records(compiled_cf, {oid})[oid]
         text, part = native_collections.external_function_block(tampered, oid, len(features))
         # A lexical change preserves the parsed functions and still changes the trusted native block.
         edit = native_collections.splice(tampered, text, [(part.start + 1, part.start + 1, ' ')])
         replacement = compiled_cf.with_suffix('.tampered.cf')
-        ibcmd_backend.replace_records(compiled_cf, replacement, {oid: edit})
+        cf_records.replace_records(compiled_cf, replacement, {oid: edit})
         replacement.replace(compiled_cf)
         review['compiled_cf_sha256'] = repository_cache.digest(compiled_cf.read_bytes())
         review_file.write_text(json.dumps(review, ensure_ascii=False), encoding='utf-8')
@@ -783,7 +783,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         donor = life.case.work / 'partial-function-donor.cf'
         changed = body.replace(b'schema.function_0(', b'schema.crs_changed(')
         self.assertNotEqual(changed, body)
-        ibcmd_backend.replace_records(stale, donor, {oid: changed})
+        cf_records.replace_records(stale, donor, {oid: changed})
         target = partial.working / path
         target.write_bytes(target.read_bytes().replace(b'schema.function_0(', b'schema.crs_changed('))
         set_property(target, 'DataLockControlMode', 'AutomaticAndManaged')
@@ -887,7 +887,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         donor = self.life.case.work / 'complete-function-donor.cf'
         changed = body.replace(b'schema.function_0(', b'schema.crs_changed(')
         self.assertNotEqual(changed, body)
-        ibcmd_backend.replace_records(stale, donor, {oid: changed})
+        cf_records.replace_records(stale, donor, {oid: changed})
         source = complete.working / path
         source.write_bytes(source.read_bytes().replace(b'schema.function_0(', b'schema.crs_changed('))
         desired = source.read_bytes()
@@ -1043,7 +1043,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         stamps = repository_cache.service_versions(image,rows)
         image['versions'] = repository_cache.version_bytes(repository_cache.versions(stamps)|versions)
         donor = life.case.work/filename
-        ibcmd_backend.write_cf(donor,image)
+        cf_records.write_cf(donor,image)
         return donor,bodies
 
     def edit_external_cube(self, working):
@@ -1076,7 +1076,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                    if row['parent_id']==oid and row['class_id']==metadata_identifiers.class_id('DimensionTable'))
         missing=native_collections.project_members(body,oid,'Cube',life.request['platform'],records.keys()-{child})
         bad=life.case.work/'external-cube-missing-dimension.cf'
-        ibcmd_backend.replace_records(donor,bad,{oid:missing})
+        cf_records.replace_records(donor,bad,{oid:missing})
         life.request['resource_cf']=str(bad)
         with self.assertRaisesRegex(ValueError,'Preserved native collection bytes differ'):
             life.prepare()
@@ -1126,7 +1126,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         _,_,declarations,_=configuration_export.inventory(complete.working)
         constant=next(key for key,row in declarations.items() if row['kind']=='Constant')
         set_property(complete.working/declarations[constant]['path'],'Comment','Normal edit with external cube')
-        versions=repository_cache.versions(ibcmd_backend.read_records(source,{'versions'})['versions'])
+        versions=repository_cache.versions(cf_records.read_records(source,{'versions'})['versions'])
         dto,sent=complete.prepare_and_advance(direct_cache=True,resource_cf=donor)
         self.assertEqual(dto['supplied_external_bodies'],[oid])
         self.assertEqual(set(sent),{oid,constant})
@@ -1144,7 +1144,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         life = self.life
         donor,bodies = self.external_field_cf()
         other_root = life.case.work/'foreign-external-fields.cf'
-        ibcmd_backend.replace_records(donor,other_root,{'root':native.text_bytes([[native.atom(2),native.atom(uuid4())]])})
+        cf_records.replace_records(donor,other_root,{'root':native.text_bytes([[native.atom(2),native.atom(uuid4())]])})
         agent = AddressedAgentSourceTests()
         agent.life=life
         for kind in ('Table', 'DimensionTable'):
@@ -1270,13 +1270,13 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         for name,raw in captured['files'].items():
             write(working,name,base64.b64decode(raw))
         records={name:base64.b64decode(raw) for name,raw in captured['records'].items()}
-        before=ibcmd_backend.read_records(source,{'versions'})
+        before=cf_records.read_records(source,{'versions'})
         versions=repository_cache.versions(before['versions'])|captured['versions']
         removed=set(captured.get('removed_records',{key for oid in captured.get('retired',{}) for key in (oid,oid+'.0')}))
         for key in removed:
             versions.pop(key)
         donor=self.life.case.work/'native-external-records.cf'
-        ibcmd_backend.replace_records(source,donor,records|{'versions':repository_cache.version_bytes(versions)},
+        cf_records.replace_records(source,donor,records|{'versions':repository_cache.version_bytes(versions)},
             removed=removed)
         return donor,records
 
@@ -1304,7 +1304,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         missing=native_collections.project_members(records[cube],cube,'Cube',partial.state['platform'],
             (rows.keys()|records.keys())-{old_form})
         invalid=self.life.case.work/'native-cube-missing-existing-form.cf'
-        ibcmd_backend.replace_records(donor,invalid,{cube:missing})
+        cf_records.replace_records(donor,invalid,{cube:missing})
         with self.assertRaisesRegex(ValueError,'Supplied external body differs from the planned child registrations'):
             partial.prepare(resource_cf=invalid)
         result,_,published=partial.agent_prepare(resource_cf=str(donor))
@@ -1314,8 +1314,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         data=base64.b64encode(Path(result['packet_file']).read_bytes()).decode()
         self.verify_cube_edit_with_branch_packet(packet_objects(dict(data=data)),captured,records,form)
         compiled=Path(result['packet_file']).parent/'compiled/compiled.cf'
-        before,_=ibcmd_backend.record_fingerprints(source)
-        after,_=ibcmd_backend.record_fingerprints(compiled)
+        before,_=cf_records.record_fingerprints(source)
+        after,_=cf_records.record_fingerprints(compiled)
         self.assertEqual(after.keys()-before.keys(),{dimension,form,form+'.0'})
         self.assertEqual({key for key in before if before[key]!=after[key]},{cube,'versions'})
 
@@ -1327,7 +1327,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         cube=captured['parent_id']
         dimension,form=captured['new_ids']
         donor,records=self.stage_native_external_records(complete.working,source,captured)
-        before=repository_cache.versions(ibcmd_backend.read_records(source,{'versions'})['versions'])
+        before=repository_cache.versions(cf_records.read_records(source,{'versions'})['versions'])
         dto,sent=complete.prepare_and_advance(direct_cache=True,resource_cf=donor)
         self.assertEqual(dto['supplied_external_bodies'],[cube])
         self.assertEqual(dto['created_external_branches'],{dimension:cube})
@@ -1362,11 +1362,11 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             baseline_id=partial.basis['baseline_id'],object_ids=sorted(owners-{cube})))
         _,source=partial.cache.load_state()
         donor,records=self.stage_native_external_records(partial.working,source,captured)
-        versions=repository_cache.versions(ibcmd_backend.read_records(donor,{'versions'})['versions'])
+        versions=repository_cache.versions(cf_records.read_records(donor,{'versions'})['versions'])
         stream=next(oid+'.0' for oid,owner in branches.items() if owner==cube)
         versions.pop(stream)
         invalid=self.life.case.work/'new-cube-form-without-stream.cf'
-        ibcmd_backend.replace_records(donor,invalid,{'versions':repository_cache.version_bytes(versions)},removed={stream})
+        cf_records.replace_records(donor,invalid,{'versions':repository_cache.version_bytes(versions)},removed={stream})
         with self.assertRaisesRegex(ValueError,'differs from verified managed form stream inventory'):
             partial.prepare(resource_cf=invalid)
         result,_,published=partial.agent_prepare(resource_cf=str(donor))
@@ -1376,8 +1376,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         data=base64.b64encode(Path(result['packet_file']).read_bytes()).decode()
         self.verify_external_owner_forms_packet(packet_objects(dict(data=data)),branches,records)
         compiled=Path(result['packet_file']).parent/'compiled/compiled.cf'
-        before,_=ibcmd_backend.record_fingerprints(source)
-        after,_=ibcmd_backend.record_fingerprints(compiled)
+        before,_=cf_records.record_fingerprints(source)
+        after,_=cf_records.record_fingerprints(compiled)
         self.assertEqual(after.keys()-before.keys(),branches.keys()|{oid+'.0' for oid in branches})
         self.assertEqual({key for key in before if before[key]!=after[key]},owners|{'versions'})
 
@@ -1389,7 +1389,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         branches=captured['branches']
         owners=set(branches.values())
         donor,records=self.stage_native_external_records(complete.working,source,captured)
-        before=repository_cache.versions(ibcmd_backend.read_records(source,{'versions'})['versions'])
+        before=repository_cache.versions(cf_records.read_records(source,{'versions'})['versions'])
         dto,sent=complete.prepare_and_advance(direct_cache=True,resource_cf=donor)
         self.assertEqual(dto['supplied_external_bodies'],sorted(owners))
         self.assertEqual(dto['created_external_branches'],branches)
@@ -1419,7 +1419,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         donor,records=self.stage_native_external_records(partial.working,source,captured)
         old_stream=next(iter(retired))+'.0'
         stale=self.life.case.work/'external-form-retained-by-donor.cf'
-        ibcmd_backend.replace_records(donor,stale,ibcmd_backend.read_records(source,{old_stream}))
+        cf_records.replace_records(donor,stale,cf_records.read_records(source,{old_stream}))
         with self.assertRaisesRegex(ValueError,'Supplied external CF retains a removed branch record'):
             partial.prepare(resource_cf=stale)
         result,_,published=partial.agent_prepare(resource_cf=str(donor))
@@ -1435,8 +1435,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         for oid in branches:
             self.assertEqual(sent[oid][2],{oid+'.0':records[oid+'.0']})
         compiled=Path(result['packet_file']).parent/'compiled/compiled.cf'
-        before,_=ibcmd_backend.record_fingerprints(source)
-        after,_=ibcmd_backend.record_fingerprints(compiled)
+        before,_=cf_records.record_fingerprints(source)
+        after,_=cf_records.record_fingerprints(compiled)
         self.assertEqual(before.keys()-after.keys(),retired.keys()|{oid+'.0' for oid in retired})
         self.assertEqual(after.keys()-before.keys(),branches.keys()|{oid+'.0' for oid in branches})
         self.assertEqual({key for key in before.keys()&after.keys() if before[key]!=after[key]},owners|{'versions'})
@@ -1469,10 +1469,10 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         _,source=partial.cache.load_state()
         donor,records=self.stage_native_external_records(partial.working,source,captured)
         stream=edited+'.0'
-        versions=repository_cache.versions(ibcmd_backend.read_records(donor,{'versions'})['versions'])
+        versions=repository_cache.versions(cf_records.read_records(donor,{'versions'})['versions'])
         versions.pop(stream)
         missing=self.life.case.work/'relocated-external-form-without-layout.cf'
-        ibcmd_backend.replace_records(donor,missing,{'versions':repository_cache.version_bytes(versions)},removed={stream})
+        cf_records.replace_records(donor,missing,{'versions':repository_cache.version_bytes(versions)},removed={stream})
         with self.assertRaisesRegex(ValueError,'omitted an edited form stream'):
             partial.prepare(resource_cf=missing)
         result,reads,published=partial.agent_prepare(resource_cf=str(donor))
@@ -1482,8 +1482,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         data=base64.b64encode(Path(result['packet_file']).read_bytes()).decode()
         self.verify_external_form_rename_packet(packet_objects(dict(data=data)),captured,records)
         compiled=Path(result['packet_file']).parent/'compiled/compiled.cf'
-        before,prior=ibcmd_backend.record_fingerprints(source)
-        after,current=ibcmd_backend.record_fingerprints(compiled)
+        before,prior=cf_records.record_fingerprints(source)
+        after,current=cf_records.record_fingerprints(compiled)
         self.assertEqual(before.keys(),after.keys())
         self.assertEqual({key for key in before if before[key]!=after[key]},{cube,table,edited,unchanged,stream,'versions'})
         kept=unchanged+'.0'
@@ -1525,8 +1525,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         _,source=partial.cache.load_state()
         donor,records=self.stage_native_external_records(partial.working,source,captured)
         stale=self.life.case.work/'native-external-form-with-original-module.cf'
-        original_stream=ibcmd_backend.read_records(source,{forms['module']+'.0'})
-        ibcmd_backend.replace_records(donor,stale,original_stream)
+        original_stream=cf_records.read_records(source,{forms['module']+'.0'})
+        cf_records.replace_records(donor,stale,original_stream)
         with self.assertRaisesRegex(ValueError,'differs from whole target file: .*Module.bsl'):
             partial.prepare(resource_cf=stale)
         result,reads,published=partial.agent_prepare(resource_cf=str(donor))
@@ -1534,11 +1534,11 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertTrue(set(forms.values())<=set(reads['snapshot_ids']))
         self.assertFalse(published['packet']['new_ids'] or published['packet']['removed_ids'])
         data=base64.b64encode(Path(result['packet_file']).read_bytes()).decode()
-        originals=ibcmd_backend.read_records(source,set(records))
+        originals=cf_records.read_records(source,set(records))
         self.verify_existing_external_form_packet(packet_objects(dict(data=data)),captured,records,originals)
         compiled=Path(result['packet_file']).parent/'compiled/compiled.cf'
-        before,prior=ibcmd_backend.record_fingerprints(source)
-        after,current=ibcmd_backend.record_fingerprints(compiled)
+        before,prior=cf_records.record_fingerprints(source)
+        after,current=cf_records.record_fingerprints(compiled)
         self.assertEqual(before.keys(),after.keys())
         edited=set(captured['owners'])|{forms['declaration'],forms['layout']+'.0',forms['module']+'.0'}
         self.assertEqual({key for key in before if before[key]!=after[key]},edited|{'versions'})
@@ -1584,11 +1584,11 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(result['plan']['supplied_external_bodies'],sorted(captured['owners']))
         self.assertFalse(published['packet']['new_ids'] or published['packet']['removed_ids'])
         data=base64.b64encode(Path(result['packet_file']).read_bytes()).decode()
-        originals=ibcmd_backend.read_records(source,set(captured['forms']))
+        originals=cf_records.read_records(source,set(captured['forms']))
         self.verify_external_owner_rename_packet(packet_objects(dict(data=data)),captured,records,originals)
         compiled=Path(result['packet_file']).parent/'compiled/compiled.cf'
-        before,prior=ibcmd_backend.record_fingerprints(source)
-        after,current=ibcmd_backend.record_fingerprints(compiled)
+        before,prior=cf_records.record_fingerprints(source)
+        after,current=cf_records.record_fingerprints(compiled)
         self.assertEqual(before.keys(),after.keys())
         self.assertEqual({key for key in before if before[key]!=after[key]},records.keys()|{'versions'})
         old_versions=repository_cache.versions(prior['versions'])
@@ -1628,7 +1628,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         missing=native_collections.project_members(records[dimension],dimension,'DimensionTable',
             partial.state['platform'],set())
         invalid=self.life.case.work/'renamed-external-owner-without-form-registration.cf'
-        ibcmd_backend.replace_records(donor,invalid,{dimension:missing})
+        cf_records.replace_records(donor,invalid,{dimension:missing})
         with self.assertRaisesRegex(ValueError,'omitted a selected external table registration: '+form):
             partial.prepare(resource_cf=invalid)
         result,_,published=partial.agent_prepare(resource_cf=str(donor))
@@ -1637,11 +1637,11 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(set(published['packet']['new_ids']),set(captured['new_ids']))
         self.assertEqual(set(published['packet']['removed_ids']),captured['retired'].keys())
         data=base64.b64encode(Path(result['packet_file']).read_bytes()).decode()
-        originals=ibcmd_backend.read_records(source,{captured['form']})
+        originals=cf_records.read_records(source,{captured['form']})
         self.verify_renamed_external_owner_lifecycle_packet(packet_objects(dict(data=data)),captured,records,originals)
         compiled=Path(result['packet_file']).parent/'compiled/compiled.cf'
-        before,prior=ibcmd_backend.record_fingerprints(source)
-        after,current=ibcmd_backend.record_fingerprints(compiled)
+        before,prior=cf_records.record_fingerprints(source)
+        after,current=cf_records.record_fingerprints(compiled)
         deleted={key for oid in captured['retired'] for key in (oid,oid+'.0')}
         self.assertEqual(before.keys()-after.keys(),deleted)
         self.assertEqual(after.keys()-before.keys(),records.keys()-before.keys())
@@ -1670,7 +1670,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             oid=next(key for key,row in declarations.items() if row['kind']=='Constant')
             set_property(complete.working/declarations[oid]['path'],'Comment','Normal edit with renamed external membership')
             extras.add(oid)
-        before=repository_cache.versions(ibcmd_backend.read_records(source,{'versions'})['versions'])
+        before=repository_cache.versions(cf_records.read_records(source,{'versions'})['versions'])
         dto,sent=complete.prepare_and_advance(direct_cache=True,resource_cf=donor)
         self.assertEqual(dto['supplied_external_bodies'],sorted(captured['owners']))
         self.assertEqual(dto['created_external_branches'],captured['branches'])
@@ -1722,7 +1722,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         if mode=='remove':
             stale=self.life.case.work/'native-dimension-with-orphan-form-stream.cf'
             removed_stream,=(key for key in captured['removed_records'] if key.endswith('.0'))
-            ibcmd_backend.replace_records(donor,stale,ibcmd_backend.read_records(source,{removed_stream}))
+            cf_records.replace_records(donor,stale,cf_records.read_records(source,{removed_stream}))
             with self.assertRaisesRegex(ValueError,'retains a removed branch record'):
                 partial.prepare(resource_cf=stale)
         result,_,published=partial.agent_prepare(resource_cf=str(donor))
@@ -1731,11 +1731,11 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(set(published['packet']['new_ids']),set(captured['new_ids']))
         self.assertEqual(set(published['packet']['removed_ids']),captured['retired'].keys())
         data=base64.b64encode(Path(result['packet_file']).read_bytes()).decode()
-        originals=ibcmd_backend.read_records(source,{captured['cube_form']})
+        originals=cf_records.read_records(source,{captured['cube_form']})
         self.verify_dimension_branch_removal_packet(packet_objects(dict(data=data)),captured,records,originals)
         compiled=Path(result['packet_file']).parent/'compiled/compiled.cf'
-        before,prior=ibcmd_backend.record_fingerprints(source)
-        after,current=ibcmd_backend.record_fingerprints(compiled)
+        before,prior=cf_records.record_fingerprints(source)
+        after,current=cf_records.record_fingerprints(compiled)
         self.assertEqual(before.keys()-after.keys(),set(captured['removed_records']))
         self.assertEqual(after.keys()-before.keys(),records.keys()-before.keys())
         self.assertEqual({key for key in before.keys()&after.keys() if before[key]!=after[key]},{cube,'versions'})
@@ -1828,8 +1828,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         compiled=Path(result['packet_file']).parent/'compiled'
         review=json.loads((compiled/'review.json').read_bytes())
         self.assertEqual(review.get('collection_position_ids',[]),sorted(positions))
-        before=ibcmd_backend.read_cf(source)
-        after=ibcmd_backend.read_cf(compiled/'compiled.cf')
+        before=cf_records.read_cf(source)
+        after=cf_records.read_cf(compiled/'compiled.cf')
         self.assertEqual(before.keys()-after.keys(),set(target['records']))
         self.assertEqual({key for key in after if before[key]!=after[key]},{owner,'versions'})
         versions=repository_cache.versions(before['versions'])
@@ -1913,8 +1913,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertFalse(published['packet']['new_ids'])
         data=base64.b64encode(Path(result['packet_file']).read_bytes()).decode()
         self.verify_external_removal_and_rename_packet(packet_objects(dict(data=data)),target)
-        before=ibcmd_backend.read_cf(source)
-        after=ibcmd_backend.read_cf(Path(result['packet_file']).parent/'compiled/compiled.cf')
+        before=cf_records.read_cf(source)
+        after=cf_records.read_cf(Path(result['packet_file']).parent/'compiled/compiled.cf')
         self.assertEqual(before.keys()-after.keys(),set(target['records']))
         changed={owner,form}
         if target.get('edited_layout'):
@@ -1950,7 +1950,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_external_removal_and_rename_packet(sent,target,extras={oid})
         _,image,_=complete.cache.load()
         stream=target['form']+'.0'
-        before=repository_cache.versions(ibcmd_backend.read_records(source,{'versions'})['versions'])
+        before=repository_cache.versions(cf_records.read_records(source,{'versions'})['versions'])
         after=repository_cache.versions(image['versions'])
         if target.get('edited_layout'):
             self.assertNotEqual(image[stream],originals[stream])
@@ -2016,7 +2016,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         _,source=partial.cache.load_state()
         donor,records=self.stage_native_external_records(partial.working,source,target)
         oid,previous,replacement=(target[key] for key in ('owner','before','after'))
-        saved=ibcmd_backend.read_records(source,{oid})[oid]
+        saved=cf_records.read_records(source,{oid})[oid]
         platform=self.life.request['platform']
         _,groups,_=native_collections.groups(saved,oid,'Cube',platform)
         cls=metadata_identifiers.class_id('CubeForm')
@@ -2024,7 +2024,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         order=[replacement if member==previous else member for member in groups[cls]]
         stale=native_collections.replace_members(saved,oid,'Cube',platform,expected,{cls:order},{replacement:cls})
         stale_donor=self.life.case.work/'stale-default-form.cf'
-        ibcmd_backend.replace_records(donor,stale_donor,{oid:stale})
+        cf_records.replace_records(donor,stale_donor,{oid:stale})
         with self.assertRaisesRegex(ValueError,'Compiler failed to represent selected owner record: '+oid):
             partial.prepare(resource_cf=stale_donor)
         result,_,published=partial.agent_prepare(resource_cf=str(donor))
@@ -2082,7 +2082,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         else:
             complete,source,_,_,_,_=self.complete_external_tree(overrides=overrides)
             working=complete.working
-        before=ibcmd_backend.read_cf(source)
+        before=cf_records.read_cf(source)
         if replace:
             for path,raw in replacement['files'].items():
                 write(working,path,base64.b64decode(raw))
@@ -2095,7 +2095,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             packet=published['packet']
             data=base64.b64encode(Path(result['packet_file']).read_bytes()).decode()
             sent=packet_objects(dict(data=data))
-            after=ibcmd_backend.read_cf(Path(result['packet_file']).parent/'compiled/compiled.cf')
+            after=cf_records.read_cf(Path(result['packet_file']).parent/'compiled/compiled.cf')
         else:
             packet,sent=complete.prepare_and_advance(direct_cache=True)
             _,after,_=complete.cache.load()
@@ -2165,10 +2165,10 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                 donor=None
                 if with_donor:
                     _,source=complete.cache.load_state()
-                    versions=repository_cache.versions(ibcmd_backend.read_records(source,{'versions'})['versions'])
+                    versions=repository_cache.versions(cf_records.read_records(source,{'versions'})['versions'])
                     versions[oid]=str(uuid4())
                     donor=self.life.case.work/f'{label}-default-form.cf'
-                    ibcmd_backend.replace_records(source,donor,{oid:body,'versions':repository_cache.version_bytes(versions)})
+                    cf_records.replace_records(source,donor,{oid:body,'versions':repository_cache.version_bytes(versions)})
                 dto,sent=complete.prepare_and_advance(direct_cache=True,resource_cf=donor)
                 if with_donor:
                     self.assertEqual(dto['supplied_external_bodies'],[oid])
@@ -2346,7 +2346,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(native_object_reader.subsystem_content(sent[child][1]),(new,))
         self.assertEqual(sent[new][1:],(bodies[new],{new+'.0':bodies[new+'.0']}))
         _,updated=partial.cache.load_state()
-        with ibcmd_backend.open_compiler_image(updated) as image:
+        with cf_records.open_compiler_image(updated) as image:
             self.assertFalse(removed&image.keys())
         for name,raw in ((path,parent_xml),(child_path,child_xml)):
             saved=(Path(basis['baseline_directory'])/name).read_bytes()
@@ -2384,7 +2384,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(native_object_reader.subsystem_content(packet_objects(dto)[subsystem][1]),(old,owner))
         partial.advance(dto,compiled)
         _,source=partial.cache.load_state()
-        original=ibcmd_backend.read_records(source,{unaffected,subsystem,'versions'})
+        original=cf_records.read_records(source,{unaffected,subsystem,'versions'})
         partial.oid=owner
         expected_sent={owner,new,subsystem}
         declaration=partial.coverage['objects'][old]['definition']['path']
@@ -2446,7 +2446,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             self.assertEqual(sent[owner][1],records[owner])
             self.assertEqual(sent[new][1:],(records[new],{new+'.0':records[new+'.0']}))
         _,result=partial.cache.load_state()
-        updated=ibcmd_backend.read_records(result,{unaffected,'versions'})
+        updated=cf_records.read_records(result,{unaffected,'versions'})
         self.assertEqual(updated[unaffected],original[unaffected])
         self.assertEqual(repository_cache.versions(updated['versions'])[unaffected],
                          repository_cache.versions(original['versions'])[unaffected])
@@ -2674,7 +2674,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(set(sent[form][2]),{stream} if edit_layout else set())
         _,image,_=complete.cache.load()
         self.assertEqual(image[owner],originals[owner])
-        before=repository_cache.versions(ibcmd_backend.read_records(source,{'versions'})['versions'])
+        before=repository_cache.versions(cf_records.read_records(source,{'versions'})['versions'])
         after=repository_cache.versions(image['versions'])
         self.assertEqual(after[owner],before[owner])
         self.assertEqual(after[stream]!=before[stream],edit_layout)
@@ -2712,8 +2712,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(native.val(sent[form][0][0][9]),target['form_name'])
         self.assertEqual(set(sent[form][2]),{stream} if edit_layout else set())
         keys={owner,'versions'}
-        before=ibcmd_backend.read_records(source,keys)
-        after=ibcmd_backend.read_records(Path(result['packet_file']).parent/'compiled/compiled.cf',keys)
+        before=cf_records.read_records(source,keys)
+        after=cf_records.read_records(Path(result['packet_file']).parent/'compiled/compiled.cf',keys)
         self.assertEqual(after[owner],before[owner])
         before_versions=repository_cache.versions(before['versions'])
         after_versions=repository_cache.versions(after['versions'])
@@ -2761,7 +2761,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         _,image,_=complete.cache.load()
         for key in originals.keys()-expected-{stream}:
             self.assertEqual(image[key],originals[key])
-        before=repository_cache.versions(ibcmd_backend.read_records(source,{'versions'})['versions'])
+        before=repository_cache.versions(cf_records.read_records(source,{'versions'})['versions'])
         after=repository_cache.versions(image['versions'])
         if mode=='simple':
             self.assertEqual(after[owner],before[owner])
@@ -2804,7 +2804,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         donor,records=self.stage_native_external_records(partial.working,source,target)
         if mode=='order':
             stale=self.life.case.work/'native-external-original-child-order.cf'
-            ibcmd_backend.replace_records(donor,stale,ibcmd_backend.read_records(source,{cube}))
+            cf_records.replace_records(donor,stale,cf_records.read_records(source,{cube}))
             with self.assertRaisesRegex(ValueError,'differs from the planned child registrations'):
                 partial.prepare(resource_cf=stale)
         result,_,published=partial.agent_prepare(resource_cf=str(donor))
@@ -2812,11 +2812,11 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(set(published['packet']['new_ids']),set(target['new_ids']))
         self.assertFalse(published['packet']['removed_ids'])
         body=base64.b64encode(Path(result['packet_file']).read_bytes()).decode()
-        original=ibcmd_backend.read_records(source,existing)
+        original=cf_records.read_records(source,existing)
         self.verify_external_child_order_packet(packet_objects(dict(data=body)),cube,target,records,original)
         compiled=Path(result['packet_file']).parent/'compiled/compiled.cf'
-        before,prior=ibcmd_backend.record_fingerprints(source)
-        after,current=ibcmd_backend.record_fingerprints(compiled)
+        before,prior=cf_records.record_fingerprints(source)
+        after,current=cf_records.record_fingerprints(compiled)
         self.assertEqual(after.keys()-before.keys(),records.keys()-before.keys())
         self.assertEqual({key for key in before if before[key]!=after[key]},{cube,'versions'})
         old_versions=repository_cache.versions(prior['versions'])
@@ -2930,7 +2930,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             stale=native_collections.replace_members(records[provider],provider,'ExternalDataSource',platform,
                 ownership,groups,{})
             wrong=self.life.case.work/'native-external-provider-stale-order.cf'
-            ibcmd_backend.replace_records(donor,wrong,{provider:stale})
+            cf_records.replace_records(donor,wrong,{provider:stale})
             with self.assertRaisesRegex(ValueError,'differs from the planned child registrations'):
                 partial.prepare(resource_cf=wrong)
             options['resource_cf']=str(donor)
@@ -2945,8 +2945,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         compiled=Path(result['packet_file']).parent/'compiled'
         review=json.loads((compiled/'review.json').read_bytes())
         self.assertEqual(review['collection_position_ids'],sorted(moved))
-        _,before=ibcmd_backend.record_fingerprints(source)
-        _,after=ibcmd_backend.record_fingerprints(compiled/'compiled.cf')
+        _,before=cf_records.record_fingerprints(source)
+        _,after=cf_records.record_fingerprints(compiled/'compiled.cf')
         prior=repository_cache.versions(before['versions'])
         final=repository_cache.versions(after['versions'])
         self.assertEqual({key for key in prior if prior[key]!=final[key]},{provider})
@@ -2994,7 +2994,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         stale=self.life.case.work/'native-external-provider-with-stale-comment.cf'
         desired=b'Native external source with changed functions and branches'
         self.assertIn(desired,records[provider])
-        ibcmd_backend.replace_records(donor,stale,{provider:records[provider].replace(desired,b'Old comment')})
+        cf_records.replace_records(donor,stale,{provider:records[provider].replace(desired,b'Old comment')})
         with self.assertRaisesRegex(ValueError,'differs from whole target file: .*CRSFormExternalSourceRenamed.xml'):
             partial.prepare(resource_cf=stale)
         result,_,published=partial.agent_prepare(resource_cf=str(donor))
@@ -3007,8 +3007,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         proof=self.verify_external_provider_lifecycle_packet(packet_objects(dict(data=data)),captured,records,originals)
         self.assertEqual(result['plan']['supplied_external_functions'],{provider:proof})
         compiled=Path(result['packet_file']).parent/'compiled/compiled.cf'
-        before,prior=ibcmd_backend.record_fingerprints(source)
-        after,current=ibcmd_backend.record_fingerprints(compiled)
+        before,prior=cf_records.record_fingerprints(source)
+        after,current=cf_records.record_fingerprints(compiled)
         self.assertEqual(before.keys()-after.keys(),set(captured['removed_records']))
         self.assertEqual(after.keys()-before.keys(),records.keys()-before.keys())
         self.assertEqual({key for key in before.keys()&after.keys() if before[key]!=after[key]},{provider,'versions'})
@@ -3037,7 +3037,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             oid=next(key for key,row in declarations.items() if row['kind']=='Constant')
             set_property(complete.working/declarations[oid]['path'],'Comment','Normal edit with external source branches')
             extras.add(oid)
-        before=repository_cache.versions(ibcmd_backend.read_records(source,{'versions'})['versions'])
+        before=repository_cache.versions(cf_records.read_records(source,{'versions'})['versions'])
         dto,sent=complete.prepare_and_advance(direct_cache=True,resource_cf=donor)
         self.assertEqual(dto['supplied_external_bodies'],[provider])
         self.assertFalse(dto.get('supplied_external_tables'))
@@ -3071,7 +3071,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             oid=next(key for key,row in declarations.items() if row['kind']=='Constant')
             set_property(complete.working/declarations[oid]['path'],'Comment','Normal edit with external owner renames')
             extras.add(oid)
-        before=repository_cache.versions(ibcmd_backend.read_records(source,{'versions'})['versions'])
+        before=repository_cache.versions(cf_records.read_records(source,{'versions'})['versions'])
         dto,sent=complete.prepare_and_advance(direct_cache=True,resource_cf=donor)
         self.assertEqual(dto['supplied_external_bodies'],sorted(captured['owners']))
         self.assertFalse(dto['new_ids'] or dto['removed_ids'])
@@ -3101,7 +3101,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             oid=next(key for key,row in declarations.items() if row['kind']=='Constant')
             set_property(complete.working/declarations[oid]['path'],'Comment','Normal edit with external form files')
             extras.add(oid)
-        before=repository_cache.versions(ibcmd_backend.read_records(source,{'versions'})['versions'])
+        before=repository_cache.versions(cf_records.read_records(source,{'versions'})['versions'])
         prepare=ibcmd_backend.Compiler.prepare
         prepared_versions={}
 
@@ -3137,7 +3137,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             oid=next(key for key,row in declarations.items() if row['kind']=='Constant')
             set_property(complete.working/declarations[oid]['path'],'Comment','Normal edit with external form renames')
             extras.add(oid)
-        before=repository_cache.versions(ibcmd_backend.read_records(source,{'versions'})['versions'])
+        before=repository_cache.versions(cf_records.read_records(source,{'versions'})['versions'])
         dto,sent=complete.prepare_and_advance(direct_cache=True,resource_cf=donor)
         self.assertEqual(dto['supplied_external_bodies'],sorted({cube,table}))
         self.assertFalse(dto['new_ids'] or dto['removed_ids'])
@@ -3176,7 +3176,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             oid=next(key for key,row in declarations.items() if row['kind']=='Constant')
             set_property(complete.working/declarations[oid]['path'],'Comment','Normal edit with external form removals')
             extras.add(oid)
-        before=repository_cache.versions(ibcmd_backend.read_records(source,{'versions'})['versions'])
+        before=repository_cache.versions(cf_records.read_records(source,{'versions'})['versions'])
         dto,sent=complete.prepare_and_advance(direct_cache=True,resource_cf=donor)
         self.assertEqual(dto['supplied_external_bodies'],sorted(owners))
         self.assertEqual(dto.get('created_external_branches',{}),branches)
@@ -3231,15 +3231,15 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         owner_path=partial.coverage['objects'][parent]['definition']['path']
         files=self.stage_external_table_with_form(partial.working,owner_path,captured)
         _,source=partial.cache.load_state()
-        saved=ibcmd_backend.read_cf(source)
+        saved=cf_records.read_cf(source)
         records={key:base64.b64decode(raw) for key,raw in captured['records'].items()}
         versions=repository_cache.versions(saved['versions'])|captured['versions']
         updates=records|{'versions':repository_cache.version_bytes(versions)}
         donor=self.life.case.work/'native-external-table-with-form.cf'
-        ibcmd_backend.replace_records(source,donor,updates)
+        cf_records.replace_records(source,donor,updates)
         incomplete=self.life.case.work/'table-with-form-without-layout.cf'
         del versions[stream]
-        ibcmd_backend.replace_records(donor,incomplete,{'versions':repository_cache.version_bytes(versions)},{stream})
+        cf_records.replace_records(donor,incomplete,{'versions':repository_cache.version_bytes(versions)},{stream})
         with self.assertRaisesRegex(ValueError,'differs from verified managed form stream inventory'):
             partial.prepare(resource_cf=incomplete)
         path=captured['path']
@@ -3262,10 +3262,10 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             versions[stream]=captured['versions'][stream]
             del versions[help_key]
             version_record={'versions':repository_cache.version_bytes(versions)}
-            ibcmd_backend.replace_records(donor,without_help,version_record,{help_key})
+            cf_records.replace_records(donor,without_help,version_record,{help_key})
             with self.assertRaisesRegex(ValueError,'differs from verified managed form stream inventory'):
                 partial.prepare(resource_cf=without_help)
-            ibcmd_backend.replace_records(donor,unversioned,version_record)
+            cf_records.replace_records(donor,unversioned,version_record)
             with self.assertRaisesRegex(ValueError,'stream inventory differs from its versions'):
                 partial.prepare(resource_cf=unversioned)
             help_files={name:raw for name,raw in files.items() if '/Ext/Help' in name}
@@ -3292,8 +3292,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertIn(form,{child for child,_ in metadata_context.children(sent[oid][0][0])})
         self.assertEqual(native.val(sent[form][0][0][3]),oid)
         compiled=Path(result['packet_file']).parent/'compiled/compiled.cf'
-        before,_=ibcmd_backend.record_fingerprints(source)
-        after,_=ibcmd_backend.record_fingerprints(compiled)
+        before,_=cf_records.record_fingerprints(source)
+        after,_=cf_records.record_fingerprints(compiled)
         self.assertEqual(after.keys()-before.keys(),{oid,form}|form_streams.keys())
         self.assertEqual({key for key in before if before[key]!=after[key]},{parent,'versions'})
 
@@ -3314,11 +3314,11 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.stage_external_table_with_form(complete.working,declarations[parent]['path'],captured)
         constant=next(oid for oid,row in declarations.items() if row['kind']=='Constant')
         set_property(complete.working/declarations[constant]['path'],'Comment','Ordinary edit with an external table and form')
-        saved=ibcmd_backend.read_cf(source)
+        saved=cf_records.read_cf(source)
         records={key:base64.b64decode(raw) for key,raw in captured['records'].items()}
         versions=repository_cache.versions(saved['versions'])
         donor=self.life.case.work/'native-complete-external-table-with-form.cf'
-        ibcmd_backend.replace_records(source,donor,
+        cf_records.replace_records(source,donor,
             records|{'versions':repository_cache.version_bytes(versions|captured['versions'])})
         dto,sent=complete.prepare_and_advance(direct_cache=True,resource_cf=donor)
         self.assertEqual(dto['created_external_branches'],{oid:parent})
@@ -3344,11 +3344,11 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
     def external_cube_branch_donor(self, source, captured):
         import repository_cache
 
-        saved=ibcmd_backend.read_cf(source)
+        saved=cf_records.read_cf(source)
         records={key:base64.b64decode(raw) for key,raw in captured['records'].items()}
         versions=repository_cache.versions(saved['versions'])
         donor=self.life.case.work/'native-external-cube-branch.cf'
-        ibcmd_backend.replace_records(source,donor,
+        cf_records.replace_records(source,donor,
             records|{'versions':repository_cache.version_bytes(versions|captured['versions'])})
         return donor,records,saved
 
@@ -3408,7 +3408,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         dim=next(oid for oid,row in captured['members'].items() if row['kind']=='DimensionTable')
         broken=native_collections.project_members(records[cube],cube,'Cube',partial.state['platform'],records.keys()-{dim})
         incomplete=self.life.case.work/'native-cube-without-dimension-registration.cf'
-        ibcmd_backend.replace_records(donor,incomplete,{cube:broken})
+        cf_records.replace_records(donor,incomplete,{cube:broken})
         with self.assertRaisesRegex(ValueError,'omitted a selected external table registration: '+dim):
             partial.prepare(resource_cf=incomplete)
         result,reads,published=partial.agent_prepare(resource_cf=str(donor))
@@ -3466,7 +3466,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         review=json.loads((compiled/'review.json').read_bytes())
         self.assertEqual(review['collection_position_ids'],sorted(retained))
         before=repository_cache.versions(saved['versions'])
-        final=ibcmd_backend.read_cf(compiled/'compiled.cf')
+        final=cf_records.read_cf(compiled/'compiled.cf')
         after=repository_cache.versions(final['versions'])
         self.assertEqual({key for key in saved if saved[key]!=final[key]},{parent,'versions'})
         self.assertEqual({key for key in before if before[key]!=after[key]},{parent})
@@ -3498,7 +3498,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             register(working/'Configuration.xml','ExternalDataSource',Path(path).stem)
         for name,value in captured['files'].items():
             write(working,name,base64.b64decode(value))
-        saved=ibcmd_backend.read_cf(source)
+        saved=cf_records.read_cf(source)
         existing=dict(metadata_context.children(objects[root][0]))
         cls=metadata_identifiers.class_id('ExternalDataSource')
         groups=native_collections.groups(saved[root],root,'Configuration',self.life.request['platform'])[1]
@@ -3507,7 +3507,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         records={key:base64.b64decode(raw) for key,raw in captured['records'].items()}
         versions=repository_cache.versions(saved['versions'])
         donor=self.life.case.work/'native-whole-external-source.cf'
-        ibcmd_backend.replace_records(source,donor,
+        cf_records.replace_records(source,donor,
             records|{root:body,'versions':repository_cache.version_bytes(versions|captured['versions'])})
         return donor,records,saved
 
@@ -3593,7 +3593,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             properties={'Version':dict(before=version,after='9.0.0.1')})
         (partial.working/root_registration_edits.PLAN_FILE).write_text(json.dumps(payload),encoding='utf-8')
         incomplete=self.life.case.work/'native-branch-without-root-registration.cf'
-        ibcmd_backend.replace_records(donor,incomplete,{root:saved[root]})
+        cf_records.replace_records(donor,incomplete,{root:saved[root]})
         with self.assertRaisesRegex(ValueError,'did not register a selected external data source|omitted a selected external table registration'):
             partial.prepare(resource_cf=incomplete)
         result,reads,published=partial.agent_prepare(resource_cf=str(donor))
@@ -3611,8 +3611,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         for kind,entry in payload['collections'].items():
             self.assertEqual(groups[metadata_identifiers.class_id(kind)],entry['after'])
         compiled=Path(result['packet_file']).parent/'compiled/compiled.cf'
-        before,_=ibcmd_backend.record_fingerprints(source)
-        after,_=ibcmd_backend.record_fingerprints(compiled)
+        before,_=cf_records.record_fingerprints(source)
+        after,_=cf_records.record_fingerprints(compiled)
         self.assertEqual({key for key in before if before[key]!=after[key]},{root,'versions'})
 
     def verify_partial_whole_external_source(self, *, mixed):
@@ -3736,7 +3736,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         parent_kind=parent_definition['kind']
         raw=self.stage_external_table_creation(partial.working,parent_definition['path'],captured,table_kind)
         _,source=partial.cache.load_state()
-        saved=ibcmd_backend.read_cf(source)
+        saved=cf_records.read_cf(source)
         original=saved[parent]
         cls=metadata_identifiers.class_id(table_kind)
         old=native_collections.groups(original,parent,parent_kind,partial.state['platform'])[1]
@@ -3744,9 +3744,9 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         updates={parent:base64.b64decode(captured['parent_body']),oid:body,
             'versions':repository_cache.version_bytes(repository_cache.versions(saved['versions'])|{oid:captured['version']})}
         donor=self.life.case.work/'native-external-table-create.cf'
-        ibcmd_backend.replace_records(source,donor,updates)
+        cf_records.replace_records(source,donor,updates)
         other=self.life.case.work/'external-table-without-registration.cf'
-        ibcmd_backend.replace_records(donor,other,{parent:original})
+        cf_records.replace_records(donor,other,{parent:original})
         with self.assertRaisesRegex(ValueError,'omitted a selected external table registration'):
             partial.prepare(resource_cf=other)
         if table_kind=='DimensionTable':
@@ -3754,7 +3754,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             no_cube=native_collections.project_members(saved[source_id],source_id,'ExternalDataSource',
                 partial.state['platform'],saved.keys()-{parent})
             disconnected=self.life.case.work/'external-dimension-without-cube-chain.cf'
-            ibcmd_backend.replace_records(donor,disconnected,{source_id:no_cube})
+            cf_records.replace_records(donor,disconnected,{source_id:no_cube})
             with self.assertRaisesRegex(ValueError,'omitted a selected external table registration: '+parent):
                 partial.prepare(resource_cf=disconnected)
         (partial.working/path).write_bytes(raw.replace(b'NewExternalProbe',b'OtherExternalProbe'))
@@ -3771,8 +3771,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         actual=native_collections.groups(sent[parent][1],parent,parent_kind,partial.state['platform'])[1]
         self.assertEqual(actual,old|{cls:[*old[cls],oid]})
         compiled=Path(result['packet_file']).parent/'compiled/compiled.cf'
-        before,_=ibcmd_backend.record_fingerprints(source)
-        after,_=ibcmd_backend.record_fingerprints(compiled)
+        before,_=cf_records.record_fingerprints(source)
+        after,_=cf_records.record_fingerprints(compiled)
         self.assertEqual(after.keys()-before.keys(),{oid})
         self.assertEqual({key for key in before if before[key]!=after[key]},{parent,'versions'})
 
@@ -3788,7 +3788,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
 
         complete,source,_,_,records,originals=self.complete_external_tree()
         _,_,declarations,_=configuration_export.inventory(complete.working)
-        saved=ibcmd_backend.read_cf(source)
+        saved=cf_records.read_cf(source)
         original_versions=repository_cache.versions(saved['versions'])
         versions=dict(original_versions)
         additions={}
@@ -3803,7 +3803,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             versions[oid]=captured['version']
             self.stage_external_table_creation(complete.working,declarations[parent]['path'],captured,kind)
         donor=self.life.case.work/'native-two-external-table-creations.cf'
-        ibcmd_backend.replace_records(source,donor,donor_bodies|bodies|
+        cf_records.replace_records(source,donor,donor_bodies|bodies|
             {'versions':repository_cache.version_bytes(versions)})
         expected=set(additions)|set(additions.values())
         expected_new=set(additions)
@@ -3872,8 +3872,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(set(saved['packet']['changed_ids']),selected)
         self.assertEqual(plan['supplied_external_tables'],sorted(bodies))
         self.assertEqual(reads['streams'],[])
-        before,_=ibcmd_backend.record_fingerprints(partial.cache.load_state()[1])
-        after,_=ibcmd_backend.record_fingerprints(Path(result['packet_file']).parent/'compiled/compiled.cf')
+        before,_=cf_records.record_fingerprints(partial.cache.load_state()[1])
+        after,_=cf_records.record_fingerprints(Path(result['packet_file']).parent/'compiled/compiled.cf')
         self.assertEqual({key for key in before if before[key]!=after[key]},selected|{'versions'})
         for oid in bodies:
             self.assertEqual(sent[oid][1],bodies[oid])
@@ -4050,7 +4050,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                 addressed = AddressedAgentSourceTests()
                 addressed.life = self.life
                 addressed.select(form)
-                result,saved,_ = addressed.invoke(mcp_call=True)
+                result,saved,_ = addressed.invoke(mcp_call=True,revision_probe=True)
                 encoded = base64.b64encode(Path(result['packet_file']).read_bytes()).decode()
                 self.verify_external_type_packet(dict(data=encoded,changed_ids=saved['packet']['changed_ids']),form,{table:type_id})
 
@@ -4078,7 +4078,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertFalse(sent[oid][2])
         self.assertEqual({key:complete.image[key] for key in originals if key != oid},
                          {key:raw for key,raw in originals.items() if key != oid})
-        self.assertEqual(ibcmd_backend.read_records(source, {oid})[oid], originals[oid])
+        self.assertEqual(cf_records.read_records(source, {oid})[oid], originals[oid])
         updated = E.parse(Path(complete.basis['baseline_directory']) / path).getroot()[0]
         self.assertEqual(updated.findtext(Q + 'Properties/' + Q + 'DataLockControlMode'), 'AutomaticAndManaged')
 
@@ -4247,7 +4247,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         removed_dto, _ = complete.prepare_and_advance(direct_cache=True, expected_route='stored-collection-removal')
         self.assertEqual(removed_dto['removed_ids'], [removed_id])
         deleted = {removed_id, removed_id+'.0'}
-        untouched = ibcmd_backend.read_records(source, originals.keys()-owners-deleted)
+        untouched = cf_records.read_records(source, originals.keys()-owners-deleted)
         classes = {row['parent_id']: export.class_id(row, rows) for row in original_forms.values()}
         name = 'CRSNewExternalForm'
         expected = {}
@@ -4396,10 +4396,10 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             dto, compiled = partial.prepare(stored=True)
             if with_donor:
                 keys = {oid+'.0' for oid in forms}
-                supplied = ibcmd_backend.read_records(compiled['compiled_cf'], keys)
+                supplied = cf_records.read_records(compiled['compiled_cf'], keys)
                 dto, compiled = partial.prepare(stored=True, form_cf=compiled['compiled_cf'])
                 self.assertEqual(set(compiled['supplied_form_records']), keys)
-                self.assertEqual(ibcmd_backend.read_records(compiled['compiled_cf'], keys), supplied)
+                self.assertEqual(cf_records.read_records(compiled['compiled_cf'], keys), supplied)
             self.assertEqual(set(dto['new_ids']), forms.keys())
             self.assertEqual(set(dto['removed_ids']), set(removed))
             self.assertEqual(set(dto['changed_ids']), owners)
@@ -4432,7 +4432,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         table_assets[module] = b'Procedure SparseEdit()\r\nEndProcedure\r\n'
         write(partial.working, module, table_assets[module])
         key = table_form+'.0'
-        original_stream = ibcmd_backend.read_records(partial.cache.load_state()[1], {key})[key]
+        original_stream = cf_records.read_records(partial.cache.load_state()[1], {key})[key]
         partial.oid = table_form
         module_dto, compiled = partial.prepare(compiler='ibcmd-overlay+form-modules')
         self.assertEqual(compiled['changed_records'], [key])
@@ -4520,9 +4520,9 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                                              if row['option'] == 'bootstrap-opaque-help'})
         self.assertIn((module_key, module_path), {(row['name'], row['path']) for row in plan['routed_records']
                                                  if row['option'] == partial_form_files.OPAQUE_MODULE_OPTION})
-        before, _ = ibcmd_backend.record_fingerprints(partial.cache.load_state()[1])
+        before, _ = cf_records.record_fingerprints(partial.cache.load_state()[1])
         before_versions = repository_cache.versions(
-            ibcmd_backend.read_records(partial.cache.load_state()[1], {'versions'})['versions'])
+            cf_records.read_records(partial.cache.load_state()[1], {'versions'})['versions'])
         partial.oid = next(iter(renamed))
         dto, compiled = partial.prepare(stored=True)
         changed = renamed.keys() | {help_key, module_key}
@@ -4531,12 +4531,12 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(dto['new_ids'], [])
         self.assertEqual(dto['removed_ids'], [])
         target_versions = repository_cache.versions(
-            ibcmd_backend.read_records(compiled['compiled_cf'], {'versions'})['versions'])
+            cf_records.read_records(compiled['compiled_cf'], {'versions'})['versions'])
         self.assertEqual({key: target_versions[key] for key in before_versions.keys()-changed},
                          {key: value for key, value in before_versions.items() if key not in changed})
         partial.advance(dto, compiled)
         partial.oid = table
-        after, _ = ibcmd_backend.record_fingerprints(partial.cache.load_state()[1])
+        after, _ = cf_records.record_fingerprints(partial.cache.load_state()[1])
         self.assertEqual({key for key in before if before[key] != after[key]}, changed | {'versions'})
         for oid, (_, path) in renamed.items():
             self.assertEqual(partial.coverage['objects'][oid]['definition']['path'], path)
@@ -4683,15 +4683,15 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                           if row['option'] == 'bootstrap-opaque-help'}, added_help)
         streams = {oid+'.0' for oid in forms}
         source = partial.cache.load_state()[1]
-        original_streams = ibcmd_backend.read_records(source, streams)
-        original_versions = repository_cache.versions(ibcmd_backend.read_records(source, {'versions'})['versions'])
+        original_streams = cf_records.read_records(source, streams)
+        original_versions = repository_cache.versions(cf_records.read_records(source, {'versions'})['versions'])
         dto, compiled = partial.prepare(stored=True)
         self.assertEqual(set(compiled['changed_records']), forms.keys() | streams)
         self.assertEqual(set(compiled['added_records']), added_help.keys())
         self.assertEqual(set(dto['changed_ids']), forms.keys())
         self.assertFalse(dto['new_ids'] or dto['removed_ids'])
         target_versions = repository_cache.versions(
-            ibcmd_backend.read_records(compiled['compiled_cf'], {'versions'})['versions'])
+            cf_records.read_records(compiled['compiled_cf'], {'versions'})['versions'])
         self.assertEqual({key: target_versions[key] for key in original_versions.keys()-forms.keys()-streams},
                          {key: value for key, value in original_versions.items() if key not in forms and key not in streams})
         sent = packet_objects(dto)
@@ -4726,7 +4726,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertTrue(any(row['name'] == help_key and row['option'] == 'bootstrap-opaque-help'
                             for row in plan['routed_records']))
         source = partial.cache.load_state()[1]
-        old_versions = repository_cache.versions(ibcmd_backend.read_records(source, {'versions'})['versions'])
+        old_versions = repository_cache.versions(cf_records.read_records(source, {'versions'})['versions'])
         partial.oid = form
         dto, compiled = partial.prepare(stored=True)
         self.assertEqual(compiled['removed_records'], [help_key])
@@ -4736,7 +4736,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertFalse(emitted)
         self.assertEqual(native.val(docs[0][3]), forms[form])
         updated = repository_cache.versions(
-            ibcmd_backend.read_records(compiled['compiled_cf'], {'versions'})['versions'])
+            cf_records.read_records(compiled['compiled_cf'], {'versions'})['versions'])
         self.assertNotIn(help_key, updated)
         self.assertEqual({key: updated[key] for key in old_versions.keys()-{form, help_key}},
                          {key: value for key, value in old_versions.items() if key not in {form, help_key}})
@@ -4809,14 +4809,14 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(next(row['option'] for row in plan['routed_records'] if row['owner_id'] == constant_id),
                          '--metadata-xml')
         source = partial.cache.load_state()[1]
-        initial = repository_cache.versions(ibcmd_backend.read_records(source, {'versions'})['versions'])
+        initial = repository_cache.versions(cf_records.read_records(source, {'versions'})['versions'])
         dto, compiled = partial.prepare(stored=True)
         self.assertEqual(set(dto['changed_ids']), {form, root})
         self.assertEqual(dto['new_ids'], [constant_id])
         self.assertEqual(set(compiled['added_records']), {constant_id})
         self.assertEqual(set(compiled['changed_records']), {form, root})
         updated = repository_cache.versions(
-            ibcmd_backend.read_records(compiled['compiled_cf'], {'versions'})['versions'])
+            cf_records.read_records(compiled['compiled_cf'], {'versions'})['versions'])
         self.assertEqual({key: updated[key] for key in initial.keys()-{form, root}},
                          {key: value for key, value in initial.items() if key not in {form, root}})
         self.assertEqual(native.val(packet_objects(dto)[form][0][0][3]), owner)
@@ -4952,8 +4952,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertFalse(retired & members.keys())
         self.assertFalse(retired & relations.keys())
         source = partial.cache.load_state()[1]
-        before = repository_cache.versions(ibcmd_backend.read_records(source, {'versions'})['versions'])
-        after = repository_cache.versions(ibcmd_backend.read_records(compiled['compiled_cf'], {'versions'})['versions'])
+        before = repository_cache.versions(cf_records.read_records(source, {'versions'})['versions'])
+        after = repository_cache.versions(cf_records.read_records(compiled['compiled_cf'], {'versions'})['versions'])
         retained = before.keys()-changed-set(compiled['removed_records'])
         self.assertEqual({key: after[key] for key in retained}, {key: before[key] for key in retained})
         partial.advance(dto, compiled)
@@ -5090,7 +5090,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         write(partial.working, layout, layout_xml)
 
         source = partial.cache.load_state()[1]
-        initial = repository_cache.versions(ibcmd_backend.read_records(source, {'versions'})['versions'])
+        initial = repository_cache.versions(cf_records.read_records(source, {'versions'})['versions'])
         dto, compiled = partial.prepare(stored=True)
         self.assertEqual(set(dto['new_ids']), {catalog, target_form}-{form})
         self.assertEqual(set(dto['changed_ids']), changed_ids)
@@ -5104,7 +5104,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertTrue({document, catalog} <= related.keys())
         unaffected = initial.keys()-changed_records-removed
         updated = repository_cache.versions(
-            ibcmd_backend.read_records(compiled['compiled_cf'], {'versions'})['versions'])
+            cf_records.read_records(compiled['compiled_cf'], {'versions'})['versions'])
         self.assertEqual({key: updated[key] for key in unaffected}, {key: initial[key] for key in unaffected})
         partial.advance(dto, compiled)
         self.assertEqual(partial.coverage['objects'][target_form]['definition']['path'], renamed)
@@ -5162,7 +5162,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                 self.assertIn(dict(name=key, owner_id=form, path=layout, option=partial_form_files.OPAQUE_LAYOUT_OPTION),
                               plan['routed_records'])
                 source = partial.cache.load_state()[1]
-                initial = repository_cache.versions(ibcmd_backend.read_records(source, {'versions'})['versions'])
+                initial = repository_cache.versions(cf_records.read_records(source, {'versions'})['versions'])
                 dto, compiled = partial.prepare(stored=True)
                 self.assertEqual(dto['new_ids'], [replacement])
                 self.assertEqual(dto['removed_ids'], [document])
@@ -5179,7 +5179,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                 self.assertIn('-'+old_ref,diff)
                 self.assertIn('+'+new_ref,diff)
                 versions = repository_cache.versions(
-                    ibcmd_backend.read_records(compiled['compiled_cf'], {'versions'})['versions'])
+                    cf_records.read_records(compiled['compiled_cf'], {'versions'})['versions'])
                 retained = initial.keys()-set(compiled['changed_records'])-set(compiled['removed_records'])
                 self.assertEqual({name: versions[name] for name in retained}, {name: initial[name] for name in retained})
                 partial.advance(dto, compiled)

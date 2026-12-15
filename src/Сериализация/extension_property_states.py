@@ -11,16 +11,22 @@ import extension_image
 import extension_properties
 import extension_task_addressing
 import metadata_identifiers
+import metadata_structure
+import native_features
 import native_form_roles
 import native_metadata as native
 import native_object_reader
 import native_streams
+import platform_profiles
 import xml_compare
 import xml_namespaces
 
 
 Q=configuration_export.Q
 XR=extension_properties.XR
+TEMPLATE_OWNERS={'CommonTemplate','Template'}
+XDTO_NAMESPACE_STATE='c8a6c337-57d5-479f-84c5-76c73e6761ee'
+XDTO_PACKAGE_STATE='2153da00-9515-40fd-b57e-39adf28c839f'
 STATE_IDS={
     'ObjectModule':'a637f77f-3840-441d-a1c3-699c8c5cb7e0',
     'ManagerModule':'d1b64a2c-8078-4982-8190-8f81aefda192',
@@ -29,6 +35,9 @@ STATE_IDS={
     'CommandModule':'078a6af8-d22c-4248-9c33-7e90075a3d2c',
     'Module':'d5963243-262e-4398-b4d7-fb16d06484f6',
     'Flowchart':'db3ee9cf-18c2-46b9-baed-8774629bae57',
+    'Template':'8eb4fad1-1fa6-403e-970f-2c12dbb43e23',
+    'Form':'32e087ab-1491-49b6-aba7-43571b41ac2b',
+    'FormType':'e3331ed0-3854-478d-b6b5-4f14acdd6edb',
     'Task':'e0084c38-04d3-4089-a4f0-40735edd1528',
     'Addressing':'ecd25ed0-49f3-4efc-accc-aef0ad1da2fe',
     'MainAddressingAttribute':'6ac2b7da-1ae1-4c98-9cc9-45415e84ac92',
@@ -84,13 +93,18 @@ OWNER_STATES={kind:{role:STATE_IDS[role] for role in routes} for kind,routes in 
 for kind,references in REFERENCE_TARGETS.items():
     OWNER_STATES.setdefault(kind,{}).update({role:STATE_IDS[role] for role in references})
 OWNER_STATES['SettingsStorage']['ManagerModule']='0c8cad23-bf8c-468e-b49e-12f1927c048b'
+for kind in TEMPLATE_OWNERS:
+    OWNER_STATES[kind]={'Template':STATE_IDS['Template']}
 OWNER_FOLDERS={configuration_export.folder(kind):kind for kind in OWNER_STATES}
 # These borrowed declarations omit properties required by ibcmd's full module
 # compiler. Their BSL can still be packed without materializing those properties.
 INHERITED_MODULE_OWNER_FIELDS={'Constant':'Type','CommonCommand':'Group'}
 FAILED_PROPERTY=re.compile(
-    r'failed to project ([^/]+/[^/]+\.xml): adopted ([A-Za-z]+) ([0-9a-f-]{36}) '
+    r'failed to project ((?:[^/]+/){1,3}[^/]+\.xml): adopted ([A-Za-z]+) ([0-9a-f-]{36}) '
     r'lists property ([0-9a-f-]{36}), which the extension export does not know'
+)
+INHERITED_TEMPLATE=re.compile(
+    r'adopted header ([0-9a-f-]{36}) has an unknown property entry '+STATE_IDS['Template']+r',0'
 )
 
 
@@ -111,8 +125,7 @@ def verify_target(files,projected=()):
         if declaration not in files or path in projected:
             continue
         raw=files[declaration]
-        if b'<!DOCTYPE' in raw.upper() or b'<!ENTITY' in raw.upper():
-            raise ValueError('Unsafe extension XML declaration')
+        xml_namespaces.check_declarations(raw,'Unsafe extension XML declaration')
         document=ElementTree.fromstring(raw)
         node=document.find(Q+kind)
         if node is None or node.findtext(Q+'Properties/'+Q+'ObjectBelonging')!='Adopted':
@@ -123,12 +136,77 @@ def verify_target(files,projected=()):
             raise ValueError('Adopted '+kind+' '+route['codec'].lower()+' requires an Extended property state: '+path)
 
 
-def rejected_property(key,row):
-    match=FAILED_PROPERTY.fullmatch(row.get('message') or '')
-    if (match and OWNER_FOLDERS.get(match[1].partition('/')[0])==match[2]
-        and match[3]==key and match[4] in OWNER_STATES[match[2]].values()):
-        return match[1],match[4]
+def property_owner(path):
+    parts=path.split('/')
+    if any(part in ('','.','..') for part in parts) or '\\' in path:
+        return None
+    if len(parts)==2:
+        return 'XDTOPackage' if parts[0]==configuration_export.folder('XDTOPackage') else OWNER_FOLDERS.get(parts[0])
+    if len(parts)==4 and parts[2]==configuration_export.folder('Template'):
+        return 'Template'
     return None
+
+
+def rejected_property(key,row):
+    message=row.get('message') or ''
+    match=INHERITED_TEMPLATE.fullmatch(message)
+    if match and match[1]==key and row.get('part_count')==1 and not row.get('outputs'):
+        return None,STATE_IDS['Template']
+    match=FAILED_PROPERTY.fullmatch(message)
+    if match and property_owner(match[1])==match[2] and match[3]==key:
+        identities=({XDTO_NAMESPACE_STATE,XDTO_PACKAGE_STATE} if match[2]=='XDTOPackage'
+                    else OWNER_STATES[match[2]].values())
+        if match[4] in identities:
+            return match[1],match[4]
+    return None
+
+
+def inherited_template_paths(records,root,ids,rows):
+    """Resolve unrendered inherited templates through their native collections."""
+    parents={kind for kind,_,storage in metadata_structure.parents_of('Template') if storage=='stored_name'}
+    roots={row['item_class_id']:row['item_type'] for row in metadata_structure.profile('Configuration')['collections']
+           if row.get('item_class_id') and row['item_type'] in parents}
+    common_class=metadata_identifiers.class_id('CommonTemplate')
+    template_class=metadata_identifiers.class_id('Template')
+    root_docs=native.Parser(records[root].decode('utf-8-sig')).documents()
+    groups=native_object_reader.stored_collections(root_docs,'Configuration',roots.keys()|{common_class})
+    paths={}
+    affected={}
+
+    def register(oid,prefix):
+        state=native_state(records[oid],oid)
+        if oid in paths or state is None or state[3].get(STATE_IDS['Template'])!='0' or oid+'.0' in records:
+            raise ValueError('Unverified inherited extension template: '+oid)
+        name=native_streams.asset_component(native.val(state[1][2]))
+        paths[oid]=prefix+'/'+name+'.xml'
+
+    for oid in ids.intersection(groups.get(common_class,())):
+        register(oid,configuration_export.folder('CommonTemplate'))
+    for cls,kind in roots.items():
+        for owner in groups.get(cls,()):
+            raw=records[owner]
+            if not any(oid.encode('ascii') in raw for oid in ids):
+                continue
+            owner_state=native_state(raw,owner)
+            if owner_state is None:
+                continue
+            children=native_object_reader.stored_collections(owner_state[0],kind,{template_class})
+            selected=ids.intersection(children.get(template_class,()))
+            if not selected:
+                continue
+            name=native_streams.asset_component(native.val(owner_state[1][2]))
+            prefix=f'{configuration_export.folder(kind)}/{name}/{configuration_export.folder("Template")}'
+            for oid in selected:
+                register(oid,prefix)
+            row=rows[owner]
+            if row['disposition']=='opaque' and 'stage owner_graph_owned_child,' in row['message'] and row['message'].endswith('role template)'):
+                affected[owner]=prefix.rsplit('/',1)[0]+'.xml'
+    if paths.keys()!=ids:
+        raise ValueError('Missing native inherited extension template owner: '+min(ids-paths.keys()))
+    row=rows[root]
+    if row['disposition']=='opaque' and row['message'].endswith('stage legacy_option_none, signature object_code_missing)'):
+        affected[root]='Configuration.xml'
+    return paths,affected
 
 
 def opaque_task(row):
@@ -149,6 +227,52 @@ def native_state(raw,key,name=None):
     if flags is None:
         return None
     return docs,common,target,flags
+
+
+def verify_template_override(record,body,has_resource,platform):
+    """Verify that the template's adoption state accounts for its whole resource."""
+    props=record['node'].find(Q+'Properties')
+    if props.findtext(Q+'ObjectBelonging')!='Adopted':
+        return None
+    oid=record['id']
+    states=[row.findtext(XR+'State') for row in record['node'].findall(Q+'InternalInfo/'+XR+'PropertyState')
+            if row.findtext(XR+'Property')=='Template']
+    native_state_result=native_state(body,oid,record['name'])
+    if (native_state_result is None or states!=(['Extended'] if has_resource else [])
+            or native_state_result[3].get(STATE_IDS['Template'])!=('3' if has_resource else '0')
+            or props.findtext(Q+'ExtendedConfigurationObject')!=native_state_result[2]):
+        raise ValueError('Adopted template resource state or binding differs from the native declaration: '+oid)
+    template_type=native_streams.TEMPLATE_TYPES.get(native.val(
+        native_streams.template_content_field(record['kind'],native_state_result[0])))
+    if not template_type or props.findtext(Q+'TemplateType')!=template_type:
+        raise ValueError('Adopted template type differs from its native declaration: '+oid)
+    if has_resource and template_type!='SpreadsheetDocument' and platform_profiles.version_parts(platform)[:3]<(8,5,1):
+        raise ValueError('Adopted '+template_type+' override requires platform 8.5.1 or newer: '+oid)
+    return native_state_result[2]
+
+
+def register_adoption(common,binding,flags):
+    """Replace a verified own registration with a counted adopted one."""
+    key=native_object_reader.common_identity_uuid(common)
+    if binding in (key,native.ZERO) or native.render(common[5:])!='{0,0,'+native.ZERO+',0}':
+        raise ValueError('Unexpected own registration for first adoption: '+key)
+    common[5:]=[native.atom(value) for value in (
+        1,len(flags),*(value for pair in flags.items() for value in pair),binding,0)]
+
+
+def adopt_template(record,body,has_resource,platform):
+    """Install the evidenced registration on a compiler-built own declaration."""
+    import extension_lifecycle
+
+    key=record['id']
+    binding=extension_lifecycle.adoption_bindings(record)[key]
+    documents=native.Parser(body.decode('utf-8-sig')).documents()
+    common=compiled_graph.common_identity(documents,key,record['name'])
+    register_adoption(common,binding,{
+        STATE_IDS['Template']:3 if has_resource else 0,FORM_OWNER_ADOPTION_STATE:3,BASE_OBJECT_STATE:2})
+    adopted=native.native_body_bytes(documents)
+    verify_template_override(record,adopted,has_resource,platform)
+    return adopted
 
 
 def registration_flags(common):
@@ -172,9 +296,9 @@ def update_states(common,overrides):
     common[6:-2]=[native.atom(len(updated)),*(item for pair in updated for item in pair)]
 
 
-def write_states(docs,common,overrides):
+def write_states(docs,common,overrides,*,render_body=native.text_bytes):
     update_states(common,overrides)
-    return native.text_bytes(docs)
+    return render_body(docs)
 
 
 def subsystem_collection_state(source,target,key,*,compiled=False):
@@ -226,21 +350,153 @@ def set_new_subsystem_defaults(documents,declaration,platform):
     return changed
 
 
-def new_form_owner_state(body,key,base,*,compiled):
+def restore_inherited_defaults(fields,defaults,error):
+    changed=False
+    for index,value in defaults:
+        atom=fields[index]
+        expected=str(value)
+        if not native_object_reader.plain_token(atom) or native.val(atom) not in ('0',expected):
+            raise ValueError(error)
+        if atom.value!=expected:
+            atom.value=expected
+            changed=True
+    return changed
+
+
+def restore_inherited_register_field(entry,declaration,shape,numeric):
+    """Canonicalize the compiler's empty type and CheckValue adoption marker."""
+    oid=compiled_graph.identifier(declaration.get('uuid',''))
+    name=declaration.findtext(Q+'Properties/'+Q+'Name')
+    base=compiled_graph.identifier(declaration.findtext(Q+'Properties/'+Q+'ExtendedConfigurationObject',''))
+    error='Invalid native inherited register field: '+oid
+    if len(entry)!=2 or not isinstance(entry[0],list):
+        raise ValueError(error)
+    row=entry[0]
+    revision,size,*defaults=shape
+    if (len(row)!=size or not native_object_reader.plain_token(row[0],str(revision))
+            or not isinstance(row[1],list) or len(row[1])!=23
+            or not native_object_reader.plain_token(row[1][0],'27')):
+        raise ValueError(error)
+    common=compiled_graph.common_identity(entry,oid,name)
+    flags=registration_flags(common)
+    if (native_object_reader.extension_registration_target(common)!=base or base in (oid,native.ZERO)
+            or flags is None or flags.get(BASE_OBJECT_STATE)!='2'):
+        raise ValueError(error)
+    if declaration.findall(Q+'InternalInfo/'+XR+'PropertyState') or declaration.find(Q+'Properties/'+Q+'Type') is not None:
+        return False
+    marker=FORM_OWNER_ADOPTION_STATE
+    if flags.keys()!={BASE_OBJECT_STATE,marker} or flags[marker] not in ('2','3'):
+        raise ValueError(error)
+    pattern=native_features.attribute_pattern(entry)
+    arm=['N',10,0,0] if numeric else ['S',10,1]
+    placeholder=[native.atom(arm[0],quoted=True),*(native.atom(value) for value in arm[1:])]
+    if len(pattern)>1 and native.render(pattern[1:])!=native.render([placeholder]):
+        raise ValueError(error)
+    changed=restore_inherited_defaults(row,((index,1) for index in defaults),error)
+    if len(pattern)==1:
+        pattern.append(placeholder)
+        changed=True
+    if flags[marker]!='3' or list(flags)!=[marker,BASE_OBJECT_STATE]:
+        update_states(common,{marker:3})
+        changed=True
+    return changed
+
+
+def restore_inherited_register_rows(entries,children,profile,group,owner,*,retained=()):
+    if tuple(native_features.attribute_id(entry) for entry in entries)!=tuple(node.get('uuid') for node in children):
+        raise ValueError('Native register field identities or order differ from XML: '+owner)
+    changed=False
+    numeric=group=='Resource' and profile.get('numeric_resource',False)
+    for entry,node in zip(entries,children):
+        if node.get('uuid') not in retained and node.findtext(Q+'Properties/'+Q+'ObjectBelonging')=='Adopted':
+            changed=restore_inherited_register_field(entry,node,profile['inline_rows'][group],numeric) or changed
+    return changed
+
+
+def new_register_adoption_defaults(body,key,kind,declaration,platform):
+    """Verify inherited register fields that XML reverse export cannot distinguish."""
+    import native_object_profiles
+
+    layout=native_object_profiles.layout(kind,platform)
+    profile=layout['register_adoption']
+    groups={group:declaration.findall(Q+'ChildObjects/'+Q+group) for group in profile['inline_rows']}
+    belonging=Q+'Properties/'+Q+'ObjectBelonging'
+    if not any(node.findtext(belonging)=='Adopted' for children in groups.values() for node in children):
+        return None
+    base=declaration.findtext(Q+'Properties/'+Q+'ExtendedConfigurationObject')
+    state=native_state(body,key,declaration.findtext(Q+'Properties/'+Q+'Name'))
+    if state is None or state[2]!=base or state[3].get(BASE_OBJECT_STATE)!='2':
+        raise ValueError('New register has a different native adoption binding: '+key)
+    documents=state[0]
+    header=register_adoption_header(documents,profile,key)
+    rows=extension_properties.verified_data_collections(documents,groups,None,layout,key,kind)
+    changed=restore_inherited_defaults(header,((int(index),value) for index,value in profile['defaults'].items()),
+                                       'Invalid native inherited register defaults: '+key)
+    for group,children in groups.items():
+        changed=restore_inherited_register_rows(rows[group][2:],children,profile,group,key) or changed
+    return native.native_body_bytes(documents) if changed else None
+
+
+def register_adoption_header(documents,profile,key):
+    definition,=documents
+    size,header_size,revision,collections=profile['shape']
+    error='Invalid native inherited register layout: '+key
+    if (len(definition)!=size or not native_object_reader.plain_token(definition[0],'1')
+            or len(definition[1])!=header_size or not native_object_reader.plain_token(definition[1][0],str(revision))
+            or not native_object_reader.plain_token(definition[2],str(collections))):
+        raise ValueError(error)
+    return definition[1]
+
+
+def retained_register_adoption(source,compiled,before_xml,after_xml,key,kind,declaration,platform):
+    """Retain hidden register values while keeping the compiled stored registrations."""
+    name=declaration.findtext(Q+'Properties/'+Q+'Name')
+    merged=extension_properties.install_adopted_inline_data(
+        source,compiled,before_xml,after_xml,key,kind,name,platform,
+        compiled_xml=after_xml,keep_compiled_owner=True)
+    original,target=(native.Parser(raw.decode('utf-8-sig')).documents() for raw in (source,merged))
+    profile=extension_properties.data_layout(kind,platform)['register_adoption']
+    left,right=(register_adoption_header(docs,profile,key) for docs in (original,target))
+    slots=[]
+    error='Invalid native inherited register defaults: '+key
+    for index,value in profile['defaults'].items():
+        slot=int(index)
+        if not native_object_reader.plain_token(left[slot]) or native.val(left[slot]) not in ('0',str(value)):
+            raise ValueError(error)
+        slots.append((slot,native.val(left[slot])))
+    render_body=native.matching_body_writer(merged,target)
+    if restore_inherited_defaults(right,slots,error):
+        merged=render_body(target)
+    return merged if merged!=compiled else None
+
+
+def new_form_owner_state(body,key,base,kind,*,compiled,main_cf=None,platform=None):
     """Validate the implicit state of a newly adopted form owner."""
     state=native_state(body,key)
     if state is None or state[2]!=base:
         raise ValueError('New form owner has a different native adoption binding: '+key)
     flags=state[3]
     identity=FORM_OWNER_ADOPTION_STATE
+    only_binding=False
+    if flags=={BASE_OBJECT_STATE:'2'}:
+        form_class=metadata_identifiers.class_id(kind+'Form')
+        forms=native_object_reader.stored_collections(state[0],kind,{form_class}).get(form_class,())
+        only_binding=not forms and not native_assignments(state[0],key,kind,flags)
     order=list(flags)
-    valid=(flags.get(identity)=='3' and BASE_OBJECT_STATE in flags
-           and order.index(identity)<order.index(BASE_OBJECT_STATE))
-    if valid:
-        return None
-    if not compiled or flags.get(identity) not in ('2','3') or BASE_OBJECT_STATE not in flags:
-        raise ValueError('New form owner adoption state differs from the native declaration: '+key)
-    return write_states(*state[:2],{identity:3})
+    needs_activation=not only_binding and not (flags.get(identity)=='3' and BASE_OBJECT_STATE in flags
+                                              and order.index(identity)<order.index(BASE_OBJECT_STATE))
+    if needs_activation:
+        if not compiled or flags.get(identity) not in ('2','3') or BASE_OBJECT_STATE not in flags:
+            raise ValueError('New form owner adoption state differs from the native declaration: '+key)
+        update_states(state[1],{identity:3})
+    if compiled and main_cf is not None and kind in FORM_OWNER_ADOPTION_KINDS and flags.get(BASE_OBJECT_STATE)=='2':
+        form_states={STATE_IDS[role] for role in REFERENCE_TARGETS[kind]}
+        if flags.keys()<=(form_states|{BASE_OBJECT_STATE,identity}):
+            from extension_inherited_fields import restore
+            return restore(main_cf,body,key,base,*state[:2],platform,kind)
+    if only_binding and compiled:
+        raise ValueError('Inherited native values of a new adopted '+kind+' require resource_cf: '+key)
+    return native.text_bytes(state[0]) if needs_activation else None
 
 
 def native_assignments(documents,key,kind,flags):
@@ -282,19 +538,23 @@ def write_assignment_slots(documents,key,kind,values):
         atom.value=values.get(field,native.ZERO)
 
 
-def transfer_owned_assignments(source,compiled,key,kind,changes):
+def transfer_assignments(source,compiled,key,kind,changes):
     old,new=(native_state(body,key) for body in (source,compiled))
     if old is None or new is None or old[2]!=new[2]:
         raise ValueError('Adopted assignment owner changed its native binding: '+key)
     before,after=(native_assignments(state[0],key,kind,state[3]) for state in (old,new))
-    atoms=assignment_atoms(old[0],key,kind)
+    values=before.copy()
     overrides={}
     for field,(prior,final) in changes.items():
         if before.get(field)!=prior or after.get(field)!=final:
             raise ValueError('Adopted assignment differs from the verified edit: '+key)
-        atoms[field].value=final or native.ZERO
+        if final is None:
+            values.pop(field,None)
+        else:
+            values[field]=final
         if (prior is None)!=(final is None):
             overrides[OWNER_STATES[kind][field]]=None if final is None else '3'
+    write_assignments(old[0],key,kind,values,previous=before)
     return write_states(old[0],old[1],overrides)
 
 
@@ -465,15 +725,135 @@ def preserve_own_task_assignment_context(previous,current,old,new,original,compi
     return native.text_bytes(target)
 
 
+def xdto_namespace_field(documents,common):
+    if len(documents)!=1 or len(documents[0])!=3:
+        return None
+    tag,wrapper,children=documents[0]
+    if (native.render(tag)!='1' or native.render(children)!='0' or not isinstance(wrapper,list)
+            or len(wrapper)!=3 or native.render(wrapper[0])!='1' or wrapper[1] is not common):
+        return None
+    namespace=wrapper[2]
+    return namespace if isinstance(namespace,native.Atom) and namespace.quoted else None
+
+
+def project_xdto_namespace(documents,common,flags,property_id):
+    if (flags.get(XDTO_NAMESPACE_STATE)!='2' or flags.get(property_id)!='2'
+            or flags.get(XDTO_PACKAGE_STATE) not in (None,'2')):
+        return None
+    field=xdto_namespace_field(documents,common)
+    return field.value if field is not None and field.value else None
+
+
+def xdto_xml_binding(raw,key,name):
+    root,_,node=extension_properties.declaration(raw,key,'XDTOPackage',name)
+    props=node.find(Q+'Properties')
+    namespace=props.findall(Q+'Namespace')
+    binding=props.findall(Q+'ExtendedConfigurationObject')
+    if (props.findtext(Q+'ObjectBelonging')!='Adopted' or len(namespace)!=1 or len(binding)!=1
+            or any(field.attrib or len(field) or not field.text for field in [*namespace,*binding])):
+        raise ValueError('Invalid adopted XDTO declaration: '+key)
+    return root,compiled_graph.identifier(binding[0].text),namespace[0]
+
+
+def verified_xdto_state(raw,body,key,name,kind,present):
+    state=native_state(body,key,name) if kind=='XDTOPackage' else None
+    if state is None:
+        raise ValueError('XDTO schema requires a retained adoption: '+key)
+    root,binding,field=xdto_xml_binding(raw,key,name)
+    docs,common,target,flags=state
+    namespace=project_xdto_namespace(docs,common,flags,XDTO_NAMESPACE_STATE)
+    if (flags.get(XDTO_PACKAGE_STATE)!=('2' if present else None)
+            or target!=binding or namespace!=field.text):
+        raise ValueError('Native XDTO schema state or namespace differs from the verified declaration: '+key)
+    return docs,common,root,field
+
+
+def mask_xdto_schema_edit(xml_bodies,native_bodies,key,name,kind,presence):
+    """Prove the controlled schema slot and mask just that state for body comparison."""
+    masked=[]
+    for raw,body,present in zip(xml_bodies,native_bodies,presence):
+        docs,common,*_=verified_xdto_state(raw,body,key,name,kind,present)
+        masked.append(write_states(docs,common,{XDTO_PACKAGE_STATE:None}))
+    return (*xml_bodies,*masked)
+
+
+def retained_xdto_projection(key,path,body,raw,present,desired):
+    projected=projection(key,(path,XDTO_NAMESPACE_STATE),body)
+    if projected is None:
+        return None
+    docs,common,root,namespace=verified_xdto_state(raw,body,key,PurePosixPath(path).stem,'XDTOPackage',present)
+    result=(write_states(docs,common,{XDTO_PACKAGE_STATE:'2' if desired else None},
+                         render_body=native.matching_body_writer(body,docs)) if present!=desired else None)
+    return projected[0],without_xml_states(raw,root,(),(namespace,)),result
+
+
+def introduced_xdto_projections(files,existing,main_cf):
+    for path in files:
+        if not (path.startswith('XDTOPackages/') and path.count('/')==1 and path.endswith('.xml')):
+            continue
+        raw=files[path]
+        if b'Adopted' not in raw:
+            continue
+        xml_compare.document(raw.decode('utf-8-sig'))
+        node=ElementTree.fromstring(raw).find(Q+'XDTOPackage')
+        if node is None or node.findtext(Q+'Properties/'+Q+'ObjectBelonging')!='Adopted':
+            continue
+        key=compiled_graph.identifier(node.get('uuid'))
+        if key in existing:
+            continue
+        if main_cf is None:
+            raise ValueError('First XDTO adoption requires main_cf: '+path)
+        name=PurePosixPath(path).stem
+        root,binding,namespace=xdto_xml_binding(raw,key,name)
+        if binding in (key,native.ZERO):
+            raise ValueError('Invalid main XDTO binding: '+key)
+        resource=path[:-4]+'/Ext/Package.bin'
+        schema=files[resource] if resource in files else None
+        main_cf.verify_xdto(binding,name,namespace.text,schema)
+        yield key,path,without_xml_states(raw,root,(),(namespace,)),(name,binding,namespace.text,schema is not None)
+
+
+def restore_first_xdto_controls(body,key,name,binding,namespace,has_schema):
+    state=native_state(body,key,name)
+    if state is None:
+        raise ValueError('Compiler omitted the XDTO adoption: '+key)
+    docs,common,target,flags=state
+    field=xdto_namespace_field(docs,common)
+    if (target!=binding or flags!={BASE_OBJECT_STATE:'2',FORM_OWNER_ADOPTION_STATE:'2'}
+            or field is None or field.value):
+        raise ValueError('Unexpected compiler XDTO registration: '+key)
+    render_body=native.matching_body_writer(body,docs)
+    field.value=namespace
+    registration,=(value for marker,value in zip(common[7:-2:2],common[8:-2:2])
+                   if native.val(marker)==FORM_OWNER_ADOPTION_STATE)
+    registration.value='3'
+    values={XDTO_NAMESPACE_STATE:'2'}
+    if has_schema:
+        values[XDTO_PACKAGE_STATE]='2'
+    return write_states(docs,common,values,render_body=render_body)
+
+
 def projection(key,rejection,raw):
     """Temporarily clear known overrides so ibcmd-rs can export the declaration."""
     path,property_id=rejection
-    kind=OWNER_FOLDERS[path.partition('/')[0]] if path is not None else 'Task'
+    kind=property_owner(path) if path is not None else 'Task'
     state=native_state(raw,key,PurePosixPath(path).stem if path is not None else None)
     if state is None:
         return None
     docs,common,target,flags=state
-    if property_id is not None and flags.get(property_id)!='3':
+    if kind=='XDTOPackage':
+        namespace=project_xdto_namespace(docs,common,flags,property_id)
+        if namespace is None:
+            return None
+        has_package=XDTO_PACKAGE_STATE in flags
+        body=write_states(docs,common,dict.fromkeys(flags.keys() & {XDTO_NAMESPACE_STATE,XDTO_PACKAGE_STATE}))
+        return body,path,(),target,{},None,{}, {'Namespace':namespace},has_package
+    template_type=None
+    if kind in TEMPLATE_OWNERS:
+        template_type=native_streams.TEMPLATE_TYPES.get(native.val(native_streams.template_content_field(kind,docs)))
+        if template_type is None or flags.get(property_id) not in ('0','3'):
+            return None
+    elif property_id is not None and flags.get(property_id)!='3':
         return None
     dimensions=extension_task_addressing.native_projection(docs,key) if kind=='Task' else {}
     if path is None:
@@ -495,14 +875,18 @@ def projection(key,rejection,raw):
     feature_name=native.val(compiled_graph.common_identity(docs,feature)[2]) if feature!=native.ZERO else None
     if assignments:
         write_assignments(docs,key,kind,{},previous=assignments)
-    body=write_states(docs,common,dict.fromkeys(state_ids[role] for role in roles))
-    return body,path,roles,target,assignments,feature_name,dimensions
+    omitted={state_ids[role] for role in roles}
+    if template_type is not None:
+        omitted.add(property_id)
+    body=write_states(docs,common,dict.fromkeys(omitted))
+    fields={} if template_type is None else {'TemplateType':template_type}
+    return body,path,roles,target,assignments,feature_name,dimensions,fields,None
 
 
 def restore_xml(files,rows,key,proof):
-    _,path,roles,target,assignments,feature_name,dimensions=proof
+    _,path,roles,target,assignments,feature_name,dimensions,fields,has_package=proof
     row=rows[key]
-    kind=OWNER_FOLDERS[path.partition('/')[0]]
+    kind=property_owner(path)
     if row['disposition']!='supported' or row['outputs']!=[path]:
         raise ValueError('Projected CFE export omitted the adopted object: '+path)
     raw=files[path]
@@ -533,6 +917,16 @@ def restore_xml(files,rows,key,proof):
             name=render_assignment(files,rows,record,field,identity,feature_name)
             tags.append(f'<{field}>{escape(name)}</{field}>' if name else f'<{field}/>')
         additions[properties]=''.join(tags).encode('utf-8')
+    if has_package is not None:
+        package=path[:-4]+'/Ext/Package.bin'
+        stream=rows.get(key+'.0')
+        if ((stream is not None)!=has_package or (package in files)!=has_package
+                or has_package and (stream['disposition']!='supported' or stream['outputs']!=[package])):
+            raise ValueError('Projected CFE export differs from the controlled XDTO package stream: '+path)
+    for field,value in fields.items():
+        if properties.find(Q+field) is not None:
+            raise ValueError(f'Projected CFE export already contains {field}: {path}')
+        additions[properties]=additions.get(properties,b'')+f'<{field}>{escape(value)}</{field}>'.encode('utf-8')
     spans=xml_compare.element_spans(raw,root,additions.keys())
     for node,(start,end) in sorted(spans.items(),key=lambda item:item[1],reverse=True):
         raw=insert_xml(raw,start,end,additions[node],path)
@@ -641,7 +1035,7 @@ def mask_verified_edit(xml_bodies,native_bodies,key,name,kind):
                 {oid:(dimensions[oid].name,dimensions[oid].binding,None) for oid in dimension_changes})
             xml=extension_task_addressing.project_xml(xml,key,dimension_changes)
         projected_xml.append(xml)
-        projected_bodies.append(write_states(docs,common,dict.fromkeys(ids & observed)))
+        projected_bodies.append(write_states(docs,common,dict.fromkeys(ids & (flags.keys() if kind in TEMPLATE_OWNERS else observed))))
     return (*projected_xml,*projected_bodies)
 
 
@@ -658,8 +1052,7 @@ def target_projection(files):
         raw=files[path]
         if b'Adopted' not in raw or b'PropertyState' not in raw and kind not in REFERENCE_TARGETS:
             continue
-        if b'<!DOCTYPE' in raw.upper() or b'<!ENTITY' in raw.upper():
-            raise ValueError('Unsafe extension XML declaration')
+        xml_namespaces.check_declarations(raw,'Unsafe extension XML declaration')
         root=ElementTree.fromstring(raw)
         node=root.find(Q+kind)
         if node is None or node.findtext(Q+'Properties/'+Q+'ObjectBelonging')!='Adopted':
@@ -709,8 +1102,7 @@ def removed_common_module_source(files,name,key,base):
     if path not in files or path[:-4]+'/Ext/Module.bsl' in files:
         return None
     raw=files[path]
-    if b'<!DOCTYPE' in raw.upper() or b'<!ENTITY' in raw.upper():
-        raise ValueError('Unsafe extension XML declaration')
+    xml_namespaces.check_declarations(raw,'Unsafe extension XML declaration')
     root=ElementTree.fromstring(raw)
     node=root.find(Q+'CommonModule')
     if (root.tag!=Q+'MetaDataObject' or len(root)!=1 or node is None or node.get('uuid')!=key
@@ -745,6 +1137,7 @@ def source_projection(source,image,files):
             if state is None:
                 continue
             docs,common,base,flags=state
+            render_body=native.matching_body_writer(raw,docs)
             assignments=native_assignments(docs,key,kind,flags)
             if assignments:
                 write_assignments(docs,key,kind,{},previous=assignments)
@@ -754,7 +1147,7 @@ def source_projection(source,image,files):
                 extension_task_addressing.set_dimensions(docs,key,
                     {oid:(name,binding,None) for oid,(name,binding,_) in dimensions.items()})
             if omitted or dimensions:
-                updates[key]=write_states(docs,common,dict.fromkeys(omitted))
+                updates[key]=write_states(docs,common,dict.fromkeys(omitted),render_body=render_body)
                 if kind in INHERITED_MODULE_OWNER_FIELDS:
                     name=native.val(common[2])
                     standalone_declarations.add(f'{configuration_export.folder(kind)}/{name}.xml')
@@ -779,10 +1172,12 @@ def install_states(candidate,image,states,target,*,original,modules=None):
                 write_assignment_slots(docs,key,kind,assignments)
                 updates[key]=native.text_bytes(docs)
                 continue
-            state=native_state(records[key],key,name)
+            body=records[key]
+            state=native_state(body,key,name)
             if state is None or state[2]!=base:
                 raise ValueError('Compiled CFE changed the adoption binding: '+key)
             docs,common,_,flags=state
+            render_body=native.matching_body_writer(body,docs)
             if assignments:
                 if native_assignments(docs,key,kind,flags):
                     raise ValueError('Compiled CFE already contains assignment overrides: '+key)
@@ -811,5 +1206,5 @@ def install_states(candidate,image,states,target,*,original,modules=None):
                 pairs=sorted(zip(common[7:-2:2],common[8:-2:2]),
                              key=lambda pair:slots.get(native.val(pair[0]),(len(previous[3]),1)))
                 common[7:-2]=[item for pair in pairs for item in pair]
-            updates[key]=native.text_bytes(docs)
+            updates[key]=render_body(docs)
     return extension_image.install_records(candidate,image,target,updates)

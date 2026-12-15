@@ -34,7 +34,7 @@ def cached_image(state,image,cf):
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
 class PackedBaselinePreparationTests(unittest.TestCase):
     def setUp(self):
-        import ibcmd_backend
+        import cf_records
         import metadata_context
         import metadata_identifiers
         import repository_metadata
@@ -54,7 +54,7 @@ class PackedBaselinePreparationTests(unittest.TestCase):
         self.document,=(oid for oid,docs in self.objects.items()
                         if s.val(docs[0][2])==metadata_identifiers.class_id('Document'))
         self.snapshots={};self.streams={};self.bodies={};self.compressed={}
-        with ibcmd_backend.open_cf_records(seed) as read:
+        with cf_records.open_cf_records(seed) as read:
             for oid,(header,*_) in self.objects.items():
                 original,local=(repository_metadata.version_bytes(header,slot) for slot in (7,8))
                 header[0]=s.atom(6)
@@ -93,7 +93,7 @@ class PackedBaselinePreparationTests(unittest.TestCase):
         return dict(self.context,snapshots=selected)
 
     def check_package(self,folder,packet,oid):
-        from commit_artifacts import validate_packet_metadata
+        from commit_artifacts import PacketContentMismatch, validate_packet_metadata
         import repository_metadata
         from test_partial_structure_preparation import packet_objects
 
@@ -107,11 +107,13 @@ class PackedBaselinePreparationTests(unittest.TestCase):
         raw=packet_objects(dict(data=encoded))[oid][2][oid+'.0']
         expected=hashlib.sha1(s.compress(raw)).hexdigest()
         self.assertEqual(streams[oid+'.0']['version'],expected)
-        with self.assertRaisesRegex(ValueError,'Externals version differs'):
+        with self.assertRaises(PacketContentMismatch) as mismatch:
             wrong=copy.deepcopy(packet)
             row=next(row for row in wrong['externals'] if row['name']==oid+'.0')
             row['version']=row['version'][:-8]+('ab'*4 if not row['version'].endswith('ab'*4) else 'cd'*4)
             validate_packet_metadata(folder,wrong,self.work)
+        self.assertEqual(mismatch.exception.details, dict(status='mismatch', object_id=oid,
+                                                          field='stream_version', stream=oid+'.0'))
         update=packet['baseline_update']
         saved=self.cache.directory/'pending'/update['receipt_id']/'receipt.json'
         receipt=json.loads(saved.read_text(encoding='utf-8'))
@@ -217,6 +219,46 @@ class BaselineTests(unittest.TestCase):
         file=next((Path(result['working_directory'])/'Catalogs').glob('*.xml'))
         file.write_bytes(file.read_bytes()+b'\n')
         self.assertEqual(baseline.read(self.cache),result)
+
+    def test_full_export_inventory_includes_restored_settings(self):
+        files = export.ExportFiles(self.work, {'settings':(3, 'obsolete')})
+        files['settings'] = b'updated'
+        self.assertEqual(baseline._file_rows(files),
+                         {'settings':dict(bytes=7, sha256=hashlib.sha256(b'updated').hexdigest())})
+
+    @unittest.skipUnless(shutil.which('git'), 'Git is required')
+    def test_managed_complete_git_baseline_pins_without_xml_copy(self):
+        import git_baseline
+        import environment_snapshot as snapshot
+        import rlm_workspace
+        from xml_git import Git
+        git = Git(self.work/'xml.git', 'storage/test')
+        settings = dict(git_directory=str(git.directory), environment='test')
+        result = self.initialize(workspace_layout='git', working_directory=None, git_export=settings)
+        folder = Path(result['manifest_file']).parent
+        self.assertFalse((folder/'xml').exists())
+        self.assertEqual(baseline.read(self.cache), result)
+        files, _ = rlm_workspace._inventory(folder, result)
+        source = snapshot.component(profile='main', endpoint='tcp://localhost:1542/example', number=1,
+                                    binding=result, directory=git_baseline.Source(result),
+                                    files=files, coverage='complete')
+        commit = snapshot.publish(git, 'test', [source], expected=None)
+        row = snapshot.read_snapshot(git, commit, 'test')['src/cf']
+        git_baseline.pin(self.cache, baseline.header(self.cache), git, 'test', commit, row)
+        pinned = baseline.read(self.cache)
+        self.assertEqual(pinned['git_xml']['commit'], commit)
+        self.assertEqual(git_baseline.Source(pinned).blob('Configuration.xml'),
+                         (self.fixture/'baseline/Configuration.xml').read_bytes())
+        with self.assertRaisesRegex(ValueError, 'modified'):
+            baseline.verify_xml(folder, dict(pinned, xml_fingerprint='0'*64))
+
+    def test_complete_git_baseline_keeps_only_the_frozen_tree(self):
+        result = self.initialize(workspace_layout='git', working_directory=None)
+        self.assertIsNone(result['working_directory'])
+        self.assertEqual(result['workspace_layout'], 'git')
+        self.assertFalse((self.cache/'workspaces').exists())
+        self.assertEqual(baseline.read(self.cache), result)
+        self.assertTrue((Path(result['baseline_directory'])/'Configuration.xml').is_file())
 
     def test_existing_current_xml_preserved_and_old_basis_survives_reinitialize(self):
         working=self.work/'existing';shutil.copytree(self.fixture/'baseline',working)

@@ -75,6 +75,7 @@
         "AccountingRegister",
         "CalculationRegister"
       ],
+      "inherited_in_cfe": true,
       "required": false
     },
     "BasedOn": {

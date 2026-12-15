@@ -8,6 +8,8 @@ from xml.sax.saxutils import escape
 import compiled_graph
 import configuration_export
 import extension_properties
+import native_features
+import native_inline
 import native_metadata as native
 import native_object_profiles
 import native_object_reader
@@ -19,6 +21,7 @@ Q=configuration_export.Q
 XR=extension_properties.XR
 FIELD='AddressingDimension'
 STATE_ID='5448b2cc-2952-4876-878f-5c418068bc31'
+MAIN_ADDRESSING_COMPANIONS=('00000227-1e30-7047-2702-000000000000',native.ZERO)
 
 
 @dataclass(frozen=True)
@@ -76,6 +79,31 @@ def native_rows(documents,owner):
             raise ValueError('Invalid Task addressing attribute belonging: '+identity)
         result[identity]=NativeDimension(native.val(common[2]),binding,active,slot,common)
     return result
+
+
+def inherited_companion_atoms(documents,owner):
+    """Return the main Task header slots cleared for standalone CFE compilation."""
+    atoms=documents[0][1][native_object_reader.TASK_ADDRESSING_COMPANION_SLOTS]
+    allowed=((native.ZERO,native.ZERO),MAIN_ADDRESSING_COMPANIONS)
+    if not all(native_object_reader.plain_token(atom) for atom in atoms) or tuple(map(native.val,atoms)) not in allowed:
+        raise ValueError('Unsupported inherited Task addressing companions: '+owner)
+    return atoms
+
+
+def project_inherited(documents,owner,rows):
+    """Use the native CFE placeholders for properties inherited from the main task."""
+    for atom in inherited_companion_atoms(documents,owner):
+        atom.value=native.ZERO
+    rule=native_object_profiles.layout('Task')['structured_collections']['AddressingAttribute']
+    for entry in native_inline.entries(documents[0],rule):
+        dimension=rows[native_features.data_entry_uuid(entry,'AddressingAttribute',rule)]
+        pattern=native_features.attribute_pattern(entry)
+        descriptor=entry[0][1]
+        if len(descriptor)!=23 or not isinstance(descriptor[19],list):
+            raise ValueError('Unsupported inherited Task addressing attribute: '+dimension.name)
+        pattern[1:]=[[native.atom('S',quoted=True),native.atom(10),native.atom(1)]]
+        descriptor[19]=[native.atom('S',quoted=True),native.atom('',quoted=True)]
+        dimension.slot.value=native.ZERO
 
 
 def xml_rows(node):

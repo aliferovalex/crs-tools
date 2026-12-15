@@ -14,7 +14,7 @@ import test_partial_resources as fixtures
 from native_configuration_reader import ROOT_FEATURE_CLASS
 import configuration_export
 import export_coverage
-import ibcmd_backend
+import cf_records
 import native_metadata as native
 import object_resources
 import partial_baseline
@@ -23,6 +23,7 @@ import partial_receipts
 import partial_vendor_support as vendor
 import repository_baseline
 import repository_cache
+import repository_metadata
 from repository_cache import digest, inventory, service_versions
 from export_snapshot import expected_versions, verify_complete_versions, version_map
 from test_repository_cache import context
@@ -108,7 +109,7 @@ class VendorBindingTests(unittest.TestCase):
         state={'objects':{ROOT:dict(local=STAMP,externals={name:value for name,value in versions.items() if name!=ROOT})}}
         image['versions']=service_versions(image,state['objects'])
         packaged=self.directory/'native.cf'
-        ibcmd_backend.write_cf(packaged,image)
+        cf_records.write_cf(packaged,image)
         vendor.verify_native(packaged,bindings,self.files,opaque_versions=dict.fromkeys(keys,STAMP))
         with self.assertRaisesRegex(ValueError,'Opaque vendor support version differs'):
             vendor.verify_native(packaged,bindings,self.files,opaque_versions={keys[0]:VENDOR})
@@ -135,7 +136,7 @@ class VendorBindingTests(unittest.TestCase):
     def test_double_deflate_proves_nested_cf_bytes(self):
         content=b'a vendor configuration payload'*100000
         packaged=self.directory/'native.cf'
-        ibcmd_backend.write_cf(packaged,{'root':b'root','version':b'version','versions':b'versions',
+        cf_records.write_cf(packaged,{'root':b'root','version':b'version','versions':b'versions',
             self.list_key:self.raw,self.cf_key:native.compress(content)})
         self.files[CF_PATH]=dict(bytes=len(content),sha256=digest(content))
         vendor.verify_native(packaged,self.bindings,self.files)
@@ -152,7 +153,7 @@ class VendorBindingTests(unittest.TestCase):
         packaged=self.directory/'native.cf'
         image = {'root':b'root','version':b'version',ROOT:b'configuration',self.list_key:self.raw}
         image['versions'] = service_versions(image,{ROOT:dict(local=STAMP,externals={self.list_key:STAMP})})
-        ibcmd_backend.write_cf(packaged,image)
+        cf_records.write_cf(packaged,image)
         vendor.verify_native(packaged,self.bind(),self.files,list_version=STAMP)
         with self.assertRaisesRegex(ValueError,'list version differs from native record: '+self.list_key):
             vendor.verify_native(packaged,self.bind(),self.files,list_version=VENDOR)
@@ -322,7 +323,7 @@ class VendorPartialTests(unittest.TestCase):
             image = dict(life.model.image)
             image['versions'] = service_versions(image,objects)
             nested = life.case.work/'vendor-source.cf'
-            ibcmd_backend.write_cf(nested,image)
+            cf_records.write_cf(nested,image)
             support[cf_key] = native.compress(nested.read_bytes())
             self.bindings[CF_PATH] = cf_key
         body = life.case.objects[self.oid][0]
@@ -357,9 +358,9 @@ class VendorPartialTests(unittest.TestCase):
         self.assertEqual({key:actions.get(key) for key in keys},{key:0 for key in keys})
         state, source = self.case.cache.load_state()
         compiled_cf = Path(compiled['compiled_cf'])
-        self.assertEqual(ibcmd_backend.read_records(source,keys),ibcmd_backend.read_records(compiled_cf,keys))
+        self.assertEqual(cf_records.read_records(source,keys),cf_records.read_records(compiled_cf,keys))
         before = state['objects'][self.oid]['externals']
-        versions = repository_cache.versions(ibcmd_backend.read_records(compiled_cf,{'versions'})['versions'])
+        versions = repository_cache.versions(cf_records.read_records(compiled_cf,{'versions'})['versions'])
         self.assertEqual({key:versions[key] for key in keys},{key:before[key] for key in keys})
 
     def test_root_edit_and_promotion_without_working_vendor_copies(self):
@@ -434,13 +435,13 @@ class VendorEmbeddedChangeTests(unittest.TestCase):
         if edit_list:
             files[vendor.LIST_PATH]=files[vendor.LIST_PATH].replace(b'"1.0"',b'"2.0"')
         if edit_cf:
-            image=ibcmd_backend.read_cf(frozen/CF_PATH)
+            image=cf_records.read_cf(frozen/CF_PATH)
             versions=repository_cache.versions(image['versions'])
             root_id=native.val(native.Parser(image['root'].decode('utf-8-sig')).documents()[0][1])
             old=versions[root_id]
             image['versions']=image['versions'].replace(old.encode(),str(uuid.uuid4()).encode())
             candidate=self.case.life.case.work/(uuid.uuid4().hex+'.cf')
-            ibcmd_backend.write_cf(candidate,image)
+            cf_records.write_cf(candidate,image)
             files[CF_PATH]=candidate.read_bytes()
         for name,raw in files.items():
             path=self.working/name
@@ -472,8 +473,8 @@ class VendorEmbeddedChangeTests(unittest.TestCase):
         self.assertEqual(packet_objects(dto)[self.root][2],{list_key:raw})
         self.assertEqual(compiled['renamed_paths'],{CF_PATH:new})
         names={key,'versions'}
-        saved=ibcmd_backend.read_records(before,names)
-        result=ibcmd_backend.read_records(Path(compiled['compiled_cf']),names)
+        saved=cf_records.read_records(before,names)
+        result=cf_records.read_records(Path(compiled['compiled_cf']),names)
         self.assertEqual(result[key],saved[key])
         self.assertEqual(repository_cache.versions(result['versions'])[key],state['objects'][self.root]['externals'][key])
         directory=Path(compiled['review_file']).parent
@@ -549,10 +550,10 @@ class VendorEmbeddedChangeTests(unittest.TestCase):
                 key=self.bindings[other]
                 dto,compiled=self.case.prepare(compiler='ibcmd-bootstrap-stored-lifecycle')
                 self.check_packet(dto,compiled,files,{changed})
-                self.assertEqual(ibcmd_backend.read_records(before,{key}),
-                    ibcmd_backend.read_records(compiled['compiled_cf'],{key}))
-                source_versions=repository_cache.versions(ibcmd_backend.read_records(before,{'versions'})['versions'])
-                result_versions=repository_cache.versions(ibcmd_backend.read_records(compiled['compiled_cf'],{'versions'})['versions'])
+                self.assertEqual(cf_records.read_records(before,{key}),
+                    cf_records.read_records(compiled['compiled_cf'],{key}))
+                source_versions=repository_cache.versions(cf_records.read_records(before,{'versions'})['versions'])
+                result_versions=repository_cache.versions(cf_records.read_records(compiled['compiled_cf'],{'versions'})['versions'])
                 self.assertEqual(source_versions[key],result_versions[key])
 
     def test_missing_companion_is_rejected_and_rekeyed_pair_is_planned(self):
@@ -669,10 +670,10 @@ class VendorListOnlyPartialTests(VendorPartialTests):
         key=self.bindings[vendor.LIST_PATH]
         self.assertIn(key,compiled['changed_records'])
         self.assertEqual(packet_objects(dto)[self.oid][2],{key:raw})
-        self.assertEqual(ibcmd_backend.read_records(compiled['compiled_cf'],{key})[key],raw)
+        self.assertEqual(cf_records.read_records(compiled['compiled_cf'],{key})[key],raw)
         row,=[row for row in dto['externals'] if row['name']==key]
         self.assertEqual(row['action'],1)
-        self.assertNotEqual(partial_receipts.guid(row['version']),self.case.coverage['entries'][key]['version'])
+        self.assertNotEqual(repository_metadata.cached_version(row['version'],packed=False),self.case.coverage['entries'][key]['version'])
         return key,row
 
     def test_replace_only_list_locally_then_promote_without_a_second_diff(self):
@@ -686,7 +687,7 @@ class VendorListOnlyPartialTests(VendorPartialTests):
         self.assertEqual(compiled['changed_records'],[key])
         self.case.advance(dto,compiled)
         self.assertEqual(self.case.coverage['vendor_support'],self.bindings)
-        self.assertEqual(self.case.coverage['entries'][key]['version'],partial_receipts.guid(row['version']))
+        self.assertEqual(self.case.coverage['entries'][key]['version'],repository_metadata.cached_version(row['version'],packed=False))
         self.assertEqual((Path(self.case.basis['baseline_directory'])/vendor.LIST_PATH).read_bytes(),raw)
         self.assertFalse(self.plan()['has_changes'])
 
@@ -751,7 +752,7 @@ class VendorListOnlyPartialTests(VendorPartialTests):
         key=self.bindings[vendor.LIST_PATH]
         cf=Path(compiled['compiled_cf'])
         changed=cf.with_name('changed.cf')
-        ibcmd_backend.replace_records(cf,changed,{key:raw.replace(b'"2.0"',b'"3.0"')})
+        cf_records.replace_records(cf,changed,{key:raw.replace(b'"2.0"',b'"3.0"')})
         changed.replace(cf)
         review_path=Path(compiled['review_file'])
         review=json.loads(review_path.read_bytes())
@@ -792,7 +793,7 @@ class VendorListOnlyPartialTests(VendorPartialTests):
     def test_existing_basis_without_bindings_recovers_and_ignores_removed_copy(self):
         folder = Path(self.case.basis['manifest_file']).parent
         manifest = json.loads((folder/'manifest.json').read_bytes())
-        coverage = json.loads((folder/'coverage.json').read_bytes())
+        coverage = partial_baseline.verify(folder,self.case.basis)
         coverage.pop('vendor_support')
         partial_baseline.json_file(folder/'coverage.json',coverage)
         manifest['coverage_sha256'] = digest((folder/'coverage.json').read_bytes())

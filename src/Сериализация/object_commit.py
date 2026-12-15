@@ -12,7 +12,7 @@ from xml.etree import ElementTree as ET
 
 import compiled_graph,compiled_metadata,configuration_commit,configuration_export as export
 import calculation_register_search
-import external_data,external_dependencies,ibcmd_backend,metadata_context,metadata_identifiers
+import external_data,external_dependencies,cf_records, ibcmd_backend,metadata_context,metadata_identifiers
 import native_content,native_metadata as native,native_object_reader,native_streams
 import object_changes,object_xml_changes,packet_builder as packets,partial_baseline
 import object_view_context
@@ -79,6 +79,10 @@ def prepare(request,*,fetcher=None):
             if root.tag==export.Q+'MetaDataObject':
                 definitions.extend(root)
                 for node in root:definition_paths[node.get('uuid')]=name
+    if repository_metadata.revision(m)=='6' and (native_streams.template_files(target) or native_streams.xdto_schema_files(target)):
+        codec=object_xml_changes.adopted_resource_codec(kind,oid,before[oid])
+        if codec:
+            return prepare_adopted_resource(request,oid,saved,before,packed,target,snapshot,codec)
     stored_change=False
     owner_node=next((node for node in definitions if node.get('uuid')==oid),None)
     if owner_node is not None and kind!='Configuration':
@@ -271,6 +275,14 @@ def prepare(request,*,fetcher=None):
                 import object_lifecycle
 
                 return object_lifecycle.prepare(request,fetcher=fetcher)
+        if form_files:
+            import native_form_reader
+
+            managed,=(key for key,role in roles.items() if role=='managed-form')
+            old_layout,new_layout=(native_form_reader.adopted_layout(image[managed]) for image in (before,after))
+            old_base=old_layout[1] if old_layout is not None else None
+            new_base=new_layout[1] if new_layout is not None else None
+            if old_base!=new_base:raise ValueError('Addressed form files changed the inherited native layout')
         if compiled_metadata.guid_counts(native.Parser(before[oid].decode('utf-8-sig')).documents())!=compiled_metadata.guid_counts(native.Parser(after[oid].decode('utf-8-sig')).documents()):
             raise ValueError('Addressed native reference changes require dependency reconciliation')
         old_refs=external_dependencies.stream_references(kind,oid,before[oid],{key:before[key] for key in roles},assets)
@@ -311,6 +323,121 @@ def prepare(request,*,fetcher=None):
     return finalize(request,{oid:entry},{oid:saved},after,original,target,review)
 
 
+def prepare_adopted_resource(request,oid,saved,before,packed,submitted,snapshot,codec):
+    """Compile one retained resource using its pinned extension context."""
+    import addressed_extension_resources as scoped_resources
+    import extension_image
+    import extension_preparation
+    import extension_properties
+    import extension_property_states
+    import extension_resource_relations
+    import native_configuration_reader
+    import object_resources
+    import opaque_templates
+
+    supplied=request['sources']
+    platform=request['platform']
+    scoped=object_xml_changes.snapshot_rows(supplied['snapshots'],oid)
+    objects=scoped['objects']
+    frames={key:docs[0] for key,docs in objects.items()}
+    image=scoped['image']
+    root,projected=object_xml_changes.stored_extension_scope(image,frames,oid,platform)
+    path=object_xml_changes.metadata_path(frames,oid)
+    kind=native_streams.family(metadata_identifiers.class_labels()[native.val(saved[0][2])])
+    name=native.val(saved[0][9])
+    if codec=='Template':
+        bound=opaque_templates.native_route(oid,kind,name,path,before[oid])
+        if bound is None:
+            raise ValueError('Unsupported addressed adopted template representation')
+        key,route=bound
+    else:
+        routes=object_resources.routes({oid:dict(id=oid,kind=kind,path=path)},codecs={codec})
+        (key,route),=routes.items()
+    selected_assets={file for file in submitted if object_resources.matches(route,file)}
+    if submitted.keys()-{path}-selected_assets or selected_assets and route['path'] not in selected_assets:
+        raise ValueError('Addressed adopted resource requires its whole file and matching declaration')
+    if codec=='RawBinary' and not selected_assets:
+        raise ValueError('Addressed adopted XDTO requires the complete schema file')
+
+    with tempfile.TemporaryDirectory(prefix='crs-addressed-extension-') as temporary:
+        work=Path(temporary)
+        base,source_image,files,_=scoped_resources.export_scope(request,work,{**image,**projected},root)
+        original={name:files[name] for name in files if name==path or object_resources.matches(route,name)}
+        if codec=='Template':
+            node=partial_baseline.metadata_xml(submitted.get(path,original[path]),oid)
+            override='Template' in extension_property_states.state_nodes(node,kind).values()
+        else:
+            override=False
+            if path in submitted and not xml_compare.file_equal(path,original[path],submitted[path]):
+                raise ValueError('Addressed XDTO schema requires an unchanged declaration')
+            descriptor_streams=dict(repository_metadata.stream_values(saved[0][11]))
+            if set(descriptor_streams)!=(image.keys()&{key}):
+                raise ValueError('Addressed XDTO schema inventory differs from the native descriptor')
+            extension_property_states.verified_xdto_state(original[path],before[oid],oid,name,kind,key in image)
+        retained=original if not selected_assets and override else {path:original[path]}
+        target={**retained,**submitted}
+        root_documents=native.Parser(image[root].decode('utf-8-sig')).documents()
+        if route.get('template_type') in extension_resource_relations.STRUCTURED_TEMPLATES and route['path'] in target:
+            verify_template_style_context(route['path'],original,target,files,root_documents,root,platform,
+                                          supplied.get('descriptions',{}))
+        review=scoped_resources.review_files(request,kind,original,target)
+        if not review['has_changes']:
+            return dict(has_changes=False,review=review,source_files=original,target_files=target)
+        working,candidate,result,after_image=scoped_resources.compile_scope(request,work,base,files,original,target)
+        changes=result['native_records']
+        if (set(changes['added'])|set(changes['removed'])|set(changes['changed']))-{oid,key}:
+            raise ValueError('Addressed extension compiler changed records outside the selected resource')
+        if not any(changes.values()):
+            raise ValueError('Addressed extension resource changes did not produce native records')
+        relations={}
+        if codec=='Template':
+            relations,_=scoped_resources.verify_relations(objects,base,source_image,candidate,after_image,
+                                                         files,extension_preparation.extension_files(working),result,platform)
+        elif result.get('verified_xdto_streams')!=[key]:
+            raise ValueError('Addressed XDTO schema lacks a complete stream proof')
+        with extension_image.open_records(candidate,after_image) as compiled:
+            after={name:compiled[name] for name in {oid,key}&compiled.keys()}
+            if after[oid]!=before[oid]:
+                presence=(key in before,key in after)
+                extension_properties.verify(original[path],target[path],before[oid],after[oid],oid,name,kind,platform,
+                    package_presence=presence if codec=='RawBinary' and presence[0]!=presence[1] else None)
+            updates={key:after.get(key)} if before.get(key)!=after.get(key) else {}
+            packed_updates={key:compiled.packed(key)} if updates.get(key) is not None else {}
+        entry=native_content.compiled_stream_updates(copy.deepcopy(saved),saved,after[oid],oid,updates,
+            packed_versions=True,packed_updates=packed_updates,platform=platform)
+        if oid in relations:
+            entry.docs[0][14]=relations[oid]
+        if partial_baseline.scan(request['directory'])!=snapshot:
+            raise ValueError('Addressed extension resource input changed during preparation')
+        packet=finalize(request,{oid:entry},objects if relations else {oid:saved},after,original,target,review,
+                        packed_bodies=packed if after[oid]==before[oid] else None)
+        version=native_configuration_reader.configuration_version(root_documents,root,platform)
+        return dict(packet,version_code=version,version_code_resolved=True)
+
+
+def verify_template_style_context(path, original, target, files, documents, root, platform, descriptions):
+    """Do not resolve a new style name as a platform constant in an open scope."""
+    import native_configuration_reader
+    import xml_metadata_references
+
+    style_class=metadata_identifiers.class_id('StyleItem')
+    styles=native_configuration_reader.stored_collections(documents,root,platform,include_extension=True).get(style_class,())
+    if not styles:
+        return
+    inventory=export.inventory(files.base,files=files,file_backed=True)[2]
+    if set(styles)<=inventory.keys():
+        return
+    left,right=(xml_metadata_references.read(side[path].decode('utf-8-sig'))[0] if path in side else set()
+                for side in (original,target))
+    available={'StyleItem.'+inventory[oid]['name'] for oid in set(styles)&inventory.keys()}
+    unknown={name for name,kind in right-left if kind=='OptionalStyleItemReference' and name not in available}
+    omitted=set(styles)-inventory.keys()
+    checked={oid:'StyleItem.'+row['name'] for oid in omitted&descriptions.keys()
+             if (row:=descriptions[oid])['class_id']==style_class and row['parent_id']==root}
+    if unknown and (checked.keys()!=omitted or unknown.intersection(checked.values())):
+        raise ValueError('Addressed template needs a verified declaration for the new style name')
+
+
 def read_scoped_form_donor(donor,scoped,stream,route,target,original,platform):
     """Bind the donor stream to the repository declaration and owner collection."""
     oid=route['owner_id']
@@ -332,7 +459,7 @@ def bootstrap_addressed_form(request,work,root,root_body,route,stream,saved,befo
     if any(references):return None
     work=work/'addressed-form';work.mkdir()
     base=work/'base.cf'
-    ibcmd_backend.write_fragment(base,fragment_records({oid:saved},before))
+    cf_records.write_fragment(base,fragment_records({oid:saved},before))
     data=dict(root_id=root,objects={root:dict(parent_id=native.ZERO)})
     options=dict(backend='ibcmd',executable=request['executable'],base_cf=str(base))
     platform=request['platform'];original_module=original.get(module,b'');target_module=target.get(module,b'')
@@ -389,7 +516,7 @@ def finalize(request,contents,objects,after,original,target,review,*,context=Non
     if not changed:raise ValueError('Cannot finalize an empty addressed packet')
     descriptors=dict(request.get('_source_descriptors',{}))
     descriptors[request['object_id']]=dict(descriptors.get(request['object_id'],{}),**supplied['description'])
-    sources=[];descriptions=[];verification=[];externals=[]
+    sources=[];verification=[];externals=[]
     for oid in changed:
         entry=contents[oid];m=objects[oid][0];descriptor=descriptors.get(oid,{})
         if [native.val(value) for value in entry.docs[0][3:5]]!=[native.val(value) for value in m[3:5]]:
@@ -399,7 +526,6 @@ def finalize(request,contents,objects,after,original,target,review,*,context=Non
         source_desc=packets.description(m,original_version,source_local)
         source_desc.update(version=int(native.val(m[5])),own_version=int(native.val(m[6])),deleted=False);sources.append(source_desc)
         local=packets.content_version(entry.body);packets.commit_metadata(entry.docs[0],original_version,local)
-        descriptions.append(packets.description(entry.docs[0],original_version,local))
         header=entry.docs[0]
         verification.append(dict(entry.verification(),
             class_id=native.val(header[2]),parent_id=native.val(header[3]),owner_id=native.val(header[4]),
@@ -407,7 +533,11 @@ def finalize(request,contents,objects,after,original,target,review,*,context=Non
             features=[native.val(value) for value in header[13][1:]],relations=native.metadata_relations(header[14]),
             **addressed_child_group_proof(header,entry.body)))
         externals.extend(dict(object_id=oid,**row) for row in entry.externals)
-    updated=dict(objects,**{oid:entry.docs for oid,entry in contents.items()})
+    # Compilation can read the entire snapshot. Existing-content operations
+    # have no structural context rows to add to the wire request.
+    selected={oid:objects[oid] for oid in changed}
+    updated={oid:contents[oid].docs for oid in changed}
+    descriptions,requested=packets.project_request(updated,changed)
     version_code='';version_resolved=False
     if context is not None:
         import native_configuration_reader
@@ -416,10 +546,10 @@ def finalize(request,contents,objects,after,original,target,review,*,context=Non
         version_resolved=True
     packed_bodies=packed_bodies or {}
     records=(contents[oid].packet_record(packed_body=packed_bodies.get(oid)) for oid in changed)
-    fields,_=packets.preparation_payload(configuration_commit.final_graph(objects,updated,changed,set()),records,request.get('packet_output'))
+    fields,_=packets.preparation_payload(configuration_commit.final_graph(selected,updated,changed,set()),records,request.get('packet_output'))
     fields.update(repository_metadata.source_revision_fields(objects[oid][0] for oid in changed))
     return dict(has_changes=True,review=review,source_files=original,target_files=target,source_descriptions=sources,
-        **fields,descriptions=descriptions,requested=descriptions,changed_ids=changed,new_ids=[],removed_ids=[],
+        **fields,descriptions=descriptions,requested=requested,changed_ids=changed,new_ids=[],removed_ids=[],
         verification=verification,externals=externals,
         version_code=version_code,version_code_resolved=version_resolved,repository=supplied['repository'],platform=platform,repository_version=supplied['repository_version'])
 
@@ -436,19 +566,12 @@ def bind_module_paths(context, paths, platform, *, require_selected=True):
     import native_commands
     import native_object_profiles
     import native_owner_paths
+    import object_resources
     from object_lifecycle import native_root_feature
 
     requested = {path: native_streams.module_source_path(path) for path in paths}
     declarations = {declaration for declaration, _, _ in requested.values()}
-    owners = {}
-    for oid, row in context.data['objects'].items():
-        definition = row['definition']
-        if definition is None or definition['path'] not in declarations:
-            continue
-        path = definition['path']
-        if path in owners:
-            raise ValueError('Ambiguous module owner path: '+path)
-        owners[path] = oid
+    owners = object_resources.declaration_owners(context,declarations)
     if require_selected and context.oid not in owners.values():
         raise ValueError('Module path does not match the selected managed form or standalone module owner')
     if owners.keys()!=declarations:
@@ -540,7 +663,7 @@ def prepare_module_group(request, context, directory, snapshot, paths, work, rem
         target = (directory/path).read_bytes()
         if repository_cache.digest(target)!=snapshot[path]['sha256']:
             raise ValueError('Addressed module inputs changed')
-        replacement = module_commit.text(target.decode('utf-8-sig'))
+        replacement = module_commit.addressed_text(target)
         targets[path] = target
         if not xml_compare.file_equal(path, originals[path], target):
             changed.append(path)
@@ -598,7 +721,7 @@ def compile_module_edits(request, selected, records, bindings, originals, target
     platform = request['platform']
     fragment=fragment_records(selected,records)
     base,output,indexed=work/'form-source.cf',work/'form-target.cf',work/'form-module'
-    ibcmd_backend.write_fragment(base,fragment)
+    cf_records.write_fragment(base,fragment)
     packed_paths = {}
     for path in changed:
         _, key, embedded = bindings[path]
@@ -616,7 +739,7 @@ def compile_module_edits(request, selected, records, bindings, originals, target
         after = dict(fragment)
         if indexed_paths:
             compiler.execute('cf','load',indexed,output,'--base',base,'--platform',platform)
-            after=ibcmd_backend.read_fragment(output)
+            after=cf_records.read_fragment(output)
         untouched = records.keys() - {bindings[path][1] for path in indexed_paths}
         if set(after)!=set(fragment) or any(after[key]!=records[key] for key in untouched):
             raise ValueError('Module compiler changed native fragment content')
@@ -647,7 +770,7 @@ def overlay(request,platform,oid,source_objects,before,original,target,bindings,
     from form_standard_pictures import compiler_source
 
     members=fragment_records(source_objects,before)
-    base=work/'fragment.cf';ibcmd_backend.write_fragment(base,members);current=base;args=[];modules=[]
+    base=work/'fragment.cf';cf_records.write_fragment(base,members);current=base;args=[];modules=[]
     for i,name in enumerate(changed):
         if options[name]=='form-module':modules.append(name);continue
         key=bindings[name];raw=target[name]
@@ -666,7 +789,7 @@ def overlay(request,platform,oid,source_objects,before,original,target,bindings,
         if args:
             current=work/'overlay.cf';compiler.execute('cf','overlay',base,current,'--platform',platform,*args)
         if modules:
-            image=ibcmd_backend.read_fragment(current)
+            image=cf_records.read_fragment(current)
             files={}
             owners={bindings[name].partition('.')[0] for name in modules}
             if not owners<=source_objects.keys():raise ValueError('Form module overlay owner is absent from selected sources')
@@ -681,7 +804,7 @@ def overlay(request,platform,oid,source_objects,before,original,target,bindings,
             for name in modules:
                 path=indexed/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(target[name])
             output=work/'modules.cf';compiler.execute('cf','load',indexed,output,'--base',current,'--platform',platform);current=output
-        after=ibcmd_backend.read_fragment(current)
+        after=cf_records.read_fragment(current)
         if after.keys()!=members.keys():raise ValueError('Addressed compiler changed record inventory')
         for name in modules:
             key=bindings[name]

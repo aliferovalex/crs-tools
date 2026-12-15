@@ -130,7 +130,7 @@ def matches_legacy(path, expected, actual, oid, read_body, resolve):
 
 
 def supplement(source, directory, report, *, indexed):
-    import ibcmd_backend
+    import cf_records
     from calculation_form_export import replace_index
 
     directory = Path(directory).resolve()
@@ -164,7 +164,7 @@ def supplement(source, directory, report, *, indexed):
         return
 
     edits = {}
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         needles = [value.encode() for value in wanted-set(metadata_type_sets.profile().values())]
 
         def candidate_definitions():

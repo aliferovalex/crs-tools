@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
 import configuration_export as export
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import partial_baseline as partial
 import repository_baseline as baseline
 import repository_cache
@@ -54,7 +54,7 @@ class PartialBaselineTests(unittest.TestCase):
         image[stream]=b'unchanged native module'
         image['root']=('{2,'+root+'}').encode();image['version']=b'{1,0}'
         image['versions']=repository_cache.service_versions(image,objects)
-        ibcmd_backend.write_cf(self.cf,image)
+        cf_records.write_cf(self.cf,image)
         self.state['cf_sha256']=repository_cache.digest(self.cf.read_bytes())
         rows=[dict(logical_name=name,logical_key=name,part_count=1,disposition='opaque',outputs=[])
               for name in sorted(repository_cache.SERVICE)]
@@ -101,6 +101,50 @@ class PartialBaselineTests(unittest.TestCase):
         return baseline.reuse_current(repository_cache.Cache(self.cache), working,
                                       allow_partial=allow_partial, **(expected | binding))
 
+    def test_streamed_json_preserves_original_receipt_bytes(self):
+        receipt={'expected_entries':{'объект':'ab'*32},'source_objects':[{'value':'строка\n"тест"'}]}
+        output=self.work/'receipt.json'
+        expected=json.dumps(receipt,ensure_ascii=False,separators=(',',':'))+os.linesep
+        with mock.patch.object(json,'dumps',side_effect=AssertionError('Built the entire JSON text')):
+            partial.json_file(output,receipt)
+        self.assertEqual(output.read_bytes(),expected.encode())
+
+    def test_preparation_shares_only_verified_coverage_and_rechecks_inputs(self):
+        import workspace_index
+        workspace_index.store(self.cf.parent/workspace_index.NATIVE,self.state)
+        basis=self.initialize()
+        folder=Path(basis['manifest_file']).parent
+        with mock.patch.object(workspace_index,'decode',wraps=workspace_index.decode) as decode:
+            with partial.preparation_coverage():
+                data=partial.verify(folder,basis)
+                self.assertIs(data,partial.lookup(folder,basis))
+                self.assertIs(data,partial.verify(folder,basis,keyed=('entries',)))
+                self.assertEqual(decode.call_count,1)
+                xml=folder/'xml'/'Configuration.xml'
+                original=xml.read_bytes()
+                xml.write_bytes(original+b' ')
+                with self.assertRaisesRegex(ValueError,'modified'):
+                    partial.verify(folder,basis)
+                xml.write_bytes(original)
+                workspace_index.release_xml(self.cache,self.identity)
+                with self.assertRaisesRegex(ValueError,'index changed'):
+                    partial.verify(folder,basis)
+            with self.assertRaisesRegex(ValueError,'Missing'):
+                partial.verify(folder,basis)
+            self.assertEqual(decode.call_count,2)
+
+    def test_preparation_rejects_changed_coverage_pointer_and_marker(self):
+        basis=self.initialize()
+        folder=Path(basis['manifest_file']).parent
+        with partial.preparation_coverage():
+            partial.verify(folder,basis)
+            (folder/'xml'/partial.MARKER).write_text('{}')
+            with self.assertRaisesRegex(ValueError,'marker'):
+                partial.lookup(folder,basis)
+            (folder/'coverage.json').write_text('{}')
+            with self.assertRaisesRegex(ValueError,'map'):
+                partial.verify(folder,basis)
+
     def test_revision6_coverage_uses_projected_dump_versions_and_preserves_native_tokens(self):
         from export_snapshot import expected_versions
         import native_metadata
@@ -108,10 +152,10 @@ class PartialBaselineTests(unittest.TestCase):
         row=self.state['objects'][self.selected]
         stream=self.selected+'.0'
         row['local']='ab'*20
-        image=ibcmd_backend.read_cf(self.cf)
+        image=cf_records.read_cf(self.cf)
         row['externals'][stream]=hashlib.sha1(native_metadata.compress(image[stream])).hexdigest()
         image['versions']=repository_cache.service_versions(image,self.state['objects'])
-        ibcmd_backend.write_cf(self.cf,image)
+        cf_records.write_cf(self.cf,image)
         self.state['cf_sha256']=repository_cache.digest(self.cf.read_bytes())
         dump=self.xml/'ConfigDumpInfo.xml';tree=ET.parse(dump)
         projected=expected_versions(self.state)
@@ -216,7 +260,7 @@ class PartialBaselineTests(unittest.TestCase):
         (self.xml/'Configuration.xml').unlink()
         export_report=self.report['export']
         export_report['files_written']-=1
-        image=ibcmd_backend.read_cf(self.cf)
+        image=cf_records.read_cf(self.cf)
         dump=self.xml/'ConfigDumpInfo.xml'
         tree=ET.parse(dump)
         module='Ext/ManagedApplicationModule.bsl'
@@ -246,7 +290,7 @@ class PartialBaselineTests(unittest.TestCase):
         tree.write(dump,encoding='utf-8',xml_declaration=True)
         image['versions']=repository_cache.service_versions(image,self.state['objects'])
         new_cf=self.cf.parent/'new.cf'
-        ibcmd_backend.write_cf(new_cf,image)
+        cf_records.write_cf(new_cf,image)
         new_cf.replace(self.cf)
         self.state['cf_sha256']=resource_limits.file_digest(self.cf)
         partial.json_file(self.cf.parent/'repository-state.json',self.state)
@@ -304,10 +348,10 @@ class PartialBaselineTests(unittest.TestCase):
         self.assertEqual(baseline.read(self.cache),result)
 
     def test_native_versions_are_checked_independently_of_export_report(self):
-        image=ibcmd_backend.read_cf(self.cf)
+        image=cf_records.read_cf(self.cf)
         image['versions']=image['versions'].replace(self.state['objects'][self.selected]['local'].encode(),b'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')
-        ibcmd_backend.write_cf(self.cf,image)
-        with self.assertRaisesRegex(ValueError,'versions/root'):self.initialize()
+        cf_records.write_cf(self.cf,image)
+        with self.assertRaisesRegex(ValueError,'CF versions differ from repository context'):self.initialize()
         self.assertFalse((self.cache/'baseline.json').exists())
 
     def test_wrong_source_versions_report_or_generation_cannot_publish(self):
@@ -459,6 +503,30 @@ class PartialBaselineTests(unittest.TestCase):
                                     is_symlink=lambda:False)
         with mock.patch.object(partial.os,'scandir',return_value=nullcontext([entry])):
             with self.assertRaisesRegex(ValueError,'reparse point'):partial.scan(self.xml)
+
+    def test_windows_missing_first_entry_requires_verified_empty_directory(self):
+        expected = partial.scan(self.xml)
+        directory = self.xml.resolve() / 'Empty'
+        directory.mkdir()
+        scandir = os.scandir
+        error = FileNotFoundError(errno.ENOENT, 'FindFirstFile', str(directory))
+        error.winerror = 2
+
+        def find_first(path):
+            if Path(path) == directory:
+                raise error
+            return scandir(path)
+
+        with mock.patch.object(partial.os, 'scandir', side_effect=find_first):
+            self.assertEqual(partial.scan(self.xml), expected)
+            child = directory / 'existing.xml'
+            child.touch()
+            with self.assertRaises(FileNotFoundError):
+                partial.scan(self.xml)
+            child.unlink()
+            with mock.patch.object(partial.os, 'listdir', side_effect=FileNotFoundError('disappeared')):
+                with self.assertRaisesRegex(FileNotFoundError, 'disappeared'):
+                    partial.scan(self.xml)
 
 
 if __name__=='__main__':unittest.main()

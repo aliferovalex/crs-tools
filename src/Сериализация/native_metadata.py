@@ -183,6 +183,11 @@ def native_body_bytes(documents):
     return b"\xef\xbb\xbf" + ",".join(render_native_text(node) for node in documents).encode("utf-8")
 
 
+def matching_body_writer(raw,documents):
+    """Keep Designer line breaks when rewriting a body in its verified format."""
+    return native_body_bytes if b'\r\n' in raw and native_body_bytes(documents)==raw else text_bytes
+
+
 def record(data):
     return struct.pack("<Q", len(data)) + data
 
@@ -220,6 +225,31 @@ def storage(records, manifest):
 
 class OversizedNativeRecord(ValueError):
     """Valid deflate data exceeds the maximum decoded record size."""
+
+
+def inflate_chunks(chunks, limit):
+    decoder=zlib.decompressobj(-15)
+    size=0
+    for chunk in chunks:
+        while chunk:
+            block=decoder.decompress(chunk,1024*1024)
+            if decoder.unused_data:
+                raise ValueError('Unexpected data after compressed stream')
+            size+=len(block)
+            if limit is not None and size>limit:
+                raise OversizedNativeRecord('Inflated record exceeds expected size')
+            if block:yield block
+            chunk=decoder.unconsumed_tail
+    if not decoder.eof:raise ValueError('Truncated compressed stream')
+
+
+def inflated_fingerprint(data):
+    size=0
+    digest=hashlib.sha256()
+    for block in inflate_chunks((data,),limits.get('record_bytes',file_backed=True)):
+        digest.update(block)
+        size+=len(block)
+    return size,digest.hexdigest()
 
 
 def inflate(data):

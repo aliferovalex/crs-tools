@@ -2,6 +2,8 @@
 import base64
 from collections.abc import Mapping
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
+from functools import partial
 import hashlib
 import json
 import os
@@ -12,8 +14,10 @@ import uuid
 from xml.etree import ElementTree as E
 
 import external_data
-import ibcmd_backend
+import cf_integrity
+import cf_records
 import metadata_context
+import metadata_identifiers
 import native_metadata as s
 import packet_builder
 import repository_metadata
@@ -21,9 +25,81 @@ import serialization_context
 import platform_profiles
 import native_streams
 import resource_limits as limits
+import workspace_index
 from native_storage_file import FileStorage, write as write_storage
 
 SERVICE={'root','version','versions'}
+
+_verified_cf = ContextVar('verified_cf', default=None)
+
+
+def cf_stamp(path):
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@contextmanager
+def verified_generations():
+    """Keep immutable-file proofs for one workspace transition only."""
+    proofs = _verified_cf.get()
+    if proofs is None:
+        proofs = {}
+    token = _verified_cf.set(proofs)
+    def check():
+        for path, (stamp, _) in proofs.items():
+            if stamp != cf_stamp(path):
+                raise ValueError('CF generation changed during workspace refresh')
+    try:
+        yield check
+    finally:
+        _verified_cf.reset(token)
+
+
+def cf_digest(path):
+    proofs = _verified_cf.get()
+    if proofs is None:
+        return limits.file_digest(path)
+    stamp = cf_stamp(path)
+    if path not in proofs:
+        checksum = limits.file_digest(path)
+        proofs[path] = stamp, checksum
+    if proofs[path][0] != cf_stamp(path):
+        raise ValueError('CF generation changed during workspace refresh')
+    return proofs[path][1]
+
+
+@contextmanager
+def preparation_generation(basis):
+    """Only partial preparation may import a persistent proof into its own scope."""
+    token = _verified_cf.set({})
+    try:
+        if not basis.get('base_cf') or not basis.get('cf_sha256'):
+            yield
+            return
+        path = Path(basis['base_cf'])
+        expected = basis['cf_sha256']
+        with cf_integrity.pin(path) as evidence:
+            if evidence:
+                if evidence.matches(expected):
+                    _verified_cf.get()[path] = cf_stamp(path), expected
+                elif cf_digest(path) == expected:
+                    evidence.remember(expected)
+                else:
+                    raise ValueError('Frozen baseline CF was modified')
+            yield
+    finally:
+        _verified_cf.reset(token)
+
+
+def published_digest(path):
+    """Seed the next preparation only from a new full hash under the read guard."""
+    if path in (_verified_cf.get() or {}):
+        return cf_digest(path)
+    with cf_integrity.pin(path) as evidence:
+        checksum = cf_digest(path)
+        if evidence:
+            evidence.remember(checksum)
+        return checksum
 
 
 def record_versions(records):
@@ -51,14 +127,14 @@ def digest(raw):return hashlib.sha256(raw).hexdigest()
 
 
 def native_record(payloads,key,decoded):
-    return ibcmd_backend.RecordUpdate(len(decoded),digest(decoded),lambda:s.inflate(payloads[key]))
+    return cf_records.RecordUpdate(len(decoded),digest(decoded),lambda:s.inflate(payloads[key]))
 
 
 def inventory(context,*,compact=False):
     return _inventory(metadata_context.iter_context_objects(context),compact=compact)
 
 
-def _inventory(entries,*,compact=False):
+def _inventory(entries,*,compact=False,base=None,removed=frozenset()):
     objects={};roots=[];records={};names=set();identities={}
     for oid,docs in entries:
         m=docs[0]
@@ -84,6 +160,14 @@ def _inventory(entries,*,compact=False):
             m[12:]=[None]*5
             objects[oid]=[m]
         else:objects[oid]=docs
+    if base is not None:
+        if records.keys() & removed:raise ValueError('updateInfo both changes and removes an object')
+        records={**{oid:row for oid,row in base.items() if oid not in removed},**records}
+        roots=[oid for oid,row in records.items() if row['parent_id']==s.ZERO]
+        if len(record_versions(records))!=len(records)+sum(len(row['externals']) for row in records.values()):
+            raise ValueError('updateInfo creates ambiguous CF record ownership')
+        if any(row['parent_id'] in removed for row in records.values()):
+            raise ValueError('updateInfo retains an object with a removed parent')
     if len(roots)!=1:raise ValueError('Cache requires exactly one configuration root')
     return roots[0],records,objects
 
@@ -107,29 +191,25 @@ def validate_image(image,root,records):
 
 
 def validate_inventory(names,service,root,records):
-    """Check member names and service metadata without reading application data."""
+    """Return checked native versions without reading application data."""
     expected=record_versions(records)
     if set(names)!=set(expected)|SERVICE:raise ValueError('CF inventory differs from repository context')
     v=versions(service['versions'])
     if set(v)!=set(names)|{''} or any(v.get(key)!=repository_metadata.compiler_uuid(value) for key,value in expected.items()):
         raise ValueError('CF versions differ from repository context')
-    root_doc=s.Parser(service['root'].decode('utf-8-sig')).documents()
-    if len(root_doc)!=1 or len(root_doc[0])!=2 or s.val(root_doc[0][0])!='2' or s.val(root_doc[0][1])!=root:
-        raise ValueError('CF root differs from repository context')
+    cf_records.require_root(service['root'], root)
+    return expected
 
 
 def version_image(index, root, records, objects, platform):
     """Construct a CF image from a complete archive bound to checked metadata."""
-    profiles=json.loads(Path(__file__).with_name('cf_service_profiles.json').read_text(encoding='utf-8'))
-    profile=profiles.get(platform_profiles.profile(platform))
-    if profile is None:raise ValueError('No initial CF service profile for this platform; supply seed_cf')
     file_backed=isinstance(index.payloads,FileStorage)
-    budget=limits.get('image_bytes',ibcmd_backend.MAX_IMAGE_BYTES,file_backed=file_backed)
+    budget=limits.get('image_bytes',cf_records.MAX_IMAGE_BYTES,file_backed=file_backed)
     image={};packed_streams={};decoded_bytes=0
 
     def add(name,value):
         nonlocal decoded_bytes
-        decoded_bytes+=value.size if isinstance(value,ibcmd_backend.RecordUpdate) else len(value)
+        decoded_bytes+=value.size if isinstance(value,cf_records.RecordUpdate) else len(value)
         if budget is not None and decoded_bytes>budget:raise ValueError('Oversized decoded initial CF image')
         if name in image:raise ValueError('Duplicate initial CF member')
         image[name]=value
@@ -145,13 +225,11 @@ def version_image(index, root, records, objects, platform):
             add(name,native_record(index.payloads,key,s.inflate(packed)))
             if revision6:
                 check_packed_stream(name,records[oid]['externals'][name],key)
-                packed_streams[name]=ibcmd_backend.RecordUpdate(len(packed),digest(packed),
+                packed_streams[name]=cf_records.RecordUpdate(len(packed),digest(packed),
                                                                lambda key=key:index.payloads[key])
 
-    def native(value):return [native(item) for item in value] if isinstance(value,list) else s.atom(value)
-    add('root',('\ufeff{'+str(profile['root_format'])+','+root+',}').encode('utf-8'))
-    add('version',s.text_bytes([native(profile['version'])]))
-    add('versions',service_versions(image,records))
+    for name,value in initial_service(root,records,platform).items():
+        add(name,value)
     validate_image(image,root,records)
     return image,packed_streams
 
@@ -160,16 +238,37 @@ def check_packed_stream(name,version,actual):
     if version!=actual:raise ValueError('Cache packed stream SHA-1 differs from repository version: '+name)
 
 
+def initial_service(root, records, platform):
+    profiles=json.loads(Path(__file__).with_name('cf_service_profiles.json').read_text(encoding='utf-8'))
+    profile=profiles.get(platform_profiles.profile(platform))
+    if profile is None:raise ValueError('No initial CF service profile for this platform; supply seed_cf')
+
+    def native(value):
+        return [native(item) for item in value] if isinstance(value,list) else s.atom(value)
+
+    service={'root':('\ufeff{'+str(profile['root_format'])+','+root+',}').encode('utf-8'),
+             'version':s.text_bytes([native(profile['version'])])}
+    service['versions']=service_versions(service,records)
+    return service
+
+
+def depot_identifiers(text, *, include_root=True):
+    if len(text)>s.MAX_BYTES or '<!DOCTYPE' in text.upper():raise ValueError('Invalid repository information')
+    root=E.fromstring(text);q='{'+s.NS+'}'
+    for node in root.iter():
+        if node.tag in (q+'exc',q+'exception') and (node.text or '').strip():raise ValueError('Repository information failed')
+    prefix=q+'info/'+q+'info/'+q
+    depot=root.findall(prefix+'depotID')
+    roots=root.findall(prefix+'rootID') if include_root else []
+    if not depot:raise ValueError('Missing repository identity')
+    if len(depot)!=1 or len(roots)>1:raise ValueError('Ambiguous repository identity')
+    return (metadata_context.guid(depot[0].get('value','')),
+            metadata_context.guid(roots[0].get('value','')) if roots else None)
+
+
 def identity(request):
     if 'repository_info' in request:
-        text=request['repository_info']
-        if len(text)>s.MAX_BYTES or '<!DOCTYPE' in text.upper():raise ValueError('Invalid repository information')
-        root=E.fromstring(text);q='{'+s.NS+'}'
-        for node in root.iter():
-            if node.tag in (q+'exc',q+'exception') and (node.text or '').strip():raise ValueError('Repository information failed')
-        node=root.find(q+'info/'+q+'info/'+q+'depotID')
-        if node is None:raise ValueError('Missing repository identity')
-        return metadata_context.guid(node.get('value'))
+        return depot_identifiers(request['repository_info'],include_root=False)[0]
     return metadata_context.guid(request['repository_id'])
 
 
@@ -209,7 +308,10 @@ class CachedVersionIndex(external_data.VersionIndex):
 
 
 class Cache:
-    def __init__(self,directory):self.directory=Path(directory).resolve()
+    def __init__(self, directory, *, auto_remove_previous_cf=False, track_xml=False):
+        self.directory = Path(directory).resolve()
+        self.auto_remove_previous_cf = auto_remove_previous_cf is True
+        self.track_xml = track_xml
 
     @contextmanager
     def locked(self):
@@ -222,8 +324,17 @@ class Cache:
             yield
         finally:lock.unlink()
 
-    def load_state(self):
-        """Verify the published state and CF hash without decoding its image."""
+    def index_checksum(self, generation):
+        path = self.directory/'current.json'
+        if not path.is_file():
+            return None
+        pointer = json.loads(path.read_bytes())
+        if pointer['generation'] != generation:
+            raise ValueError('Native cache generation changed')
+        return pointer['state_sha256']
+
+    def load_index(self, *, keyed=False):
+        """Check the published index alone. No CF bytes are trusted by this read."""
         if not (self.directory/'current.json').is_file():raise ValueError('Initialize the repository cache first')
         pointer=json.loads((self.directory/'current.json').read_text(encoding='utf-8'))
         generation=pointer['generation']
@@ -231,16 +342,42 @@ class Cache:
         folder=self.directory/'generations'/generation
         raw=(folder/'repository-state.json').read_bytes()
         if digest(raw)!=pointer['state_sha256']:raise ValueError('Cache state checksum mismatch')
-        state=json.loads(raw)
-        path=folder/'base.cf'
+        sections=('objects','entries','packed_entries') if keyed else ()
+        state=workspace_index.decode(folder/workspace_index.NATIVE,raw,keyed=sections)
+        if state['schema']!=1 or state['generation']!=generation:raise ValueError('Cache generation mismatch')
+        return state
+
+    def selected(self, state, names):
+        """Read only missing members proven by the caller's frozen generation index."""
+        expected = state.get('packed_entries')
+        if not names or expected is None:
+            return {}
+        path = self.directory/'generations'/state['generation']/'base.cf'
+        if path.resolve() != path or path.is_symlink():
+            raise ValueError('Unsafe indexed CF path')
+        if not path.is_file():
+            return {}
+        result = {}
+        with cf_records.open_cf_records(path, file_backed=True) as read:
+            for name in sorted(names):
+                packed, _ = read(name)
+                if expected[name] != dict(bytes=len(packed), sha256=digest(packed)):
+                    raise ValueError('Indexed CF member checksum mismatch: '+name)
+                result[name] = packed
+        return result
+
+    def load_state(self, *, keyed=False):
+        """Verify the published state and CF hash without decoding its image."""
+        state=self.load_index(keyed=True) if keyed else self.load_index()
+        path=self.directory/'generations'/state['generation']/'base.cf'
         cf_budget=limits.get('cf_bytes',file_backed=True)
         if cf_budget is not None and path.stat().st_size>cf_budget:raise ValueError('Cache CF exceeds byte limit')
-        if state['schema']!=1 or state['generation']!=generation or limits.file_digest(path)!=state['cf_sha256']:raise ValueError('Cache CF checksum mismatch')
+        if cf_digest(path)!=state['cf_sha256']:raise ValueError('Cache CF checksum mismatch')
         return state,path
 
     def load(self):
         state,path=self.load_state()
-        image=ibcmd_backend.read_cf(path)
+        image=cf_records.read_cf(path)
         if {key:digest(raw) for key,raw in image.items()}!=state['entries']:raise ValueError('Cache entry checksum mismatch')
         validate_image(image,state['root_id'],state['objects'])
         return state,image,path
@@ -248,14 +385,14 @@ class Cache:
     def load_metadata(self):
         """Use the authenticated CF/state binding without inflating application data."""
         state,path=self.load_state()
-        service=ibcmd_backend.read_records(path,SERVICE,expected_names=state['entries'])
+        service=cf_records.read_records(path,SERVICE,expected_names=state['entries'])
         validate_inventory(state['entries'],service,state['root_id'],state['objects'])
         return state,service,path
 
     @contextmanager
     def open_image(self, state, path):
         """Verify all entry hashes, then give consumers bounded access to one record at a time."""
-        with ibcmd_backend.open_cf_records(path,expected_names=state['entries'],file_backed=True) as read:
+        with cf_records.open_cf_records(path,expected_names=state['entries'],file_backed=True) as read:
             image=VerifiedImage(state['entries'],read)
             for name in image:image[name]
             validate_image(image,state['root_id'],state['objects'])
@@ -274,59 +411,68 @@ class Cache:
         with self.open_image(state,path) as image:
             yield image,CachedVersionIndex(image,objects,records)
 
-    def publish(self,image,state,*,file_backed=False,packed_streams=None):
+    def publish(self,image,state,*,file_backed=False,packed_streams=None,verify=None,headers=None):
         generation=uuid.uuid4().hex;folder=self.directory/'generations'/generation
         folder.mkdir(parents=True)
         path=folder/'base.cf'
         try:
-            ibcmd_backend.write_cf(path,image,file_backed=file_backed,packed_members=packed_streams)
+            cf_records.write_cf(path,image,file_backed=file_backed,packed_members=packed_streams)
+            packed=None
+            if verify is not None:
+                packed,service=cf_records.record_fingerprints(path)
+                validate_inventory(packed,service,state['root_id'],state['objects'])
+                verify()
         except Exception:
             path.unlink(missing_ok=True)
             folder.rmdir()
             raise
-        entries={key:value.sha256 if isinstance(value,ibcmd_backend.RecordUpdate) else digest(value)
+        entries={key:value.sha256 if isinstance(value,cf_records.RecordUpdate) else digest(value)
                  for key,value in image.items()}
-        return self.publish_state(path,state,entries)
+        return self.publish_state(path,state,entries,packed,headers=headers)
 
-    def publish_state(self,path,state,entries,packed=None):
+    def publish_state(self,path,state,entries,packed=None,*,headers=None,previous=None,removed=()):
         """Publish only after the complete immutable file has been verified."""
         folder=path.parent;generation=folder.name
-        if packed is None:packed=ibcmd_backend.record_fingerprints(path)[0]
+        if packed is None:packed=cf_records.record_fingerprints(path)[0]
         if packed.keys()!=entries.keys():raise ValueError('Published CF entry inventory changed')
-        state=dict(state,schema=1,generation=generation,cf_sha256=limits.file_digest(path),entries=entries,packed_entries=packed)
-        raw=(json.dumps(state,ensure_ascii=False,sort_keys=True,indent=2)+'\n').encode('utf-8')
-        (folder/'repository-state.json').write_bytes(raw)
+        state=dict(state,schema=1,generation=generation,cf_sha256=published_digest(path),entries=entries,packed_entries=packed)
+        descriptors = descriptor_fields(headers) if headers is not None else None
+        raw=workspace_index.store(folder/workspace_index.NATIVE,state,descriptors=descriptors,
+                                  previous=previous,removed=removed)
         pointer=dict(generation=generation,state_sha256=digest(raw))
         temporary=self.directory/('current-'+generation+'.tmp')
         temporary.write_text(json.dumps(pointer),encoding='utf-8')
         os.replace(str(temporary),str(self.directory/'current.json'))
         return dict(base_cf=str(path),generation=generation,repository_version=state['repository_version'],repository_id=state['repository_id'],root_id=state['root_id'])
 
-    def publish_delta(self,source,state,entries,updates,removed,source_sha256,*,file_backed=False,packed_streams=None):
+    def publish_delta(self,source,state,entries,updates,removed,source_sha256,*,file_backed=False,
+                      packed_streams=None,verify=None,headers=None):
         generation=uuid.uuid4().hex;folder=self.directory/'generations'/generation;folder.mkdir(parents=True)
         packed=state.get('packed_entries')
-        if packed is None:packed=ibcmd_backend.record_fingerprints(source)[0]
+        if packed is None:packed=cf_records.record_fingerprints(source)[0]
         target=folder/'base.cf'
         try:
-            result=ibcmd_backend.replace_records(source,target,updates,removed,expected_source=packed,
+            result=cf_records.replace_records(source,target,updates,removed,expected_source=packed,
                                                  file_backed=file_backed,packed_updates=packed_streams)
-            if limits.file_digest(source)!=source_sha256:raise ValueError('Source CF changed before publishing cache')
+            if cf_digest(source)!=source_sha256:raise ValueError('Source CF changed before publishing cache')
+            if verify is not None:verify()
         except Exception:
             target.unlink(missing_ok=True)
             folder.rmdir()
             raise
-        return self.publish_state(target,state,entries,result)
+        return self.publish_state(target,state,entries,result,headers=headers,
+                                  previous=state['generation'],removed=removed)
 
     def initialize(self,request):
         with self.locked():
             if (self.directory/'current.json').exists():raise ValueError('Cache already initialized')
-            root,records,objects=inventory(request['context']);seed=request['seed_cf'];image=ibcmd_backend.read_cf(seed)
+            root,records,objects=inventory(request['context']);seed=request['seed_cf'];image=cf_records.read_cf(seed)
             validate_image(image,root,records)
             packed_streams={}
             selected={name:version for oid,row in records.items() if repository_metadata.revision(objects[oid][0])=='6'
                       for name,version in row['externals'].items()}
             if selected:
-                with ibcmd_backend.open_cf_records(seed,expected_names=image) as read:
+                with cf_records.open_cf_records(seed,expected_names=image) as read:
                     for name,version in selected.items():
                         packed,raw=read(name)
                         if raw!=image[name]:raise ValueError('Seed CF stream changed: '+name)
@@ -334,9 +480,9 @@ class Cache:
                         packed_streams[name]=packed
             state=dict(repository_id=identity(request),platform=request['platform'],root_id=root,objects=records,
                        repository_version=metadata_context.guid(request['repository_version']))
-            return self.publish(image,state,packed_streams=packed_streams)
+            return self.publish(image,state,packed_streams=packed_streams,headers=objects)
 
-    def bootstrap(self,request):
+    def bootstrap(self,request,*,verify=None):
         """Build the first CF from verified native repository data, without XML."""
         with self.locked():
             if (self.directory/'current.json').exists():raise ValueError('Cache already initialized')
@@ -346,7 +492,7 @@ class Cache:
             index=external_data.version_index(serialization_context.storage(request,'Oversized initial repository data'))
             image,packed_streams=version_image(index,root,records,objects,request['platform'])
             state=dict(repository_id=identity(request),platform=request['platform'],root_id=root,objects=records,repository_version=version)
-            return self.publish(image,state,file_backed=isinstance(index.payloads,FileStorage),packed_streams=packed_streams)
+            return self.publish(image,state,file_backed=isinstance(index.payloads,FileStorage),packed_streams=packed_streams,headers=objects,verify=verify)
 
     def plan(self,request):
         state,_,path=self.load_metadata();context=metadata_context.context_bytes(request['context'])
@@ -370,17 +516,26 @@ class Cache:
                     fetch=[dict(object_id=oid,streams=streams.get(oid,[])) for oid in sorted(set(bodies)|set(streams))],
                     repository_version=metadata_context.guid(request['repository_version']),base_cf=str(path))
 
-    def update(self,request,*,native_snapshots=None):
+    def update(self,request,*,native_snapshots=None,reused=None,verify=None,delta=None,plan_only=False):
         with self.locked():
-            state,service,path=self.load_metadata();context=metadata_context.context_bytes(request['context'])
-            root,records,objects=inventory(context,compact=True)
-            plan=self._plan(request,state,path,root,records,digest(context))
+            state,service,path=self.load_metadata()
+            if delta is None:
+                context=metadata_context.context_bytes(request['context'])
+                root,records,objects=inventory(context,compact=True)
+                plan=self._plan(request,state,path,root,records,digest(context))
+            else:
+                plan,root,records,objects=self.plan_delta(request,state,path,*delta)
             if request['generation']!=plan['generation']:raise ValueError('Cache changed after planning')
             if request['context_sha256']!=plan['context_sha256']:raise ValueError('Repository context changed after planning')
             if request['repository_version_after']!=plan['repository_version']:raise ValueError('Repository changed during cache update')
             file_backed=native_snapshots is not None
             if file_backed and 'snapshots' in request:raise ValueError('Ambiguous cache snapshot input')
-            expected={row['object_id'] for row in plan['fetch']}
+            reused = {} if reused is None else reused
+            if reused and not file_backed:raise ValueError('Cross-cache streams require file-backed snapshots')
+            planned_streams = {item['name']: item['version'] for row in plan['fetch'] for item in row['streams']}
+            if reused.keys()-planned_streams.keys():raise ValueError('Cross-cache streams are outside the target update')
+            fetch = delta_fetch(plan, reused)
+            expected={row['object_id'] for row in fetch}
             snapshots=native_snapshots if file_backed else request.get('snapshots',{})
             if set(snapshots)!=expected:raise ValueError('Cache update requires exactly the planned snapshots')
             if file_backed:
@@ -392,11 +547,15 @@ class Cache:
                 if any(index.entries.keys()!=ids for index,ids in groups.items()):
                     raise ValueError('Cache snapshot object differs from plan')
             changed={};packed_streams={};body_ids=set(plan['body_ids'])
+            for name,(packed,decoded) in reused.items():
+                check_packed_stream(name,planned_streams[name],hashlib.sha1(packed.load(name)).hexdigest())
+                changed[name]=decoded
+                packed_streams[name]=packed
 
             def replacement(payloads,key,raw):
                 return native_record(payloads,key,raw) if file_backed else raw
 
-            for row in plan['fetch']:
+            for row in fetch:
                 oid=row['object_id'];source=snapshots[oid]
                 if file_backed:
                     index=source
@@ -422,11 +581,11 @@ class Cache:
                     changed[name]=replacement(index.payloads,key,s.inflate(packed))
                     if revision6:
                         check_packed_stream(name,wanted[name],key)
-                        packed_streams[name]=(ibcmd_backend.RecordUpdate(len(packed),digest(packed),
+                        packed_streams[name]=(cf_records.RecordUpdate(len(packed),digest(packed),
                             lambda payloads=index.payloads,key=key:payloads[key]) if file_backed else packed)
             entries={name:value for name,value in state['entries'].items() if name not in plan['removed_entries']}
             if packed_streams:
-                budget=limits.get('image_bytes',ibcmd_backend.MAX_IMAGE_BYTES,file_backed=file_backed)
+                budget=limits.get('image_bytes',cf_records.MAX_IMAGE_BYTES,file_backed=file_backed)
                 if budget is not None and sum(value.size if file_backed else len(value) for value in changed.values())>budget:
                     raise ValueError('Oversized CF replacements')
             entries.update({name:value.sha256 if file_backed else digest(value) for name,value in changed.items()})
@@ -446,14 +605,34 @@ class Cache:
                 for key in sorted(values):atoms.extend([s.atom(key,True),s.atom(values[key])])
                 updates['versions']=s.text_bytes([atoms]);service['versions']=updates['versions'];entries['versions']=digest(updates['versions'])
             validate_inventory(entries,service,root,records)
+            if plan_only:
+                if verify is not None:verify()
+                return dict(plan_only=True, generation=state['generation'],
+                            repository_version=plan['repository_version'], repository_id=state['repository_id'],
+                            root_id=root, fetched_ids=sorted(expected), changed_body_ids=plan['body_ids'],
+                            removed_ids=plan['removed_ids'], fetched_streams=sorted(changed.keys()-records.keys()-reused.keys()),
+                            changed_sha256={name:entries[name] for name in sorted(changed)}, record_count=len(entries))
             if not changed and not plan['removed_entries'] and state['objects']==records and state['repository_version']==plan['repository_version']:
                 result=dict(base_cf=str(path),generation=state['generation'],repository_version=state['repository_version'])
             else:
-                expected_source=state['cf_sha256'];state=dict(state,objects=records,repository_version=plan['repository_version'])
+                expected_source=state.get('cf_sha256');state=dict(state,objects=records,repository_version=plan['repository_version'])
                 result=self.publish_delta(path,state,entries,updates,plan['removed_entries'],expected_source,
-                                          file_backed=file_backed,packed_streams=packed_streams)
+                                          file_backed=file_backed,packed_streams=packed_streams,verify=verify,headers=objects)
             return dict(result,repository_id=state['repository_id'],root_id=state['root_id'],fetched_ids=sorted(expected),changed_body_ids=plan['body_ids'],removed_ids=plan['removed_ids'],
-                        fetched_streams=sorted(name for name in changed if name not in records))
+                        fetched_streams=sorted(name for name in changed if name not in records and name not in reused))
+
+    def plan_delta(self,request,state,path,changed,removed):
+        if state['repository_version']!=request['base_version']:
+            raise ValueError('Cache revision changed after reading updateInfo')
+        stamp=hashlib.sha256()
+        for oid in sorted(changed):
+            stamp.update(s.text_bytes(changed[oid]))
+        for oid in sorted(removed):
+            stamp.update(oid.encode('ascii'))
+        # Compact only the per-operation copy, keeping the source proof available for rechecking.
+        headers=((oid,[list(docs[0]),*docs[1:]]) for oid,docs in changed.items())
+        root,records,objects=_inventory(headers,compact=True,base=state['objects'],removed=set(removed))
+        return self._plan(request,state,path,root,records,stamp.hexdigest()),root,records,objects
 
     def source(self,request):
         """Build the source snapshots/storage locally; never request a full version."""
@@ -471,7 +650,7 @@ class Cache:
         file_backed=bool(request.get('storage_output')) and not wanted
 
         def payloads():
-            with ibcmd_backend.open_cf_records(path,expected_names=state['entries'],file_backed=file_backed) as read:
+            with cf_records.open_cf_records(path,expected_names=state['entries'],file_backed=file_backed) as read:
                 def verified(name):
                     packed, raw = read(name)
                     if digest(raw) != state['entries'][name]:
@@ -517,6 +696,208 @@ class Cache:
 def repository_binding(repository):
     return dict(repository_version=repository.session.version(), repository_id=repository.repository_id(),
                 platform=repository.session.platform)
+
+
+def delta_fetch(plan, reused):
+    bodies = set(plan['body_ids'])
+    result = []
+    for row in plan['fetch']:
+        streams = [item for item in row['streams'] if item['name'] not in reused]
+        if streams or row['object_id'] in bodies:
+            result.append(dict(object_id=row['object_id'], streams=streams))
+    return result
+
+
+def stream_reuse(records, source, image, selected):
+    reused = {}
+    candidates = 0
+    for oid, row in records.items():
+        previous = source['objects'].get(oid)
+        if previous is None or any(previous[key] != row[key] for key in ('class_id', 'parent_id')):
+            continue
+        for name, token in row['externals'].items():
+            old = previous['externals'].get(name)
+            if name not in selected or old is None:
+                continue
+            if not repository_metadata.PACKED_VERSION.fullmatch(token):
+                candidates += old == token
+                continue
+            read = partial(image.record, name)
+            packed, decoded = read()
+            if hashlib.sha1(packed).hexdigest() == token:
+                reused[name] = (
+                    cf_records.RecordUpdate(len(packed), digest(packed), lambda read=read: read()[0]),
+                    cf_records.RecordUpdate(len(decoded), digest(decoded), lambda read=read: read()[1]),
+                )
+    return reused, candidates
+
+
+def descriptor_fields(objects):
+    """Keep the five wire fields missing from the version and ownership index."""
+    for oid, docs in objects.items():
+        m = docs[0]
+        yield oid, dict(name=s.val(m[9]), pos=int(s.val(m[10])), owner_id=s.val(m[4]),
+                        version=int(s.val(m[5])), own_version=int(s.val(m[6])))
+
+
+def addressed_descriptions(objects, ids):
+    descriptions = {}
+    for oid in ids:
+        header, = objects[oid]
+        row = packet_builder.describe_header(header)
+        row.update(version=int(s.val(header[5])), own_version=int(s.val(header[6])), deleted=False)
+        descriptions[oid] = row
+    return descriptions
+
+
+def refresh_workspace(repository, directory, binding, config):
+    """Provide a complete CF generation only when an XML consumer needs it."""
+    if config.get('shared_native_directory'):
+        import shared_native
+        return shared_native.refresh(repository, directory, config['shared_native_directory'],
+                                     binding=binding, materialize=True)
+    if (directory/'current.json').exists():
+        return refresh_delta(repository, directory, binding=binding)
+    return refresh(repository, config['cache_directory'], binding=binding)[1]
+
+
+def refresh_delta(repository, directory, *, plan_only=False, binding=None):
+    """Advance the existing cache using the target repository's own delta."""
+    return advance_delta(repository, Cache(directory), plan_only=plan_only, binding=binding)
+
+
+def advance_delta(repository, cache, *, plan_only=False, binding=None):
+    from repository_history import History
+
+    state,_,path=cache.load_metadata()
+    if binding is None:
+        binding=repository_binding(repository)
+    if (binding['repository_id'],binding['platform'])!=(state['repository_id'],state['platform']):
+        raise ValueError('Cache belongs to another repository or platform')
+    base=state['repository_version']
+    version=binding['repository_version']
+    if base==version:
+        repository.check_version(version)
+        return dict(binding,base_version=base,base_cf=str(path),generation=state['generation'],
+                    plan_only=plan_only,fetched_ids=[],fetched_streams=[],removed_ids=[],delta_metadata_bytes=0)
+    history=History(repository.session,repository.work).versions(include_file=False)
+    numbers={row['id']:row['number'] for row in history}
+    if base not in numbers or version not in numbers or numbers[base]>=numbers[version]:
+        raise ValueError('Cache base revision is not an earlier version in the target history')
+    changed,removed,metadata_bytes=repository.context_delta(base,version,numbers[version])
+    request=dict(binding,base_version=base,repository_version_after=version)
+    plan,_,_,objects=cache.plan_delta(request,state,path,changed,removed)
+    request.update(generation=plan['generation'],context_sha256=plan['context_sha256'])
+    with TemporaryDirectory(prefix='cf-metadata-delta-',dir=repository.work) as temporary:
+        fetch=plan['fetch']
+        descriptions=addressed_descriptions(objects,(row['object_id'] for row in fetch))
+        snapshots=repository.cache_snapshots(descriptions,version,fetch,Path(temporary))
+        repository.check_version(version)
+        result=cache.update(request,native_snapshots=snapshots,delta=(changed,removed),
+                            plan_only=plan_only,verify=lambda:repository.check_version(version))
+    return dict(result,base_version=base,base_number=numbers[base],target_number=numbers[version],
+                delta_metadata_bytes=metadata_bytes,delta_descriptors=len(changed))
+
+
+def addressed_cf(repository, version, records, objects, reused, service, directory):
+    fetch = [dict(object_id=oid, streams=[
+        dict(name=name, version=repository_metadata.wire_version(token))
+        for name, token in row['externals'].items() if name not in reused
+    ]) for oid, row in records.items()]
+    snapshots = repository.cache_snapshots(addressed_descriptions(objects, records), version, fetch, directory)
+    if snapshots.keys() != records.keys():
+        raise ValueError('Refreshed CF bodies differ from the target inventory')
+
+    image = dict(service)
+    packed_streams = {}
+    for name, (packed, decoded) in reused.items():
+        packed_streams[name] = packed
+        image[name] = decoded
+    fetched_bytes = 0
+    for oid, index in snapshots.items():
+        _, (_, meta, body, streams) = index.entries[oid]
+        header = repository_metadata.documents(index.payloads[meta], oid)[0]
+        serialization_context.validate_metadata(header, objects[oid][0], oid)
+        expected = records[oid]['externals']
+        if streams.keys() != expected.keys() - reused.keys():
+            raise ValueError('Refreshed CF streams differ from the requested target streams')
+        image[oid] = native_record(index.payloads, body, s.inflate(index.payloads[body]))
+        for name, key in streams.items():
+            packed = index.payloads[key]
+            image[name] = native_record(index.payloads, key, s.inflate(packed))
+            fetched_bytes += len(packed)
+            if repository_metadata.revision(header) == '6':
+                check_packed_stream(name, expected[name], hashlib.sha1(packed).hexdigest())
+                packed_streams[name] = cf_records.RecordUpdate(
+                    len(packed), digest(packed), partial(index.payloads.__getitem__, key))
+    return image, packed_streams, fetched_bytes
+
+
+def refresh_from_cache(repository, directory, source_directory, *, plan_only=False):
+    """Refresh an independent main configuration cache with verified streams."""
+    cache, source_cache = Cache(directory), Cache(source_directory)
+    if source_cache.directory == cache.directory:
+        raise ValueError('Source and target cache directories must differ')
+    source, _, path = source_cache.load_metadata()
+    binding = repository_binding(repository)
+    version = binding['repository_version']
+    if binding['platform'] != source['platform']:
+        raise ValueError('Source and target cache platforms differ')
+    context = metadata_context.context_bytes(repository.context_graph(version))
+    root, records, objects = inventory(context, compact=True)
+    if root != source['root_id'] or records[root]['class_id'] != metadata_identifiers.class_id('Configuration'):
+        raise ValueError('Source and target must share the main configuration root')
+    revisions = {}
+    for docs in objects.values():
+        revision = repository_metadata.revision(docs[0])
+        revisions[revision] = revisions.get(revision, 0) + 1
+    plan = None
+    if (cache.directory / 'current.json').exists():
+        target, _, target_path = cache.load_metadata()
+        plan = Cache._plan(binding, target, target_path, root, records, digest(context))
+        target_bodies = len(plan['body_ids'])
+        selected = {item['name'] for row in plan['fetch'] for item in row['streams']}
+    else:
+        target_bodies = len(records)
+        selected = {name for row in records.values() for name in row['externals']}
+    with cf_records.open_cf_records(path, expected_names=source['entries'], file_backed=True) as read:
+        reused, candidates = stream_reuse(records, source, VerifiedImage(source['entries'], read), selected)
+        result = dict(binding, root_id=root, source_generation=source['generation'],
+                      source_repository_id=source['repository_id'],
+                      source_repository_version=source['repository_version'], metadata_revisions=revisions,
+                      revision5_stream_candidates=candidates, reused_streams=len(reused),
+                      reused_stream_bytes=sum(packed.size for packed, _ in reused.values()),
+                      target_bodies=target_bodies, target_streams_to_fetch=len(selected)-len(reused))
+        if plan_only:
+            repository.check_version(version)
+            return dict(result, plan_only=True)
+        if plan is not None:
+            fetch = delta_fetch(plan, reused)
+            ids = {row['object_id'] for row in fetch}
+            with TemporaryDirectory(prefix='cf-cache-refresh-', dir=repository.work) as temporary:
+                snapshots = repository.cache_snapshots(addressed_descriptions(objects, ids), version,
+                                                       fetch, Path(temporary))
+                fetched_bytes = sum(len(index.payloads[key]) for oid,index in snapshots.items()
+                                    for key in index.entries[oid][1][3].values())
+                repository.check_version(version)
+                request = dict(binding, context=context, generation=plan['generation'],
+                               context_sha256=plan['context_sha256'], repository_version_after=version)
+                published = cache.update(request, native_snapshots=snapshots, reused=reused,
+                                         verify=lambda: repository.check_version(version))
+            return dict(result, **published, fetched_stream_bytes=fetched_bytes)
+        if not reused:
+            raise ValueError('Target has no SHA-1 verified streams to reuse')
+        with cache.locked(), TemporaryDirectory(prefix='cf-cache-refresh-', dir=repository.work) as temporary:
+            if (cache.directory / 'current.json').exists():
+                raise ValueError('Target cache already initialized')
+            service = initial_service(root, records, binding['platform'])
+            image, packed, fetched_bytes = addressed_cf(
+                repository, version, records, objects, reused, service, Path(temporary))
+            validate_inventory(image, service, root, records)
+            state = dict(binding, root_id=root, objects=records)
+            published = cache.publish(image, state, file_backed=True, packed_streams=packed, headers=objects,
+                                      verify=lambda: repository.check_version(version))
+    return dict(result, **published, fetched_stream_bytes=fetched_bytes)
 
 
 def refresh(repository, directory, *, binding=None, seed_cf=None):

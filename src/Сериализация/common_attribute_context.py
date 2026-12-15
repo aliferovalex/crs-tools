@@ -2,7 +2,7 @@
 import common_attribute_references
 import compiled_graph
 import configuration_export as export
-import ibcmd_backend
+import cf_records
 import metadata_identifiers
 import metadata_structure
 import native_configuration_reader
@@ -52,7 +52,7 @@ class Resolver:
     def load(self,classes):
         if not classes:
             return
-        with ibcmd_backend.open_cf_records(self.source) as read:
+        with cf_records.open_cf_records(self.source) as read:
             if self.registered is None:
                 tree=native.Parser(read(self.root)[1].decode('utf-8-sig')).documents()
                 groups=native_configuration_reader.stored_collections(tree,self.root,self.platform)

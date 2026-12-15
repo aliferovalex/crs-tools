@@ -7,6 +7,7 @@ import metadata_context
 import hashlib,json,re,uuid
 from collections import ChainMap
 from collections.abc import MutableMapping
+from dataclasses import dataclass,field
 from itertools import chain
 from pathlib import Path
 from xml.etree import ElementTree as E
@@ -332,7 +333,7 @@ def confirmed_search_aliases(old_files,new_files,old,new,objects,source,platform
     """Keep the original spelling of a verified calculation-register default."""
     if source is None or not Path(source).is_file():return set()
     import calculation_register_search
-    import ibcmd_backend
+    import cf_records
     import repository_cache
 
     candidates={}
@@ -346,8 +347,8 @@ def confirmed_search_aliases(old_files,new_files,old,new,objects,source,platform
         if calculation_register_search.equivalent_default(path,old_files[path],new_files[path],oid,prior['name']):
             candidates[oid]=path,prior['name']
     if not candidates:return set()
-    records=ibcmd_backend.read_records(source,{'root','versions'}|candidates.keys())
-    if ibcmd_backend.root_identity(records['root'])!=uuid.UUID(root_id):return set()
+    records=cf_records.read_records(source,{'root','versions'}|candidates.keys())
+    if cf_records.root_identity(records['root'])!=uuid.UUID(root_id):return set()
     versions=repository_cache.versions(records['versions'])
     return {path for oid,(path,name) in candidates.items() if versions.get(oid)==s.val(objects[oid][0][8])
             and calculation_register_search.from_native(records[oid],platform,oid,name)==calculation_register_search.DEFAULT}
@@ -363,6 +364,65 @@ def relocated_files(prior,record):
         if name.startswith(old_prefix):return new_prefix+name[len(old_prefix):]
         return name
     return {target_path(name):name for name in prior['files']}
+
+
+@dataclass
+class CommandModulePaths:
+    """Track moves by key and path reuse by slot, both in source-to-target order."""
+    moves: dict = field(default_factory=dict)
+    reused: dict = field(default_factory=dict)
+
+    def bindings(self,*,target):
+        side=1 if target else 0
+        by_key={key:paths[side] for key,paths in self.moves.items()}
+        by_key.update((keys[side],path) for path,keys in self.reused.items())
+        return by_key
+
+    def replacements(self):
+        return sorted(path for path,(old,new) in self.reused.items()
+                      if old not in self.moves and new not in self.moves)
+
+
+def replaced_object_paths(removed,created,before,after):
+    """Intersect verified (owner, path) bindings only across retired and new identities."""
+    if not removed or not created:return set()
+    retired=set(removed);added=set(created)
+    if not retired.isdisjoint(added):
+        raise ValueError('A retained object cannot replace itself')
+    paths={name for oid,name in before if oid in retired}
+    return {name for oid,name in after if oid in added and name in paths}
+
+
+def command_module_paths(before,after):
+    """Pair BSL files by stream identity and detect a new occupant on either side."""
+    import native_streams
+
+    (suffix,route),=native_streams.routes('Command').items()
+    def commands(records):
+        owners=native_streams.asset_owners({oid:row for oid,row in records.items()
+            if any(path.endswith('/Ext/CommandModule.bsl') and '/Commands/' in path for path in row['files'])})
+        by_key,by_path={},{}
+        for oid,row in owners.items():
+            owner=row['object_id']
+            if row['kind']!='Command' or owner not in before or owner not in after:continue
+            path=native_streams.export_path(row,route)
+            if path not in records[owner]['files']:continue
+            if (owner,path) in by_path:
+                raise ValueError('Competing command modules at the same path: '+path)
+            by_key[owner,oid+suffix]=path
+            by_path[owner,path]=oid+suffix
+        return by_key,by_path
+
+    source,previous=commands(before)
+    target,current=commands(after)
+    result=CommandModulePaths()
+    for pair in source.keys() & target.keys():
+        if source[pair]!=target[pair]:
+            result.moves[pair[1]]=source[pair],target[pair]
+    for slot in previous.keys() & current.keys():
+        if previous[slot]!=current[slot]:
+            result.reused[slot[1]]=previous[slot],current[slot]
+    return result
 
 
 def positions(objects):
@@ -482,7 +542,7 @@ def plan(request, *, objects=None, inputs=None):
     if old_root['id']!=new_root['id']:raise ValueError('Target export belongs to another configuration')
     search_aliases=confirmed_search_aliases(old_files,new_files,old,new,objects,source_cf,
         request.get('platform'),old_root['id'])
-    operations=[];ordinals=positions(new);prior_ordinals=positions(old);changed_parents=changed_child_memberships(old,new)
+    operations=[];renamed_paths={};ordinals=positions(new);prior_ordinals=positions(old);changed_parents=changed_child_memberships(old,new)
     order_changes={oid for oid in prior_ordinals.keys()&ordinals.keys() if prior_ordinals[oid]!=ordinals[oid]}
     reordered_parents={new[oid]['parent_id'] for oid in order_changes}
     collection_changes=changed_parents|reordered_parents
@@ -509,9 +569,11 @@ def plan(request, *, objects=None, inputs=None):
         prior=old.get(oid);changed=[]
         if prior and (prior['kind']!=record['kind'] or prior['parent_id']!=record['parent_id']):raise ValueError('Export class or owner cannot change for an existing UUID')
         previous=relocated_files(prior,record)
-        names=set(record['files'])|set(previous)
-        for name in sorted(names):
-            if name not in search_aliases and not file_equal(name,old_files,new_files,before_name=previous.get(name,name)):
+        current=set(record['files'])
+        for name in sorted(current|previous.keys()):
+            # A different UUID may occupy the same path on either side.
+            if name not in previous or name not in current or (
+                    name not in search_aliases and not file_equal(name,old_files,new_files,before_name=previous[name])):
                 changed.append(name)
         if record is new_root:
             changed=sorted(set(changed)|support_paths)
@@ -529,7 +591,9 @@ def plan(request, *, objects=None, inputs=None):
         if prior and not changed and not position_changed and not relocated and oid not in collection_changes|explicit_owners:continue
         operation=dict(operation='Изменение' if prior else 'Создание',object_id=oid,kind=runtime_kind(record,new),
                        xml_path=str(target/record['path']),changed_files=changed,position=position,position_changed=position_changed)
-        if relocated:operation['relocated']=True
+        if relocated:
+            operation['relocated']=True
+            renamed_paths.update((old_path,path) for path,old_path in previous.items() if old_path!=path)
         if oid in changed_parents:operation['child_membership_changed']=True
         operations.append(operation)
     removed=[oid for oid in old if oid not in new]
@@ -542,6 +606,16 @@ def plan(request, *, objects=None, inputs=None):
                 xml_paths=[op['xml_path'] for op in operations if op['operation']=='Изменение'],target_fingerprint=target_fingerprint,
                 baseline_fingerprint=baseline_fingerprint,object_count=len(new),unchanged_count=sum(oid in old and oid not in operation_ids for oid in new))
     if order_changes:result['collection_position_ids']=sorted(order_changes)
+    existing=operation_ids & old.keys() & new.keys()
+    modules=command_module_paths({oid:old[oid] for oid in existing},{oid:new[oid] for oid in existing})
+    renamed_paths.update(modules.moves.values())
+    created=result['new_ids']
+    replacements=replaced_object_paths(removed,created,
+        ((oid,name) for oid in removed for name in old[oid]['files']),
+        ((oid,name) for oid in created for name in new[oid]['files']))
+    replacements.update(modules.replacements())
+    if replacements:result['replaced_paths']=sorted(replacements)
+    if renamed_paths:result['renamed_paths']=renamed_paths
     if support_paths:result['vendor_support_delta']=support_delta
     if obsolete:result['obsolete_template_files']=obsolete
     if resource_control:result['obsolete_resource_files']=resource_control

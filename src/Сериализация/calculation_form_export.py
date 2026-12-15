@@ -151,7 +151,7 @@ def replace_index(directory, source, edits, *, versions=None):
 
 
 def supplement(source, directory, platform, report, *, indexed):
-    from ibcmd_backend import open_cf_records
+    from cf_records import open_cf_records
 
     entries = report.get('export', {}).get('storage', {}).get('entries', ())
     outputs = {}

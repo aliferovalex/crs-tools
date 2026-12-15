@@ -20,6 +20,7 @@ class CompilerVersionTests(unittest.TestCase):
     def test_requires_stable_release_at_or_above_minimum(self):
         cases = (
             (b'ibcmd-rs 0.7.0', 0, 'Found 0.7.0'),
+            (b'ibcmd-rs 0.0.3-alpha', 0, 'Expected a stable'),
             (b'ibcmd-rs 0.9.0-rc.1', 0, 'Expected a stable'),
             (b'ibcmd 0.9.0', 0, 'Expected a stable'),
             (b'ibcmd-rs 0.9.0', 1, 'Expected a stable'),

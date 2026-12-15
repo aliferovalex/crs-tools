@@ -123,6 +123,39 @@ class ManagedRootOrderTests(unittest.TestCase):
         preserved=self.form('<Attributes xml:space="preserve"><Attribute id="1"/></Attributes>').encode()
         self.assertEqual(xml.stage_form_source(self.path,preserved),preserved)
 
+    def test_form_layout_indents_structural_gaps_and_keeps_literal_xml(self):
+        title=b'<Title>before<![CDATA[<Sample/>]]><Example/>after</Title>'
+        attributes=b'<Attributes xml:space="preserve">  <Attribute id="1"/> <Attribute id="2"/></Attributes>'
+        auto=b'<AutoTitle>false</AutoTitle>'
+        bar=b'<AutoCommandBar name="a>b" id="-1"/>'
+        source=self.form((title+auto+b' '+bar+attributes).decode()).encode()
+        staged=xml.stage_form_layout(self.path,source)
+        expected=self.form((b'\r\n\t'+b'\r\n\t'.join((title,auto,bar,attributes))+b'\r\n').decode()).encode()
+        self.assertEqual(staged,expected)
+        self.assertEqual(xml.stage_form_layout(self.path,staged),staged)
+        self.assertTrue(xml.file_equal(self.path,source,staged,document_form_defaults=False))
+        self.assertFalse(xml.file_equal(self.path,source,staged.replace(b'>false<',b'>true<')))
+
+    def test_staged_form_removes_only_inherited_namespace_bindings(self):
+        uri=xml.FORM[1:-1]
+        source=(f'<Form xmlns="{uri}" xmlns:q="urn:one" version="2.21">'
+                f'<ChildItems xmlns="{uri}" xmlns:q="urn:one">'
+                '<Button name="keep xmlns:q=\'urn:one\'" xmlns:q = "urn:one" id="1"/>'
+                '<Group xmlns:q="urn:two" xmlns:local="urn:local">'
+                '<Title xmlns:q="urn:one"><![CDATA[ xmlns:q="urn:one" ]]></Title>'
+                '<Item xmlns:q="urn:two" xmlns:local="urn:local"/>'
+                '<Other xmlns=""><Inner xmlns=""/></Other></Group></ChildItems></Form>').encode('utf-8-sig')
+        staged=xml.stage_form_layout(self.path,source)
+        self.assertIn(b'<ChildItems>',staged)
+        self.assertIn(b'<Button name="keep xmlns:q=\'urn:one\'" id="1"/>',staged)
+        self.assertIn(b'<Group xmlns:q="urn:two" xmlns:local="urn:local">',staged)
+        self.assertIn(b'<Title xmlns:q="urn:one"><![CDATA[ xmlns:q="urn:one" ]]></Title>',staged)
+        self.assertIn(b'<Item/>',staged)
+        self.assertIn(b'<Other xmlns="">',staged)
+        self.assertIn(b'<Inner/>',staged)
+        self.assertTrue(xml.file_equal(self.path,source,staged,document_form_defaults=False))
+        self.assertEqual(staged,xml.stage_form_layout(self.path,staged))
+
     def test_prefixed_form_root_uses_equivalent_default_namespace(self):
         source=(f'<lf:Form xmlns:lf="{xml.FORM[1:-1]}" xmlns:v8="{xml_namespaces.CORE}" version="2.21">'
                 '<lf:Attributes><lf:Attribute id="1"><lf:Type><v8:Type xmlns:cfg="urn:cfg">cfg:Item'

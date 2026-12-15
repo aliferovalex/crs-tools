@@ -1,0 +1,383 @@
+"""Shared packed CF records. Each cache directory owns an independent snapshot."""
+from contextlib import closing, contextmanager
+import hashlib
+import io
+import json
+import mmap
+import os
+from pathlib import Path
+import sqlite3
+import struct
+import uuid
+import zlib
+
+import cf_container
+import cf_records
+import native_metadata as native
+import repository_cache as cache
+import repository_metadata
+import resource_limits as limits
+
+
+DATABASE = 'native.sqlite3'
+CHUNK = 1024 * 1024
+_SCHEMA = (
+    'CREATE TABLE snapshots (env TEXT PRIMARY KEY, generation TEXT NOT NULL, state BLOB NOT NULL, proof BLOB NOT NULL)',
+    'CREATE TABLE blobs (id INTEGER PRIMARY KEY, sha BLOB NOT NULL UNIQUE, size INTEGER NOT NULL)',
+    'CREATE TABLE chunks (blob INTEGER REFERENCES blobs ON DELETE CASCADE, part INTEGER, data BLOB NOT NULL, '
+    'PRIMARY KEY(blob,part)) WITHOUT ROWID',
+    'CREATE TABLE records (env TEXT NOT NULL REFERENCES snapshots(env), name TEXT NOT NULL, '
+    'blob INTEGER NOT NULL REFERENCES blobs, decoded BLOB NOT NULL, attr BLOB NOT NULL, UNIQUE(env,name))',
+    'CREATE INDEX record_users ON records(blob)',
+)
+_ROWS = ('SELECT name,decoded,attr,blob,sha,size FROM records JOIN blobs ON blobs.id=records.blob '
+         'WHERE env=? ORDER BY records.rowid')
+
+
+@contextmanager
+def database(path, *, write=False):
+    try:
+        with _transaction(path, write) as db:
+            yield db
+    except sqlite3.Error as error:
+        raise ValueError('Shared native database error: '+str(error)) from error
+
+
+@contextmanager
+def _transaction(path, write):
+    if path.resolve() != path.absolute() or path.is_symlink():
+        raise ValueError('Unsafe shared native database path')
+    if write:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    uri = path.as_uri() + ('?mode=rwc' if write else '?mode=ro')
+    with closing(sqlite3.connect(uri, uri=True, timeout=30)) as db, db:
+        db.execute('PRAGMA foreign_keys=ON')
+        db.execute('PRAGMA trusted_schema=OFF')
+        db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
+        version, = db.execute('PRAGMA user_version').fetchone()
+        if write and not version and not db.execute('SELECT 1 FROM sqlite_master').fetchone():
+            for sql in _SCHEMA:
+                db.execute(sql)
+            db.execute('PRAGMA user_version=1')
+        elif version != 1 or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks'").fetchone():
+            raise ValueError('Unknown shared native database')
+        yield db
+
+
+def _checked(parts, sha, size, *, stream=None):
+    checksum = hashlib.sha256()
+    wire = hashlib.sha1() if stream else None
+    remaining = size
+    for part in parts:
+        remaining -= len(part)
+        if remaining < 0:
+            raise ValueError('Oversized shared native record')
+        checksum.update(part)
+        if wire:
+            wire.update(part)
+        yield part
+    if remaining or checksum.digest() != sha:
+        raise ValueError('Shared native record checksum mismatch')
+    if wire:
+        cache.check_packed_stream(*stream, wire.hexdigest())
+
+
+def _parts(db, blob, sha, size):
+    rows = db.execute('SELECT data FROM chunks WHERE blob=? ORDER BY part', (blob,))
+    return _checked((data for data, in rows), sha, size)
+
+
+def _put(db, space, info, parts):
+    sha, size = bytes.fromhex(info['sha256']), info['bytes']
+    row = db.execute('SELECT id,size FROM blobs WHERE sha=?', (sha,)).fetchone()
+    if row:
+        if row[1] != size:
+            raise ValueError('Shared native record length mismatch')
+        for _ in _parts(db, row[0], sha, size):
+            pass
+        for _ in _checked(parts, sha, size):
+            pass
+        return row[0]
+    space.consume(size)
+    blob = db.execute('INSERT INTO blobs(sha,size) VALUES (?,?)', (sha, size)).lastrowid
+    blocks = (memoryview(part)[i:i+CHUNK] for part in _checked(parts, sha, size)
+              for i in range(0, len(part), CHUNK))
+    db.executemany('INSERT INTO chunks VALUES (?,?,?)', ((blob, i, block) for i, block in enumerate(blocks)))
+    return blob
+
+
+def _proof(header, env):
+    return hashlib.sha256(env.encode() + b'\0' + header)
+
+
+def _bind(proof, name, decoded, attr, blob, sha, size):
+    if len(decoded) != 32 or len(sha) != 32 or size <= 0 or attr[20:].decode('utf-16-le').partition('\0')[0] != name:
+        raise ValueError('Invalid shared native record binding')
+    proof.update(struct.pack('<QQ', len(attr), size) + attr + decoded + sha)
+
+
+def _service(db, records, state):
+    service = {}
+    for name in cache.SERVICE:
+        raw = native.inflate(b''.join(_parts(db, *records[name])))
+        if cache.digest(raw) != state['entries'][name]:
+            raise ValueError('Invalid shared native service record')
+        service[name] = raw
+    cache.validate_inventory(state['entries'], service, state['root_id'], state['objects'])
+    return service
+
+
+def _snapshot(db, env):
+    row = db.execute('SELECT generation,state,proof FROM snapshots WHERE env=?', (env,)).fetchone()
+    if not row:
+        raise ValueError('Missing shared native snapshot')
+    generation, header, expected = row
+    proof = _proof(header, env)
+    entries, packed, records = {}, {}, {}
+    for item in db.execute(_ROWS, (env,)):
+        _bind(proof, *item)
+        name, decoded, _, blob, sha, size = item
+        entries[name] = decoded.hex()
+        packed[name] = dict(sha256=sha.hex(), bytes=size)
+        if name in cache.SERVICE:
+            records[name] = (blob, sha, size)
+    if proof.digest() != expected or records.keys() != cache.SERVICE:
+        raise ValueError('Shared native snapshot checksum mismatch')
+    state = json.loads(zlib.decompress(header))
+    if state['generation'] != generation:
+        raise ValueError('Shared native generation mismatch')
+    state.update(entries=entries, packed_entries=packed)
+    return state, _service(db, records, state)
+
+
+def _head(db, env):
+    row = db.execute('SELECT generation FROM snapshots WHERE env=?', (env,)).fetchone()
+    return row and row[0]
+
+
+def _write(path, env, state, entries, rows, *, previous=None, removed=(), verify=None):
+    generation = uuid.uuid4().hex
+    meta = {k: state[k] for k in ('objects','platform','root_id','repository_version','repository_id')}
+    meta.update(generation=generation)
+    header = zlib.compress(json.dumps(meta, separators=(',', ':')).encode(), 1)
+    space = limits.OutputSpace(path.parent, purpose='shared native cache')
+    with database(path, write=True) as db:
+        if _head(db, env) != previous:
+            raise ValueError('Shared native cache changed before publication')
+        if previous is None:
+            db.execute("INSERT INTO snapshots VALUES (?,?,?,X'')", (env, generation, header))
+        else:
+            _snapshot(db, env)
+        db.executemany('DELETE FROM records WHERE env=? AND name=?', ((env, k) for k in removed))
+        for name, info, parts, attr in rows:
+            blob = _put(db, space, info, parts)
+            db.execute('INSERT INTO records VALUES (?,?,?,?,?) ON CONFLICT(env,name) DO UPDATE SET '
+                       'blob=excluded.blob,decoded=excluded.decoded,attr=excluded.attr',
+                       (env, name, blob, bytes.fromhex(entries[name]), attr))
+        proof = _proof(header, env)
+        count = 0
+        for item in db.execute(_ROWS, (env,)):
+            _bind(proof, *item)
+            if entries.get(item[0]) != item[1].hex():
+                raise ValueError('Shared native record differs from expected content')
+            count += 1
+        if count != len(entries):
+            raise ValueError('Shared native inventory changed')
+        db.execute('UPDATE snapshots SET generation=?,state=?,proof=? WHERE env=?',
+                   (generation, header, proof.digest(), env))
+        # Only the last owner releases a payload. SQLite reuses its pages on later writes.
+        released = db.execute('DELETE FROM blobs WHERE NOT EXISTS '
+                              '(SELECT 1 FROM records WHERE records.blob=blobs.id)').rowcount
+        if verify:
+            verify()
+    return dict(generation=generation, repository_version=state['repository_version'],
+                repository_id=state['repository_id'], root_id=state['root_id'], released_blobs=released)
+
+
+def _import_rows(path, state):
+    with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as src:
+        base = cf_records.primary_container_offset(src)
+        reader = cf_container.detect_format(src, base)
+        reader.read(src, base, index_only=True)
+        if reader.files.keys() != state['packed_entries'].keys():
+            raise ValueError('Shared import inventory mismatch')
+        toc = cf_container.Document(reader).read(src, reader.header_size, reader.index_block_size)
+        pointers = struct.iter_unpack('<3'+reader.index_fmt, toc)
+        for name, (header, offset, _) in zip(reader.files, pointers, strict=True):
+            attr = cf_container.Document(reader).read(src, header)
+            yield name, state['packed_entries'][name], cf_container.MemberData(reader, src, offset), attr
+
+
+def _changes(updates, packed):
+    for name in sorted(updates.keys() | packed.keys()):
+        value = packed[name] if name in packed else updates[name]
+        data = value.load(name) if isinstance(value, cf_records.RecordUpdate) else value
+        if name not in packed:
+            data = native.compress(data)
+        attr = bytes(20) + name.encode('utf-16-le') + bytes(4)
+        yield name, dict(bytes=len(data), sha256=cache.digest(data)), (data,), attr
+
+
+def _restore(db, env, state, target):
+    sizes = state['packed_entries']
+    packed_versions = {name: version for obj in state['objects'].values()
+                       for name, version in obj['externals'].items()
+                       if repository_metadata.PACKED_VERSION.fullmatch(version)}
+    upper = 1024 + sum(row['bytes'] + 2048 + len(name.encode('utf-16-le')) for name, row in sizes.items())
+    wide = upper >= cf_records.FORMAT15_OFFSET_LIMIT
+    writer = (cf_container.Container64 if wide else cf_container.Container)()
+    budget = limits.get('cf_bytes', file_backed=True)
+    space = limits.OutputSpace(target.parent, purpose='shared CF assembly')
+    with target.open('xb') as f:
+        prefix = cf_records.format16_preamble() if wide else b''
+        f.write(prefix)
+        writer.file = cf_records._OffsetWriter(f, len(prefix)) if prefix else f
+        writer.write_header(len(sizes))
+        for name, decoded, attr, blob, sha, size in db.execute(_ROWS, (env,)):
+            cf_records._reserve_cf_member(writer, name, size, space)
+            header = cf_container.Document(writer).write(io.BytesIO(attr))
+            offset = cf_container.Document(writer).write_chunks(
+                _parts(db, blob, sha, size), size, doc_size=size, min_block_size=writer.default_block_size)
+            writer.toc.append((header, offset))
+            if budget is not None and f.tell() > budget:
+                raise ValueError('Oversized assembled CF')
+        writer.write_table_off_content()
+    # Read the completed file independently, including streams larger than one BLOB.
+    if budget is not None and target.stat().st_size > budget:
+        raise ValueError('Oversized assembled CF')
+    for name, info, parts, attr in _import_rows(target, state):
+        checksum = hashlib.sha256()
+        stream = (name, packed_versions[name]) if name in packed_versions else None
+        chunks = _checked(parts, bytes.fromhex(info['sha256']), info['bytes'], stream=stream)
+        for block in native.inflate_chunks(chunks, limits.get('record_bytes', file_backed=True)):
+            checksum.update(block)
+        if checksum.hexdigest() != state['entries'][name]:
+            raise ValueError('Restored native record checksum mismatch: '+name)
+
+
+class SharedCache(cache.Cache):
+    """Reuse the CF delta planner and packet validation with SQLite publication."""
+
+    def __init__(self, directory, shared):
+        super().__init__(directory)
+        self.path = Path(shared).resolve() / DATABASE
+        self.env = cache.digest(os.path.normcase(str(self.directory)).encode())
+
+    def exists(self):
+        if not self.path.is_file():
+            return False
+        with database(self.path) as db:
+            return _head(db, self.env) is not None
+
+    def load_metadata(self):
+        with database(self.path) as db:
+            state, service = _snapshot(db, self.env)
+        return state, service, None
+
+    def selected(self, state, names):
+        """Only reuse bytes proven by the caller's independent, pinned native index."""
+        expected = state.get('packed_entries')
+        if expected is None or not self.path.is_file():
+            return {}
+        found = {}
+        with database(self.path) as db:
+            for name in sorted(names):
+                row = db.execute('SELECT r.blob,b.sha,b.size,r.decoded FROM records r '
+                                 'JOIN blobs b ON r.blob=b.id WHERE r.env=? AND r.name=?',
+                                 (self.env, name)).fetchone()
+                if row is None:
+                    continue
+                blob, sha, size, decoded = row
+                if expected[name] != dict(bytes=size, sha256=sha.hex()) or decoded.hex() != state['entries'][name]:
+                    continue  # This environment can already be ahead of its frozen XML.
+                if size > limits.get('record_bytes'):
+                    raise ValueError('Oversized selected native record')
+                found[name] = b''.join(_parts(db, blob, sha, size))
+        return found
+
+    def adopt(self, binding):
+        with self.locked(), cache.verified_generations() as check:
+            state, _, path = super().load_metadata()
+            if any(state[key] != binding[key] for key in ('repository_id','platform')):
+                raise ValueError('Local CF belongs to another repository or platform')
+            if 'packed_entries' not in state:
+                state['packed_entries'] = cf_records.record_fingerprints(path)[0]
+            with closing(_import_rows(path, state)) as rows:
+                return _write(self.path, self.env, state, state['entries'], rows, verify=check)
+
+    def publish(self, image, state, *, file_backed=False, packed_streams=None, verify=None, headers=None):
+        packed_streams = packed_streams or {}
+        entries = {name: value.sha256 if isinstance(value, cf_records.RecordUpdate) else cache.digest(value)
+                   for name, value in image.items()}
+        return _write(self.path, self.env, state, entries, _changes(image, packed_streams), verify=verify)
+
+    def publish_delta(self, source, state, entries, updates, removed, source_sha256, *,
+                      file_backed=False, packed_streams=None, verify=None, headers=None):
+        return _write(self.path, self.env, state, entries, _changes(updates, packed_streams or {}),
+                      previous=state['generation'], removed=removed, verify=verify)
+
+    def materialize(self, generation, verify):
+        local = cache.Cache(self.directory)
+        with local.locked(), database(self.path) as db:
+            state, _ = _snapshot(db, self.env)
+            if state['generation'] != generation:
+                raise ValueError('Shared native cache changed before CF assembly')
+            if (self.directory/'current.json').exists():
+                current = local.load_index()
+                if any(current[k] != state[k] for k in ('repository_id','platform','root_id')):
+                    raise ValueError('Local CF belongs to another repository or root')
+                if current['repository_version'] == state['repository_version']:
+                    if any(current[k] != state[k] for k in ('objects','entries')):
+                        raise ValueError('Shared and local cache disagree on the same revision')
+                    _, path = local.load_state()
+                    packed = current.get('packed_entries') or cf_records.record_fingerprints(path)[0]
+                    if packed != state['packed_entries']:
+                        raise ValueError('Shared and local cache disagree on packed records')
+                    verify()
+                    return dict(generation=current['generation'], base_cf=str(path), assembled=False)
+            folder = self.directory/'generations'/uuid.uuid4().hex
+            folder.mkdir(parents=True)
+            target = folder/'base.cf'
+            try:
+                _restore(db, self.env, state, target)
+                verify()
+                result = local.publish_state(target, state, state['entries'], state['packed_entries'])
+            except Exception:
+                target.unlink(missing_ok=True)
+                raise
+            return dict(result, assembled=True)
+
+
+def refresh(repository, directory, shared, *, binding=None, plan_only=False, materialize=False):
+    if plan_only and materialize:
+        raise ValueError('Cannot materialize a preview')
+    binding = binding or cache.repository_binding(repository)
+    store = SharedCache(directory, shared)
+    version = binding['repository_version']
+
+    def verify():
+        repository.check_version(version)
+
+    result = None
+    if not store.exists():
+        if (store.directory/'current.json').exists():
+            if plan_only:
+                return cache.refresh_delta(repository, directory, binding=binding, plan_only=True)
+            store.adopt(binding)
+        else:
+            if plan_only:
+                raise ValueError('Initialize a native cache before previewing a delta')
+            context = repository.context_graph(version)
+            storage = repository.version_storage(version)
+            try:
+                result = store.bootstrap(dict(binding, context=context, storage_file=str(storage),
+                                              repository_version_after=version), verify=verify)
+            finally:
+                storage.unlink(missing_ok=True)
+    if result is None:
+        result = cache.advance_delta(repository, store, binding=binding, plan_only=plan_only)
+    result.pop('base_cf', None)
+    result.update(shared_generation=result.pop('generation'), shared_cache=True)
+    if materialize:
+        result.update(store.materialize(result['shared_generation'], verify))
+    return result

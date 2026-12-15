@@ -1,4 +1,5 @@
 """Update readable metadata type names while retaining proven TypeIds."""
+from frozen_inputs import frozen_bytes
 from collections import defaultdict
 
 import compiled_graph
@@ -24,11 +25,7 @@ def native_binding(record, alias, platform, raw):
     oid = record['id']
     identity = metadata_targets.Target(oid, metadata_identifiers.class_id(kind), record['parent_id'], native.ZERO, record['name'])
     entry = native_references.Entry(identity, raw, frozenset(compiled_graph.features(record)))
-    if section:
-        tables = native_references.tabular_generated_types(entry, kind)
-        pair = tables.get(section[0])
-        return pair[0 if category == 'TabularSection' else 2] if pair is not None else None
-    return native_references.reference_type_id(entry, kind, platform, category)
+    return native_references.reference_type_id(entry, kind, platform, category, *section)
 
 
 def renamed_aliases(pairs, occupied, platform, read):
@@ -247,8 +244,6 @@ def project(before, bindings, source_records, target_records, baseline_files, ta
 def project_covered(data, target, frozen, expected, originals, read, platform):
     import partial_baseline
     import repository_cache
-    from partial_compilation import frozen_file
-
     previous, final, pairs = {}, {}, []
     occupied_paths = {row['definition']['path']: oid for oid, row in target['objects'].items() if row['definition']}
     for oid in data['objects'].keys() & target['objects'].keys():
@@ -265,7 +260,7 @@ def project_covered(data, target, frozen, expected, originals, read, platform):
         raw = expected[path]
         if old_path == path and file['sha256'] == repository_cache.digest(raw):
             continue
-        old_raw = frozen_file(frozen, old_path, file).read_bytes()
+        old_raw = frozen_bytes(frozen, old_path, file)
         before = dict(old, id=oid, parent_id=source['parent_id'], node=partial_baseline.metadata_xml(old_raw, oid))
         after = dict(new, id=oid, parent_id=selected['parent_id'], node=partial_baseline.metadata_xml(raw, oid))
         previous[path] = (oid, old_raw)
@@ -296,7 +291,7 @@ def project_covered(data, target, frozen, expected, originals, read, platform):
             row = data['files'].get(old_path)
             if owner != old_owner or row is None or row['owner_ids'] != [owner]:
                 continue
-            old_raw = frozen_file(frozen, old_path, row).read_bytes()
+            old_raw = frozen_bytes(frozen, old_path, row)
             new_raw = originals[path]
             _, effective = project_file(aliases, old_raw, new_raw, lambda: read(key), managed_form=True)
             if effective != new_raw:

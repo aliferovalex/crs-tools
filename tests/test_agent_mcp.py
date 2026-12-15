@@ -98,9 +98,40 @@ class MCPTests(unittest.TestCase):
         return [json.loads(line) for line in output.getvalue().splitlines()]
 
     def test_catalog_matches_cli_and_disables_writes_by_default(self):
+        status = mcp.tool_definitions()['crs_workspace_status']
+        self.assertTrue(status['annotations']['readOnlyHint'])
+        self.assertEqual(status['inputSchema']['properties']['check_remote'], dict(type='boolean', default=False))
+        self.assertEqual(set(status['inputSchema']['required']), {'profile'})
+        self.assertEqual(set(status['inputSchema']['properties']), agent_cli.ACTIONS['workspace.status'] | {'profile'})
+        init = mcp.tool_definitions()['crs_workspace_init']
+        self.assertEqual(set(init['inputSchema']['required']), {'profile'})
+        request = agent_cli.validate(dict(schema=1, action='workspace.init', profile='demo', params={}))
+        self.assertNotIn('directory', request['params'])
+        with self.assertRaisesRegex(agent_cli.CLIError, 'directory is required'):
+            agent_cli.run_configured(request, dict(limits={}))
         self.assertEqual(set(mcp.tool_definitions(True,True)),
                          {'crs_' + action.replace('.', '_') for action in agent_cli.ACTIONS})
         self.assertNotIn('crs_users_apply', mcp.tool_definitions())
+        for name in ('diff', 'prepare'):
+            tool = mcp.tool_definitions()['crs_workspace_'+name]
+            self.assertEqual(tool['annotations']['readOnlyHint'], name == 'diff')
+            self.assertEqual(set(tool['inputSchema']['properties']), agent_cli.ACTIONS['workspace.'+name] | {'profile'})
+        update = mcp.tool_definitions()['crs_workspace_update']
+        self.assertFalse(update['annotations']['readOnlyHint'])
+        self.assertEqual(set(update['inputSchema']['properties']), agent_cli.ACTIONS['workspace.update'] | {'profile'})
+        self.assertEqual(set(update['inputSchema']['required']), {'profile','task'})
+        create = mcp.tool_definitions()['crs_workspace_create']
+        for action in ('edit', 'close'):
+            tool = mcp.tool_definitions()['crs_workspace_' + action]
+            self.assertEqual(set(tool['inputSchema']['properties']), agent_cli.ACTIONS['workspace.' + action] | {'profile'})
+            self.assertFalse(tool['annotations']['readOnlyHint'])
+            self.assertEqual(tool['annotations']['destructiveHint'], action == 'close')
+        self.assertFalse(create['annotations']['readOnlyHint'])
+        self.assertEqual(set(create['inputSchema']['properties']), agent_cli.ACTIONS['workspace.create'] | {'profile'})
+        self.assertEqual(set(create['inputSchema']['required']), {'profile','task','paths'})
+        self.assertFalse(mcp.tool_definitions()['crs_workspace_refresh']['annotations']['readOnlyHint'])
+        self.assertEqual(set(mcp.tool_definitions()['crs_workspace_refresh']['inputSchema']['properties']),
+                         agent_cli.ACTIONS['workspace.refresh'] | {'profile'})
         self.assertNotIn('crs_changes_commit', mcp.tool_definitions())
         self.assertNotIn('crs_history_label_apply', mcp.tool_definitions())
         self.assertNotIn('crs_history_label_apply', mcp.tool_definitions(True))
@@ -118,6 +149,57 @@ class MCPTests(unittest.TestCase):
             self.assertFalse(tool['inputSchema']['additionalProperties'])
             self.assertIn('profile', tool['inputSchema']['required'])
             self.assertNotIn('password', tool['inputSchema']['properties'])
+
+    def test_workspace_instructions_and_task_parity(self):
+        tools = mcp.tool_definitions()
+        actions = ('workspace.status', *agent_cli.TASK_ACTIONS)
+        for action in ('workspace.instructions', *actions):
+            tool = tools['crs_' + action.replace('.', '_')]
+            self.assertEqual(set(tool['inputSchema']['properties']), agent_cli.ACTIONS[action] | {'profile'})
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp)/'config.json'
+            cfg.write_text(json.dumps(dict(schema=1, environments=dict(demo=dict(configuration='main',
+                git_directory='mirror.git', task_branch_prefix='team/', extensions={})),
+                repositories=dict(main=dict(password_env='DO_NOT_EXPOSE')))), encoding='utf-8')
+            runner = mcp.CLIRunner(cfg, tmp)
+            for mode in ('mcp','cli','both'):
+                reply = runner(dict(schema=1,profile='demo',action='workspace.instructions',params=dict(interface=mode)))
+                self.assertTrue(reply['ok'], reply)
+                text = reply['result']['instructions']
+                self.assertIn('team/', text)
+                self.assertNotIn('DO_NOT_EXPOSE', text)
+                for action in actions:
+                    self.assertEqual('`' + action + '`' in text, mode != 'mcp')
+                    self.assertEqual('`crs_' + action.replace('.', '_') + '`' in text, mode != 'cli')
+            self.assertEqual(list(Path(tmp).iterdir()), [cfg])
+
+    def test_local_task_tools_via_cli(self):
+        from test_environment_snapshot import EnvironmentTests
+        case = EnvironmentTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.task_checkout(['src/cf/Configuration.xml'], tasks_directory=str(case.work/'selected'),
+                           task_branch_prefix='review/')
+        cfg = case.work/'registry.json'
+        cfg.write_text(json.dumps(case.config['document']), encoding='utf-8')
+        with mock.patch.dict(os.environ, USERPROFILE=str(case.work/'elsewhere'), HOME=str(case.work/'elsewhere')):
+            server, output = self.server(mcp.CLIRunner(cfg, case.work))
+            start(server)
+            for i, (action, params) in enumerate((
+                    ('edit', dict(paths=[case.path])), ('status', {}), ('close', {}),
+                    ('close', dict(dry_run=False, expected_task_commit=case.head))), 2):
+                server.receive(request('tools/call', i, name='crs_workspace_' + action,
+                                       arguments=dict(profile='test', task='Update-1', **params)))
+            server.pool.shutdown(wait=True)
+        results = [m['result']['structuredContent'] for m in self.messages(output) if m.get('id', 0) >= 2]
+        self.assertTrue(all(row['ok'] for row in results), results)
+        edit, status, preview, close = [row['result'] for row in results]
+        self.assertIn(case.path, edit['added_files'])
+        self.assertEqual(edit['branch'], 'review/Update-1')
+        self.assertEqual(Path(edit['entry']), case.work/'selected/Update-1')
+        self.assertEqual(status['tasks']['Update-1']['start_commit'], case.head)
+        self.assertFalse(preview['closed'])
+        self.assertTrue(close['closed'])
 
     def test_restore_selection_requires_distinct_object_uuids(self):
         first, second = sorted(str(uuid.uuid4()) for _ in range(2))
@@ -345,6 +427,49 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(response['action'], 'users.apply')
         self.assertEqual(response['error']['code'], 'invalid_request')
         self.assertIn('execute', response['error']['message'])
+
+    def test_workspace_sync_is_read_only_over_tcp(self):
+        from test_label_write import history_response
+        from xml_git import Git
+        depot = str(uuid.uuid4())
+        root = history_response([42], {})
+        next(root.iter('{'+CRS_NS+'}versionID')).set('value', VERSION)
+        replies = {AUTH: (200, crs_reply(f'<crs:info><crs:info><crs:depotID value="{depot}"/>'
+                                        '</crs:info></crs:info>')),
+                   LATEST: (200, crs_reply(f'<crs:verID value="{VERSION}"/>')),
+                   'DevDepot_devDepotVersions': (200, ET.tostring(root, encoding='utf-8'))}
+        with tempfile.TemporaryDirectory() as tmp, repository_socket('tcp', replies) as (url, seen), \
+                mock.patch.dict(os.environ, CRS_MCP_EMPTY_PASSWORD=''):
+            cfg = connection_config(Path(tmp), url)
+            settings = json.loads(cfg.read_bytes())
+            settings['environments'] = dict(review=dict(configuration='lab', extensions={}, git_directory='xml.git'))
+            cfg.write_text(json.dumps(settings), encoding='utf-8')
+            git = Git(Path(tmp) / 'xml.git', 'storage/review')
+            git.initialize()
+            tool = mcp.tool_definitions()['crs_workspace_sync']
+            self.assertFalse(tool['annotations']['readOnlyHint'])
+            self.assertEqual(tool['inputSchema']['properties']['dry_run'], dict(type='boolean', default=True))
+            server, output = self.server(mcp.CLIRunner(cfg, tmp))
+            start(server)
+            server.receive(request('tools/call', 2, name='crs_workspace_sync',
+                                   arguments=dict(profile='review', dry_run=True)))
+            server.pool.shutdown(wait=True)
+            reply = self.messages(output)[-1]['result']['structuredContent']
+            self.assertTrue(reply['ok'], reply)
+            self.assertEqual(reply['result']['counts'], dict(initialize=1))
+            self.assertEqual(reply['result']['components'][0]['number'], 42)
+            server, output = self.server(mcp.CLIRunner(cfg, tmp))
+            start(server)
+            server.receive(request('tools/call', 3, name='crs_workspace_status',
+                                   arguments=dict(profile='review', check_remote=True)))
+            server.pool.shutdown(wait=True)
+            status = self.messages(output)[-1]['result']['structuredContent']
+            self.assertTrue(status['ok'], status)
+            self.assertEqual(status['result']['server']['status'], 'needs_sync')
+            self.assertEqual(status['result']['server']['components'][0]['number'], 42)
+            self.assertIsNotNone(status['result']['server']['checked_at'])
+            self.assertIsNone(git.head())
+            self.assertEqual({call.get('name') for _, call, _ in seen}, {AUTH, LATEST, 'DevDepot_devDepotVersions'})
 
     def test_mcp_connect_uses_python_over_http_and_tcp_with_empty_password(self):
         replies = {AUTH: (200, crs_reply('<crs:ok value="true"/>')),
@@ -1299,7 +1424,8 @@ class MCPTests(unittest.TestCase):
 
     def test_export_historical_cf_checks_version_root_and_destination(self):
         from test_label_write import history_response
-        from test_repository_cache import ROOT as root_id, CHILD, OLD, docs, ibcmd_backend, joined_snapshots, snapshot
+        from test_repository_cache import ROOT as root_id, CHILD, OLD, docs, joined_snapshots, snapshot
+        import cf_records
         from resource_limits import file_digest
 
         stream = CHILD + '.0'
@@ -1351,7 +1477,7 @@ class MCPTests(unittest.TestCase):
             self.assertEqual(responses[2]['result']['sha256'], file_digest(path))
             self.assertEqual(responses[2]['result']['version'], 42)
             self.assertEqual(responses[2]['result']['repository_version'], version_id)
-            records = ibcmd_backend.read_cf(path)
+            records = cf_records.read_cf(path)
             self.assertEqual({key: records[key] for key in (root_id, CHILD, stream)},
                              {root_id: b'old root', CHILD: b'old object', stream: b'old stream'})
             self.assertFalse(any(responses[key]['ok'] for key in (3, 4, 5)))

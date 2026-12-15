@@ -1,6 +1,7 @@
 """Recover a chart's standard ValueType fill through the stock type reader."""
 
 from copy import deepcopy
+from typing import NamedTuple, Optional
 
 import compiled_graph
 import export_coverage
@@ -48,6 +49,21 @@ def is_pattern(node):
     return isinstance(node, list) and len(node) > 1 and native.render(node[0]) == '"Pattern"'
 
 
+class FillProof(NamedTuple):
+    oid: str
+    name: str
+    alternate: Optional[bytes]
+    independent: bool
+
+
+def independent_pattern(pattern):
+    from metadata_type_references import PRIMITIVE_ORDER, native_alternative_key
+
+    return is_pattern(pattern) and all(
+        native_alternative_key(arm) is not None and native.val(arm[0]) in PRIMITIVE_ORDER
+        for arm in pattern[1:])
+
+
 def project(raw, oid):
     if TYPE_DESCRIPTION.encode('ascii') not in raw:
         return None
@@ -68,7 +84,7 @@ def project(raw, oid):
     alternate = None
     if native.render(fill) != native.render(owner_type):
         alternate = splice(raw, text, [*blank, (owner_type.start, owner_type.end, text[fill.start:fill.end])])
-    return projected, (oid, name, alternate)
+    return projected, FillProof(oid, name, alternate, independent_pattern(fill))
 
 
 def restore_xml(raw, oid, name, type_declaration=None):
@@ -103,10 +119,9 @@ def restore_xml(raw, oid, name, type_declaration=None):
 def assemble_bundle(output, path, declared, proof, type_declaration=None):
     from native_export_recovery import output_bytes
 
-    oid, name, alternate = proof
-    if set(declared) != {path} or (alternate is None) != (type_declaration is None):
+    if set(declared) != {path} or (proof.alternate is None) != (type_declaration is None):
         raise ValueError('Recovered characteristic chart output lacks verified type context')
-    return {path: restore_xml(output_bytes(output, path), oid, name, type_declaration)}
+    return {path: restore_xml(output_bytes(output, path), proof.oid, proof.name, type_declaration)}
 
 
 def fill_changed(before, after):

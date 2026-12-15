@@ -19,6 +19,85 @@ OID=str(uuid.uuid4()); ZERO=str(uuid.UUID(int=0))
 class AgentCLITests(unittest.TestCase):
     def request(self, action, **params):return dict(schema=1,action=action,profile='lab',params=params)
 
+    def test_sync_defaults_to_preview_and_rejects_ambiguous_values_and_endpoints(self):
+        self.assertIs(cli.validate(self.request('workspace.sync'))['params']['dry_run'], True)
+        explicit = self.request('workspace.sync', dry_run=False, expected_commit='a' * 40)
+        self.assertIs(cli.validate(explicit)['params']['dry_run'], False)
+        for params in (dict(expected_commit='HEAD'), dict(dry_run=1), dict(dry_run='true'), dict(dry_run=0),
+                       dict(url='tcp://localhost:1542/other'), dict(execute=True)):
+            with self.assertRaises(cli.CLIError):
+                cli.validate(self.request('workspace.sync', **params))
+
+    def test_sync_reads_version_list_only_for_unknown_revision_and_detects_races(self):
+        import agent_sync
+        from repository_history import HistoryStateError
+        session = mock.Mock()
+        newer = str(uuid.uuid4())
+        prior = dict(repository_id=str(uuid.uuid4()), number=6, repository_version=OID)
+        with mock.patch('repository_history.History') as history:
+            h = history.return_value
+            h.repository.repository_id.return_value = prior['repository_id']
+            session.version.return_value = OID
+            self.assertEqual(agent_sync.read_head(session, 'unused', prior), prior)
+            h.versions.assert_not_called()
+            session.version.return_value = newer
+            h.versions.return_value = [dict(number=7, id=newer), dict(number=6, id=OID)]
+            self.assertEqual(agent_sync.read_head(session, 'unused', prior)['number'], 7)
+            h.versions.assert_called_once_with(include_file=False)
+            h.versions.return_value.pop()
+            with self.assertRaises(HistoryStateError):
+                agent_sync.read_head(session, 'unused', prior)
+            session.version.side_effect = [OID, newer]
+            with self.assertRaises(HistoryStateError):
+                agent_sync.read_head(session, 'unused', prior)
+
+    def test_workspace_refresh_requires_a_new_cfe_output(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder=Path(temporary)
+            source,output=folder/'source.cfe',folder/'target.cfe'
+            source.touch()
+            request=cli.validate(self.request('workspace.refresh',base_cfe=str(source),output_file=str(output)))
+            self.assertEqual(request['params']['output_file'],str(output.resolve()))
+            self.assertTrue(cli.python_repository_action(request['action']))
+            with self.assertRaisesRegex(cli.CLIError,'new CFE file'):
+                cli.validate(self.request('workspace.refresh',base_cfe=str(source),output_file=str(source)))
+            with self.assertRaisesRegex(cli.CLIError,'existing native version archive'):
+                cli.validate(self.request('workspace.refresh',base_cfe=str(source),output_file=str(output),
+                                          source_archive=str(folder/'missing.bin')))
+
+    def test_workspace_refresh_validates_cf_cache_request(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary)
+            (source/'current.json').touch()
+            request = cli.validate(self.request('workspace.refresh', source_cache=str(source), plan_only=True))
+            self.assertEqual(request['params'], dict(source_cache=str(source.resolve()), plan_only=True))
+            with self.assertRaisesRegex(cli.CLIError, 'cannot be combined'):
+                cli.validate(self.request('workspace.refresh', source_cache=str(source), base_cfe='source.cfe'))
+            with self.assertRaisesRegex(cli.CLIError, 'must be boolean'):
+                cli.validate(self.request('workspace.refresh', source_cache=str(source), plan_only='true'))
+
+    def test_shared_native_refresh_profile_and_explicit_materialization(self):
+        sys.path.insert(0,str(cli.SERIALIZATION))
+        import shared_native
+        from repository_connection import RepositorySession
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(RepositorySession,'authenticate'), \
+                mock.patch.dict(os.environ, CRS_PREPARE_TEST_PASSWORD=''):
+            path = Path(temporary)/'config.json'
+            profile=dict(url='tcp://localhost:1542/Test', platform='8.5.1.1529',
+                         username='reader', password_env='CRS_PREPARE_TEST_PASSWORD',
+                         cache_directory='test', shared_native_directory='pool')
+            path.write_text(json.dumps(dict(schema=1,repositories=dict(demo=profile))))
+            request=cli.validate(self.request('workspace.refresh',materialize_cf=True))
+            config=cli.configuration(path,'demo','workspace.refresh',request['params'])
+            with mock.patch.object(shared_native,'refresh',return_value={'assembled':True}) as refresh:
+                self.assertTrue(cli.backend(request,config)['assembled'])
+                refresh.assert_called_once_with(mock.ANY,str((path.parent/'test').resolve()),
+                                                 str((path.parent/'pool').resolve()),plan_only=False,materialize=True)
+            for params in (dict(materialize_cf=1),dict(materialize_cf=True,plan_only=True),
+                           dict(materialize_cf=True,source_cache='another')):
+                with self.assertRaises(cli.CLIError):
+                    cli.validate(self.request('workspace.refresh',**params))
+
     def test_historical_object_restore_rejects_changes_outside_the_selected_object(self):
         sys.path.insert(0,str(cli.SERIALIZATION))
         import agent_object
@@ -162,6 +241,17 @@ class AgentCLITests(unittest.TestCase):
                        dict(baseline_id='a'*32,object_ids=[OID,OID])):
             with self.assertRaises(cli.CLIError):cli.validate(self.request('workspace.materialize',**params))
 
+    def test_source_selection_is_internal(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary)
+            working=root/'xml';working.mkdir()
+            options=dict(directory=str(working),output_directory=str(root/'review'),native_source='repository')
+            with self.assertRaises(cli.CLIError):
+                cli.validate(self.request('changes.prepare',**options))
+            import agent_mcp
+            properties = agent_mcp.tool_definitions()['crs_changes_prepare']['inputSchema']['properties']
+            self.assertNotIn('native_source', properties)
+
     def test_form_cf_is_an_explicit_file_outside_the_xml_tree(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary)
@@ -276,6 +366,91 @@ class AgentCLITests(unittest.TestCase):
             for output in (folder,folder/'nested'):
                 with self.assertRaises(cli.CLIError):cli.validate(self.request('changes.prepare',directory=str(folder),output_directory=str(output)))
 
+    def test_complete_review_compares_a_swapped_module_to_its_own_source(self):
+        import hashlib
+        sys.path.insert(0,str(cli.SERIALIZATION))
+        import configuration_export as export
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);left=root/'before';right=root/'after';out=root/'out'
+            for directory in (left,right,out):directory.mkdir()
+            a,b='first.bsl','second.bsl'
+            (left/a).write_bytes(b'first\n')
+            (left/b).write_bytes(b'second\n')
+            (right/a).write_bytes(b'second\n')
+            (right/b).write_bytes(b'second\n')
+            result=cli.enrich(self.request('changes.prepare',directory=str(right),output_directory=str(out)),
+                dict(has_changes=True,baseline_directory=str(left),plan=dict(renamed_paths={a:b,b:a},
+                    target_fingerprint=export.fingerprint(export.index_files(right)),
+                    baseline_fingerprint=export.fingerprint(export.index_files(left)))),{})
+            first,second=result['files']
+            self.assertEqual((first['action'],first['previous_path'],first['content_changed']),('rename',b,False))
+            self.assertEqual((second['action'],second['previous_path'],second['content_changed']),('rename',a,True))
+            diff=(out/'plan.diff').read_bytes()
+            self.assertEqual(hashlib.sha256(diff).hexdigest(),result['diff_sha256'])
+            self.assertIn(b'--- before/first.bsl\n+++ after/second.bsl\n',diff)
+            self.assertIn(b'-first\n+second\n',diff)
+            self.assertNotIn(b'Empty file',diff)
+
+    def test_complete_review_replaces_a_deleted_binary_with_an_edited_move(self):
+        sys.path.insert(0,str(cli.SERIALIZATION))
+        import agent_reports as reports
+        with tempfile.TemporaryDirectory() as temporary:
+            folder=Path(temporary)
+            before={'a.bin':b'\x00a','b.bin':b'\x00b'}
+            result=reports.complete_diff(folder,before,{'b.bin':before['b.bin']},moves={'a.bin':'b.bin'})
+            deleted,moved=result['files']
+            self.assertEqual((deleted['path'],deleted['action']),('b.bin','delete'))
+            self.assertEqual((moved['previous_path'],moved['path'],moved['action']),('a.bin','b.bin','rename'))
+            self.assertTrue(moved['content_changed'])
+            self.assertTrue(moved['binary'])
+            diff=(folder/'plan.diff').read_bytes()
+            self.assertIn(b'Binary file b.bin delete',diff)
+            self.assertIn(b'Binary file b.bin modify',diff)
+            self.assertNotIn(b'\x00',diff)
+
+    def test_complete_review_shows_both_sides_of_an_identical_module_replacement(self):
+        sys.path.insert(0,str(cli.SERIALIZATION))
+        import configuration_export as export
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);left=root/'before';right=root/'after';out=root/'out'
+            name='Catalogs/Owner/Commands/Example/Ext/CommandModule.bsl'
+            out.mkdir()
+            for directory in (left,right):
+                (directory/name).parent.mkdir(parents=True)
+                (directory/name).write_bytes(b'// same\n')
+            result=cli.enrich(self.request('changes.prepare',directory=str(right),output_directory=str(out)),
+                dict(has_changes=True,baseline_directory=str(left),plan=dict(replaced_paths=[name],
+                    target_fingerprint=export.fingerprint(export.index_files(right)),
+                    baseline_fingerprint=export.fingerprint(export.index_files(left)))),{})
+            self.assertEqual([(row['path'],row['action']) for row in result['files']],[(name,'delete'),(name,'create')])
+            self.assertIn(b'-// same\n',(out/'plan.diff').read_bytes())
+            self.assertIn(b'+// same\n',(out/'plan.diff').read_bytes())
+
+    def test_native_notes_follow_complete_stream_outputs_and_actual_move_origins(self):
+        sys.path.insert(0,str(cli.SERIALIZATION))
+        import agent_reports as reports
+        with tempfile.TemporaryDirectory() as temporary:
+            folder=Path(temporary)
+            before={'a.txt':b'first','b.txt':b'second','c.txt':b'stable','d.txt':b'before'}
+            after={'b.txt':b'first','c.txt':b'stable','d.txt':b'after'}
+            report=reports.complete_diff(folder,before,after,moves={'a.txt':'b.txt'},
+                native_outputs={'moved':['b.txt'],'bundle':['c.txt','d.txt']})
+            self.assertEqual([row['native_record'] for row in report['files'] if 'native_record' in row],['moved'])
+            self.assertEqual([(row['action'],row['path']) for row in report['files']],
+                             [('delete','b.txt'),('rename','b.txt'),('modify','d.txt')])
+            self.assertFalse(report['files'][1]['content_changed'])
+            self.assertNotIn('native_record',report['files'][0])
+
+    def test_complete_review_rejects_missing_or_ambiguous_origins(self):
+        sys.path.insert(0,str(cli.SERIALIZATION))
+        import agent_reports as reports
+        with tempfile.TemporaryDirectory() as temporary:
+            folder=Path(temporary)
+            for moves in ({'a':'c','b':'c'},{'missing':'c'}):
+                with self.assertRaisesRegex(ValueError,'verified file moves'):
+                    reports.complete_diff(folder,{'a':b'a','b':b'b'},{'c':b'b'},moves=moves)
+                self.assertFalse((folder/'plan.diff').exists())
+
     def test_complete_review_spills_a_large_diff_with_one_shared_preview_budget(self):
         sys.path.insert(0,str(cli.SERIALIZATION))
         import agent_reports as reports
@@ -374,7 +549,7 @@ class AgentCLITests(unittest.TestCase):
 
     def test_disk_space_preparation_error_has_a_safe_public_message(self):
         sys.path.insert(0,str(cli.SERIALIZATION))
-        import agent_preparation
+        import repository_baseline
         from repository_connection import RepositorySession
         with tempfile.TemporaryDirectory() as temporary, mock.patch.object(RepositorySession,'authenticate'), \
                 mock.patch.dict(os.environ, CRS_PREPARE_TEST_PASSWORD=''):
@@ -383,16 +558,33 @@ class AgentCLITests(unittest.TestCase):
             for error in (ValueError('Insufficient disk space for decoded storage: PRIVATE'),
                           OSError(errno.ENOSPC,'Failed to write PRIVATE')):
                 with self.subTest(error=type(error).__name__), \
-                        mock.patch.object(agent_preparation,'initialize',side_effect=error):
+                        mock.patch.object(repository_baseline,'initialize_workspace',side_effect=error):
                     with self.assertRaises(cli.CLIError) as caught:
                         cli.backend(self.request('workspace.init',directory=temporary),config)
                     self.assertEqual(caught.exception.code,'insufficient_disk_space')
                     self.assertIn('Insufficient disk space',str(caught.exception))
                     self.assertNotIn('PRIVATE',str(caught.exception))
 
+    def test_workspace_init_distinguishes_local_conflict_from_unsupported_delta(self):
+        sys.path.insert(0,str(cli.SERIALIZATION))
+        import repository_baseline, partial_delta, partial_refresh
+        from repository_connection import RepositorySession
+        config=dict(url='tcp://localhost:1542/Test', platform='8.5.1.1529', cache_directory='test',
+                    username='reader', password_env='CRS_PREPARE_TEST_PASSWORD')
+        errors=[(partial_refresh.WorkspaceConflict(['Ext/Module.bsl']), 'workspace_conflict', 'Ext/Module.bsl'),
+                (partial_delta.UnsupportedDelta('Native body changed'), 'workspace_delta_unsupported', 'Native body')]
+        for error, code, detail in errors:
+            with self.subTest(code=code), mock.patch.object(RepositorySession,'authenticate'), \
+                    mock.patch.dict(os.environ, CRS_PREPARE_TEST_PASSWORD=''), \
+                    mock.patch.object(repository_baseline,'initialize_workspace',side_effect=error):
+                with self.assertRaises(cli.CLIError) as caught:
+                    cli.backend(self.request('workspace.init',directory='working',allow_partial=True),config)
+                self.assertEqual(caught.exception.code,code)
+                self.assertIn(detail,str(caught.exception))
+
     def test_workspace_init_reuse_skips_graph_and_compiler(self):
         sys.path.insert(0, str(cli.SERIALIZATION))
-        import agent_preparation
+        import repository_baseline
         import ibcmd_runtime
 
         repository = mock.Mock()
@@ -402,9 +594,9 @@ class AgentCLITests(unittest.TestCase):
         repository.repository_id.return_value = str(uuid.uuid4())
         baseline = dict(reused=True, baseline_id='a'*32)
         with tempfile.TemporaryDirectory() as temporary, \
-                mock.patch.object(agent_preparation.repository_baseline, 'reuse_current', return_value=baseline), \
+                mock.patch.object(repository_baseline, 'reuse_current', return_value=baseline), \
                 mock.patch.object(ibcmd_runtime, 'require') as require:
-            result = agent_preparation.initialize(repository, dict(directory=temporary), dict(cache_directory=temporary))
+            result = repository_baseline.initialize_workspace(repository, dict(directory=temporary), dict(cache_directory=temporary))
         self.assertTrue(result['reused'])
         self.assertEqual(result['baseline_id'], baseline['baseline_id'])
         repository.check_version.assert_called_once_with(version)
@@ -413,7 +605,8 @@ class AgentCLITests(unittest.TestCase):
 
     def test_workspace_init_uses_existing_export_path_for_new_baseline(self):
         sys.path.insert(0, str(cli.SERIALIZATION))
-        import agent_preparation
+        import repository_baseline
+        import repository_cache
         import ibcmd_runtime
 
         repository = mock.Mock()
@@ -422,20 +615,62 @@ class AgentCLITests(unittest.TestCase):
         repository.session.platform = '8.3.27.1936'
         repository.repository_id.return_value = str(uuid.uuid4())
         with tempfile.TemporaryDirectory() as temporary, \
-                mock.patch.object(agent_preparation.repository_baseline, 'reuse_current', return_value=None), \
+                mock.patch.object(repository_baseline, 'reuse_current', return_value=None), \
                 mock.patch.object(ibcmd_runtime, 'require') as require, \
-                mock.patch.object(agent_preparation, 'refresh_cache', return_value=(None, {'generation': 'b'*32}, None)) as refresh, \
-                mock.patch.object(agent_preparation.repository_baseline, 'initialize',
+                mock.patch.object(repository_cache, 'refresh', return_value=(None, {'generation': 'b'*32}, None)) as refresh, \
+                mock.patch.object(repository_baseline, 'initialize',
                                   return_value={'baseline_id': 'a'*32}) as export:
             config = dict(cache_directory=temporary, ibcmd='compiler')
-            result = agent_preparation.initialize(repository, dict(directory=temporary, allow_partial=True), config)
+            result = repository_baseline.initialize_workspace(repository, dict(directory=temporary, allow_partial=True), config)
         self.assertFalse(result['reused'])
         require.assert_called_once_with('compiler')
-        refresh.assert_called_once_with(repository, config, binding=dict(repository_version=version,
+        refresh.assert_called_once_with(repository, temporary, binding=dict(repository_version=version,
             repository_id=repository.repository_id.return_value, platform=repository.session.platform))
         repository.check_version.assert_called_once_with(version)
         self.assertTrue(export.call_args.args[0]['allow_partial'])
         self.assertEqual(export.call_args.args[0]['generation'], 'b'*32)
+
+    def test_workspace_init_refreshes_existing_cache_by_delta_in_both_modes(self):
+        sys.path.insert(0, str(cli.SERIALIZATION))
+        import repository_baseline
+        import repository_cache
+        import ibcmd_runtime
+
+        repository = mock.Mock()
+        binding = dict(repository_version=str(uuid.uuid4()), repository_id=str(uuid.uuid4()),
+                       platform='8.5.1.1529')
+        repository.session.version.return_value = binding['repository_version']
+        repository.repository_id.return_value = binding['repository_id']
+        repository.session.platform = binding['platform']
+        with tempfile.TemporaryDirectory() as temporary, \
+                mock.patch.object(repository_baseline,'reuse_current',return_value=None), \
+                mock.patch.object(ibcmd_runtime,'require'), \
+                mock.patch.object(repository_cache,'refresh') as full_refresh, \
+                mock.patch.object(repository_cache,'refresh_delta',
+                                  return_value={'generation':'b'*32}) as delta, \
+                mock.patch.object(repository_baseline,'initialize',
+                                  return_value={'baseline_id':'a'*32}) as export:
+            path = Path(temporary).resolve()
+            (path/'current.json').touch()
+            config = dict(cache_directory=temporary, ibcmd='compiler')
+            for allow_partial in (False, True):
+                result = repository_baseline.initialize_workspace(
+                    repository, dict(directory=temporary, allow_partial=allow_partial), config)
+                self.assertFalse(result['reused'])
+                delta.assert_called_with(repository,path,binding=binding)
+                self.assertEqual(export.call_args.args[0]['generation'],'b'*32)
+                self.assertEqual(export.call_args.args[0]['allow_partial'],allow_partial)
+            delta.side_effect=ValueError('Cache base revision is absent')
+            export.reset_mock()
+            with self.assertRaisesRegex(ValueError,'Cache base revision is absent'):
+                repository_baseline.initialize_workspace(repository, dict(directory=temporary), config)
+            export.assert_not_called()
+            full_refresh.assert_not_called()
+            with mock.patch('shared_native.refresh', return_value={'generation':'c'*32}) as shared:
+                repository_baseline.initialize_workspace(repository, dict(directory=temporary),
+                                                         dict(config, shared_native_directory='pool'))
+                shared.assert_called_once_with(repository,path,'pool',binding=binding,materialize=True)
+                self.assertEqual(export.call_args.args[0]['generation'],'c'*32)
 
     def test_help_and_invalid_input_are_single_json_from_any_working_directory(self):
         with tempfile.TemporaryDirectory() as temporary:

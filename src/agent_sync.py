@@ -1,0 +1,270 @@
+"""Preview and publish a registered environment using read-only depot access."""
+from collections import Counter
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import environment_snapshot as snapshot
+import environment_resume
+from xml_git import Git
+import agent_environment
+
+
+def read_head(session, folder, prior):
+    """Use only depot information, current version and (when needed) version headers."""
+    from repository_history import History, HistoryStateError, version_identities
+    history = History(session, folder)
+    repository = history.repository.repository_id()
+    version = session.version()
+    snapshot.snapshot_id(repository)
+    snapshot.snapshot_id(version)
+    if prior and prior['repository_id'] == repository and prior['repository_version'] == version:
+        number = prior['number']
+    else:
+        versions = history.versions(include_file=False)
+        number = max((v['number'] for v in versions), default=0)
+        ids = version_identities(versions, last=number)
+        if ids.get(number) != version or list(ids.values()).count(version) != 1:
+            raise HistoryStateError('Inconsistent repository head')
+        if prior and prior['repository_id'] == repository:
+            if ids.get(prior['number']) != prior['repository_version']:
+                raise HistoryStateError('Snapshot revision missing or replaced', 'history_diverged')
+    if session.version() != version:
+        raise HistoryStateError('Repository advanced during preview')
+    return dict(repository_id=repository, repository_version=version, number=number)
+
+
+def preview(config, probe, error_type):
+    environment = config['environment']
+    git, head, previous = agent_environment.local_snapshot(config)
+    components = config['components']
+    rows = []
+    for path in sorted(components.keys() | previous.keys()):
+        profile = components.get(path)
+        old = previous.get(path)
+        row = dict(path=path, profile=profile, action='blocked',
+                   kind='cf' if path == 'src/cf' else 'cfe',
+                   previous_number=old['number'] if old else None,
+                   previous_coverage=old['coverage'] if old else None)
+        rows.append(row)
+        if profile is None:
+            row['reason'] = 'unresolved_source' if path in components else 'unregistered_component'
+            continue
+        try:
+            row.update(probe(profile, old))
+        except error_type as error:
+            row['reason'] = error.code
+            continue
+        row['action'] = agent_environment.component_action(row, old, config['document']['repositories'][profile])
+    identities = Counter(row['repository_id'] for row in rows if 'repository_id' in row)
+    for row in rows:
+        if identities[row.get('repository_id')] > 1:
+            row.update(action='blocked', reason='duplicate_repository')
+    if git.head() != head:
+        raise ValueError('Snapshot branch changed during preview')
+    counts = Counter(row['action'] for row in rows)
+    return dict(environment=environment, branch=git.source_branch, commit=head, dry_run=True,
+                ready=not counts['blocked'], counts=dict(counts), components=rows)
+
+
+def synchronize(config, params, probe, export, error_type, *, prepare_main=None):
+    plan = checked_plan(config, params, probe, error_type)
+    if params.get('dry_run', True) is not False:
+        return plan
+    if prepare_main:
+        config = dict(config, required_baseline=prepare_main(plan['components'][0]))
+    return publish_plan(config, plan, probe, export, error_type)
+
+
+def checked_plan(config, params, probe, error_type):
+    plan = preview(config, probe, error_type)
+    if params.get('dry_run', True) is not False:
+        return plan
+    expected = plan['commit']
+    if 'expected_commit' in params and params['expected_commit'] != expected:
+        raise error_type('workspace_conflict', 'Snapshot branch differs from expected_commit')
+    if not plan['ready']:
+        blocked = ', '.join(r['path'] + ' (' + r['reason'] + ')' for r in plan['components']
+                            if r['action'] == 'blocked')
+        raise error_type('workspace_conflict', 'Synchronization blocked: ' + blocked)
+    return plan
+
+
+def _export_component(config, exports, row, old, export, error_type):
+    path = row['path']
+    target = dict(row, prior=old) if path == 'src/cf' and old else row
+    try:
+        with TemporaryDirectory(prefix='crs-sync-') as temp:
+            source, proof = export(target, Path(temp))
+            stage = snapshot.import_tree
+            if path == 'src/cf' and config.get('source_directory'):
+                import environment_sources
+                stage = environment_sources.delta_stage(old, source)
+            return exports.save(row, source, proof, old, stage), proof
+    except error_type as exc:
+        raise error_type(exc.code, path + ': ' + str(exc)) from exc
+    except ValueError as exc:
+        raise error_type('workspace_conflict', path + ': ' + str(exc)) from exc
+
+
+def publish_plan(config, plan, probe, export, error_type):
+    expected = plan['commit']
+    pin = config.get('required_baseline')
+    if pin and any(plan['components'][0][k] != pin[k] for k in ('repository_id', 'repository_version')):
+        raise error_type('workspace_conflict', 'Main configuration advanced after initialization')
+    git = Git(config['git_directory'], plan['branch'])
+    old = snapshot.read_snapshot(git, expected, plan['environment'])
+    exports = environment_resume.Exports(git, config, expected)
+    sources = []
+    resumed = []
+
+    def recheck():
+        for row in plan['components']:
+            live = probe(row['profile'], row)
+            if any(row[key] != live[key] for key in ('repository_id', 'repository_version', 'number')):
+                raise error_type('workspace_conflict', 'Source changed during export: ' + row['path'])
+
+    for row in plan['components']:
+        path = row['path']
+        if row['action'] == 'reuse':
+            previous = dict(old[path])
+            previous.pop('tree')
+            source = (previous, None, None)
+        else:
+            saved = exports.restore(row)
+            if saved is None:
+                source, proof = _export_component(config, exports, row, old.get(path), export, error_type)
+            else:
+                source, proof = saved
+                resumed.append(path)
+            if proof:
+                row['verification'] = proof
+        meta = source[0]
+        row.update(files=meta['files'], coverage=meta['coverage'])
+        sources.append(source)
+    commit = snapshot.publish(git, plan['environment'], sources, expected=expected, recheck=recheck)
+    exports.finish()
+    return dict(plan, dry_run=False, previous_commit=expected, commit=commit, changed=expected != commit,
+                resumed_components=resumed)
+
+
+def finish_workspace(config, result, baseline_id, ready):
+    deferred = dict(status='deferred', reason='workspace_not_ready', removed=0)
+    if config.get('auto_remove_previous_cf'):
+        import cf_retention
+        result['cf_cleanup'] = cf_retention.finish(config, baseline_id) if ready else deferred.copy()
+        result['cf_cleanup'].setdefault('bytes_removed', 0)
+    if config.get('xml_compact_interval'):
+        import xml_retention
+        result['xml_cleanup'] = xml_retention.finish(config, baseline_id) if ready else deferred
+
+
+def _sync_baseline(main, target, initialize):
+    """Direct sync can reuse a matching active generation without reading the CF."""
+    import repository_baseline
+    import repository_cache
+    cache = Path(main['cache_directory'])
+    if not (cache / 'baseline.json').is_file():
+        return initialize(dict(allow_partial=True))
+    prior = repository_baseline.header(cache)
+    if (target['action'] == 'reuse' and prior['platform'] == main['platform']
+            and all(prior[k] == target[k] for k in ('repository_id', 'repository_version'))):
+        generation = prior['cache_generation']
+        if (repository_cache.Cache(cache).index_checksum(generation)
+                and (cache/'generations'/generation/'base.cf').is_file()):
+            return prior
+    options = dict(allow_partial=prior.get('kind') == 'partial')
+    if prior.get('working_directory'):
+        options['directory'] = prior['working_directory']
+    return initialize(options)
+
+
+def run(config, params, resolve, dispatch, error_type, *, main=None, init_request=None):
+    """One checked plan, from component heads through projection and retention."""
+    import environment_sources
+    import resource_limits
+
+    managed = bool(config.get('source_directory')) and params.get('dry_run', True) is False
+    profile = config['components']['src/cf']
+
+    def invoke(name, **args):
+        target = args.get('target')
+        if target and target['kind'] == 'cf':
+            settings = dict(main or resolve(name, 'workspace.init'), shared_sources=managed)
+        else:
+            settings = resolve(name, 'connect')
+            if target:
+                if not settings.get('designer') or not Path(settings['designer']).is_file():
+                    raise error_type('configuration_error', 'CFE sync requires runtime.designer')
+                settings.setdefault('compiler_timeout_seconds', 420)
+        with resource_limits.scope(settings['limits']):
+            return dispatch(dict(action='workspace.sync', profile=name, params=args), settings)
+
+    def probe(name, prior):
+        return invoke(name, prior=prior)
+
+    def export(row, folder):
+        return invoke(row['profile'], target=row, folder=folder)
+
+    def prepare_main(target):
+        nonlocal baseline, stage
+        stage = 'baseline'
+
+        def initialize(options):
+            request = init_request or dict(action='workspace.init', profile=profile, params=options)
+            with resource_limits.scope(main['limits']):
+                return dispatch(request, dict(main, expected_workspace_head=target))
+
+        baseline = initialize(init_request['params']) if init_request else _sync_baseline(main, target, initialize)
+        stage = 'git'
+        return baseline
+
+    baseline = None
+    stage = 'preview'
+    try:
+        if managed:
+            main = main or resolve(profile, 'workspace.init')
+            environment_sources.validate(config, main)
+        linked = managed and main.get('environment_sync', {}).get('environment') == config['environment']
+        result = synchronize(config, params, probe, export, error_type,
+                             prepare_main=prepare_main if init_request is not None or linked else None)
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        error = exc if isinstance(exc, error_type) else error_type(
+            'workspace_conflict', 'Cannot verify the workspace at stage ' + stage)
+        if baseline is None or init_request is None:
+            if error is exc:
+                raise
+            raise error from exc
+        result = dict(status='failed', ready=False, code=error.code, error=str(error), failed_stage=stage)
+
+    if managed and result['ready']:
+        try:
+            pinned = dict(config, required_baseline=baseline) if baseline else config
+            result['sources'] = environment_sources.refresh(pinned, main, result)
+            result['status'] = 'ready'
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            failed = 'rlm' if result.get('rlm', {}).get('status') == 'failed' else 'sources'
+            result.update(status='failed', ready=False, failed_stage=failed,
+                          error=str(exc) if isinstance(exc, ValueError) else type(exc).__name__)
+
+    if init_request is not None:
+        baseline['sync'] = result
+        return finish_initialization(main, baseline)
+    if managed:
+        finish_workspace(main, result, result.get('sources', {}).get('baseline_id'), result['ready'])
+    return result
+
+
+def finish_initialization(main, baseline):
+    sync = baseline.get('sync', {})
+    ready = sync.get('ready', True)
+    if main.get('rlm'):
+        if 'rlm' in sync:
+            baseline['rlm'] = sync['rlm']
+        elif ready:
+            import rlm_workspace
+            baseline['rlm'] = rlm_workspace.refresh(main, baseline)
+        else:
+            baseline['rlm'] = dict(status='skipped', reason='environment_sync_failed')
+        ready = ready and baseline['rlm']['status'] == 'ready'
+    finish_workspace(main, baseline, baseline.get('baseline_id'), ready)
+    return baseline

@@ -13,7 +13,7 @@ from test_predefined_references import reference_request
 import compiled_graph as graph
 import compiled_metadata as compiled
 import external_data
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import metadata_references as references
 import metadata_type_references
 import metadata_context
@@ -429,8 +429,8 @@ class PlanPredefinedTests(unittest.TestCase):
         account_bytes=(Path(basis['manifest_file']).parent/'xml'/account_path).read_bytes()
         review_file=Path(compiled['review_file'])
         self.assertEqual((review_file.parent/'submitted'/account_path).read_bytes(),account_bytes)
-        before,_=ibcmd_backend.record_fingerprints(source)
-        after,_=ibcmd_backend.record_fingerprints(compiled['compiled_cf'])
+        before,_=cf_records.record_fingerprints(source)
+        after,_=cf_records.record_fingerprints(compiled['compiled_cf'])
         self.assertEqual(before.keys(),after.keys())
         for key in before.keys()-{account_stream,provider_stream,'versions'}:
             self.assertEqual(before[key],after[key],key)

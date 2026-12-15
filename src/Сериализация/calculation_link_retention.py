@@ -128,25 +128,24 @@ def stored_workspace_routes(data, plan, changed_paths):
 def donor_creations(donor, routes):
     """Select new plans declared by the donor, leaving other plans to ibcmd."""
     if not routes:return {}
-    import ibcmd_backend
+    import cf_records
     import repository_cache
 
-    versions=repository_cache.versions(ibcmd_backend.read_records(donor,{'versions'})['versions'])
+    versions=repository_cache.versions(cf_records.read_records(donor,{'versions'})['versions'])
     return {key:route for key,route in routes.items() if key in versions or route['owner_id'] in versions}
 
 
 def read_supplied_resources(donor, root_id, routes, read_body, *, creation_platform=None):
     """Bind each resource to its plan body and parse every native link."""
-    import ibcmd_backend
+    import cf_records
     import repository_cache
 
     owners={route['owner_id'] for route in routes.values()}
     bodies=read_body(owners)
     needed=owners|routes.keys()|{'root','versions'}
     if creation_platform is not None:needed.add(root_id)
-    supplied=ibcmd_backend.read_records(donor,needed)
-    if str(ibcmd_backend.root_identity(supplied['root']))!=root_id:
-        raise ValueError('resource_cf belongs to another configuration root')
+    supplied=cf_records.read_records(donor,needed)
+    cf_records.require_resource_root(supplied['root'],root_id)
     bom=b'\xef\xbb\xbf'
     versions=repository_cache.versions(supplied['versions'])
     if not routes.keys()<=versions.keys():raise ValueError('resource_cf omitted a selected resource version')

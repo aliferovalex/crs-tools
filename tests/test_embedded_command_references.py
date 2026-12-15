@@ -11,7 +11,7 @@ from test_partial_structure_preparation import packet_objects
 from test_web_services import Q, register
 from test_ws_reference import write
 import configuration_export
-import ibcmd_backend
+import cf_records
 import native_resource_references
 import repository_cache
 import role_rights_native
@@ -196,7 +196,7 @@ class EmbeddedCommandReferenceTests(unittest.TestCase):
         self.assertEqual(set(packet), {owner, interface_owner, role})
         self.assertEqual(set(compiled['projected_reference_files']), {RIGHTS, interface})
         self.assertEqual(role_rights_native.file_references(packet[role][2][role+'.0']), {command})
-        self.assertEqual(ibcmd_backend.read_records(compiled['compiled_cf'], {command+'.2'})[command+'.2'], original_stream)
+        self.assertEqual(cf_records.read_records(compiled['compiled_cf'], {command+'.2'})[command+'.2'], original_stream)
         model.model.advance(dto, compiled)
         self.assertIn(new.encode(), rights.read_bytes())
         self.assertIn(new.encode(), ui.read_bytes())

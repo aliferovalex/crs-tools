@@ -19,11 +19,13 @@ from xml.etree import ElementTree as E
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/'src'),str(ROOT/'src'/'Сериализация')]
+import cf_records
 import agent_cli as cli
 from agent_mcp import PROTOCOL
 from agent_preparation import publish_packet
 import commit_artifacts as api
 import commit_execution
+import commit_graph_check
 import commit_inspection
 import commit_journal
 import compiled_metadata
@@ -60,7 +62,7 @@ class ReorderedLanguageTests(unittest.TestCase):
 
         def validate(target, proof):
             packet = dict(descriptions=[target], requested=[target], verification=[proof], removed_ids=[])
-            commit_execution._validate_descriptions(packet, {CHILD: source})
+            commit_graph_check.validate_descriptions(packet, {CHILD: source})
 
         validate(target, proof)
         for invalid, evidence in ((dict(target, pos=0), dict(proof, position=0)),
@@ -77,7 +79,7 @@ def artifact(folder,url='tcp://127.0.0.1:1/test',*,relations=None):
     try:
         compiled={}
         def overlay(compiler,*args):
-            reply=case.overlay(compiler,*args);compiled.update(module_tests.ibcmd_backend.read_fragment(args[3]));return reply
+            reply=case.overlay(compiler,*args);compiled.update(cf_records.read_fragment(args[3]));return reply
         if relations is not None:
             case.saved[0][14]=[s.atom(len(relations)),*(s.atom(key) for key in relations),
                                *(s.atom(value) for value in relations.values())]
@@ -140,6 +142,73 @@ class ArtifactTests(unittest.TestCase):
 
     def plan(self,**kwargs):return api.make_plan(dict(prepared_directory=str(self.prepared),comment='Synthetic commit',**kwargs),self.config,lambda *_:self.probe)
     def execute(self,plan,runner):return api.execute(dict(plan_file=plan['plan_file'],approved_plan_sha256=plan['plan_sha256'],execute=True),self.config,runner)
+
+    def test_request_must_match_written_descriptors_before_publication_or_inspection(self):
+        path = self.prepared/'prepared.json'
+        original = api.unseal(path)
+        row = original['packet']['requested'][0]
+        mutations = {'class_id': OTHER, 'parent_id': CHILD, 'owner_id': OTHER,
+                     'name': row['name']+'Old', 'pos': row['pos']+1,
+                     'original': row['original'][:-2]+'ff', 'local': row['local'][:-2]+'ff'}
+        for field in ('original', 'local'):
+            if mutations[field] == row[field]:
+                mutations[field] = row[field][:-2]+'00'
+        cases = [('duplicate requested', [dict(row, name='Stale'), row]),
+                 ('Missing requested', [])]
+        cases.extend(('Requested '+field, [dict(row, **{field: value})])
+                     for field, value in mutations.items())
+        output = self.folder/'invalid'
+        output.mkdir()
+        shutil.copyfile(self.prepared/'packet.bin', output/'packet.bin')
+        for message, requested in cases:
+            with self.subTest(message=message):
+                data = copy.deepcopy(original)
+                data['packet']['requested'] = requested
+                with self.assertRaisesRegex(api.CommitError, message):
+                    api.save(dict(data, directory=str(output)))
+                self.assertFalse((output/'prepared.json').exists())
+                checksum = api.seal(path, data)
+                connect = mock.Mock()
+                with self.assertRaisesRegex(api.CommitError, message):
+                    commit_inspection.inspect(connect, dict(prepared_directory=self.prepared,
+                        prepared_sha256=checksum), self.config, self.folder)
+                connect.assert_not_called()
+                with self.assertRaisesRegex(api.CommitError, message):
+                    api.validate_packet_metadata(self.prepared, data['packet'], self.folder)
+
+    def test_source_boundary_is_checked_before_probing_the_plan(self):
+        path = self.prepared/'prepared.json'
+        data = api.unseal(path)
+        data['sources'][0]['parent_id'] = CHILD
+        api.seal(path, data)
+        runner = mock.Mock()
+        with self.assertRaisesRegex(api.CommitError, 'descriptor boundary'):
+            api.make_plan(dict(prepared_directory=self.prepared, comment='scope'), self.config, runner)
+        runner.assert_not_called()
+
+    def test_context_and_numeric_history_fields_do_not_expand_write_scope(self):
+        data = api.unseal(self.prepared/'prepared.json')
+        packet = data['packet']
+        row = packet['requested'][0]
+        packet['requested'] = [dict(row, id=OTHER), dict(row, version=52, own_version=38)]
+        scope = api.reviewed_scope(data)
+        self.assertEqual(scope['capture_ids'], [CHILD])
+        self.assertEqual(scope['changes'], packet['descriptions'])
+        self.assertNotIn('requested_only_languages', scope)
+
+    def test_mismatched_review_does_not_consume_a_commit_attempt(self):
+        result = self.plan()
+        plan = result['plan']
+        runner = mock.Mock()
+        for field, value in [('source_repository_version', OTHER), ('sources', []), ('changes', []),
+                             ('capture_ids', [OTHER]), ('removed_ids', [OTHER]),
+                             ('requested_only_languages', [])]:
+            with self.subTest(field=field):
+                sha = api.seal(Path(result['plan_file']), dict(plan, **{field: value}))
+                with self.assertRaisesRegex(api.CommitError, 'Approved scope.*'+field):
+                    self.execute(dict(result, plan_sha256=sha), runner)
+                runner.assert_not_called()
+                self.assertFalse((Path(plan['operation_directory'])/'attempt.json').exists())
 
     def test_publication_rejects_a_file_that_differs_from_the_assembled_hash(self):
         stage=self.folder/'staged.bin';stage.write_bytes(b'changed after assembly')
@@ -535,6 +604,15 @@ class ArtifactTests(unittest.TestCase):
                 with self.assertRaisesRegex(api.CommitError, expected):
                     api.validate_packet_metadata(self.prepared, packet, self.folder)
 
+        # A context descriptor cannot appear in the graph without RPC review.
+        extra = copy.deepcopy(graph[0][2])
+        extra[0] = s.atom(OTHER)
+        graph[0][0] = s.atom(2)
+        graph[0].extend((s.atom(OTHER), extra))
+        binary.write_bytes(s.SERIALIZER+s.compress(s.record(s.text_bytes([graph]))+envelope[end:]))
+        with self.assertRaisesRegex(api.CommitError, f'Graph descriptor has an unexpected object: {OTHER}'):
+            api.validate_packet_metadata(self.prepared, packet, self.folder)
+
     def test_preflight_binds_legacy_shaped_stream_to_the_original_revision(self):
         path=self.prepared/'prepared.json'
         data=api.unseal(path)
@@ -590,6 +668,42 @@ class ArtifactTests(unittest.TestCase):
         observed=commit_inspection.observe_native_readback(repository,packet,NEW,
                                                            {CHILD:packet['descriptions'][0]})
         self.assertEqual(observed,dict(status='mismatch',object_id=CHILD,field='stream_packed_sha1',stream=active['name']))
+
+    def test_revision_six_readback_checks_the_approved_version_even_when_content_matches(self):
+        import hashlib
+        import zlib
+
+        packet=api.artifact(self.prepared)['packet']
+        active,=(row for row in packet['externals'] if row['action']==1)
+        name=active['name']
+        raw=self.native['fixture_streams'][name]
+        approved=s.compress(raw)
+        store_only=zlib.compressobj(0,zlib.DEFLATED,-15)
+        repacked=store_only.compress(raw)+store_only.flush()
+        self.assertNotEqual(approved,repacked)
+        self.assertEqual(s.inflate(approved),s.inflate(repacked))
+        active['version']=hashlib.sha1(approved).hexdigest()
+
+        saved=copy.deepcopy(self.native['fixture_saved'])
+        metadata=saved[0]
+        metadata[0]=s.atom(6)
+        for field,slot in (('original',7),('local',8)):
+            metadata[slot]=s.atom(base64.b64encode(bytes.fromhex(self.source[field])).decode())
+        refs=metadata[11]
+        versions={row['name']:row['version'] for row in packet['externals']}
+        description={CHILD:packet['descriptions'][0]}
+        repository=mock.Mock()
+        for packed,expected in ((approved,dict(status='verified')),
+                                (repacked,dict(status='mismatch',object_id=CHILD,field='stream_version',stream=name))):
+            with self.subTest(expected=expected):
+                versions[name]=hashlib.sha1(packed).hexdigest()
+                for slot in range(1,len(refs),2):
+                    token=versions[s.val(refs[slot])]
+                    refs[slot+1]=s.atom(base64.b64encode(bytes.fromhex(token)).decode())
+                current=s.decode_storage(snapshot(CHILD,saved,self.native['fixture_body'],{name:raw},
+                                                  packed_streams={name:packed}))
+                repository.readback_snapshots.return_value=(row for row in [(CHILD,current,None)])
+                self.assertEqual(commit_inspection.observe_native_readback(repository,packet,NEW,description),expected)
 
     def test_group_wire_streams_packet_and_includes_removals_and_features(self):
         created=str(uuid.uuid4());removed=str(uuid.uuid4())
@@ -739,6 +853,14 @@ class ArtifactTests(unittest.TestCase):
         previous=self.plan()['plan_sha256'];data['baseline_update']['refresh_representations']=True
         api.seal(self.prepared/'prepared.json',data);structural=self.plan()
         self.assertTrue(structural['plan']['baseline_effect']['refresh_representations'])
+        plan = copy.deepcopy(structural['plan'])
+        plan['baseline_effect']['updated'] = 0
+        sha = api.seal(Path(structural['plan_file']), plan)
+        runner = mock.Mock()
+        with self.assertRaisesRegex(api.CommitError, 'Approved scope.*baseline_effect'):
+            self.execute(dict(structural, plan_sha256=sha), runner)
+        runner.assert_not_called()
+        self.assertFalse((Path(plan['operation_directory'])/'attempt.json').exists())
         self.assertNotEqual(previous,structural['plan_sha256'])
         data['baseline_update']['refresh_representations']='true';api.seal(self.prepared/'prepared.json',data)
         with self.assertRaisesRegex(api.CommitError,'representation refresh'):self.plan()
@@ -1002,6 +1124,19 @@ class ArtifactTests(unittest.TestCase):
         for field,value in [('refresh_required',False),('baseline_id','bad'),('cache_directory','relative')]:
             wrong=copy.deepcopy(data);wrong['partial_basis'][field]=value
             with self.subTest(field=field),self.assertRaises(api.CommitError):api.validate(wrong)
+
+
+class ReceiptRefreshTests(unittest.TestCase):
+    def test_advancement_uses_receipt_cache_and_verified_packet(self):
+        settings = dict(cache_directory='receipt-cache', receipt_id='a'*32)
+        operation = SimpleNamespace(repo=object(), config=dict(cache_directory='other-cache'),
+                                    data=dict(baseline_update=settings, packet_sha256='b'*64), result={})
+        with mock.patch('repository_cache.refresh', return_value=(None, {'generation': 'c'*32}, None)) as refresh, \
+                mock.patch('repository_baseline.advance', return_value={'updated': True}) as advance:
+            commit_execution.Execution._advance(operation)
+        refresh.assert_called_once_with(operation.repo, 'receipt-cache')
+        advance.assert_called_once_with(dict(settings, generation='c'*32), packet_sha256='b'*64)
+        self.assertTrue(operation.result['baseline_updated'])
 
 
 class LoopbackCommitTests(unittest.TestCase):

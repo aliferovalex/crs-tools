@@ -71,12 +71,13 @@ CLI и MCP SHALL собирать пакет изменения напрямую
 ### Requirement: Выборочное файловое обновление CF-кэша
 
 Python SHALL передавать проверенные файловые снимки объектов в выборочное
-обновление CF-кэша. Обновление SHALL использовать один разобранный граф
-хранилища и SHALL проверять и записывать записи снимков по одной.
+обновление CF-кэша. Обновление SHALL использовать проверенный состав
+хранилища из полного графа либо из локального кэша и дельты метаданных
+и SHALL проверять и записывать записи снимков по одной.
 
 #### Scenario: Изменились тело и внешний поток
 
-- **WHEN** снимки соответствуют текущему графу и плану получения
+- **WHEN** снимки соответствуют текущему составу хранилища и плану получения
 - **THEN** обновлённый CF содержит подтверждённые тело и потоки
 - **AND** сохраняет упакованные байты неизменённых записей
 
@@ -286,7 +287,7 @@ CRS SHALL готовить адресный пакет регистра расч
 
 ### Requirement: Целые ресурсы существующего владельца без локальной декларации
 
-При адресной подготовке целых ресурсов выбранного существующего объекта CRS SHALL определять допустимые пути по проверенной декларации владельца и карте нативных потоков. Для запрошенного составного ресурса CRS SHALL требовать первичный файл и проверять заявленные файлы в составе комплекта. CRS SHALL подставлять декларацию во временный вход, сохранять рабочие файлы пользователя и сверять весь скомпилированный ресурс.
+При адресной подготовке целых ресурсов одного или нескольких существующих объектов основной конфигурации CRS SHALL определять допустимые пути по проверенным декларациям владельцев и карте нативных потоков. Для запрошенного составного ресурса CRS SHALL требовать первичный файл и проверять заявленные файлы в составе комплекта. CRS SHALL подставлять недостающие декларации во временный вход, сохранять рабочие файлы пользователя и сверять весь скомпилированный ресурс.
 
 #### Scenario: Правка справки, предопределённых данных или содержимого макета
 
@@ -300,8 +301,23 @@ CRS SHALL готовить адресный пакет регистра расч
 
 #### Scenario: Чужой файл или неполный комплект
 
-- **WHEN** вход содержит путь за пределами выбранного владельца или комплект без первичного файла
+- **WHEN** вход содержит путь без однозначно подтверждённого владельца, комплект без первичного файла или в области правок отсутствует выбранный объект
 - **THEN** подготовка завершается ошибкой до формирования пакета
+
+#### Scenario: Целые ресурсы разных владельцев
+
+- **WHEN** представлены полные комплекты нескольких объектов, включая выбранный, и декларации владельцев не меняются
+- **THEN** CRS определяет владельцев по снимкам одной версии и формирует пакет с тем же содержимым, что и при передаче исходных деклараций
+
+#### Scenario: Смешанная правка
+
+- **WHEN** вместе с явной правкой декларации объекта передан целый ресурс другого действующего владельца
+- **THEN** CRS использует целевую декларацию для первого объекта и проверенную исходную декларацию для второго
+
+#### Scenario: Целый модуль и ресурс разных владельцев
+
+- **WHEN** вместе с целым ресурсом передан модуль другого существующего объекта без его декларации
+- **THEN** CRS проверяет путь и нативную регистрацию модуля так же, как при отдельной правке BSL, и сохраняет незатронутые потоки
 
 ### Requirement: Типы XDTO операций и параметров веб-сервиса
 
@@ -520,6 +536,11 @@ CRS SHALL допускать адресную правку свойств сущ
 
 CRS SHALL использовать стабильный ibcmd-rs версии 0.9.0 или выше при операциях XML/BSL. CRS SHALL проверять ответ `--version` перед конвертацией и сообщать требуемую версию при использовании неподдерживаемого исполняемого файла. Нативные операции, которым компилятор не нужен, SHALL работать без него.
 
+#### Scenario: Предварительная сборка
+
+- **WHEN** для XML/BSL настроен предварительный выпуск, включая `0.0.3-alpha`
+- **THEN** CRS отклоняет его при общей проверке версии до конвертации
+
 #### Scenario: Устаревший компилятор в профиле
 
 - **WHEN** операция XML/BSL использует настроенный ibcmd-rs ниже 0.9.0
@@ -529,6 +550,11 @@ CRS SHALL использовать стабильный ibcmd-rs версии 0.
 
 - **WHEN** Python вызывает адресный экспорт без CLI
 - **THEN** требования к версии проверяются перед командами экспорта
+
+#### Scenario: Диагностика экспорта перед JSON-отчётом
+
+- **WHEN** завершившийся с ошибкой `cf export` возвращает в stderr строки `model export:` перед единственным JSON-отчётом
+- **THEN** CRS читает отчёт и применяет прежние правила частичного экспорта и проверки покрытия
 
 ### Requirement: Правка внешнего источника из сохранённой XML-основы
 
@@ -3052,7 +3078,7 @@ CRS SHALL prepare local extension changes from a verified CFE and a complete XML
 
 ### Requirement: Bind extension file changes to a verified repository version archive
 
-Local extension preparation SHALL optionally bind the source CFE to a complete repository version archive before compilation. It SHALL verify the extension root, record names and packed content for the entire source. Its report SHALL include owner and original versions of existing native records affected by the CFE delta.
+Local extension preparation SHALL optionally bind the source CFE to a complete repository version archive before compilation. It SHALL verify the extension root, ownership, record inventory and native content for the entire source. If packed bytes differ, it SHALL accept the record only when the complete inflated bytes are identical. Its report SHALL include owner and original versions of existing native records affected by the CFE delta.
 
 #### Scenario: The revision 6 archive represents the source CFE
 
@@ -3060,9 +3086,15 @@ Local extension preparation SHALL optionally bind the source CFE to a complete r
 - **THEN** the report associates changed or removed records with their source object and versions
 - **AND** versions use their complete wire values
 
+#### Scenario: A source record uses different compression
+
+- **WHEN** a CFE record has a valid manifest hash and its packed bytes differ from the archive while its full inflated bytes match
+- **THEN** the source remains bound and unchanged records retain their original repository versions
+- **AND** only the actual target changes are placed in the packet
+
 #### Scenario: The archive and CFE disagree
 
-- **WHEN** the root, ownership, record inventory or content differs
+- **WHEN** the root, ownership, record inventory or inflated content differs
 - **THEN** preparation refuses to publish a CFE with that binding
 
 ### Requirement: Prepare an addressed module change from a revision 6 repository snapshot
@@ -4800,11 +4832,24 @@ of a supported adopted owner.
 Подготовка CFE SHALL поддерживать создание и удаление заимствованного
 сервиса интеграции. Сохранённое тело SHALL иметь объявленные UUID
 сервиса и каналов с подтверждёнными привязками к основной конфигурации.
+При сборке заимствованных каналов из XML CRS SHALL проверить регистрацию
+сервиса и принадлежность каждого заимствованного канала в основном CF.
 
 #### Scenario: Новое заимствование сервиса
 
 - **WHEN** сервис добавлен как заимствованный с собственными каналами либо с проверенным нативным CFE для коллекции с заимствованными каналами
 - **THEN** пакет SHALL зарегистрировать сервис в корне и сохранить коллекцию каналов в его теле
+
+#### Scenario: Заимствование сервиса со смешанной коллекцией из XML
+
+- **WHEN** полная XML-выгрузка и основной CF подтверждают заимствование сервиса и его канала вместе с собственным каналом
+- **THEN** CRS компилирует декларацию целиком, сохраняет UUID и порядок каналов и сверяет итоговый CFE обратной выгрузкой
+- **AND** пакет добавляет тело сервиса и меняет корень, а план запрашивает захват корня
+
+#### Scenario: Отсутствует поставщик сервиса или канала
+
+- **WHEN** основной CF не подтверждает регистрацию сервиса или заимствованного канала у этого поставщика
+- **THEN** подготовка SHALL отклонить пакет
 
 #### Scenario: Привязка на локальный UUID
 
@@ -5887,3 +5932,2088 @@ in other tables.
 - **WHEN** a whole index file resolves the same field name to a different UUID in the target declaration
 - **THEN** preparation recompiles the index and verifies the replacement UUID in the native selector
 - **AND** a rename that preserves field UUIDs and the native index definition preserves the index stream and its version
+
+### Requirement: Prepare verified rights of an existing adopted extension role
+
+The complete CFE preparation route SHALL accept whole rights changes of an existing adopted role when a verified target CFE exports the requested rights and both declarations match the same base role UUID in native storage. CRS SHALL interpret the inherited state only in a native adopted role stream and SHALL reject changes to hidden right states that cannot be verified through reverse export.
+
+#### Scenario: An explicit allow becomes inherited
+
+- **WHEN** the verified target CFE changes an existing adopted role from explicit allow to inherited and its complete rights export matches the target XML
+- **THEN** the packet contains the changed rights stream, preserves the role binding and unrelated rights, and verifies its graph dependencies
+
+#### Scenario: A hidden right state changes
+
+- **WHEN** a donor silently changes an explicit denial which the current rights export cannot distinguish from inheritance
+- **THEN** preparation refuses to publish a packet
+
+### Requirement: Register and remove an adopted extension role
+
+The complete CFE preparation route SHALL register an adopted role with a verified base role UUID, using the root collection lifecycle. CRS SHALL verify the native adoption binding, the declared extension state and any complete rights resource and its UUID selectors. CRS SHALL refuse an initial rights state that cannot be confirmed through reverse export. Removal SHALL obey the retained dependency checks used for other stored objects.
+
+#### Scenario: Register an adopted role with explicit rights
+
+- **WHEN** a verified target CFE adds an adopted role to the root and its complete rights export matches the requested files
+- **THEN** the packet updates the root collection and adds the role body and rights stream with verified links
+
+#### Scenario: Remove an adopted role
+
+- **WHEN** the target CFE removes the role registration and resource and no retained object still references the role
+- **THEN** the packet updates the root collection and removes the role
+- **AND** a retained reference prevents preparation
+
+#### Scenario: Register an adopted role without a rights stream
+
+- **WHEN** Designer exports a verified adopted role declaration with no rights file and the target CFE contains no corresponding stream
+- **THEN** the packet adds the role body and its registration with no rights stream
+
+### Requirement: Add and remove an existing extension role rights stream
+
+CRS SHALL correlate the presence of the whole rights file with the presence of its native stream and reconcile its dependency links even when the owner declaration is unchanged. For an adopted role, its native identity and binding SHALL remain stable and an omitted hidden right SHALL block preparation.
+
+#### Scenario: Add or remove the complete rights resource of an existing adopted role
+
+- **WHEN** the verified target adds or removes the whole rights resource and keeps the declared and native role identity and binding
+- **THEN** the packet preserves the role body, changes the stream inventory and reconciles the resource links
+
+### Requirement: Prepare an extension template representation change
+
+Complete CFE preparation SHALL accept a verified representation change for an existing own common or nested template when the exported declarations and whole resources match the source and target CFE. CRS SHALL verify both native type discriminators and account for files bound to either representation. The packet SHALL preserve the template UUID and registration, include the changed declaration and resource, and reconcile dependencies from both resources.
+
+#### Scenario: An own template changes representation
+
+- **WHEN** complete extension XML changes the type and whole resource of an existing own template without changing its UUID or registration
+- **THEN** CRS verifies the new declaration and resource from a supplied target CFE or compiles them through the creation compiler and verifies the complete target export
+- **AND** CRS updates resource dependencies and accounts for the paths from both representations.
+
+#### Scenario: The report clears its main schema assignment and replaces the schema
+
+- **WHEN** a report clears the assignment of its main data composition schema and changes that template to a text document in the same complete target export
+- **THEN** CRS compiles the complete target through the assignment path and verifies the changed owner and template records.
+
+#### Scenario: An existing Data Composition Schema becomes a text template
+
+- **WHEN** Designer accepts the target CFE with the same template identity and owner and exports the target declaration and complete text resource
+- **THEN** the packet contains the new declaration and text resource while dropping links used only by the source schema
+- **AND** the review identifies the obsolete schema file and the new text file
+
+#### Scenario: A text template becomes a typed Data Composition Schema
+
+- **WHEN** the verified target replaces the full text resource with a schema that references a metadata type
+- **THEN** the graph includes the resolved owner of that type and keeps unrelated relations
+
+### Requirement: Prepare adopted extension templates from a verified CFE
+
+CRS SHALL prepare common and nested adopted templates using the verified native type, base UUID, owning collection and whole resource. The native stream SHALL match the override state and its complete export. CRS SHALL reject an inconsistent state, changed adoption binding, or retained reference to a removed template.
+
+#### Scenario: An adopted template gets a whole resource override
+
+- **WHEN** the verified target adds a complete template override and retains the template type, UUID, registration and adoption binding
+- **THEN** the packet contains the new stream and the changed declaration state
+- **AND** other registrations and stream versions are preserved
+
+#### Scenario: The extension returns a template to inheritance
+
+- **WHEN** the verified target CFE removes a stored override while retaining the adopted template
+- **THEN** the packet removes the stream and sets the native state to inheritance without replacing the object
+
+#### Scenario: Register or remove an adopted template
+
+- **WHEN** the verified target changes the membership of a root or adopted owner's template collection
+- **THEN** the packet updates the proper registration and adds or removes the whole adopted template record
+
+#### Scenario: An override is outside the platform's template support
+
+- **WHEN** a whole override other than a spreadsheet document targets a platform earlier than 8.5.1
+- **THEN** preparation refuses the override
+
+### Requirement: Recover the adopted template declaration during reverse export
+
+CRS SHALL use a temporary projection of a recognized native template property to complete reverse export. The recovered declaration SHALL be bound to the template identity and registration, and the compiler export SHALL preserve other files and the original template stream.
+
+#### Scenario: An inherited template owner is unreadable in the first export
+
+- **WHEN** the compiler cannot export an inherited template and its owner due to the unrecognized property
+- **THEN** CRS verifies the native ownership, projects the property, and requires complete declarations for both records after export
+
+### Requirement: Prepare verified local changes to an adopted managed form
+
+CRS SHALL verify the managed form's extension and base identities and its owner registration. It SHALL reconcile local reference changes against the corresponding native form and complete XML while preserving the verified inherited layout during local edits.
+
+#### Scenario: An adopted form adds a typed local attribute
+
+- **WHEN** the compiled form adds an attribute with a verified extension metadata type and retains its adopted binding and inherited layout
+- **THEN** the packet records the changed form stream and its local reference while retaining the other relations
+
+#### Scenario: A local edit alters the inherited layout
+
+- **WHEN** the form edit also changes its inherited layout or adoption binding
+- **THEN** the local edit path refuses the packet
+
+#### Scenario: An adopted form changes a root event interceptor
+
+- **WHEN** the compiled form has a verified root event table with a changed interceptor and retains the inherited layout
+- **THEN** the packet preserves the whole form stream and excludes the event selectors from the metadata graph
+
+### Requirement: Register and remove an adopted managed form
+
+CRS SHALL use the normal root or adopted owner collection to register a verified adopted form. The packet SHALL carry its whole local and inherited layout and include relations from the local interface. Removal SHALL verify that no retained object still references the form.
+
+#### Scenario: An adopted common or nested form is added or removed
+
+- **WHEN** the verified target adds or removes an adopted managed form of a supported owner
+- **THEN** the package changes its owner registration and adds or removes the form with its stream
+
+### Requirement: Prepare addressed local edits to retained adopted managed forms
+
+When a selected managed form has a verified inherited native layout, CRS SHALL use the addressed snapshots to verify its declaration and owner registration and export its complete layout and module. An addressed edit with unchanged dependencies SHALL retain the form body and inherited layout and version only the resulting whole stream. The preparation SHALL use the registry pinned to the same repository version.
+
+#### Scenario: An adopted common or document form changes its local layout
+
+- **WHEN** the current addressed snapshots include the form, its canonical owner and the extension root, and the target whole layout changes only the local form
+- **THEN** CRS SHALL prepare the new stream from those snapshots and verify the resulting files
+- **AND** the inherited layout, declaration, registration and relations SHALL be retained
+- **AND** the native stream version in the revision-6 packet SHALL equal the SHA-1 of the packed stream
+
+#### Scenario: The selected snapshots or edit do not justify retaining the adopted form
+
+- **WHEN** the current native owner collection omits the selected form or the edit changes its inherited layout
+- **THEN** CRS SHALL refuse addressed preparation before producing a packet
+
+### Requirement: Compile retained adopted template overrides without a target CFE
+
+CRS SHALL compile whole resources of retained adopted text, binary, HTML and spreadsheet templates using ibcmd-rs. It SHALL preserve the verified base binding and registration and check the complete target export and packed stream versions.
+
+#### Scenario: An override is added, edited or cleared
+
+- **WHEN** the current CFE has a registered adopted template of a supported representation and the target retains its identity, base binding and type
+- **THEN** CRS SHALL emit only the relevant resource stream change and required property state transition
+- **AND** an edit to existing override contents SHALL retain the complete native declaration
+
+#### Scenario: An HTML template has pages and attachments
+
+- **WHEN** the complete template resource includes pages and attachments
+- **THEN** CRS SHALL compile them with the primary file and verify their contents by reverse export
+- **AND** an edit or removal of only an attachment SHALL be attributed to the same native template stream
+
+#### Scenario: The target contradicts the native adoption or resource state
+
+- **WHEN** the verified binding, type, resource state or complete reverse export differs from the requested edits
+- **THEN** preparation SHALL refuse to emit a packet
+
+### Requirement: Compose retained adopted templates with other CFE changes
+
+CRS SHALL prepare unrelated edits while retaining registered adopted templates of a supported representation. It SHALL preserve their registrations and packed records unless the target edits the complete resource or its state. A combined edit SHALL verify the complete target export and repository binding.
+
+#### Scenario: Another object changes while its extension retains adopted templates
+
+- **WHEN** the current CFE has retained adopted common or nested templates and the target edits another declaration
+- **THEN** the packet SHALL exclude the retained template records and preserve their versions
+
+#### Scenario: An adopted text override changes together with another object
+
+- **WHEN** the target adds, edits or clears a retained template override and also changes another object
+- **THEN** one package SHALL contain the verified changes to both
+- **AND** the assembled CFE SHALL export the complete requested XML and resources
+
+#### Scenario: Another supported override representation changes together with a CFE declaration
+
+- **WHEN** a retained binary, HTML or spreadsheet override changes alongside another declaration
+- **THEN** the packet SHALL contain the verified changes to both and preserve unrelated native records
+
+#### Scenario: The compiler changes a projected template record
+
+- **WHEN** compilation of the remaining files changes the projected template declaration or stream
+- **THEN** CRS SHALL refuse composition before producing a packet
+
+### Requirement: Compile visible permissions in a retained adopted role
+
+CRS SHALL apply compiled visible permissions and verified restriction matrices to the retained adopted role, preserving its native envelope, selectors, right inventory, hidden denials and unchanged restrictions. The resulting CFE MUST reverse export to the complete requested XML and pass standard package validation.
+
+#### Scenario: An existing permission switches between explicit allow and inheritance
+
+- **WHEN** an edit switches an existing right between explicit allow and inheritance and the verified selectors and restrictions are stable
+- **THEN** CRS SHALL preserve the native table and change the corresponding state
+- **AND** preparation SHALL allow the same edit alongside verified changes of other CFE objects
+
+#### Scenario: A readable restriction is added, edited or cleared
+
+- **WHEN** the compiled resource adds, edits or clears a readable matrix on a verified explicit allow
+- **THEN** CRS SHALL use the compiler matrix and preserve the other native rights and restrictions
+- **AND** the revised stream SHALL match the complete requested XML and the native graph
+
+#### Scenario: The compiler output cannot be matched to the native rights table
+
+- **WHEN** the compiled rights change object selectors, introduce unverified rights, change a hidden denial or alter an unverified restriction matrix
+- **THEN** CRS SHALL refuse to recover the compiled stream from the source table
+
+### Requirement: Compile retained adopted schema templates against verified metadata
+
+CRS SHALL prepare whole Data Composition Schema overrides of retained adopted templates using ibcmd-rs and the metadata declarations of the corresponding source or target revision. It SHALL preserve the adoption binding and reconcile the native dependencies in the ordinary package.
+
+#### Scenario: An adopted schema changes a parameter type
+
+- **WHEN** a schema override adds, replaces or clears a metadata type
+- **THEN** CRS SHALL verify the complete compiled stream and its dependency changes
+- **AND** an edit to existing override contents SHALL retain the complete native declaration
+
+#### Scenario: A schema references a new object in the same package
+
+- **WHEN** the target adds a referenced metadata provider and edits the schema together
+- **THEN** CRS SHALL use the provider declaration and registration from the compiled target
+- **AND** a single package SHALL contain the verified provider and schema changes
+
+#### Scenario: An updated schema releases a provider removed in the same package
+
+- **WHEN** the target removes a provider and edits the schema to use a retained provider
+- **THEN** the packet SHALL include the provider removal and the new schema stream
+- **AND** the assembled schema dependencies SHALL exclude the deleted provider
+
+### Requirement: Compile retained adopted visual templates with verified dependencies
+
+CRS SHALL prepare whole overrides of retained adopted graphical schemas and data-composition appearance templates using the verified metadata declarations of the corresponding source or target revision. It SHALL preserve the native adoption and reconcile dependencies and stream versions in the ordinary package.
+
+#### Scenario: An override changes a graphic attachment or an appearance property
+
+- **WHEN** a whole retained adopted graphic or appearance resource is modified
+- **THEN** CRS SHALL verify the complete target resource, including declared attachments
+- **AND** unchanged adoption metadata and other packed records SHALL be preserved
+
+#### Scenario: A visual provider is added or removed in the same package
+
+- **WHEN** an edited visual template adds or releases a reference to a provider that is added or removed in the same target
+- **THEN** compilation SHALL use the declarations registered in the target
+- **AND** the assembled packet SHALL reflect the verified native dependencies
+
+### Requirement: Prepare common property edits in retained adopted templates
+
+CRS SHALL prepare local synonym and comment changes to a retained adopted template when its declaration and binding are verified. It SHALL preserve the native adoption and all unrelated fields.
+
+#### Scenario: An adopted template changes only its synonym or comment
+
+- **WHEN** the verified target declaration edits common properties without changing the resource
+- **THEN** the packet SHALL update the declaration and preserve the original packed stream and version
+
+#### Scenario: An adopted template changes its declaration and resource together
+
+- **WHEN** the verified declaration and its whole resource both change
+- **THEN** a single packet SHALL contain the verified declaration and resource changes
+
+### Requirement: Prepare an addressed change to an existing adopted extension template
+
+CRS SHALL prepare a verified template declaration or whole-resource edit from addressed extension snapshots. It SHALL retain the existing adoption binding and validate complete resources and dependencies using the same rules as complete extension preparation.
+
+#### Scenario: An addressed template resource is updated independently
+
+- **WHEN** a whole submitted template resource and its existing dependency providers can be verified
+- **THEN** the packet SHALL update the verified stream while retaining the original declaration
+
+#### Scenario: The template declaration or override state changes
+
+- **WHEN** a submitted declaration edits confirmed common properties or activates or clears its override
+- **THEN** the packet SHALL include the verified body and only the required additions, changes or removals of resource streams
+
+### Requirement: Resolve registered providers for addressed template changes
+
+CRS SHALL resolve the classified references of a submitted template against the registered metadata declarations of the pinned extension revision. It SHALL preserve class and owner identity and reconcile the native packet relations using those verified declarations.
+
+#### Scenario: An addressed template references an existing provider
+
+- **WHEN** the submitted whole resource refers to a provider already registered in the same extension and absent from the source resource context
+- **THEN** CRS SHALL obtain its verified declaration by class and registration
+- **AND** the assembled packet SHALL contain the verified new native relation
+
+#### Scenario: A target uses an optional style name
+
+- **WHEN** the submitted resource uses a style name that may refer to a built-in value or a stored StyleItem
+- **THEN** CRS SHALL resolve stored StyleItems by the pinned style registry
+- **AND** an unresolved name SHALL only be treated as built-in after checking that registry
+
+### Requirement: Prepare common picture references in retained adopted graphical templates
+
+CRS SHALL prepare edits to verified common picture references in a retained adopted graphical template. It SHALL provide the complete picture resource as dependency context and verify the resulting native reference against the registered provider.
+
+#### Scenario: An adopted graphical decoration adds a reference to a registered common picture
+
+- **WHEN** the requested decoration names a registered common picture of the extension
+- **THEN** the packet SHALL add the verified picture relation and change the graphical stream
+- **AND** the declaration and native stream of the unchanged common picture SHALL be preserved
+
+#### Scenario: An adopted graphical decoration clears a common picture reference
+
+- **WHEN** the whole submitted graphical resource clears its common picture reference
+- **THEN** the packet SHALL remove the verified relation and retain the unchanged picture records
+
+### Requirement: Preserve verified common picture references in retained CFE flowcharts
+
+CRS SHALL preserve verified common picture references when preparing complete CFE XML changes to a retained business process flowchart. It SHALL resolve the declared picture to its unique registered provider and verify that the native stream references that UUID.
+
+#### Scenario: An activity gains or loses a common picture reference
+
+- **WHEN** a whole flowchart sets or clears a common picture reference on a verified activity
+- **THEN** the compiled flowchart preserves the intended picture reference and transparency
+- **AND** reverse export preserves the complete submitted flowchart and its companions
+- **AND** an unchanged business process declaration and unchanged picture records retain their contents
+
+#### Scenario: The picture provider is missing
+
+- **WHEN** an edited flowchart references a picture without a verified provider
+- **THEN** preparation refuses to produce a package
+
+### Requirement: Compose retained flowchart picture references with other CFE edits
+
+An existing verified common picture reference in a retained CFE flowchart SHALL NOT prevent preparation of other complete CFE XML changes. CRS SHALL restore real UUIDs after compilation and preserve the original packed flowchart record whenever its native content is unchanged.
+
+#### Scenario: An unrelated module changes
+
+- **WHEN** a module is edited and a retained flowchart already references a common picture
+- **THEN** the packet contains the module change without a new flowchart version or changed picture dependency
+
+#### Scenario: An existing picture is removed together with its reference
+
+- **WHEN** a complete edit removes a picture and clears its last flowchart reference
+- **THEN** the packet removes the picture and its resource and writes the changed flowchart and dependencies
+
+#### Scenario: A picture is renamed under the same UUID
+
+- **WHEN** an edit renames a picture under the same UUID and updates its XML reference
+- **THEN** the resulting flowchart exports the new name and retains its unchanged native stream and dependency UUID
+
+#### Scenario: A picture is replaced under the same name
+
+- **WHEN** a picture is removed and a registered picture with the same name and a new UUID replaces it
+- **THEN** the flowchart keeps its readable reference and the packet replaces its native reference and dependency with the new UUID
+
+### Requirement: Project verified common picture renames in CFE graphical resources
+
+Complete CFE XML preparation SHALL project a renamed picture's current name into retained flowchart and graphical template references whose previous UUID and graphical item are verified from the native source. It SHALL preserve an explicit change to the picture selector or its surrounding graphical data.
+
+#### Scenario: An unchanged graphical resource retains the previous picture name
+
+- **WHEN** a picture is renamed with the same UUID and a retained graphical resource still carries its previous readable name
+- **THEN** reverse export uses the new name and the unchanged packed resource keeps its native version and stays outside the commit packet
+
+#### Scenario: The graphical resource is edited during the rename
+
+- **WHEN** a retained graphical resource is edited during the rename
+- **THEN** preparation applies the verified rename to the retained reference together with the graphical edit
+- **AND** an explicit replacement or removal of the reference is preserved
+
+### Requirement: Compose retained graphical template picture references with other CFE edits
+
+An existing verified common picture reference in an adopted graphical template SHALL NOT prevent complete CFE XML preparation of other changes. CRS SHALL preserve the original packed template stream whenever its native content is unchanged.
+
+#### Scenario: An unrelated module changes
+
+- **WHEN** a module is edited and a retained adopted graphical template references a common picture
+- **THEN** the packet contains the module change without a new template stream version
+
+#### Scenario: A common picture is replaced under the same name
+
+- **WHEN** a retained graphical template references a picture replaced by a registered picture with the same name and a new UUID
+- **THEN** the template's readable XML remains equivalent while its native link and repository dependency point to the replacement
+- **AND** preparation verifies the exact native substitutions and preserves the adoption binding
+
+### Requirement: Prepare initially adopted templates from complete CFE XML
+
+CRS SHALL prepare the first registration of a supported adopted template from complete CFE XML with its declared template type and base binding. A local override SHALL be compiled as a complete resource with verified dependencies.
+
+#### Scenario: An adopted graphical template is registered with a local override
+
+- **WHEN** complete CFE XML adds the adopted template and its graphical resource with a reference to a registered common picture
+- **THEN** the packet includes the template declaration, the whole verified stream and the updated owner collection
+- **AND** the declaration retains its base binding and override state and the stream references the registered picture UUID
+
+#### Scenario: A template is first adopted without a local override
+
+- **WHEN** complete CFE XML registers an inherited template without a resource
+- **THEN** the packet contains a verified adopted declaration with the inherited state and no local template stream
+
+### Requirement: Prepare native CFE adoption of a catalog and a dependent data composition schema
+
+CRS SHALL preserve a verified native adopted declaration without the form owner marker when the declaration contains only the base binding and has no local forms or assignments. It SHALL verify the dependent resource against the adopted catalog identity.
+
+#### Scenario: An adopted catalog and its dependent schema are first registered together
+
+- **WHEN** complete CFE XML and the verified native target add a catalog without local forms and a schema using its reference type
+- **THEN** the packet registers both objects and the schema resource with the correct catalog dependency
+- **AND** the inherited native values and the base UUID of the catalog are preserved
+
+#### Scenario: The form owner marker is absent on a declaration with local forms
+
+- **WHEN** an adopted native declaration has registered local forms but lacks the required form owner marker
+- **THEN** preparation refuses to produce a packet
+
+### Requirement: Prepare confirmed inherited object fields from the main configuration
+
+CRS SHALL accept a main CF as a source of inherited fields for a newly
+adopted form owner with a verified binding and a supported native profile. It SHALL verify root membership, name and
+native layout, preserve extension identity and types, and verify main and
+extension collections and assignments independently. It SHALL reject
+unverified differences.
+
+#### Scenario: An adopted catalog and its dependent schema are prepared from XML and the main CF
+
+- **WHEN** the current base CFE and complete target XML register a catalog without local forms or assignments and a dependent schema
+- **AND** the supplied main CF contains the catalog at the declared binding and its native body differs only in the confirmed fields
+- **THEN** the packet preserves the inherited native catalog values and verifies the schema dependency by the extension catalog UUID
+
+#### Scenario: The main catalog has a registered default form
+
+- **WHEN** a form is registered only on the matching catalog in the main CF and a main form role points to that form
+- **THEN** the packet contains neither the main form nor a local assignment
+- **AND** preparation verifies that any ignored main form role belongs to the registered main form collection
+
+#### Scenario: Only the main catalog declares attributes and tabular sections
+
+- **WHEN** the main catalog contains attributes or tabular sections, including columns, and the extension declares no local rows in either collection
+- **THEN** CRS verifies those native collections and leaves both collections empty in the extension declaration
+- **AND** other differences, including an unverified reference to an attribute, are not treated as collection content
+
+#### Scenario: The first adopted catalog adds own inline rows
+
+- **WHEN** the compiled extension adds its own attributes or tabular sections under a first adopted catalog
+- **AND** the submitted main CF declares different rows and provides the verified inherited fields
+- **THEN** the packet preserves the compiled extension rows, their order and UUIDs, and restores inherited fields
+- **AND** matching generated type UUIDs keep their positions in the extension declaration
+- **AND** preparation rejects a local UUID that is already an inline feature of the main catalog
+
+#### Scenario: The first adopted catalog adds and assigns a local form
+
+- **WHEN** the compiled extension registers an own form and an own template while the main catalog has a registered default form
+- **THEN** the packet preserves the local stored records and extension form role, and restores inherited owner values from the main CF
+- **AND** preparation verifies that each assignment belongs to its own form collection and that the form UUIDs do not overlap
+
+#### Scenario: The first adopted document adds and assigns a local form
+
+- **WHEN** a first adopted document with verified binding adds and assigns its own form
+- **THEN** preparation restores the verified document numbering, posting and search fields from the matching main object while preserving the extension form and role
+- **AND** preparation checks the document class in the main root and rejects changes outside the verified native fields and collections
+
+#### Scenario: Newly adopted reports and data processors keep their configured standard commands
+
+- **WHEN** a newly adopted report or data processor has a verified binding to the main CF, own forms and a native layout supported by both inputs
+- **THEN** preparation restores the verified inherited scalar fields and retains the local forms, templates and assignments
+- **AND** preparation restores the omitted auxiliary report variant field only for the confirmed layout transition
+
+#### Scenario: Several adopted objects depend on the same main CF
+
+- **WHEN** a single preparation reads inherited fields for multiple objects, including objects processed in staged compilation
+- **THEN** preparation uses one primary CF index and one root inventory, reads only the needed object records, and verifies that the source CF has remained unchanged before publishing the candidate
+
+#### Scenario: The main CF changes during preparation
+
+- **WHEN** the main CF changes identity, size or modification time between the beginning of preparation and publication
+- **THEN** preparation refuses to publish a candidate based on that CF
+
+#### Scenario: The main CF contains unverified differences
+
+- **WHEN** the declared base object is absent from the root collection or has a different name, layout or fields outside the confirmed scope
+- **THEN** preparation refuses to publish a packet
+
+### Requirement: Prepare first exchange plan adoption from the main configuration CF
+
+CRS SHALL prepare a first adopted exchange plan and its declared inline adoptions from the verified `main_cf`. CRS SHALL verify native identities, inherited values and collection order, and check the resulting CFE by full reverse export.
+
+#### Scenario: An adopted exchange plan is first registered from XML
+
+- **WHEN** a complete extension XML export registers a new adopted exchange plan and the supplied main CF registers the bound exchange plan
+- **THEN** the packet preserves the extension identifiers, including ThisNode, and the verified inherited values of the matching main plan
+- **AND** preparation compares the final declaration through the usual CFE reverse export
+
+#### Scenario: The main exchange plan cannot prove the binding or inherited fields
+
+- **WHEN** the binding does not identify a compatible plan in the CF main root or the native projection leaves an unexpected difference
+- **THEN** preparation refuses to publish a candidate
+
+#### Scenario: An adopted exchange table also adds a local column
+
+- **WHEN** a new adopted plan declares an adopted attribute and an adopted table with both an adopted column and an own column
+- **THEN** CRS matches the adopted rows by class and UUID inside their base owner
+- **AND** the plan retains extension feature UUIDs, order, and the own column
+- **AND** preparation verifies the whole requested XML against the resulting CFE
+
+#### Scenario: An inline binding points to another collection
+
+- **WHEN** a declared inline adoption cannot be found in the matching base owner and collection
+- **THEN** preparation refuses to produce a package
+
+### Requirement: Prepare embedded adoptions of a first adopted report or data processor
+
+CRS SHALL prepare adopted attributes, tables and columns of a newly adopted report or data processor using their verified main CF declarations. CRS SHALL preserve native inherited values, declared extension IDs and local rows, and verify the resulting CFE by reverse export.
+
+#### Scenario: An adopted table has an adopted and a local column
+
+- **WHEN** a new adopted report or processor declares an adopted attribute and an adopted table with both kinds of columns
+- **THEN** its bound native rows use the verified data from the matching main owner
+- **AND** the compiled package retains the target row order and local column
+
+### Requirement: Prepare embedded adoptions of a first adopted catalog or document
+
+CRS SHALL prepare adopted attributes, tables and columns of a newly adopted catalog or document from a verified main CF when the compiler supports the addressed declarations and their properties. CRS SHALL match rows within their actual owners and preserve native inherited values, target UUIDs, order and local columns.
+
+#### Scenario: An adopted table has an adopted and a local column
+
+- **WHEN** a first adoption includes an adopted attribute and an adopted table with both kinds of columns
+- **THEN** the packet uses the verified registration layout and main values for the adopted rows
+- **AND** reverse export confirms the complete target declaration
+
+### Requirement: Prepare first adoption of a document with inherited register records
+
+CRS SHALL verify the inherited RegisterRecords references against the allowed root collections of the main CF. CRS SHALL omit the verified list from the temporary main declaration and require an empty local native list in the adopted CFE. CRS SHALL preserve the main CF and verify the resulting CFE by reverse export.
+
+#### Scenario: An adopted registrar document brings an inherited attribute and table
+
+- **WHEN** a new adopted document references registers through RegisterRecords in its main CF
+- **THEN** preparation can export the scoped document without reading the register records
+- **AND** the CFE packet keeps only declared changes and the main document retains its links
+
+#### Scenario: A registrar reference is invalid in the main root
+
+- **WHEN** a reference in RegisterRecords does not belong to an allowed register collection
+- **THEN** CRS refuses to publish a candidate
+
+### Requirement: Preserve inherited reference types of newly adopted inline fields
+
+CRS SHALL preserve the whole native Type pattern of a newly adopted inline field when the extension inherits its Type from the verified main CF. A temporary compiler projection MAY omit reference alternatives, but CRS SHALL compare the other native data and verify the whole resulting CFE by reverse export.
+
+#### Scenario: An adopted field references a catalog that exists in the main configuration
+
+- **WHEN** a new adopted attribute or column inherits a reference type without a local Type override
+- **THEN** its native Type retains the original main TypeId and all composite alternatives in order
+- **AND** preparation does not add the referenced catalog to the extension package
+
+### Requirement: Prepare explicit Type states of newly adopted inline fields
+
+CRS SHALL prepare checked and extended Type states of a newly adopted attribute or column using the verified main CF. CRS SHALL match any CheckValue against the inherited native type and verify the full CFE by reverse export.
+
+#### Scenario: An adopted attribute adds a type owned by the extension
+
+- **WHEN** a new adopted field extends its Type with a reference to a catalog in the target CFE
+- **THEN** its native Type state records the declared TypeId and the packet graph includes the catalog dependency
+
+#### Scenario: A checked Type differs from the original field
+
+- **WHEN** CheckValue does not match the main CF type of the bound field
+- **THEN** preparation refuses to publish a candidate
+
+### Requirement: Verify TypeIds added when first adopting an inline field
+
+CRS SHALL verify each reference TypeId in ExtendValue against the target CFE, a known built-in type, or a registered type provider in the verified main CF. A reference owned by the main configuration SHALL remain outside the CFE packet graph.
+
+#### Scenario: An extension adds a type owned by the main configuration
+
+- **WHEN** a new adopted field extends its Type with a TypeId from a registered main CF catalog
+- **THEN** the packet preserves the TypeId and does not add the provider to the CFE graph
+
+#### Scenario: The added TypeId is unknown
+
+- **WHEN** ExtendValue contains a TypeId that cannot be verified in the target CFE, built-in types or main CF
+- **THEN** preparation refuses to publish a candidate
+
+### Requirement: Prepare inline data of a first adopted business process and task
+
+CRS SHALL prepare adopted attributes, tables and columns of a newly adopted business process or task using the verified main CF. When the Task assignment is inherited, CRS SHALL verify it in the main Task collection and keep it outside the extension graph.
+
+#### Scenario: An adopted process inherits its task assignment
+
+- **WHEN** a new adopted process and task declare adopted tables with own and adopted columns
+- **THEN** the packet preserves the declared feature UUIDs and the native inline adoption state
+- **AND** reverse export confirms the complete target XML
+
+### Requirement: Prepare the inherited addressing of a first adopted task
+
+CRS SHALL prepare an initially adopted Task that inherits main-configuration addressing, using the verified main CF. CRS SHALL validate the addressing register, current performer, main addressing attribute and any addressing dimensions against their native declarations and ownership. An inherited addressing attribute SHALL retain its target UUID and its verified adoption binding.
+
+#### Scenario: An adopted task inherits configured addressing
+
+- **WHEN** a new adopted task inherits a register, main addressing attribute and current performer and declares an adopted addressing attribute without local addressing overrides
+- **THEN** its packet preserves the declared feature UUID and adoption state
+- **AND** the inherited addressing stays in the main CF while the CFE uses the native unset assignments and inherited dimension state
+
+#### Scenario: The main addressing dimension is outside its register
+
+- **WHEN** the main CF gives an addressing attribute a dimension outside the assigned information register
+- **THEN** preparation fails before producing a packet.
+
+### Requirement: Preserve Designer defaults for first adoption of register fields
+
+CRS SHALL verify and normalize the measured native defaults when compiling an InformationRegister, AccumulationRegister, AccountingRegister or CalculationRegister with initially adopted inline fields in the verified legacy layout. CRS SHALL preserve the declared local field UUIDs, order and adoption bindings.
+
+#### Scenario: An extension first adopts register fields
+
+- **WHEN** a whole extension XML adds an adopted register with embedded fields that inherit their properties
+- **THEN** the packet uses the verified native register header, field placeholders and adoption state order
+- **AND** reverse export confirms the complete target XML
+- **AND** unrelated bodies and streams keep their existing versions
+
+### Requirement: Edit adopted inline fields of a retained register
+
+CRS SHALL prepare additions and removals of inherited inline register fields in the verified native layout when the register retains its UUID and main-configuration binding. CRS SHALL validate the final feature list and preserve retained field rows and unrelated resource streams.
+
+#### Scenario: An existing adopted register adds or removes adopted fields
+
+- **WHEN** a whole declaration changes its set of adopted dimensions, resources or attributes
+- **THEN** the packet contains the target embedded records and feature UUIDs
+- **AND** unchanged adopted rows, owner properties and module streams are preserved
+- **AND** the additional adoption bindings match the whole target declaration
+
+#### Scenario: A removed field is still referenced
+
+- **WHEN** a removed field UUID remains referenced by a retained native object or resource
+- **THEN** preparation refuses to produce a committable packet.
+
+### Requirement: Preserve stored children during scoped adopted register field edits
+
+CRS SHALL prepare inherited inline field changes of a retained adopted register whose named stored child registrations are unchanged. CRS SHALL omit these registrations only from the isolated compiler input and retain unchanged native child records and streams in the full CFE.
+
+#### Scenario: An adopted register retains its local managed form
+
+- **WHEN** a whole register declaration adds or removes inherited inline fields while its form registration is unchanged
+- **THEN** the packet changes the register fields and preserves the form registration
+- **AND** the form body and unchanged streams retain their versions
+- **AND** the isolated compilation can complete without rebuilding an unrelated opaque provider.
+
+#### Scenario: The form layout also changes
+
+- **WHEN** the same target changes the layout of an existing local form and the register's inherited fields
+- **THEN** the packet includes the edited form stream along with the changed register body
+- **AND** the form registration and unchanged sibling streams retain their versions.
+
+### Requirement: Prepare equivalent indentation of managed form XML
+
+CRS SHALL prepare supported managed form XML with equivalent whitespace between elements when the compiler expects its normal indentation. CRS SHALL leave the submitted files intact and verify the complete reverse export against them.
+
+#### Scenario: An edited form places adjacent elements on one line
+
+- **WHEN** a managed form property is edited in supported XML with compact structural indentation
+- **THEN** the temporary compiler copy may be indented to match the known export
+- **AND** preparation preserves text, namespace declarations and ordered collection items
+- **AND** the resulting packet matches the native change from normally indented XML.
+
+### Requirement: Compose adopted register field and local form registration changes
+
+CRS SHALL prepare a retained adopted register with verified inherited inline field changes and local managed form registrations in the same target. CRS SHALL preserve the owner and retained native records and verify both collection projections.
+
+#### Scenario: An adopted register simultaneously adds fields and a form
+
+- **WHEN** a whole target changes the inherited field collection and adds a local managed form
+- **THEN** the packet contains the merged register body and the new form body and streams
+- **AND** retained field and form records keep their versions
+- **AND** the packet's feature and child descriptors match the target registrations.
+
+#### Scenario: The target removes both the fields and a local form
+
+- **WHEN** the inherited fields and a local form are removed in the same target
+- **THEN** the register retains its identity and the final packet reflects both deletions
+- **AND** existing incoming-reference checks apply to both collections.
+
+### Requirement: Compose adopted owner assignment and local form registration changes
+
+CRS SHALL compose verified reference assignments and stored child registrations
+for a retained adopted owner using its native identity and the final declarations.
+
+#### Scenario: An adopted business process gains a local form and overrides its task
+
+- **WHEN** a whole CFE target registers a new local form and changes the verified task assignment of its retained adopted business process
+- **THEN** the packet contains the owner body with both changes and the new form with its stream
+- **AND** the task is a verified dependency with its original version and is outside the capture set.
+
+#### Scenario: The target restores inheritance while removing the local form
+
+- **WHEN** the whole CFE target removes the local form and restores the inherited task assignment
+- **THEN** the packet removes the form and the local assignment edge while retaining the owner's identity and unchanged streams.
+
+### Requirement: First adoption with supported stored children in CFE
+
+CRS SHALL prepare an adoption and its stored children in the same packet when
+the parent class supports adoption, its native layout registers the child
+class, and the complete target passes binding and content verification.
+
+#### Scenario: An adopted register is first registered together with local forms
+
+- **WHEN** a whole CFE target adds an adopted register with declared inherited fields and local managed forms
+- **THEN** the packet includes the root registration and complete new branch
+- **AND** the inherited fields, child ownership, native bodies, and form streams match the verified target.
+
+#### Scenario: The target removes the adopted register branch
+
+- **WHEN** the whole CFE target removes the adopted register and its complete stored children
+- **THEN** the packet removes the branch and its root registration
+- **AND** CRS rejects any remaining incoming references to the removed objects or features.
+
+### Requirement: Verified external data source adoption in CFE
+
+CRS SHALL prepare a first adoption of an external data source from a verified
+target CFE on a supported platform, keeping the native binding to the main
+configuration and the generated type identities.
+
+#### Scenario: An extension adopts an external data source
+
+- **WHEN** the desired XML and a verified native donor contain the same adopted external data source
+- **THEN** the packet registers the adopted owner in the root collection and carries its native body
+- **AND** the existing root is the only object that needs a capture.
+
+#### Scenario: An extension removes the adoption
+
+- **WHEN** the complete target removes the adopted source
+- **THEN** the packet retires the adopted identity and updates the root registration
+- **AND** CRS rejects the removal if the target retains an incoming reference to the removed source.
+
+### Requirement: Adopt an additional language in CFE
+
+CRS SHALL prepare the adoption of an additional CFE language using the verified
+native class, UUID binding to the main configuration and root registration.
+
+#### Scenario: An extension adopts an additional language
+
+- **WHEN** a whole CFE target adds an adopted language and preserves its inherited default language
+- **THEN** the packet registers the adopted language and includes its verified body
+- **AND** the inherited default language retains its identity and content version.
+
+#### Scenario: An extension removes the additional adoption
+
+- **WHEN** the complete target removes the additional adopted language
+- **THEN** the packet retires it and updates the root's language collection
+- **AND** any retained incoming reference prevents preparation.
+
+### Requirement: Show individual compiler export errors
+
+When a compiler export cannot be recovered, CRS SHALL include the available
+diagnostics for failed or refused opaque entries in the bounded preparation
+error. CRS SHALL retain the complete structured report for internal recovery.
+
+#### Scenario: An adopted table fails native export
+
+- **WHEN** ibcmd-rs rejects the export and gives a reason for a failed table entry
+- **THEN** CLI and MCP report the aggregate error and the reason associated with that entry
+- **AND** preparation fails before producing a package.
+
+### Requirement: Prepare adopted XDTO packages in CFE
+
+CRS SHALL prepare a verified adopted XDTO package from a native target CFE.
+When reverse export requires a temporary projection, CRS SHALL preserve the
+original adoption binding, namespace and schema bytes in the prepared packet.
+
+#### Scenario: An extension creates a service with an adopted XDTO package
+
+- **WHEN** a whole target adds a service and its adopted XDTO package with a verified namespace
+- **THEN** the packet registers both objects and records the service's dependency on the local adoption
+- **AND** the inherited schema needs no local stream, while a supplied local schema is verified and preserved.
+
+#### Scenario: The extension removes the adoption
+
+- **WHEN** the verified target removes the adopted package and its remaining consumers
+- **THEN** the packet retires the adopted identity and any local stream
+- **AND** CRS rejects a target that retains a reference to the removed package.
+
+### Requirement: Transition the local schema of a retained adopted XDTO package
+
+CRS SHALL prepare the addition or removal of a local schema in a retained
+adopted XDTO package from a verified target CFE. CRS SHALL verify the complete
+schema resource and match its presence to the controlled native property state.
+
+#### Scenario: An adopted XDTO package gains or removes its local schema
+
+- **WHEN** a whole CFE target adds or removes the local schema of an existing adopted package
+- **THEN** the packet contains the corresponding body state and adds or removes the schema stream
+- **AND** the existing UUID, adoption binding, namespace and service dependency are preserved.
+
+#### Scenario: The native body changes outside the proof
+
+- **WHEN** the donor includes a native change outside the verified declaration and schema state
+- **THEN** CRS rejects the preparation before publishing a package.
+
+### Requirement: Compile XML changes beside retained adopted XDTO packages
+
+For a supported extension format, CRS SHALL prepare an XML change when
+ibcmd-rs rejects the unchanged declaration of an existing adopted XDTO
+package, provided the declaration and presence of the local schema are
+verified and preserved. The final candidate SHALL retain the original
+packed XDTO body and reproduce the complete requested export.
+
+#### Scenario: An unrelated declaration or stream changes
+
+- **WHEN** a supported change keeps the adopted XDTO declaration and its
+  schema unchanged
+- **THEN** the packet contains only records affected by the requested change
+- **AND** the adopted XDTO's dependency, body and optional stream are retained
+
+#### Scenario: An existing local schema is replaced
+
+- **WHEN** the edited tree replaces the existing schema of a retained XDTO
+  package with the same declaration and the desired schema matches the main
+  configuration
+- **THEN** the packet contains the verified schema stream and retains the
+  original XDTO body and dependency
+- **AND** the compiler output and reverse export match the complete requested schema
+
+### Requirement: Compile first XDTO adoption from complete extension XML
+
+CRS SHALL prepare first adoption of an XDTO package from complete extension
+XML when the supplied main CF confirms the declared class, UUID, name and
+namespace. If the adoption supplies a local schema, its XML structure
+SHALL match the verified main package schema. CRS SHALL preserve the
+complete requested stream.
+
+#### Scenario: An XDTO package is first adopted
+
+- **WHEN** a complete XML tree adopts a package registered in the supplied
+  main CF with matching identity, namespace and optional local schema
+- **THEN** the packet contains the new adopted registration and the stream
+  only when requested, preserving the compiler-generated dependencies
+
+#### Scenario: First adoption lacks matching evidence
+
+- **WHEN** the declared provider or local schema does not match the main CF
+- **THEN** preparation refuses to publish a package
+
+### Requirement: Compile retained XDTO schema transitions from complete extension XML
+
+For a retained package with an unchanged declaration, CRS SHALL prepare
+addition or removal of the local schema by updating the verified native
+schema state. The final package SHALL reproduce the requested export and
+preserve the identities of retained objects.
+
+#### Scenario: A retained package changes schema presence
+
+- **WHEN** the declaration is unchanged and the edited tree adds or removes
+  its local schema
+- **THEN** the package changes the controlled state and stream presence
+- **AND** unchanged dependent objects retain their bodies and stream versions
+
+### Requirement: Prepare an adopted XDTO schema from addressed extension sources
+
+CRS SHALL prepare addition or replacement of a whole schema for an existing
+adopted XDTO from pinned addressed extension sources. The resulting packet
+SHALL affect only that owner, preserve its adoption and dependency graph,
+and verify the complete schema and its native stream version.
+
+#### Scenario: An existing adoption receives a schema
+
+- **WHEN** a caller supplies the complete schema for a pinned existing
+  adopted XDTO, with an unchanged declaration if it is included
+- **THEN** the packet contains the verified schema and only the required native
+  schema state change
+- **AND** preparation uses selected snapshots without a complete CFE or graph
+
+### Requirement: Compile first HTTP and web service adoption from complete extension XML
+
+CRS SHALL prepare first adoption of an HTTP or web service with an inherited
+declaration when a supplied main CF verifies its provider registration.
+The resulting service SHALL preserve the requested UUID and binding.
+A selected module override SHALL use the normal verified BSL stream route.
+
+#### Scenario: An inherited service is first adopted
+
+- **WHEN** a complete extension XML tree adopts a service whose class, UUID
+  and name are confirmed by the main CF
+- **THEN** the packet registers that adopted service and includes an
+  override stream only when the declaration and file request one
+
+#### Scenario: The main configuration does not supply the named provider
+
+- **WHEN** the binding refers to a different or unregistered provider
+- **THEN** preparation refuses to publish the packet
+
+### Requirement: Compile own common-command parameter types from complete extension XML
+
+CRS SHALL prepare adding, changing or clearing the parameter type of an own
+common command from complete extension XML. The final body SHALL contain the
+verified requested type pattern from the compiler, including resolved type
+UUIDs, and reproduce the complete export.
+
+#### Scenario: An existing command changes its parameter type
+
+- **WHEN** ibcmd-rs rejects the type edit during CFE compilation
+- **THEN** CRS uses the verified projected declaration to compile the rest
+  of the edit, and checks the restored full declaration
+- **AND** unchanged module content and version are preserved
+
+### Requirement: Compile first adoption of common attributes and characteristic charts from XML
+
+CRS SHALL prepare first adoption of a common attribute or characteristic
+chart from complete extension XML when a supplied main CF verifies its
+provider. The resulting declaration SHALL preserve the requested UUID
+and adoption binding and use verified added types and controls.
+
+#### Scenario: An adopted owner is first registered
+
+- **WHEN** the main CF confirms the provider class, UUID and name
+- **THEN** CRS registers the new adoption with the inherited type state
+- **AND** an explicit supported Type extension is compiled and verified
+
+#### Scenario: A controlled value differs from the main configuration
+
+- **WHEN** a checked type or common attribute separation control differs
+  from the verified main provider
+- **THEN** CRS refuses to publish the prepared package
+
+#### Scenario: An unlimited string would become a composite common attribute type
+
+- **WHEN** first adoption of a common attribute with an unlimited string
+  type in the main configuration requests an additional reference type
+- **THEN** CRS rejects the unsupported compound type during preparation
+
+### Requirement: Recover the declaration of an adopted external table
+
+CRS SHALL recover complete XML for an adopted external table and its inline adopted fields when their native registration and property states match the measured profiles. Recovery SHALL use the native registrations, verify the table output with the compiler and retain the original native records.
+
+#### Scenario: An adopted external table has known property groups
+
+- **WHEN** ibcmd-rs cannot export the property group of the adopted external table and the table and fields match the supported profiles
+- **THEN** CRS exports a local projection and restores the complete table declaration, property values and original adoption bindings
+- **AND** preparation can use the declaration for ordinary verification of a native CFE target.
+
+#### Scenario: The Designer reorders the property-state pairs
+
+- **WHEN** Designer saves a table comment change and the table or fields list the same verified property states in a different order with the same adoption bindings
+- **THEN** CRS accepts the reordered pairs during body verification and retains the native target body in the package.
+
+#### Scenario: An unverified property state is encountered
+
+- **WHEN** the table or an adopted field has a property group outside the documented profile or the projected export does not match the confirmed declaration
+- **THEN** CRS reports the export failure before producing a package.
+
+#### Scenario: Compile edited common properties from complete XML
+
+- **WHEN** the complete target export changes the comment or synonym of an existing adopted external table with the same registration and fields
+- **THEN** CRS compiles the changed common header with ibcmd-rs, verifies the retained table bytes and checks the complete target export
+- **AND** if the request contains other supported edits, CRS compiles them in the temporary projection and restores the verified table body before preparing the packet.
+
+#### Scenario: Compile edited presentation properties of an adopted field
+
+- **WHEN** a complete target XML export changes the comment, synonym, format, edit format or tooltip of an existing adopted field with the same identity and binding
+- **THEN** CRS compiles the changed properties with ibcmd-rs, verifies the complete table export and retains the other native values of the field and its table
+- **AND** the packet includes the table body and the plan captures the table.
+
+#### Scenario: A controlled field property is edited together with a presentation
+
+- **WHEN** the target changes a controlled field property outside the supported presentation properties, such as ReadOnly
+- **THEN** CRS rejects that change through this preparation route.
+
+### Requirement: Prepare local managed forms of a retained adopted external table
+
+CRS SHALL prepare adding and removing a local managed form at an existing adopted external table from complete XML or a verified target CFE. CRS SHALL verify the retained table and external source bindings, the native form collection and any declared local default form assignment. The table and its field bindings SHALL be preserved.
+
+#### Scenario: An adopted table receives a local list form
+
+- **WHEN** the complete target adds a local managed form and assigns it as the default list form of the same adopted table
+- **THEN** the packet adds the form and its stream and updates the existing table registration and assignment
+- **AND** planning requests capture of the existing table.
+
+#### Scenario: A local form and its assignment are removed
+
+- **WHEN** the target removes the local form and clears its assignment without remaining references
+- **THEN** the packet removes the form and its stream and updates the table without changing its adoption or field registrations.
+
+### Requirement: Initialize a workspace from a version-relative CF refresh
+
+When `workspace.init` uses an existing verified native cache, the CLI and MCP SHALL refresh it with metadata relative to its recorded repository version and export XML from the resulting pinned generation. This SHALL work for full and partial XML baselines. Initialization SHALL report a delta verification failure without falling back to a complete metadata graph.
+
+#### Scenario: An existing native cache is behind the repository
+
+- **WHEN** the current target revision differs from the verified native cache revision
+- **THEN** the client uses the existing version-relative refresh and reuses local unchanged records
+- **AND** it initializes the XML baseline from that generation without requesting a complete metadata graph or version.
+
+#### Scenario: The workspace already has the current XML baseline
+
+- **WHEN** the existing XML baseline matches the target revision and native generation
+- **THEN** the client returns that baseline without requesting metadata or invoking XML export.
+
+#### Scenario: The profile has no native cache generation yet
+
+- **WHEN** the caller runs workspace initialization for the first time
+- **THEN** the client initializes the native cache from the repository and exports XML through the existing first-initialization path.
+
+### Requirement: Пустые каталоги при проверке XML-основы
+
+CRS SHALL не включать пустые каталоги в индекс частичной XML-основы, в том числе когда Windows сообщает `ERROR_FILE_NOT_FOUND` при первом способе перечисления. В этом случае CRS SHALL подтвердить пустоту независимым перечислением каталога.
+
+#### Scenario: Существующий пустой каталог
+
+- **WHEN** Windows сообщает `ERROR_FILE_NOT_FOUND` при обходе выгрузки и повторное перечисление подтверждает пустой каталог
+- **THEN** CRS продолжает проверку остальных файлов и отчёта экспорта
+
+#### Scenario: Пустота каталога не подтверждена
+
+- **WHEN** каталог отсутствует, недоступен или содержит файлы при повторном перечислении
+- **THEN** CRS останавливает проверку основы с ошибкой ввода-вывода
+
+### Requirement: Компактная подготовка самостоятельной ветки корня
+
+Для адресного добавления одного нового объекта в конец одной хранимой коллекции основной конфигурации ревизии 5 CRS SHALL выбирать компактное чтение по карте коллекций, принадлежности файлов и метаданных ветки. CRS SHALL сохранять проверки идентичности и прежних регистраций, выполняемые при подготовке пакета.
+
+#### Scenario: Самостоятельный объект с собственным типом
+
+- **WHEN** UUID в конце плана совпадает с целой декларацией и ссылки разрешаются внутри новой ветки без других исходных тел
+- **THEN** CRS читает снимок корня и описания одной версии без полного графа
+- **AND** пакет совпадает с результатом полной подготовки по составу, содержимому, позициям и сохранённым версиям
+
+#### Scenario: Зависимость вне ветки
+
+- **WHEN** тип относится к другому классу даже при совпадении имени, нужен другой исходный объект или изменяются прежние регистрации
+- **THEN** CRS использует полный контекст для обычных проверок
+
+### Requirement: Совместное добавление связанных объектов в корень
+
+Для основной конфигурации ревизии 5 CRS SHALL распространять компактную подготовку на группу новых объектов, если порядок прежних UUID сохранён в начале каждой коллекции, все добавленные ветки представлены собственными декларациями, а для их связей достаточно данных внутри группы. CRS SHALL учитывать неизменённые строки шаблона без расширения области записи.
+
+#### Scenario: Документ и используемый формой справочник добавляются вместе
+
+- **WHEN** план дописывает UUID в две коллекции, а новая форма документа использует тип нового справочника
+- **THEN** CRS читает снимок корня и описания одной версии без полного графа
+- **AND** пакет сохраняет нативную связь с новым справочником, состав, содержимое и позиции полной подготовки
+
+#### Scenario: Несколько новых регистраций в одной коллекции
+
+- **WHEN** после всех прежних объектов стоят несколько новых UUID с целыми декларациями
+- **THEN** новые объекты получают позиции из целевого списка независимо от порядка перечисления файлов
+
+#### Scenario: За пределами замкнутой группы
+
+- **WHEN** заявленный новый UUID уже присутствует, есть внешняя ссылка, меняется порядок старых объектов или меняются ссылки корня на язык или роли
+- **THEN** CRS использует обычную полную подготовку с проверкой версии и нативных регистраций
+
+#### Scenario: Правка текста одновременно с добавлением
+
+- **WHEN** к группе добавлений прилагаются изменения поддерживаемых текстовых свойств корня без изменения его ссылочных свойств
+- **THEN** CRS сверяет исходные значения по снимку корня и готовит эквивалентный пакет без полного графа
+
+### Requirement: Адресная подготовка текстовых свойств корня без графа
+
+В основной конфигурации ревизии 5 CRS SHALL готовить отдельную правку поддерживаемых текстовых свойств плана корня по описаниям и снимку корня одной версии. CRS SHALL сохранять все проверки исходных значений и состав пакета полной подготовки.
+
+#### Scenario: Правка версии без изменения регистраций
+
+- **WHEN** текстовое свойство изменилось, все регистрации и ссылки сохранены и дополнительные тела не требуются
+- **THEN** CRS запрашивает только тело корня без графа и потоков и включает в пакет только корень
+
+#### Scenario: Устаревший текст
+
+- **WHEN** текущее значение свойства отличается и от исходного, и от целевого
+- **THEN** CRS прерывает подготовку до компиляции и выдачи пакета
+
+### Requirement: Единая исходная проверка компактной подготовки
+
+При компактной подготовке корня CRS SHALL использовать описание корня из того же согласованного чтения, что и снимок и инвентарь, и независимо сверять описание и версию хранилища перед публикацией пакета.
+
+#### Scenario: Смена токена после получения снимка
+
+- **WHEN** номер версии объекта сохранён, но итоговый токен отличается от исходного
+- **THEN** пакет не публикуется
+
+#### Scenario: Один запрос исходных данных
+
+- **WHEN** сервер подтвердил одну версию до и после чтения описаний и тела
+- **THEN** отдельная начальная проверка описания не выполняется и ожидаемая версия объекта проверяется до компиляции
+
+### Requirement: Addressed independent resources of retained extension owners
+Local preparation SHALL accept a group of whole help resources with their attachments and independent standalone module edits on existing own objects of a verified extension without requiring the caller to submit unchanged declarations. It SHALL bind each resource to its registered owner on one repository snapshot and verify the resulting files using the extension compiler.
+
+#### Scenario: Publish help and edit an independent module
+- **WHEN** an existing own form gains help and an existing common module changes on the same extension revision
+- **THEN** the packet contains only the changed owners and active streams, with versions derived from their packed bytes
+- **AND** the retained form layout keeps its prior version without being sent and all owner bodies and registrations remain intact
+
+#### Scenario: Ambiguous ownership or compiler side effects
+- **WHEN** a selected owner is absent, a file lacks a unique binding, or compilation changes a record outside the proven stream set
+- **THEN** preparation refuses to publish a packet
+
+#### Scenario: No effective change
+- **WHEN** all whole resource groups match their verified source
+- **THEN** local preparation reports no changes and produces no packet
+
+### Requirement: Addressed extension stream group equivalence
+For independent resources of retained own objects, local preparation SHALL verify each selected stream against its native registration and all source and target paths, including deleted companions. It SHALL retain checks used for equivalent full extension stream changes and reject unverified changes to declarations, ownership or references.
+
+#### Scenario: An attachment or schema import is replaced
+- **WHEN** a whole help or web service definition bundle replaces an existing companion with a differently named one
+- **THEN** preparation binds both names to the same active native stream, checks the complete target and reports both file actions
+- **AND** unrelated streams, bodies and versions remain unchanged
+
+#### Scenario: An independent resource changes in place
+- **WHEN** an existing own picture, XDTO package or independent template changes without altering its declaration or registration
+- **THEN** the packet contains the same verified resource bytes as a full extension build and a version matching the transmitted packed stream
+
+#### Scenario: The scope cannot prove a resource
+- **WHEN** required files are missing, bindings are inconsistent or a resource needs unchecked metadata relationships
+- **THEN** the independent resource path does not publish an addressed packet
+
+### Requirement: Addressed linked extension streams
+For an existing own extension resource whose declaration is omitted, preparation SHALL allow whole stream changes with verified dependency changes when the scoped compilation and the full resource verifier prove the target. It SHALL retain the owner body, unrelated links and untouched stream versions.
+
+#### Scenario: An existing resource changes its provider set
+- **WHEN** a whole supported resource in a registered extension references a new provider or stops referencing a previous one
+- **THEN** preparation resolves the source and target in the same revision, verifies native dependencies and includes only the selected stream changes and reconciled owner metadata in the packet
+
+#### Scenario: The proof is incomplete
+- **WHEN** a required provider, a source link or a version-bound supporting payload cannot be verified, or compilation changes unselected records
+- **THEN** preparation fails before producing a placement packet
+
+#### Scenario: An omitted provider hides a source permission
+- **WHEN** the scoped export appears identical to submitted rights because a form referenced by the native source is absent from the source links
+- **THEN** preparation rejects the incomplete proof before reporting an unchanged resource
+
+### Requirement: Addressed predefined data in an extension
+Local preparation SHALL support whole predefined files for existing own extension objects when the verified compiler output changes only selected resources and proven derived consumers. It SHALL preserve native owner registrations, body bytes and unaffected stream versions, and verify incoming references before retiring a predefined identity.
+
+#### Scenario: An own object gains or edits predefined data
+- **WHEN** a whole predefined file targets a registered own object and the retained provider context is sufficient
+- **THEN** preparation verifies the compiled names and identities and emits only the selected and verified derived native changes with their packed versions
+
+#### Scenario: An existing value is retired
+- **WHEN** an addressed change retires an identity that could be referenced outside the temporary extension
+- **THEN** preparation checks the remaining typed consumers on the pinned revision and rejects a dangling reference or unavailable required proof before packaging
+
+#### Scenario: An input file is omitted
+- **WHEN** a request contains other changes but omits an existing predefined file
+- **THEN** omission alone does not remove that stream
+
+#### Scenario: Surviving identities exchange names
+- **WHEN** an existing name is reassigned to another identity and an omitted consumer still refers to the previous identity
+- **THEN** preparation includes a proven native substitution in the reviewed packet or rejects preparation if the required consumer cannot be verified
+
+#### Scenario: A retained form or flowchart uses a replaced value
+- **WHEN** the original stream contains a typed reference to a predefined value replaced under the same name
+- **THEN** preparation verifies the inferred native change against the complete original stream, reports the additional owner and stream before capture and keeps the submitted XML diff limited to explicit edits
+
+#### Scenario: Unexplained consumer output
+- **WHEN** the compiler omits an inferred substitution or changes unrelated bytes in the derived stream
+- **THEN** preparation rejects the result before publishing a packet
+
+### Requirement: Addressed predefined references between extension charts
+For supported retained extension charts, addressed preparation SHALL detect a replacement of a named predefined value used by a retained chart and verify the resulting dependent stream using the same native identity rules as full extension preparation. It SHALL preserve unrelated content and links and report each inferred stream and its owner before capture.
+
+#### Scenario: An account or calculation resource references a replaced value
+- **WHEN** only the provider file is submitted and the native consumer refers to the old value under the verified provider
+- **THEN** preparation includes both verified streams with their packed versions and preserves the submitted file diff
+
+#### Scenario: An unrelated value is replaced
+- **WHEN** a linked chart does not contain a matching provider and item pair
+- **THEN** the linked chart is not added to the packet or capture plan
+
+#### Scenario: A replacement cannot be proved
+- **WHEN** a required stream, typed replacement or unchanged context cannot be verified
+- **THEN** preparation fails without publishing a packet
+
+### Requirement: Rebind typed extension defaults after a predefined UUID change
+Full and addressed preparation SHALL support unchanged own extension data declarations whose typed defaults reference a retained predefined name assigned a different UUID. Preparation SHALL verify the complete original and target declarations and restrict native differences to independently verified slots. Each affected owner SHALL be reviewed once and retain unrelated registrations, relationships and stream versions.
+
+#### Scenario: Another declaration and the provider itself use the old item
+- **WHEN** a whole predefined file replaces a named value used by both declarations
+- **THEN** preparation includes both verified body edits and the selected stream, reports the dependent identities and preserves the explicit file diff
+
+#### Scenario: Identity substitution is ambiguous or incomplete
+- **WHEN** a required declaration cannot be matched or a recovered body contains an unrelated change
+- **THEN** preparation rejects the result before publishing a packet
+
+#### Scenario: A retained reference has no replacement
+- **WHEN** a referenced item is removed without a corresponding target value
+- **THEN** preparation cannot publish a dangling default
+
+### Requirement: Addressed extension references with stable predefined identities
+Addressed preparation SHALL accept a complete consumer resource that already uses the new name of a retained predefined identity. It SHALL use the same verified name projection as full preparation, preserve the submitted diff and exclude a name-only change from the native write set and capture plan. It SHALL report the actual affected owners before capture.
+
+#### Scenario: Supplied consumer follows the new name
+- **WHEN** a provider is renamed at item level and the complete consumer differs only at verified references to that retained value
+- **THEN** the packet and capture plan include only the provider and review identifies the name-only file change
+
+#### Scenario: The consumer has another edit
+- **WHEN** a consumer or one of its companion files also carries a substantive edit
+- **THEN** the consumer stream is still required and is verified against the effective target
+
+#### Scenario: Missing proof for an omitted write
+- **WHEN** projection evidence is inconsistent or the native delta omits a required write
+- **THEN** preparation refuses to publish a packet
+
+### Requirement: Grouped addressed managed form streams in extensions
+Addressed preparation SHALL accept an existing own managed form alongside other supported resources on one pinned extension revision. It SHALL preserve an omitted layout or module of that stream and validate the form owner, native dependencies and complete stream against the verified target before publishing a package.
+
+#### Scenario: Supplied form follows a renamed value
+- **WHEN** an existing form differs only by a proven new spelling of a stable predefined value
+- **THEN** review exposes the submitted difference and the form stays outside the native write and capture sets
+
+#### Scenario: A real layout or module edit accompanies another resource
+- **WHEN** an addressed group includes edits to a form layout or its embedded module
+- **THEN** the packet contains one complete updated form stream, preserves omitted content and includes its owner in the plan
+
+#### Scenario: A module edit accompanies a changed value identity
+- **WHEN** a module edit and a replacement of an existing named value change the same form stream without changing its layout XML
+- **THEN** preparation verifies the exact named value substitutions and module contents and refuses any other change to the native layout
+
+#### Scenario: Unproven form input
+- **WHEN** a source link or ownership proof is inconsistent, or a required native stream is missing
+- **THEN** preparation refuses to produce a packet
+
+### Requirement: Independent frozen input and write decisions
+Preparation SHALL validate frozen files independently of compiler initialization. Grouped addressed CFE preparation SHALL distinguish the verified set of source and target files from the native write set and SHALL retain the final input consistency check before publication.
+
+#### Scenario: An immutable file is requested
+- **WHEN** a caller supplies a frozen directory, relative file name, expected size and SHA-256
+- **THEN** the reader validates containment, file type and integrity without loading preparation or compiler modules
+
+#### Scenario: Submitted files and native writes differ
+- **WHEN** a group contains verified implicit reference changes or inferred native dependencies
+- **THEN** assembly uses the checked owner and stream plan while review preserves the original differences and the actual write set
+
+#### Scenario: Input changes during preparation
+- **WHEN** a submitted file changes after the initial snapshot
+- **THEN** no package is published
+
+### Requirement: Compiler-independent native record operations
+The native record layer SHALL support inspection, selective reads and replacement for CF and CFE without importing the compiler adapter. It SHALL preserve packed bytes of untouched members, enforce the active resource policy and validate source and replacement proofs.
+
+#### Scenario: Main and extension containers with different offsets
+- **WHEN** a caller supplies a CF or CFE with the corresponding service record set and writes a narrow update with 32-bit or 64-bit offsets
+- **THEN** the resulting container retains the required service records and the exact packed bytes and stream hashes of all untouched records
+
+#### Scenario: Direct access without compilation
+- **WHEN** an independent caller reads or replaces a packed member
+- **THEN** no import of the compiler adapter or compiler invocation is required
+
+#### Scenario: Inconsistent input
+- **WHEN** a source fingerprint changes, a required record would be lost or the configured record budget is exceeded
+- **THEN** the operation fails without reporting a verified result
+
+### Requirement: Baseline orchestration independent of agent preparation
+The native layer SHALL initialize a workspace from a bound repository and advance a prepared baseline without importing agent preparation. CLI initialization and environment export SHALL share initialization logic.
+
+#### Scenario: An existing main configuration needs synchronization
+- **WHEN** a caller requests a workspace from an existing native cache and no reusable XML baseline matches
+- **THEN** the baseline service refreshes via the bound delta, checks the repository version and exports the selected generation
+- **AND** a failed delta does not trigger a full download
+
+#### Scenario: The workspace is current
+- **WHEN** the current baseline is reusable
+- **THEN** the service rechecks the repository version without requesting a graph or running the compiler
+
+#### Scenario: A verified commit advances its receipt
+- **WHEN** completion needs a refreshed generation for the approved receipt
+- **THEN** it refreshes the directory selected by the receipt and passes its generation and the committed packet hash to baseline advancement
+
+### Requirement: Complete source binding before XML compilation
+Full preparation SHALL bind its base CF to the repository root and source records before compiling XML. It SHALL obtain rename descriptors, check original versions and compare bodies during one admission pass over explicit snapshots. Verified cache and archive inputs SHALL keep their existing identity and content checks.
+
+#### Scenario: Explicit snapshots include unchanged objects
+- **WHEN** a complete change is prepared from snapshots
+- **THEN** each selected snapshot is parsed once during source admission including possible implicit dependencies
+- **AND** owner bodies and declared streams are verified without collecting all an owner's stream payloads at once
+
+#### Scenario: Another root contains the expected UUID elsewhere
+- **WHEN** the root service record is malformed or its identity slot differs from the configuration
+- **THEN** the source is rejected before compilation even if another field contains the expected UUID
+
+#### Scenario: Native reuse
+- **WHEN** the source is a frozen cache generation or a checked complete version file
+- **THEN** the existing index is used for preparation without constructing a new set of explicit snapshots
+
+#### Scenario: An existing main CF carries an extra service value
+- **WHEN** a CF root record has the two standard fields and optionally a third unquoted Base64 value
+- **THEN** full preparation, native cache checks, partial basis verification and main CF lookup for extension adoption use the same second-slot UUID without rewriting the optional value
+- **AND** the extension's own CFE manifest and native root still use their format-specific checks
+
+### Requirement: Stable inputs across CFE resource compilation
+Local CFE preparation SHALL keep the verified source image, initial XML fingerprint and optional repository archive binding while using a generated resource donor. It SHALL preserve the projection context of the operation and validate the final native records against the original inputs.
+
+#### Scenario: An intermediate compiler produces a resource donor
+- **WHEN** preparing a first or retained template, inherited declaration or projected property yields a temporary CFE
+- **THEN** the same source and archive are bound once and checked for changes through the final proof
+- **AND** a separate projected source or working tree is verified as an independent compilation
+
+#### Scenario: Inputs drift during compilation
+- **WHEN** the original CFE, target XML or repository archive changes during resource preparation
+- **THEN** preparation fails without publishing the output
+- **AND** matching file size and timestamp cannot hide a change to the original CFE bytes
+
+### Requirement: Extension rename service path projection
+The extension packet builder SHALL apply the shared configuration rename projection to populated service paths, checking the source identity and retaining the original archive for comparison.
+
+#### Scenario: An existing owner or descendant is written
+- **WHEN** a CFE declaration keeps its UUID and changes its name
+- **THEN** its written metadata and any separately written descendant carry the projected service path when available
+- **AND** a changed service path is included in verification and checked against the packet
+- **AND** an empty source path remains empty and an unrelated or ambiguous path is rejected
+
+#### Scenario: Retained and new children
+- **WHEN** a parent is renamed and an existing child is retained or a new child is registered
+- **THEN** the retained child is not written or captured solely for the inherited path
+- **AND** a new child's service path is constructed from the projected parent when the parent path is present
+
+### Requirement: Scope independent alternate type exports
+
+Local CF preparation SHALL restrict an independent alternate type export to the service records, projected root and required declarations when the native type and source version bindings establish that scope. Recovery SHALL preserve the compiler-rendered type, owner identity and original index versions.
+
+#### Scenario: An alternate fill type has independent native arms
+- **WHEN** the owner has been recovered and the alternate type is proven independent of unrelated declarations
+- **THEN** the alternate compiler image excludes unrelated owners and streams
+- **AND** the assembled XML and prepared object content agree with the full-context result
+
+#### Scenario: Narrow context cannot prove a type
+- **WHEN** a type may require other providers or the narrow projection cannot establish the expected output
+- **THEN** recovery retains the full declaration context and all existing identity and output checks
+
+#### Scenario: An export needs complete declaration context
+- **WHEN** a managed form or a native declaration is recovered against the original owner inventory
+- **THEN** the temporary projection retains the owner declarations, selected replacements and their source version stamps
+- **AND** unrelated external streams and their stamps are omitted without changing the source CF
+
+### Requirement: Preserve omitted registered branches under a renamed owner
+
+Sparse CF and addressed preparation SHALL use native registration evidence to carry unchanged stored branches across a rename of their existing owner when neither the old nor the new branch was submitted. The same evidence SHALL be checked during preparation replay. Omission alone SHALL NOT authorize removal or replacement.
+
+#### Scenario: An existing owner is renamed without submitting its registered forms
+- **WHEN** the owner retains its UUID and the native collection, parent, class and child identities prove the unchanged registrations
+- **THEN** preparation preserves the original child bodies and streams, accounts for inherited descriptor paths and does not require separate child XML
+- **AND** preparation follows the same packet inclusion and verification rules as a submission with unchanged children
+
+#### Scenario: A branch contains explicit input or lacks native proof
+- **WHEN** an input targets a child declaration or resource, or registration evidence is absent or conflicting
+- **THEN** preparation does not silently carry the branch as unchanged and requires the applicable explicit input and ownership checks
+
+### Requirement: Complete resource edits under renamed owners from verified CF declarations
+
+Sparse CF preparation SHALL support a submitted resource of an existing stored child under its renamed owner when the source CF and frozen XML establish the same child UUID, owner, class and name. The edited resource SHALL remain explicit and SHALL be checked against the compiled output.
+
+#### Scenario: An existing form has only one edited file at its new owner path
+- **WHEN** the owner is renamed with its UUID preserved and only the layout or only the form module is submitted under its new path
+- **THEN** preparation uses the frozen declaration and verified missing counterpart and produces equivalent object and stream content to a complete submission
+- **AND** replay verifies inherited files and preserves the explicit edit
+
+#### Scenario: Inconsistent or unbound resource input
+- **WHEN** a declaration cannot be matched to the native registration or the submitted files conflict with the original path
+- **THEN** preparation rejects the ambiguous change without treating the resource as an untouched branch
+
+### Requirement: Retain whole unsubmitted resources across a sparse CF relocation
+
+Sparse CF preparation SHALL recover all files of a wholly omitted supported resource from the verified basis when its native key, owning UUID and representation remain unchanged and all output paths have verified destinations.
+
+#### Scenario: An unchanged compound resource moves with its owner
+- **WHEN** a whole declaration renames its owner and no target files of an existing compound resource are supplied
+- **THEN** preparation uses the verified source files at their new paths and reproduces the full submission's packet content and requested objects
+- **AND** replay and promotion keep the unchanged stream version and complete exported file set
+
+#### Scenario: A resource has a conflicting or explicit input
+- **WHEN** a resource has submitted files, an explicit removal, a change of representation, ambiguous ownership or a changed source digest
+- **THEN** preparation SHALL NOT infer a whole unchanged resource
+- **AND** it validates the explicit operation or rejects the unsafe input before placement
+
+### Requirement: Complete edits of existing companion files during a CF relocation
+
+Sparse CF preparation SHALL recover the primary and missing companions for an existing compound resource after a rename when every submitted target file maps to a known output of that same verified stream and at least one submitted companion has changed.
+
+#### Scenario: An existing attachment is edited at the new path
+- **WHEN** a whole declaration renames the owner and only a changed existing attachment is supplied
+- **THEN** preparation binds the edit to its original stream key and stages the verified baseline files at the new paths
+- **AND** review and local promotion preserve the edit and the remaining files just as with a complete submission
+
+#### Scenario: A partial submission does not prove a companion edit
+- **WHEN** the resource primary is absent and the partial submission contains an unknown companion or only unchanged copies
+- **THEN** preparation refuses to infer the missing resource files
+
+#### Scenario: A whole primary is submitted
+- **WHEN** a primary file is present during relocation
+- **THEN** the complete resource rules continue to govern addition and deletion of companion files
+
+### Requirement: Plan resources from verified relocated CF child registrations
+
+Sparse CF preparation SHALL use a verified inherited child declaration in resource planning when the renamed parent still registers the same native UUID, class, owner and child name. It SHALL retain unrelated resource streams and validate the submitted edit through the ordinary compiler and review checks.
+
+#### Scenario: An existing attachment belongs to the form of a renamed catalog
+- **WHEN** only the attachment is edited under the new registered form path and the child declaration and layout are absent
+- **THEN** the packet includes the edited stream and the same changed and requested objects as complete input
+- **AND** the layout retains its contents and version after local promotion
+
+#### Scenario: A path or identity is in conflict
+- **WHEN** the child has no matching registration or there is a competing edit at its old path
+- **THEN** preparation refuses to infer resource ownership from the destination path alone
+
+### Requirement: Resolve resource ownership from bounded snapshot candidates
+
+Preparation SHALL resolve resource paths without exhaustively testing unrelated streams, preserving every applicable source and destination key, target precedence and ambiguity checks.
+
+#### Scenario: An edit mixes whole and compound resources across a rename
+- **WHEN** primary files, companions, module binaries and unrelated files are supplied
+- **THEN** the complete binding, whole-stream and requested sets match exhaustive application of the canonical route rules
+- **AND** conflicting owners of a selected path remain an error
+
+#### Scenario: A resource plan processes the same XML in several phases
+- **WHEN** several steps require the same verified declaration snapshot
+- **THEN** they can reuse a pass-local interpretation without sharing mutable plan additions
+- **AND** a changed selection, a new input scan and independent review cannot reuse stale declarations
+
+### Requirement: Preserve compound resource layout when its owner is renamed
+
+For a stable stream key, owner identity and representation, CRS SHALL relocate verified companions using their relative path within the source and destination resource directories. The same layout rules SHALL govern matching and relocation.
+
+#### Scenario: An existing Web service reference changes name
+- **WHEN** a whole declaration and its registration rename a reference with an imported schema
+- **THEN** the definition and its sibling imports follow the new owner path
+- **AND** a complete unchanged bundle or a wholly omitted verified bundle retains its native content and version
+- **AND** equivalent XML formatting on relocation does not by itself cause a stream update, while opaque import contents remain byte-exact
+
+#### Scenario: A rename replaces an imported schema
+- **WHEN** the renamed reference includes the whole definition and its new set of imports
+- **THEN** the existing stream receives exactly the new bundle and obsolete paths are retired
+- **AND** supplying a schema alone cannot authorize the replacement
+
+### Requirement: Select current payloads by verified file origin
+
+During a partial CF relocation CRS SHALL compare submitted content with the source of the same stream identity. The previous occupant of a reused destination SHALL NOT hide an edit or supply its evidence.
+
+#### Scenario: Two owners exchange names and one receives the previous destination content
+- **WHEN** the submitted target is byte-identical to the former destination but differs from the verified source of the moved stream
+- **THEN** the plan requests that edited owner's current stream and exposes the target file
+- **AND** preparation with the planned snapshots succeeds, the diff shows the edit and the previous stream version of the untouched owner is preserved
+- **AND** withholding the edited stream still prevents packet approval
+
+#### Scenario: An unstructured compound resource follows a stable owner
+- **WHEN** every verified output moves with identical bytes or equivalent XML, the set of outputs remains the same and the stream has no structured dependencies
+- **THEN** the move alone does not require the owner's stream payload
+- **AND** complete and inherited copies of the same bundle yield the same routes
+- **AND** a missing, added or changed member cannot use this preservation rule
+
+#### Scenario: An attachment disappears alongside a metadata edit
+- **WHEN** a whole bundle omits a previous attachment and another declaration is edited in the same submission
+- **THEN** the mixed plan requests the bundle's current stream even if none of its remaining files changed
+- **AND** the submitted target omits the attachment and the review shows its removal
+
+### Requirement: Addressed review follows verified relocation origins
+
+CRS SHALL compare submitted relocated files and determine native-only changes against the verified previous path of their own owner. A submitted move SHALL be visible once even when both endpoint contents match. Opaque imports SHALL use file-level change indicators.
+
+#### Scenario: Swapped owners keep all their streams
+- **WHEN** two owners exchange paths with complete unchanged resource bundles
+- **THEN** the review shows each move without a content change or a second deletion for its old path
+- **AND** neither stream is rewritten
+
+#### Scenario: New bytes equal the previous occupant's bytes
+- **WHEN** one moved bundle adopts an opaque import identical to the former destination
+- **THEN** the review marks only the edited import as changed against its owner's original bytes
+- **AND** the packet replaces only the edited resource stream
+
+#### Scenario: Moved bundle drops a member
+- **WHEN** a whole replacement omits a previous companion with no surviving target
+- **THEN** the review includes the removed member and the replacement remains subject to ordinary verification
+
+### Requirement: New compound members can occupy vacated paths
+
+CRS SHALL preserve a submitted companion bound to a verified whole target resource when another owner vacates its path. It SHALL classify this member as added to the target, independently of the old occupant's bytes.
+
+#### Scenario: An existing path is reused by a different compound stream
+- **WHEN** two owners exchange names and only the first adopts a new companion at the path vacated by the second
+- **THEN** the submitted files include the new member and replay reconstructs the same ownership
+- **AND** the preserved second stream keeps its version and its companion under the moved path after local advancement
+
+#### Scenario: Both owners adopt new members
+- **WHEN** both target bundles replace companions at vacated paths
+- **THEN** both new members and both stream edits are represented in the review and the verified packet
+
+#### Scenario: A stale edit lacks a target binding
+- **WHEN** a modified former source has no verified new target binding
+- **THEN** preparation refuses the competing local edit
+
+### Requirement: Complete preparation preserves equivalent moved compound resources
+
+CRS SHALL preserve the native bytes and version of a moved compound resource when its stable owner, stream binding and entire equivalent file set prove retention safe without reference rebinding. It SHALL still verify the final exported tree.
+
+#### Scenario: Pure swap with normalized compiler output
+- **WHEN** two owners exchange names and the compiler normalizes otherwise equivalent resource definitions
+- **THEN** the package preserves both original compound streams and their versions
+
+#### Scenario: A single bundle changes
+- **WHEN** one of the moved bundles replaces an import
+- **THEN** its verified replacement is submitted and the other unchanged stream is preserved
+
+### Requirement: Full XML review pairs files by verified identity
+
+CRS SHALL use verified owner moves in complete CF and CFE review. It SHALL preserve bounded preview generation and compute the digest over the full diff.
+
+#### Scenario: A resource moves without an edit
+- **WHEN** a whole resource is unchanged at its verified new location
+- **THEN** the review identifies the previous path and the new path as a rename without a content change
+
+#### Scenario: Two changed bundles keep identical physical files
+- **WHEN** two owners exchange names and both accept the previous occupants' bytes
+- **THEN** the review includes the real resource edits, dropped members and added members even when the physical paths show no change
+
+#### Scenario: Invalid relocation evidence
+- **WHEN** a review mapping has a missing source or multiple old paths targeting one path
+- **THEN** review generation fails without publishing a partial diff
+
+### Requirement: Extension command modules follow their verified identities at reused paths
+
+CRS SHALL pair existing extension command modules by owner UUID and command UUID when command names change, including overlapping old and new paths. Preparation SHALL verify the final exported modules against the target and preserve unchanged native streams.
+
+#### Scenario: Commands exchange names
+- **WHEN** two commands under the same owner exchange names, carrying their own modules
+- **THEN** only the owner body changes, both module versions are retained and only the owner is a capture target
+
+#### Scenario: A moved module is edited
+- **WHEN** one or both modules change relative to their original commands, even if the physical files remain unchanged
+- **THEN** the packet updates exactly the edited module keys and the review shows each command's previous path and content change status
+
+#### Scenario: A binding differs from the verified move
+- **WHEN** a module stream does not match the previous or projected command path
+- **THEN** preparation fails without producing an approvable packet
+
+### Requirement: Reoccupied command paths retain separate stream lifetimes
+
+CRS SHALL account for the original and final command UUIDs at each reused module path independently. A matching path or matching module bytes SHALL NOT suppress a verified stream creation or deletion.
+
+#### Scenario: Another command occupies the previous path
+- **WHEN** a command moves and a new command takes its former path
+- **THEN** the new command's stream is added and the original command's stream is preserved if unchanged
+
+#### Scenario: A command moves onto a removed command
+- **WHEN** the destination command is deleted
+- **THEN** its stream is removed and the surviving command retains its own UUID and unchanged module version
+
+#### Scenario: A command is replaced in place
+- **WHEN** one command is replaced by another UUID at the same path
+- **THEN** the review identifies deletion and creation even with identical bytes and the packet retires the old stream and adds the new one
+
+#### Scenario: Paths conflict within one snapshot
+- **WHEN** two module keys claim the same path in the same snapshot
+- **THEN** preparation fails before producing an approvable packet
+
+### Requirement: Review files of replaced stored objects by verified owner
+The preparation review SHALL report deletion followed by creation at a shared file path when the verified source owner is removed and a new object owns the target, including byte-identical companions. This SHALL NOT imply deleting the physical target.
+
+#### Scenario: An object keeps its name and changes identity
+- **WHEN** a CF or CFE preparation proves a new UUID replaces a removed object and both own the same declaration and resource paths
+- **THEN** the review shows each proven replacement separately from ordinary edits and the native records retain their own identities
+
+#### Scenario: Sparse evidence and retained identities
+- **WHEN** a partial or addressed preparation has no source binding for a target resource or the same UUID moves to another path
+- **THEN** it does not infer a replacement from the name alone or request an extra stream to construct a deletion
+
+### Requirement: Preserve a stored object's identity at a retired sibling's destination
+Preparation SHALL use the continuing object's verified source for a move to a deleted sibling's path. It SHALL preserve the distinction between removal, relocation and creation in the package and review.
+
+#### Scenario: An existing form takes a retired form's name
+- **WHEN** a whole parent registration retires one stored form and the target binds its name to a surviving sibling UUID
+- **THEN** the preparation removes the retired identity, compares the layout against the moving form's source, and preserves the destination through baseline advance
+
+#### Scenario: A temporary CFE name avoids a collision
+- **WHEN** the projection for a CFE rename would conflict with a verified removed sibling
+- **THEN** the temporary name remains outside the final metadata, registration and user-visible file moves, and the original source identities remain subject to capture and dependency checks
+
+#### Scenario: Ownership remains contested
+- **WHEN** there is no verified retirement or multiple competing bindings for a single destination
+- **THEN** the preparation rejects the disputed change instead of discarding a live owner's file
+
+### Requirement: Verify CFE resource references against the original name bindings
+When projection changes the names visible to the compiler, preparation SHALL still verify implicit UUID substitutions in supported unchanged resources against their original source and final target. It SHALL expose changed native records with unchanged whole files in the local review.
+
+#### Scenario: Another form takes a name referenced by a role
+- **WHEN** a new or surviving form takes another form's original name and the complete rights XML still references that name
+- **THEN** preparation proves the substitution of the original UUID by the final UUID, rejects unrelated native changes, and identifies the changed rights stream in the file review
+
+#### Scenario: The author also changes a resource
+- **WHEN** a whole resource is edited during a rename
+- **THEN** preparation keeps the explicit file diff and ordinary native checks instead of treating the complete edit as an implicit substitution
+
+#### Scenario: The same stream moves without changing
+- **WHEN** the verified native record is unchanged under a new path
+- **THEN** the review reports the move without inventing a native content change
+
+### Requirement: Resolve reused inline names in retained extension selectors
+CRS SHALL derive changed inline identities from the same typed name under a surviving extension owner and prove native reference substitutions before including an unchanged selector file in a plan.
+
+#### Scenario: An inline command name acquires a different identity
+- **WHEN** an unchanged own role or supported command interface refers to that name and the ordinary reverse export differs
+- **THEN** CRS may use the target compiler stream only if the original references and all substituted native fields agree and the complete reverse export matches
+- **AND** the plan independently identifies the changed native resource even though its XML is unchanged
+
+#### Scenario: The target resource contains an unexplained difference
+- **WHEN** the compiled resource retains the stale UUID or changes another field, or an explicit XML edit fails verification
+- **THEN** CRS SHALL refuse recovery of the resource as an implicit reference substitution
+
+### Requirement: Verify retained extension form command identities
+For a surviving own managed form whose XML retains an inline command name under the same stored owner, CRS SHALL verify rebinding of native command selectors when that name acquires a different UUID.
+
+#### Scenario: An unchanged form refers to a replaced command
+- **WHEN** the original button or panel binds the old command and the verified target declaration supplies its replacement
+- **THEN** CRS may recover the compiler stream only after proving the changed selector slots and the complete reverse export
+- **AND** preparation independently verifies the binding and reports the native stream and both command identities in the plan
+
+#### Scenario: A module accompanies a command replacement
+- **WHEN** the form XML is retained and the user also changes its module
+- **THEN** the compiled form SHALL match the requested module and preserve all other fields outside verified substitutions
+
+#### Scenario: The same command selector survives an explicit layout edit
+- **WHEN** the layout changes and the same button ID or interface panel retains the external command name
+- **THEN** CRS SHALL verify both native bindings before allowing the dependency change and keep the layout diff visible
+
+#### Scenario: A stream changes outside its verified selectors
+- **WHEN** the old UUID occurs in unrelated fields or the compiled command remains stale
+- **THEN** CRS SHALL reject an unexplained substitution before emitting a prepared package
+
+### Requirement: Rebind stored objects in owned extension form selectors
+CRS SHALL verify same-name replacements of stored objects in owned form button and panel selectors using the qualified name, native field kind and command action when applicable.
+
+#### Scenario: An unchanged form refers to a new common command, group or visibility role
+- **WHEN** a verified stored replacement changes a selector UUID without changing the form XML
+- **THEN** preparation SHALL verify the complete stream outside confirmed substitutions and any explicit module change
+- **AND** the plan SHALL expose the native change, replace the corresponding proven dependencies and preserve unrelated links
+
+#### Scenario: A standard action retains its owner name
+- **WHEN** a stored owner is replaced and the layout is also edited
+- **THEN** the original and final selectors SHALL identify the same action at the same button ID or interface panel and the requested XML edit SHALL remain visible
+
+#### Scenario: A selector does not match the source graph or native action
+- **WHEN** a stored selector lacks its original dependency or a native command code contradicts the XML
+- **THEN** CRS SHALL reject an unexplained substitution before publishing the local package
+
+### Requirement: Preserve namespace scope in extension managed form retry inputs
+When retrying a rejected extension form layout CRS SHALL remove only redundant namespace declarations whose prefix is already bound to the same URI at the immediate parent, and verify whole-file equivalence before use.
+
+#### Scenario: An inherited prefix is declared again
+- **WHEN** a managed form repeats the same prefix and URI on a nested element and the compiler rejects its representation
+- **THEN** the temporary retry may omit the duplicate and SHALL leave the working XML intact
+
+#### Scenario: A binding changes within a nested scope
+- **WHEN** an element changes the URI, introduces a prefix or restores a binding shadowed by a parent
+- **THEN** CRS SHALL preserve the declaration and any literal text resembling a namespace attribute
+
+### Requirement: Reconcile explicit edits to owned managed form selectors in CFE
+
+Local preparation SHALL accept additions, removals and redirections of verified external command selectors in an existing owned extension form and reconcile dependencies by stored owner. It SHALL retain independent links and refuse unexplained reference changes.
+
+#### Scenario: New form with external commands
+
+- **WHEN** a new owned form references commands verified in the target layout and declarations
+- **THEN** its packet SHALL link to the stored owners, using the stronger dependency if another use requires it
+- **AND** unverified feature identities SHALL still fail the creation check
+
+#### Scenario: Explicit selector change
+
+- **WHEN** an edited layout compiles and both layouts prove their selectors by XML name, native field, action and declaration
+- **THEN** the packet contains the edited form stream and references its current command owners
+- **AND** unchanged dependencies are excluded from write and capture
+
+#### Scenario: Multiple uses of an owner
+
+- **WHEN** an edit removes one use but another command or independent strong link still needs the owner
+- **THEN** the form retains that dependency with the required strength
+
+#### Scenario: Unproven selector
+
+- **WHEN** a changed reference lacks native evidence or its old stored dependency is missing
+- **THEN** the preparation fails before capture
+
+### Requirement: Consistent CF managed form selector dependencies
+
+CRS SHALL preserve the same verified command owner dependencies for equivalent managed form changes prepared from complete, partial or addressed CF inputs.
+
+#### Scenario: Commands added or redirected
+
+- **WHEN** an existing or new form has verified external command selectors in its compiled layout
+- **THEN** the packet graph includes the corresponding stored owners without writing unchanged command targets
+- **AND** independent strong relations retain their strength
+
+#### Scenario: Last use removed
+
+- **WHEN** a verified source command is absent from the target form and the owner is no longer used
+- **THEN** its weak dependency is removed while preserving unrelated dependencies
+
+#### Scenario: Invalid native evidence
+
+- **WHEN** a typed selector does not match the compiled action or its owner
+- **THEN** that selector cannot justify a change to the graph
+
+### Requirement: Partial managed form type ownership
+Partial preparation SHALL treat a verified generated form type as a strong reference to its stored owner, applying the existing platform group profile separately. A verified strong use SHALL take precedence over a weak selector for the same owner.
+
+#### Scenario: An attribute and commands share a target
+- **WHEN** a managed form references a catalog through both a generated attribute type and standard commands
+- **THEN** the packet and verification data SHALL carry one strong catalog relation, matching addressed preparation
+
+#### Scenario: A form loses its last strong use
+- **WHEN** the verified source form had a strong type dependency and only a weak command reference remains
+- **THEN** the relation SHALL become weak and disappear when its last proven reference is removed
+- **AND** unrelated relations and the parent SHALL be preserved
+
+### Requirement: Addressed managed buttons with native command owners
+Addressed CF preparation SHALL accept a managed form button referring to an unchanged existing common command or supported standard command when the pinned native registration and body prove the stored owner without exporting its XML. It SHALL preserve the submitted readable layout and verify the resulting action and identity.
+
+#### Scenario: An unchanged command owner cannot be exported
+- **WHEN** a managed form is added or edited and the command target is a stationary registered native object
+- **THEN** the compiler MAY receive its action code and UUID in the typed command slot
+- **AND** the submitted XML SHALL be verified by reverse export and only the changed objects SHALL be submitted
+
+#### Scenario: A command disappears or its binding is unsafe
+- **WHEN** a previously verified button is removed
+- **THEN** preparation SHALL remove only its obsolete dependency and preserve any remaining verified uses
+- **AND** missing registration, ambiguous identity or a mismatched native action SHALL prevent accepting that binding
+
+### Requirement: Verified stored selectors in managed forms without owner XML
+Addressed and partial CF preparation SHALL allow stationary existing stored commands, standard action owners, command groups and visibility roles to supply managed form selector context from their verified native records when their declarations cannot be exported.
+
+#### Scenario: Commands on buttons and panels share native targets
+- **WHEN** a whole managed layout refers to existing registered owners through buttons, panels, visibility and group fields
+- **THEN** the compiler input MAY use verified native selectors in those fields
+- **AND** preparation SHALL check the actual scope, action, UUID and readable inverse and add no writes for the unchanged targets
+
+#### Scenario: Removing a dependency or rejecting an invalid one
+- **WHEN** the last proven weak use disappears
+- **THEN** the owner link SHALL be removed without dropping independent strong references
+- **AND** stale owner state, absent registration and mismatched native slots SHALL prevent acceptance of that binding
+
+### Requirement: Embedded command selectors with native-only form context
+Addressed and partial CF preparation SHALL allow an unchanged registered owner to supply a managed form command from a verified native command collection without an exported owner declaration.
+
+#### Scenario: Two command features share an owner
+- **WHEN** a managed button or panel targets an existing embedded command
+- **THEN** preparation SHALL prove the command UUID and action in the corresponding form slot and the command feature on the registered owner
+- **AND** the dependency SHALL reference the stored owner without writing that owner or its command modules
+
+#### Scenario: Retargeting and removing commands
+- **WHEN** a form switches between verified features of a stationary owner or removes its last selector
+- **THEN** preparation SHALL reconcile the weak dependency by owner, preserving other confirmed uses
+- **AND** missing or ambiguous command identities, stale owners and mismatched native feature evidence SHALL prevent the shortcut
+
+### Requirement: Managed form type binding from native registered objects
+Addressed and partial CF preparation SHALL support a concrete generated type of a stationary registered owner without its XML when the native layout proves the exact requested category and type identity.
+
+#### Scenario: A type and a command share an owner
+- **WHEN** a managed form refers to the same owner through a generated type and a weak command
+- **THEN** preparation SHALL verify the native type independently and retain the strong relation while the type is used
+- **AND** removing the final strong reference SHALL leave the verified weak command relation
+
+#### Scenario: Unsupported or untrusted native type evidence
+- **WHEN** the owner, registration, version, category, native identity or readable inverse cannot be verified
+- **THEN** preparation SHALL refuse the native shortcut and SHALL NOT use a command feature or placeholder declaration as type evidence
+
+### Requirement: Native type binding for metadata declarations
+Addressed and partial CF preparation SHALL bind supported generated type references in metadata declarations from verified stationary root members when owner XML is unavailable.
+
+#### Scenario: An inline type changes
+- **WHEN** a whole declaration adds or replaces a type of a registered owner with an unavailable declaration
+- **THEN** preparation SHALL verify its generated category and identity, require the matching native type and readable inverse, and preserve the weak dependency without writing that owner
+- **AND** removing the final use SHALL retire its verified dependency while retaining unrelated links
+
+#### Scenario: Insufficient type evidence
+- **WHEN** the binding is stale, ambiguous, unsupported or differs from the native type
+- **THEN** preparation SHALL refuse the shortcut and SHALL NOT use a bare unverified type identifier to omit a dependency
+
+### Requirement: Tabular generated types of registered owners
+For addressed and partial CF preparation the compiler input and source reader SHALL support direct section and row types of a stationary registered owner without its declaration when the section identity, version and native type are proven.
+
+#### Scenario: Section and row refer to one owner
+- **WHEN** a managed layout uses a tabular section and its row
+- **THEN** preparation SHALL distinguish the generated type IDs and retain a single strong link to the registered owner
+- **AND** removing one use SHALL keep the link while removing the final use SHALL retire it in the absence of other references
+
+#### Scenario: Ambiguous or unverified section
+- **WHEN** the feature is missing, the section identity is ambiguous, or a generated value ID is substituted for a type
+- **THEN** preparation SHALL refuse the native shortcut and SHALL NOT use the type as evidence for field access
+
+### Requirement: Registered native standard field paths
+Addressed and partial CF preparation SHALL support direct standard field paths of a managed form main object when the XML of its stationary registered owner is unavailable and native evidence is sufficient.
+
+#### Scenario: An existing form adds or changes a standard field
+- **WHEN** a whole layout refers to a standard field of a registered main object
+- **THEN** preparation SHALL prove the real owner, main type and native field chain before accepting the compiled layout
+- **AND** compiler-only owner inputs SHALL NOT introduce writes, captures or root changes
+
+#### Scenario: Missing proof
+- **WHEN** a path is unverified, refers to another field, traverses an unsupported member, or changes the referenced owner
+- **THEN** preparation SHALL refuse the shortcut and SHALL NOT use the temporary declaration to prove real metadata
+
+### Requirement: Direct form attributes on unchanged registered owners
+For local CF preparation without an exported owner declaration, CRS SHALL accept a direct main-object attribute path only when the registered owner, generated object type, native Attribute entry, current owner feature and compiled binding agree. CRS SHALL restrict temporary declarations to compiler input and preserve the ordinary dependency checks for unrelated references.
+
+#### Scenario: Add, retarget and remove a direct field
+- **WHEN** a managed form binds to a direct attribute of a stationary registered owner, changes its path or drops its last use
+- **THEN** addressed and partial preparation produce the form content and dependencies of the full-input control without writing the owner
+
+#### Scenario: Multiple forms need the same owner
+- **WHEN** two submitted forms need different direct attributes of the same owner
+- **THEN** the compiler sees a single declaration containing the union of verified attributes, rejecting conflicting identities
+
+#### Scenario: Unproven attribute
+- **WHEN** the current descriptor omits the attribute UUID or the compiled binding differs from the native path
+- **THEN** preparation refuses to publish a package using that proof
+
+### Requirement: Registered native tabular form paths
+Local CF preparation SHALL support managed form table paths rooted in a registered stationary main object with unavailable XML when the native tabular section, field chains and generated types can be proved. The temporary owner SHALL be limited to compiler input.
+
+#### Scenario: Change a column without writing the owner
+- **WHEN** a managed form table binds to an existing section and switches between a custom column and its standard line number
+- **THEN** addressed and partial preparation SHALL reproduce the full-input body, streams and dependencies using the registered section and column identifiers or standard code
+- **AND** only the form SHALL require a write or capture when no other changes were submitted
+
+#### Scenario: Insufficient evidence for a column
+- **WHEN** a required section or attribute is absent from the current owner features, the native chain differs or identities conflict across forms
+- **THEN** preparation SHALL reject the incomplete proof before publishing a package
+
+#### Scenario: Standalone field backed by a tabular section
+- **WHEN** a managed form field references a row, indexed column, row count or column total without a separate table control
+- **THEN** CRS SHALL prove the native path including index or aggregate components and stage only the required section and real columns
+- **AND** an index on a collection aggregate SHALL NOT be accepted
+
+### Requirement: Managed form reference crossings independent of row indices
+CRS SHALL derive strong dependencies of a managed form from verified native reference crossings, including a main object separate from the form parent. Presence of an index SHALL NOT determine whether the reference target is included.
+
+#### Scenario: Dereference the same catalog in several controls
+- **WHEN** a managed form reads a catalog field through a document attribute, a tabular column or an indexed row of that column
+- **THEN** a verified crossing SHALL retain the same strong catalog dependency in all cases and the native chain SHALL match the requested field and any row index
+
+#### Scenario: Remove the last crossing
+- **WHEN** the form now binds only to the reference itself and has no other link to the catalog
+- **THEN** the former strong dependency on the catalog SHALL be removed and the main document and parent links SHALL remain
+
+#### Scenario: Self reference on a stationary owner
+- **WHEN** the registered owner XML is unavailable and a native self-reference leads to a verified field of that same owner
+- **THEN** the compiler context SHALL preserve the full native path without adding writes to the owner or inferring a different target
+
+### Requirement: Native reference targets of represented form owners
+When an existing managed form uses a represented stationary main object whose reference target declaration is unavailable, CRS SHALL support proven direct and tabular crossings in local CF preparation without writing the context owners.
+
+#### Scenario: Dereference a stationary target
+- **WHEN** the current registration, reference TypeId, native target fields and compiled binding agree
+- **THEN** addressed and partial preparation SHALL reproduce the form content and strong link of the full-input control without changes to either owner
+- **AND** dropping the last crossing SHALL remove only the dependency no longer needed by the form
+
+#### Scenario: Missing target evidence
+- **WHEN** the linked owner is stale, unregistered or ambiguous, the generated type differs or the requested native field is unproven
+- **THEN** the linked context SHALL NOT authorize the package
+
+### Requirement: Verified local buffers and shared preparation checks
+
+CRS SHALL validate the bytes consumed by in-memory preparation against their manifest and SHALL share equivalent validation rules across preparation routes without changing rejection boundaries.
+
+#### Scenario: Consume a selected declaration
+- **WHEN** a selected target is read and verified in a preparation step
+- **THEN** comparison and metadata parsing SHALL use the same verified bytes without a second digest of that buffer
+- **AND** a separately read source or unselected target SHALL still be checked against its own snapshot
+
+#### Scenario: Inconsistent input or later modification
+- **WHEN** the returned buffer is inconsistent with its size or digest, or a required independent snapshot check detects a later change
+- **THEN** preparation SHALL reject the change before publishing an invalid result
+
+#### Scenario: Equivalent rules on different inputs
+- **WHEN** routes check BSL, XML, adopted type expansion, donor identity, dependency evidence, output isolation, CF inventory, review lists or resource companions
+- **THEN** each route SHALL use shared checks with its applicable policy and original failure diagnostics
+- **AND** successful preparations SHALL preserve the packet content and scope
+
+### Requirement: Обновление частичной XML-основы по изменениям нативного кэша
+
+При повторном `workspace.init` в той же разреженной рабочей папке CRS SHALL обновлять существующую частичную основу без полной выгрузки, когда сравнение поколений CF подтверждает только изменения текстов существующих модулей или служебных версий. CRS SHALL переиспользовать файлы и каталоги только между неизменяемыми снимками, оставляя рабочие копии независимыми. Переход не требует Git и не изменяет хранилище.
+
+#### Scenario: Изменились обычный модуль и модуль управляемой формы
+
+- **WHEN** подтверждены неизменность тел, состава и владельцев, а в форме изменилось только поле текста модуля
+- **THEN** новый снимок содержит новые модули, прежний макет, актуальные версии и контрольные суммы
+- **AND** повторный вызов на той же версии возвращает этот снимок без экспорта
+
+#### Scenario: Нативный кэш уже обновлён отдельно
+
+- **WHEN** нативная версия соответствует серверу, а XML-основа привязана к прежнему CF
+- **THEN** переход строится по локальным поколениям без повторного получения объектов
+
+#### Scenario: Локальные правки
+
+- **WHEN** материализованы только некоторые файлы
+- **THEN** обновляются только чистые изменённые рабочие файлы отдельными копиями, остальные локальные правки и отсутствие невыбранных файлов сохраняются
+- **AND** пересекающаяся правка останавливает публикацию с указанием конфликтующего файла
+
+#### Scenario: Переиспользование невозможно
+
+- **WHEN** не удалось доказать границы дельты прямым чтением или адресной выгрузкой, повреждены данные, недоступны необходимые ссылки или сдвинулась версия перед публикацией
+- **THEN** прежняя XML-основа остаётся активной без автоматической полной выгрузки или удаления предыдущего CF
+
+### Requirement: Адресная выгрузка изменений по карте покрытия
+
+При обновлении существующей частичной основы CRS SHALL применять единое правило для поддерживаемых тел и потоков всех классов с сохранёнными владельцами, идентичностью и привязками файлов. Если прямое чтение модуля не доказывает полную дельту, CRS SHALL использовать адресный экспорт ibcmd-rs из двух локальных поколений CF без полной выгрузки, загрузки графа или дополнительных запросов объектов.
+
+#### Scenario: Правка свойств и ресурсов
+
+- **WHEN** изменились поддерживаемые записи с известными выходными файлами
+- **THEN** CRS формирует ограниченный контекст по обоим поколениям, проверяет отчёт и воспроизводимость исходных файлов, обновляет только различающиеся выходы и версии записей
+- **AND** неизменённые файлы переиспользуются, чистые рабочие копии обновляются независимо, пересекающиеся правки вызывают конфликт
+
+#### Scenario: Несколько файлов одного потока
+
+- **WHEN** один поток представляет макет и модуль управляемой формы
+- **THEN** проверяются оба файла, при изменении одного второй сохраняется, а при изменении обоих обновляются оба
+
+#### Scenario: Недостаточные доказательства
+
+- **WHEN** нет однозначной привязки, старый экспорт расходится с основой, нарушена идентичность, изменён набор файлов, запись недоступна или превышен лимит контекста
+- **THEN** публикация не выполняется и старая XML-основа остаётся активной без скрытого полного экспорта
+
+#### Scenario: Прямое чтение текста
+
+- **WHEN** дельта полностью доказана прежней проверкой модуля
+- **THEN** используется прежний путь без вызова компилятора
+
+### Requirement: Инкрементальная смена состава частичной основы
+
+При добавлении или удалении целых объектов CRS SHALL обновлять файлы и карту покрытия по проверенным привязкам двух поколений CF без полной выгрузки. При наличии подтверждённых индексов CRS SHALL не вычислять повторно отпечатки всех записей для сравнения и не хешировать один CF повторно в рамках локального перехода XML.
+
+#### Scenario: Добавлено поддерево
+
+- **WHEN** новые тела, их потоки и регистрация у владельца подтверждены
+- **THEN** в новом снимке появляются их файлы и версии, изменённые прежние файлы обновляются совместно, неизменённые файлы переиспользуются
+
+#### Scenario: Удалено поддерево
+
+- **WHEN** удаление подтверждают нативный состав, владелец и прежняя карта покрытия
+- **THEN** прежний снимок остаётся доступен, из нового исключаются удалённые файлы и версии, из рабочей папки удаляются только чистые копии
+
+#### Scenario: Ошибка или конфликт
+
+- **WHEN** нарушена целостность поколения, недоказана принадлежность, возникла коллизия пути или локальный конфликт
+- **THEN** переход не заменяет активную основу и не теряет рабочие правки
+
+### Requirement: Переиспользование каталогов замороженной XML-основы
+
+При обновлении большого частичного снимка CRS SHALL использовать проверенный индекс и переиспользовать неизменённые поддеревья без обхода и повторного хеширования их файлов. Содержимое SHALL оставаться доступным по прежней структуре путей. Рабочие копии SHALL быть независимыми.
+
+#### Scenario: Изменение в соседней ветви дерева
+
+- **WHEN** добавленные, изменённые и удалённые пути известны из двух поколений
+- **THEN** новый снимок получает отдельные изменённые файлы, исключает удалённые и использует общие неизменённые каталоги с проверяемым происхождением
+- **AND** последующая правка унаследованного файла не меняет предыдущие снимки и не удлиняет цепочку переходов
+
+#### Scenario: Контроль целостности
+
+- **WHEN** файл используется, материализуется, импортируется в Git или выполняется полный аудит
+- **THEN** CRS проверяет разрешённое происхождение и содержимое, отклоняет подмену и не разрешает произвольные ссылки в рабочей папке
+
+#### Scenario: Отказ при создании
+
+- **WHEN** соединение невозможно создать или публикация не состоялась
+- **THEN** старый снимок и рабочие правки сохраняются, а удаление временного дерева не затрагивает общий источник
+
+### Requirement: Локальный индекс анализа после инициализации
+
+При настройке RLM в профиле CRS SHALL синхронизировать постоянный каталог анализа с успешно выбранной XML-основой и отдельно сообщать результат индексации. Без настройки CRS SHALL обходиться без RLM.
+
+#### Scenario: Смена снимка
+
+- **WHEN** опубликован новый снимок с добавлением, заменой и удалением файлов
+- **THEN** в стабильном корне доступны актуальные файлы без перехода в соседние каталоги, неизменённые файлы переиспользуются, исходные снимки не изменяются
+- **AND** при первой сборке или неразличимой по времени и размеру правке BSL индекс строится заново, иначе допускается обновление
+
+#### Scenario: Повтор и сбой
+
+- **WHEN** актуальная основа используется повторно
+- **THEN** готовый индекс не обновляется повторно, а неуспешная индексация может быть повторена без новой выгрузки
+- **AND** сбой индекса не отменяет успешную инициализацию и не выдаётся за готовность индекса
+
+### Requirement: Retire obsolete native CF after verified workspace publication
+
+При включённой настройке профиля CRS SHALL удалять только подтверждённый предыдущий локальный CF после успешного перехода XML-основы на новую версию. Без настройки сохранение прежних поколений не меняется.
+
+#### Scenario: Смена версии
+
+- **WHEN** опубликованы новая основа и все подключённые представления Git и RLM
+- **THEN** CRS проверяет обе версии и удаляет только предыдущий нативный файл
+- **AND** результат сообщает освобождённый объём, предыдущие XML и индексы остаются доступны
+
+#### Scenario: Отложенная очистка
+
+- **WHEN** синхронизация не завершена, файл занят или поколение не подтверждено
+- **THEN** файл сохраняется, а повтор после устранения препятствия может завершить очистку без повторной выгрузки
+
+#### Scenario: Нет перехода
+
+- **WHEN** выполнен предпросмотр, обновлён только нативный кэш или нет записанного перехода
+- **THEN** никакие файлы прошлых версий не удаляются
+
+### Requirement: Retire unreferenced incremental XML snapshots
+
+CRS SHALL при включённой политике удалять только собственные предыдущие инкрементальные XML-снимки без зависимых читателей после успешного обновления всех подключённых представлений.
+
+#### Scenario: Общие каталоги
+
+- **WHEN** опубликованная основа использует каталог предыдущей версии
+- **THEN** физический источник и его зависимости сохраняются
+
+#### Scenario: Независимый снимок
+
+- **WHEN** достигнут интервал консолидации
+- **THEN** следующая дельта получает проверенные жёсткие ссылки без соединений каталогов
+- **AND** незакреплённые снимки без пользователей можно удалить без полной выгрузки
+
+#### Scenario: Не завершена проверка или очистка
+
+- **WHEN** синхронизация завершилась ошибкой или обнаружено несоответствие
+- **THEN** активная основа сохраняется, очистка откладывается до безопасного повтора
+
+#### Scenario: Защита прежних снимков
+
+- **WHEN** снимок существовал до включения режима или политика выключена
+- **THEN** очистка не удаляет такой снимок
+
+### Requirement: Shared SQLite indexes for native generations and partial XML
+
+CRS SHALL хранить новые нативные индексы и связанные с ними карты XML в единой SQLite кэша. Независимые версии должны совместно использовать равные блоки без изменения старых записей.
+
+#### Scenario: Повторное использование
+
+- **WHEN** новая версия меняет часть записей
+- **THEN** неизменные блоки переиспользуются, а обе версии читаются с проверкой привязки и контрольных сумм
+
+#### Scenario: Прежний формат
+
+- **WHEN** исходная основа содержит старые индексы JSON
+- **THEN** обновление использует её без принудительного повторного скачивания и сохраняет проверку исходных данных
+
+#### Scenario: Безопасность публикации
+
+- **WHEN** транзакция прервана либо нарушена целостность ссылки или блока
+- **THEN** CRS не принимает повреждённый индекс и не заменяет проверенную основу результатом неудачной записи
+
+#### Scenario: Снятие снимка
+
+- **WHEN** очистка удаляет зарегистрированный снимок XML
+- **THEN** другие снимки сохраняют доступ к их общим блокам
+
+### Requirement: Independent unified source views for environments sharing Git
+
+CRS SHALL поддерживать несколько независимых представлений исходников для сред в одном локальном Git. При подключении существующей основы обязательно сохранять привязку к её профилю и проверенному снимку.
+
+#### Scenario: Повторное использование проверенного снимка другой среды
+
+- **WHEN** вторую среду подключают к автоматической синхронизации с её собственной основой, совпадающей с её коммитом
+- **THEN** конфигурация и расширения соответствуют этому коммиту, а индекс относится к каталогу этой среды
+- **AND** повтор без изменений сохраняет коммит и не меняет указатели, исходники и индекс первой среды
+
+#### Scenario: Переход с отдельной рабочей копии
+
+- **WHEN** существующая рабочая папка содержит локальные правки или привязка отличается от ожидаемой
+- **THEN** переход не должен отключить или заменить эту копию
+
+### Requirement: Verified root order during incremental inventory changes
+
+CRS SHALL воспроизводить целевой порядок известных корневых коллекций при компактной проекции большой конфигурации с добавлением или удалением объектов, если обе регистрации полностью подтверждены и остальное тело корня совпадает.
+
+#### Scenario: Изменение состава и порядка одновременно
+
+- **WHEN** добавление или удаление сопровождается перестановкой в той же или соседней корневой коллекции
+- **THEN** XML содержит порядок из целевого CF, включая коллекции с теми же UUID, а файлы и версии неизменённых объектов сохраняются
+
+#### Scenario: Недостаточные сведения о порядке
+
+- **WHEN** нарушено соответствие классов, владельцев, набора UUID или исходного XML либо изменены другие свойства корня
+- **THEN** компактная проекция не публикуется
+
+### Requirement: Preserve packet identity across preparation stages
+
+При выделении этапов подготовки CRS SHALL сохранять план, порядок объектов и потоков, проверки исходных данных и байты пакета при одинаковых входах и одинаковых генерируемых UUID.
+
+#### Scenario: Повторная сборка на фиксированных входах
+
+- **WHEN** исходные CF, XML, BSL, версия компилятора и последовательность служебных UUID совпадают
+- **THEN** для полной и частичной подготовки совпадают граф, тела, внешние потоки и контрольная сумма пакета
+
+#### Scenario: Недопустимая выборка
+
+- **WHEN** декларация не соответствует исходному классу или выбранные UUID не покрывают обязательные объекты
+- **THEN** подготовка останавливается до выдачи пакета

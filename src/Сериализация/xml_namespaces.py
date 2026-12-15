@@ -10,6 +10,14 @@ class NamespaceScopes(dict):
         super().__init__();self.declarations={}
 
 
+def check_declarations(source,error,*,forbid_entities=True):
+    """Apply the caller's XML policy before parsing bytes or namespace-aware text."""
+    upper=source.upper()
+    doctype,entity=('<!DOCTYPE','<!ENTITY') if isinstance(source,str) else (b'<!DOCTYPE',b'<!ENTITY')
+    if doctype in upper or (forbid_entities and entity in upper):
+        raise ValueError(error)
+
+
 def parse(text):
     """Keep namespace bindings at each element, including locally rebound prefixes."""
     scopes=NamespaceScopes();pending={};stack=[];current={};root=None

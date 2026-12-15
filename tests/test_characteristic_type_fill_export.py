@@ -2,11 +2,12 @@
 
 import os
 import unittest
+from unittest.mock import patch
 from uuid import UUID
 from xml.etree import ElementTree as ET
 
 import characteristic_type_fill_export as fills
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import metadata_context
 import metadata_structure
 import native_metadata as native
@@ -21,6 +22,19 @@ from test_settings_storage import set_property
 NAMES = ('PredefinedDataName', 'ValueType', 'Description', 'Code', 'IsFolder',
          'Parent', 'Predefined', 'DeletionMark', 'Ref')
 XSD = 'http://www.w3.org/2001/XMLSchema'
+
+
+class AlternateScopeTests(unittest.TestCase):
+    def test_only_known_primitive_arms_are_independent(self):
+        for pattern, expected in (
+                ('{"Pattern",{"B"},{"N",12,2,0}}', True),
+                ('{"Pattern",{"B"},{"#",5d800000-0000-0000-0000-000000000000}}', False),
+                ('{"Pattern",{"N",12}}', False),
+                ('{"Pattern",{"Unknown"}}', False),
+                ('{"Pattern"}', False)):
+            with self.subTest(pattern=pattern):
+                node, = native.Parser(pattern).documents()
+                self.assertEqual(fills.independent_pattern(node), expected)
 
 
 def add_standard_attributes(owner):
@@ -131,17 +145,26 @@ class CharacteristicTypeFillTests(unittest.TestCase):
         self.assert_packet(result, '{"Pattern",{"B"}}')
         self.assertIn(b'Prepared ValueType comment', packet_objects(result)[self.oid][1])
 
-    def test_indexed_export_preserves_original_type_and_version(self):
+    def indexed_export(self, inspect):
         image = dict(self.life.model.image)
         _, rows, _ = repository_cache.inventory(self.life.case.fixture['context'])
         image['versions'] = repository_cache.service_versions(image, rows)
         source = self.life.case.work/'value-type.cf'
         output = self.life.case.work/'value-type-xml'
-        ibcmd_backend.write_cf(source, image)
+        cf_records.write_cf(source, image)
 
         options = dict(compiler=dict(backend='ibcmd', executable=self.life.request['executable']))
         with ibcmd_backend.Compiler(options, base_free=True) as compiler:
-            report = compiler.export_configuration(source, output, self.life.request['platform'], indexed=True)
+            original = compiler._stock_export
+
+            def observe(source, directory, platform, **options):
+                report = original(source, directory, platform, **options)
+                if source.name in ('scoped-types.cf', 'types.cf'):
+                    inspect(source, directory, report, original, platform)
+                return report
+
+            with patch.object(compiler, '_stock_export', observe):
+                report = compiler.export_configuration(source, output, self.life.request['platform'], indexed=True)
 
         row = next(row for row in report['export']['storage']['entries'] if row['logical_key'] == self.oid)
         self.assertEqual(row['message'], 'Recovered verified native export')
@@ -152,3 +175,38 @@ class CharacteristicTypeFillTests(unittest.TestCase):
         index = ET.parse(output/'ConfigDumpInfo.xml').getroot()
         self.assertEqual([node.get('configVersion') for node in index.iter() if node.get('id') == self.oid],
                          [UUID(version).bytes_le.hex()+'00000000'])
+
+    def test_indexed_export_preserves_original_type_and_version(self):
+        calls = {}
+
+        def compare(source, directory, report, original, platform):
+            calls.setdefault(source.parent, []).append(source.name)
+            members = cf_records.read_cf(source)
+            root = str(cf_records.root_identity(members['root']))
+            self.assertEqual(set(members), cf_records.SERVICE_RECORDS | {root, self.oid})
+            self.assertEqual(set(repository_cache.versions(members['versions'])) - {''}, set(members))
+            full = source.with_name('control.cf')
+            cf_records.replace_records(source.with_name('source.cf'), full, {self.oid: members[self.oid]})
+            target = source.with_name('control')
+            original(full, target, platform, allow_partial=True, indexed=False)
+            self.assertGreater(len(cf_records.read_cf(full)), len(members))
+            self.assertEqual((directory/self.definition).read_bytes(), (target/self.definition).read_bytes())
+
+        self.indexed_export(compare)
+        self.assertTrue(calls)
+        for exports in calls.values():
+            self.assertEqual(exports, ['scoped-types.cf'])
+
+    def test_missing_scoped_output_retries_with_the_full_context(self):
+        calls = {}
+
+        def omit(source, directory, report, original, platform):
+            calls.setdefault(source.parent, []).append(source.name)
+            if source.name == 'scoped-types.cf':
+                row = next(r for r in report['export']['storage']['entries'] if r['logical_key'] == self.oid)
+                row['outputs'] = []
+
+        self.indexed_export(omit)
+        self.assertTrue(calls)
+        for exports in calls.values():
+            self.assertEqual(exports, ['scoped-types.cf', 'types.cf'])

@@ -8,7 +8,7 @@ import bootstrap_context
 import compiled_graph
 import configuration_export as export
 import export_coverage
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import metadata_structure
 import native_collections
 import native_configuration_reader
@@ -127,7 +127,7 @@ def same_native_collections(data, original, candidate, platform):
 
 def template(data,source,platform):
     root=data['root_id']
-    return template_from_body(data,ibcmd_backend.read_records(source,{root})[root],platform)
+    return template_from_body(data,cf_records.read_records(source,{root})[root],platform)
 
 
 def template_from_body(data,body,platform):
@@ -169,25 +169,31 @@ def template_from_groups(groups):
 
 def read(data,source,platform,raw):
     root=data['root_id']
-    return read_body(data,ibcmd_backend.read_records(source,{root})[root],platform,raw)
+    return read_body(data,cf_records.read_records(source,{root})[root],platform,raw)
+
+
+def decode_plan(raw):
+    import commit_artifacts
+    value=commit_artifacts.decode(raw)
+    if (not isinstance(value,dict) or not {'schema','collections'}<=value.keys()
+            or value.keys()-{'schema','collections','default_roles','default_language','properties'} or type(value['schema']) is not int
+            or value['schema']!=1 or not isinstance(value['collections'],dict) or value['collections'].keys()-classes().keys()):
+        raise ValueError('Invalid root collection plan')
+    for kind,entry in value['collections'].items():
+        verify_uuid_lists(entry,kind)
+    return value
 
 
 def read_body(data,body,platform,raw):
-    import commit_artifacts
     root=data['root_id']
     if data['objects'][root]['definition'] is not None:
         raise ValueError('Use Configuration.xml when its source declaration is available')
-    value=commit_artifacts.decode(raw)
+    value=decode_plan(raw)
     supported=classes()
-    if (not isinstance(value,dict) or not {'schema','collections'}<=value.keys()
-            or value.keys()-{'schema','collections','default_roles','default_language','properties'} or type(value['schema']) is not int
-            or value['schema']!=1 or not isinstance(value['collections'],dict) or value['collections'].keys()-supported.keys()):
-        raise ValueError('Invalid root collection plan')
     groups=source_body_groups(data,body,platform)
     changes={}
     for kind,entry in value['collections'].items():
         cls=supported[kind]
-        verify_uuid_lists(entry,kind)
         if cls not in groups:raise ValueError('Source root lacks a requested stored collection slot: '+kind)
         if groups[cls]==entry['after']:continue
         if groups[cls]!=entry['before']:raise ValueError('Root collection changed since the plan was written: '+kind)
@@ -237,7 +243,8 @@ def read_body(data,body,platform,raw):
     return None
 
 
-def read_text_edits(requested,body,documents,root,platform):
+def text_edits(requested):
+    """Validate and normalize the requested scalar delta before reading a snapshot."""
     if not isinstance(requested,dict) or requested.keys()-native_configuration_reader.TEXT_PROPERTY_NAMES:
         raise ValueError('Unknown Configuration text property')
     normalize=native_configuration_reader.normalize_text_property
@@ -250,6 +257,11 @@ def read_text_edits(requested,body,documents,root,platform):
         after=normalize(entry['after'])
         if before!=after:
             edits[name]=dict(before=before,after=after)
+    return edits
+
+
+def read_text_edits(requested,body,documents,root,platform):
+    edits=text_edits(requested)
     if not edits:
         return {}
     if documents is None:
@@ -259,7 +271,7 @@ def read_text_edits(requested,body,documents,root,platform):
     for name,entry in edits.items():
         if name not in fields:
             raise ValueError('Unsupported native Configuration text property: '+name)
-        current=normalize(native_metadata.val(fields[name]))
+        current=native_configuration_reader.normalize_text_property(native_metadata.val(fields[name]))
         if current==entry['after']:continue
         if current!=entry['before']:
             raise ValueError('Configuration text property changed since the plan was written: '+name)
@@ -362,7 +374,7 @@ def prove_renames(data,source,platform,renamed,changes,new,*,read_source=None):
 
     if read_source is None:
         def read_source(ids):
-            return ibcmd_backend.read_records(source,ids)
+            return cf_records.read_records(source,ids)
     root=data['root_id']
     groups=source_body_groups(data,read_source({root})[root],platform)
     slots=replacements(changes)
@@ -571,7 +583,7 @@ def compile_root_property_records(compiler,data,body,platform,*,roles=None,langu
     output=compiler.work/'root-properties.cf'
     write_files(directory,files,exclusive=True)
     compiler.execute('cf','bootstrap',directory,output,'--platform',platform,'--base-free')
-    return ibcmd_backend.read_records(output,{root,'versions'})
+    return cf_records.read_records(output,{root,'versions'})
 
 
 def complete_text_properties(source,target):
@@ -595,12 +607,12 @@ def complete_text_properties(source,target):
 
 def compile_complete_text_properties(compiler,source,output,platform,root,properties):
     data=dict(root_id=root,objects={root:{}})
-    original=ibcmd_backend.read_records(source,{root,'versions'})
+    original=cf_records.read_records(source,{root,'versions'})
     compiled=compile_root_property_records(compiler,data,original[root],platform,text_properties=properties)
     body=native_collections.transplant_text_properties(original[root],compiled[root],root,platform,properties,
                                                         compiler_projection=True)
     versions=ibcmd_backend.updated_record_versions(original['versions'],compiled['versions'],{root})
-    ibcmd_backend.replace_records(source,output,{root:body,'versions':versions},file_backed=True)
+    cf_records.replace_records(source,output,{root:body,'versions':versions},file_backed=True)
 
 
 def context(data,frozen,bodies,inputs,source,platform,changes,*,owners,preserve_classes,streams=(),added_streams=None,carried_collections=None,project_subsystems=False,external_functions=None,default_roles=None):
@@ -611,7 +623,7 @@ def context(data,frozen,bodies,inputs,source,platform,changes,*,owners,preserve_
 
     data,inputs,home_forms=partial_home_page.compiler_inputs(data,inputs,source,platform)
     data,inputs,ancestors=bootstrap_ancestors.subsystem_context(data,source,platform,set(bodies)|set(owners or ()),inputs)
-    root=data['root_id'];body=ibcmd_backend.read_records(source,{root})[root]
+    root=data['root_id'];body=cf_records.read_records(source,{root})[root]
     inherited=default_roles if default_roles and not default_roles.get('explicit') else None
     virtual,files=compiler_inputs(data,body,platform,inputs,changes,default_roles=inherited)
     required=set(owners or ())

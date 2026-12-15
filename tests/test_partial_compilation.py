@@ -5,11 +5,46 @@ from unittest import mock
 from xml.etree import ElementTree as E
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
 import test_partial_baseline as fixture
-import ibcmd_backend,partial_baseline as partial,partial_compilation as compilation
+import cf_records, ibcmd_backend,partial_baseline as partial,partial_compilation as compilation
 import repository_baseline as baseline,repository_cache,native_metadata as s
 
 
 class PartialCompilationTests(unittest.TestCase):
+    def test_selected_declaration_uses_one_verified_buffer_per_side(self):
+        self.edit()
+        data=json.loads(Path(self.basis['coverage_file']).read_bytes())
+        frozen=Path(self.basis['baseline_directory'])
+        snapshot=partial.scan(self.working)
+        name=self.definition
+        reads={frozen/name:[],self.working/name:[]}
+        read=Path.read_bytes
+        def track(path):
+            raw=read(path)
+            if path in reads:reads[path].append(raw)
+            return raw
+        with mock.patch.object(Path,'read_bytes',track), mock.patch.object(
+                repository_cache,'digest',wraps=repository_cache.digest) as digest:
+            _,_,expected,changed,_=compilation.sources(
+                data,frozen,self.working,[self.case.selected],snapshot=snapshot)
+        self.assertEqual(changed,[name])
+        self.assertEqual(len(reads[frozen/name]),1)
+        self.assertEqual(len(reads[self.working/name]),1)
+        self.assertIs(expected[name],reads[self.working/name][0])
+        self.assertEqual(sum(call.args[0] is expected[name] for call in digest.call_args_list),1)
+
+    def test_unprojected_input_checks_the_actual_returned_buffer(self):
+        name='Catalogs/Example.xml'
+        path=self.working/'unprojected'/name
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'<A/>')
+        proofs=compilation.projection_proofs({name:b'<A/>'})
+        review=dict(submitted_files=proofs,projected_reference_files=proofs)
+        self.assertEqual(compilation.unprojected_files(self.working,review),{name:b'<A/>'})
+        read=Path.read_bytes
+        with mock.patch.object(Path,'read_bytes',lambda p:b'<B/>' if p==path else read(p)):
+            with self.assertRaisesRegex(ValueError,'Frozen source file was modified'):
+                compilation.unprojected_files(self.working,review)
+
     def test_unchanged_metadata_requires_a_verified_whole_declaration_at_its_source_path(self):
         data=json.loads(Path(self.basis['coverage_file']).read_text(encoding='utf-8'))
         oid=self.case.selected;name=self.definition;frozen=Path(self.basis['baseline_directory'])
@@ -53,7 +88,7 @@ class PartialCompilationTests(unittest.TestCase):
         self.request=dict(mode='compile_partial',cache_directory=str(case.cache),baseline_id=self.basis['baseline_id'],
             object_ids=[case.selected],executable=str(case.work/'compiler.exe'),output_directory=str(case.work/'compiled'))
         Path(self.request['executable']).touch()
-        self.original_image=ibcmd_backend.read_cf(case.cf)
+        self.original_image=cf_records.read_cf(case.cf)
         (case.cf.parent/'repository-state.json').write_text(json.dumps(case.state),encoding='utf-8')
 
     def edit(self):
@@ -76,7 +111,7 @@ class PartialCompilationTests(unittest.TestCase):
             for key in {*self.staged,*repository_cache.SERVICE,''}:versions[key]=str(uuid.uuid4())
             if self.mode=='foreign-version':versions[case.missing]=str(uuid.uuid4())
             image['versions']=s.text_bytes([[s.atom(1),s.atom(len(versions))]+[v for key,value in versions.items() for v in (s.atom(key,True),s.atom(value))]])
-            ibcmd_backend.write_cf(Path(args[3]),image)
+            cf_records.write_cf(Path(args[3]),image)
             if self.mode=='working-race':(self.working/self.definition).write_bytes(b'racing edit')
             return dict(ok=True)
         self.assertEqual(args[1],'export');directory=Path(args[3])
@@ -135,12 +170,12 @@ class PartialCompilationTests(unittest.TestCase):
 
     def test_whole_xml_compilation_keeps_unmaterialized_native_object_and_basis(self):
         self.edit();before=self.case.cf.read_bytes();pointer=(self.case.cache/'baseline.json').read_bytes()
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('Full native image decoded')):
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Full native image decoded')):
             result=self.compile()
         self.assertTrue(result['has_changes']);self.assertTrue(result['compilation_only'])
         self.assertFalse(result['captured']);self.assertFalse(result['committed']);self.assertNotIn('packet_file',result)
         self.assertEqual(result['changed_records'],[self.case.selected])
-        original,_=ibcmd_backend.record_fingerprints(self.case.cf);changed,_=ibcmd_backend.record_fingerprints(result['compiled_cf'])
+        original,_=cf_records.record_fingerprints(self.case.cf);changed,_=cf_records.record_fingerprints(result['compiled_cf'])
         self.assertEqual(original[self.case.missing],changed[self.case.missing])
         self.assertEqual(self.case.cf.read_bytes(),before);self.assertEqual((self.case.cache/'baseline.json').read_bytes(),pointer)
         self.assertTrue(Path(result['review_file']).is_file())
@@ -183,6 +218,33 @@ class PartialCompilationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):self.compile()
                 self.assertFalse(Path(self.request['output_directory']).exists())
 
+    def test_publication_refuses_a_substituted_source_buffer_for_diff(self):
+        self.edit()
+        source=Path(self.basis['baseline_directory'])/self.definition
+        read=Path.read_bytes
+        compiled=False
+        execute=self.execute
+        def compile_locally(*args):
+            nonlocal compiled
+            result=execute(*args)
+            compiled=True
+            return result
+        def staged(path):
+            raw=read(path)
+            return raw.replace(b'Comment',b'Changed') if compiled and path==source else raw
+        self.execute=compile_locally
+        with mock.patch.object(Path,'read_bytes',staged):
+            with self.assertRaisesRegex(ValueError,'Frozen partial source changed'):
+                self.compile()
+        self.assertFalse(Path(self.request['output_directory']).exists())
+
+    def test_coverage_parses_only_authenticated_bytes(self):
+        path=Path(self.basis['coverage_file'])
+        read=Path.read_bytes
+        with mock.patch.object(Path,'read_bytes',lambda p:b'!' + read(p)[1:] if p==path else read(p)):
+            with self.assertRaisesRegex(ValueError,'Partial coverage map was modified'):
+                partial.verify(path.parent,self.basis)
+
     def test_local_race_is_preserved(self):
         self.edit();self.mode='working-race'
         with self.assertRaisesRegex(ValueError,'changed during compilation'):self.compile()
@@ -209,7 +271,7 @@ class PartialCompilationTests(unittest.TestCase):
         asset=next(row for row in self.case.rows if row['logical_key']==self.case.selected+'.0')
         asset.update(disposition='opaque',outputs=[]);self.case.recount();self.initialize();self.edit()
         result=self.compile();self.assertTrue(result['has_changes'])
-        before,_=ibcmd_backend.record_fingerprints(self.case.cf);after,_=ibcmd_backend.record_fingerprints(result['compiled_cf'])
+        before,_=cf_records.record_fingerprints(self.case.cf);after,_=cf_records.record_fingerprints(result['compiled_cf'])
         self.assertEqual(before[self.case.selected+'.0'],after[self.case.selected+'.0'])
 
     def setUp_without_initialize(self):

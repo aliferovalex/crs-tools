@@ -555,3 +555,39 @@ Object history and both version and single-object comparisons SHALL confirm the 
 
 - **WHEN** a commit adds a version above the observed upper bound
 - **THEN** the operation returns the requested history or comparison for the original range
+
+### Requirement: Shared version selector and exact object history
+
+History queries and commit checks SHALL build equivalent version selectors through a shared filter. Object filtering SHALL retain exact membership, total count and consistency checks before pagination.
+
+#### Scenario: Query a version or the full history
+
+- **WHEN** either caller selects all versions or one number, with or without the labels-only option
+- **THEN** both emit the same XML selector with labels enabled and recursion disabled
+
+#### Scenario: A server cannot guarantee exact object membership
+
+- **WHEN** a server filter does not reliably distinguish changes of the selected UUID
+- **THEN** the client uses the objects of each candidate version, including deleted entries, and rejects a changed version list
+
+#### Scenario: An object selector is verified for the platform
+
+- **WHEN** a caller requests history.versions or history.object with a UUID on 8.5.1.1529
+- **THEN** the client narrows the candidate list with mask 4 and one nonrecursive object reference, checks membership and reuses the selector for the consistency read
+- **AND** commit verification still checks the entire committed version without an object filter
+
+### Requirement: Точное восстановление файлов после смены имени или UUID
+
+Восстановление SHALL учитывать проверенную разницу файлов одного владельца по старому пути и отличать её от неполного набора файлов обычной адресной правки.
+
+#### Scenario: Восстановление прежнего имени с удалением модуля
+
+- **WHEN** сравнение версий подтверждает отсутствие модуля в целевой версии переименованной формы
+- **THEN** пакет возвращает прежнее имя и поток формы без текущего текста модуля
+- **AND** режим восстановления не меняет правила обычной адресной правки или правки другой формы
+
+#### Scenario: Замена дочернего объекта по тому же пути
+
+- **WHEN** в полном описании владельца старый и восстанавливаемый объекты имеют один путь и разные UUID
+- **THEN** пакет удаляет текущий UUID и создаёт исторический, независимо от порядка обработки входных файлов
+- **AND** сохраняются проверки исходного владельца, состава коллекции и допустимости восстановления

@@ -4,7 +4,7 @@ import unittest
 from uuid import UUID, uuid4
 from xml.etree import ElementTree as E
 
-import ibcmd_backend
+import cf_records
 import metadata_structure
 import native_metadata as native
 import native_object_reader
@@ -116,7 +116,7 @@ class MethodHandlerPreparationTests(unittest.TestCase):
                     dict(object_id=job,name=schedule_key,action=0,version=UUID(schedule_version).bytes_le.hex()+'00000000'),
                 ])
         self.model.verify_packet(partial,compiled)
-        records = ibcmd_backend.read_records(compiled['compiled_cf'],{schedule_key,'versions'})
+        records = cf_records.read_records(compiled['compiled_cf'],{schedule_key,'versions'})
         self.assertEqual(records[schedule_key],schedule_bytes)
         self.assertEqual(repository_cache.versions(records['versions'])[schedule_key],schedule_version)
 

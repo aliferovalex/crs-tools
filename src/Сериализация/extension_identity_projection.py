@@ -4,6 +4,7 @@ from collections import ChainMap
 from xml.etree import ElementTree
 
 import compiled_graph
+import compiled_metadata
 import configuration_export
 import extension_image
 import extension_lifecycle
@@ -177,7 +178,9 @@ def project_type_order(origin,target,platform):
 
 def _project_pictures(records,old,new,original,target,platform):
     import declaration_name_projection
+    import graphical_picture_references
     import native_picture
+    import object_resources
     import role_name_projection
 
     names=role_name_projection.Names(old,new,set(),records.__getitem__,platform)
@@ -187,6 +190,26 @@ def _project_pictures(records,old,new,original,target,platform):
             and extension_lifecycle.is_own(row) and extension_lifecycle.is_own(new[oid])}
     _,projected=declaration_name_projection.project(
         names,records,owners,new,original,target,platform,properties={declaration_name_projection.PICTURE})
+    renamed_pictures={names.old[name][0]:name for name in names.renamed if name.startswith('CommonPicture.')}
+    if not renamed_pictures:
+        return projected
+    codecs={'Flowchart','Template'}
+    old_routes=object_resources.routes(old,codecs=codecs)
+    for key,route in object_resources.routes(new,codecs=codecs).items():
+        prior=old_routes.get(key)
+        if (prior is None or (prior['codec'],prior['owner_id'])!=(route['codec'],route['owner_id'])
+                or route['codec']=='Template' and (prior['template_type'],route['template_type'])!=(
+                    'GraphicalSchema','GraphicalSchema')):
+            continue
+        old_path,path=prior['path'],route['path']
+        if key not in records or old_path not in original or path not in target:
+            continue
+        previous,current=original[old_path],target[path]
+        if not any(name.encode() in previous for name in renamed_pictures.values()):
+            continue
+        updated=graphical_picture_references.project_renamed_refs(records[key],previous,current,names,renamed_pictures)
+        if updated!=current:
+            projected[path]=updated
     return projected
 
 
@@ -240,12 +263,41 @@ def project_names(source,image,original,target,renames,platform):
     return pictures,types,values,comparison
 
 
+def verified_target(source,image,before,after,plan,platform):
+    """Reproduce the compiler's name projections from the pinned source and submitted files."""
+    if configuration_export.fingerprint(after)!=plan['target_fingerprint']:
+        raise ValueError('Extension XML changed before generating the review')
+    fields=('projected_picture_files','projected_type_name_files','projected_value_name_files')
+    comparison_key='projected_value_comparison_files'
+    if comparison_key not in plan and not any(field in plan for field in fields):
+        return after,{}
+    from partial_compilation import projection_proofs
+
+    *projections,comparison=project_names(source,image,before,after,plan.get('renamed_declarations',{}),platform)
+    if projection_proofs(comparison)!=plan.get(comparison_key,{}):
+        raise ValueError('Extension value comparison changed before generating the review')
+    effective=after.select(after.keys())
+    for field,files in zip(fields,projections):
+        if projection_proofs(files)!=plan.get(field,{}):
+            raise ValueError('Extension name projection changed before generating the review: '+field)
+        effective.update(files)
+    return effective,comparison
+
+
+def implicit_value_files(before,after,comparison):
+    """A retained reference explains a change only if the entire projected file agrees."""
+    return {path for path in comparison
+            if path in before and not configuration_export.file_equal(path,before,after)
+            and configuration_export.file_equal(path,comparison,after)}
+
+
 def stage(source, image, original, target, identities, introduced, output, *, rename_projection=None):
     before, after = (configuration_export.inventory(files.base,file_backed=True,files=files)[2]
                      for files in (original,target))
     records = {}
     renames = {}
     replacements = {}
+    displaced = {}
     root = image.manifest.root_id
     with extension_image.open_records(source,image) as native_records:
         for oid in sorted(identities,key=lambda oid:(before[oid]['path'].count('/'),oid)):
@@ -266,11 +318,11 @@ def stage(source, image, original, target, identities, introduced, output, *, re
                                 kind=old['kind'],owner_path=owner['path'],owner_kind=owner['kind'],owner_name=owner['name'],
                                 class_id=cls,parent_id=old['parent_id'],
                                 files=configuration_export.relocated_files(old,new))
-        if introduced:
+        if introduced or renames:
             retired = {(row['parent_id'],row['kind'],row['name']):row
                        for oid,row in before.items() if oid not in after}
             occupied = {row['name'].casefold() for items in (before,after) for row in items.values()}
-            for oid in sorted(introduced):
+            for oid in sorted(introduced | renames.keys()):
                 new = after[oid]
                 old = retired.get((new['parent_id'],new['kind'],new['name']))
                 if old is None:
@@ -285,16 +337,19 @@ def stage(source, image, original, target, identities, introduced, output, *, re
                     alias = prefix+str(suffix)
                 occupied.add(alias.casefold())
                 records[old_id] = change_name(native_records[old_id],old_id,old['name'],alias)
-                replacements[old_id] = oid,old['kind']
+                if oid in renames:
+                    displaced[old_id] = oid
+                else:
+                    replacements[old_id] = oid,old['kind']
     if records:
         if rename_projection is not None and renames:
             if replacements:
-                renamed_records={oid:records[oid] for oid in renames}
+                renamed_records={oid:records[oid] for oid in renames.keys()|displaced.keys()}
                 extension_image.restore_packed(source,image,source,image,set(),rename_projection,replacements=renamed_records)
             else:
                 output=rename_projection
         extension_image.restore_packed(source,image,source,image,set(),output,replacements=records)
-    return output,renames,replacements
+    return output,renames,replacements,displaced
 
 
 def relocated_paths(before, projected):
@@ -316,12 +371,10 @@ def relocated_paths(before, projected):
 
 
 def project_descriptors(objects, renames):
-    projected=objects.copy()
+    """Project paths for existing and future writes without scheduling descendants."""
     for oid,row in renames.items():
-        header,*tail=objects[oid]
+        header=objects[oid][0]
         if tuple(native.val(header[field]) for field in (1,2,3,9))!=(oid,row['class_id'],row['parent_id'],row['old_name']):
             raise ValueError('Projected object differs from the original repository descriptor: '+oid)
-        header=list(header)
-        header[9]=native.atom(row['name'],True)
-        projected[oid]=[header,*tail]
+    projected, _ = compiled_metadata.project_renames(objects, renames, {}, include_descendants=True)
     return projected

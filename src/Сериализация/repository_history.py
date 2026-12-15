@@ -16,6 +16,7 @@ from repository_objects import Q, RepositoryObjects, _description, _element, _va
 
 VERSION_LIST = 'DevDepot_devDepotVersions'
 VERSION_OBJECTS = 'DevDepot_versionObjects'
+OBJECT_FILTER_MASK = 4
 DIFF_FIELDS = {'Имя': 'name', 'ИдентификаторКласса': 'class_id', 'Позиция': 'pos',
                'ИдентификаторРодителя': 'parent_id', 'ИдентификаторВладельца': 'owner_id'}
 
@@ -38,15 +39,18 @@ def version_identities(rows, *, last, first=1):
     return versions
 
 
-def version_filter(root, number=-1, *, only_labels=False):
+def version_filter(root, number=-1, *, only_labels=False, object_id=None):
     group = _element(root, 'filter')
     for key, arg in (
-        ('mask', 0), ('beginDate', '0001-01-01T00:00:00'), ('endDate', '0001-01-01T00:00:00'),
+        ('mask', OBJECT_FILTER_MASK if object_id is not None else 0),
+        ('beginDate', '0001-01-01T00:00:00'), ('endDate', '0001-01-01T00:00:00'),
         ('beginVerNum', number), ('endVerNum', number), ('userIDs', None), ('objRefs', None),
         ('recursive', 'false'), ('labels', 'true'), ('onlyLabels', 'true' if only_labels else 'false'),
         ('configVersion', ''), ('externals', None), ('noExternals', None),
     ):
-        if arg is None:
+        if key == 'objRefs' and object_id is not None:
+            _value(_element(group, key), 'value', guid(object_id))
+        elif arg is None:
             _element(group, key)
         else:
             _value(group, key, arg)
@@ -153,17 +157,21 @@ class History:
         path = self.repository._xml(method, params, authenticated=bind)
         return ET.parse(path).getroot()
 
-    def versions(self, number=None, *, only_labels=False, include_file=True):
+    def versions(self, number=None, *, only_labels=False, include_file=True, candidate_object=None):
         if number is not None:
             require(type(number) is int and number > 0, 'Нужен положительный целый номер версии метки.')
         require(type(only_labels) is bool, 'Нужен булев фильтр меток.')
+        # A false negative would hide an edit or deletion. Only narrow the scan
+        # on a build verified against the full CF and CFE change lists.
+        selector = candidate_object if self.platform == '8.5.1.1529' else None
         root = self.response(VERSION_LIST, lambda p: version_filter(
-            p, -1 if number is None else number, only_labels=only_labels), bind=False)
+            p, -1 if number is None else number, only_labels=only_labels, object_id=selector), bind=False)
         return parse_versions(root, number, include_file=include_file)
 
-    def check_version_identities(self, expected, *, last, first=1):
-        number = first if first == last else None
-        current = version_identities(self.versions(number, include_file=False), first=first, last=last)
+    def check_version_identities(self, expected, *, last, first=1, candidate_object=None):
+        number = first if first == last and candidate_object is None else None
+        rows = self.versions(number, include_file=False, candidate_object=candidate_object)
+        current = version_identities(rows, first=first, last=last)
         if current != expected:
             raise HistoryStateError('The selected version history changed during the read')
 

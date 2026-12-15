@@ -12,6 +12,26 @@ from test_version_labels import OSCRIPT, ROOT as PROJECT
 
 
 class ObjectChangesTests(unittest.TestCase):
+    def test_reused_source_without_incoming_move_is_a_new_file(self):
+        origins = changes.file_origins({'a':'b', 'b':'c', 'gone':'out'}, {'a', 'b', 'c', 'out'})
+        self.assertEqual(origins, {'a':None, 'b':'a', 'c':'b', 'out':'gone'})
+        self.assertEqual(changes.file_diff(b'', b'', 'a', added=True), 'added file a\n')
+
+    def test_move_review_distinguishes_native_only_edits_and_removed_members(self):
+        origins = {'new.bsl': 'old.bsl', 'new.bin': 'old.bin'}
+        native = {'new.bsl': 'module', 'stationary.xml': 'metadata'}
+        pairs = list(changes.review_paths(native, {'old.bsl', 'old.bin'}, origins,
+                                          {'new.bsl', 'stationary.xml'}, native))
+        self.assertEqual(pairs, [('new.bsl', 'old.bsl', False), ('old.bin', 'old.bin', True)])
+        self.assertEqual(changes.file_diff(b'same', b'same', 'new.bsl', before_name='old.bsl'),
+                         'diff --git before/old.bsl after/new.bsl\nrename from old.bsl\nrename to new.bsl\n')
+        self.assertEqual(changes.file_diff(b'', b'', 'old.bin', deleted=True), 'deleted file old.bin\n')
+
+    def test_move_review_uses_one_hop_in_a_cycle(self):
+        origins = {'a': 'c', 'b': 'a', 'c': 'b'}
+        self.assertEqual(list(changes.review_paths(origins, set(), origins, origins, {})),
+                         [('a', 'c', False), ('b', 'a', False), ('c', 'b', False)])
+
     def frame(self, body=b'body', streams=None):
         streams = streams or {}
         return snapshot(CHILD, docs(CHILD, ROOT, streams={n: OLD for n in streams}), body, streams)

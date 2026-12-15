@@ -81,14 +81,19 @@ class Git:
         self.source_branch=self.source_ref.removeprefix('refs/heads/')
         self.directory=Path(directory).resolve()
 
-    def execute(self,*args,input=None,allowed=(0,),index=None):
+    def command(self,*args,index=None,worktree=None):
         env=dict(os.environ)
         for name in ('GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE'):env.pop(name,None)
-        env.update(GIT_CONFIG_GLOBAL=os.devnull,GIT_CONFIG_SYSTEM=os.devnull,GIT_AUTHOR_NAME='CRS Tools',
+        env.update(GIT_NO_REPLACE_OBJECTS='1',GIT_CONFIG_GLOBAL=os.devnull,GIT_CONFIG_SYSTEM=os.devnull,GIT_AUTHOR_NAME='CRS Tools',
                    GIT_AUTHOR_EMAIL='crs-tools@localhost',GIT_COMMITTER_NAME='CRS Tools',GIT_COMMITTER_EMAIL='crs-tools@localhost')
         if index is not None:env['GIT_INDEX_FILE']=str(index)
-        command=['git','--git-dir='+str(self.directory),'-c','core.autocrlf=false','-c','core.quotePath=false',
+        location=['--git-dir='+str(self.directory)] if worktree is None else ['-C',str(worktree)]
+        command=['git',*location,'-c','core.autocrlf=false','-c','core.quotePath=false',
                  '-c','core.longpaths=true','-c','commit.gpgSign=false',*map(str,args)]
+        return command,env
+
+    def execute(self,*args,input=None,allowed=(0,),index=None,worktree=None):
+        command,env=self.command(*args,index=index,worktree=worktree)
         result=subprocess.run(command,input=input,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env,timeout=240)
         if result.returncode not in allowed:raise ValueError('Git XML operation failed: '+result.stderr.decode('utf-8',errors='replace')[:1600])
         return result
@@ -118,7 +123,7 @@ class Git:
                 versions[version]=commit
         return head,versions
 
-    def tree(self,files):
+    def tree(self,files,*,base=None,removed=()):
         # One blob-writing process and a private index, independent of file count.
         with tempfile.TemporaryDirectory(prefix='crs-tree-',dir=self.directory) as folder:
             work=Path(folder);names=sorted(files);write_files(work/'files',files)
@@ -126,7 +131,10 @@ class Git:
             hashes=self.execute('hash-object','-w','--no-filters','--stdin-paths',input=paths).stdout.splitlines()
             if len(hashes)!=len(names):raise ValueError('Git did not store the complete XML tree')
             index=work/'index'
+            if base is not None:self.execute('read-tree',base,index=index)
             records=b''.join(b'100644 '+oid+b'\t'+name.encode('utf-8')+b'\0' for name,oid in zip(names,hashes))
+            if removed:
+                records=b''.join(b'0 '+b'0'*40+b'\t'+k.encode()+b'\0' for k in sorted(removed))+records
             self.execute('update-index','-z','--index-info',input=records,index=index)
             return self.execute('write-tree',index=index).stdout.decode().strip()
 

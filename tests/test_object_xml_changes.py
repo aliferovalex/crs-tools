@@ -280,7 +280,7 @@ class ObjectXMLChangesTests(unittest.TestCase):
         for approved in (set(),{key}):
             with self.subTest(inverse=bool(approved)), tempfile.TemporaryDirectory() as directory, \
                  patch.object(fragment.ibcmd_backend,'Compiler') as compiler, \
-                 patch.object(fragment.ibcmd_backend,'write_cf'), \
+                 patch.object(fragment.cf_records,'write_cf'), \
                  patch.object(fragment.native_predefined_reader,'read',return_value={'Item':ROOT}) as read:
                 active=compiler.return_value.__enter__.return_value
                 active.work=Path(directory);active.export_configuration.return_value=report

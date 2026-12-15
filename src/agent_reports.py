@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import configuration_export
 from native_storage_file import publish_new
-from object_changes import file_diff_lines,native_file_note
+from object_changes import file_diff_lines,file_origins,native_file_changes,native_file_note,rename_header,review_paths
 import resource_limits as limits
 from agent_cli import PREPARATION_ACTIONS
 
@@ -64,17 +64,65 @@ def existing_diff(path):
     return dict(diff_info(path),diff=preview[:DIFF_PREVIEW_CHARS],diff_truncated=len(preview)>DIFF_PREVIEW_CHARS)
 
 
-def complete_diff(output,before,after,native_changes=None):
+def sparse_files(review,originals):
+    """Use the same file transitions as the sealed diff without rereading the workspace."""
+    deleted=set(review.get('deleted_files',()))
+    changed=[name for name in review['changed_files'] if name not in deleted]
+    moves=review.get('file_moves',{})
+    renamed={row['previous_path']:name for name,row in moves.items()}
+    origins=file_origins(renamed,set(changed),review.get('replaced_paths',()))
+    if not origins:
+        return ([dict(path=name,action='modify' if name in originals else 'create') for name in changed]
+                +[dict(path=name,action='delete') for name in review.get('deleted_files',())])
+    files=[]
+    for name,prior,removed in review_paths(changed,deleted,origins,set(changed),{},
+                                           sources=review.get('reoccupied_paths',())):
+        if removed:
+            files.append(dict(path=name,action='delete'))
+        elif name in moves:
+            files.append(dict(path=name,action='rename',**moves[name]))
+        else:
+            files.append(dict(path=name,action='modify' if prior in originals else 'create'))
+    return files
+
+
+def complete_diff(output,before,after,native_changes=None,*,moves=None,replacements=(),native_outputs=None):
     path=output/'plan.diff'
     files=[];remaining=DIFF_PREVIEW_CHARS
+    moves=moves or {}
+    if any(old not in before for old in moves) or len(set(moves.values()))!=len(moves):
+        raise ValueError('Invalid source or ambiguous destination in verified file moves')
+    if any(name not in before for name in replacements):
+        raise ValueError('Missing source of a verified file replacement')
+    origins=file_origins(moves,after,replacements)
+    def edited(name):
+        prior=origins.get(name,name)
+        return prior not in before or not configuration_export.file_equal(name,before,after,before_name=prior)
+    content_changes={name for name in after if edited(name)}
+    changed=content_changes | (origins.keys() & after.keys())
+    notes=dict(native_changes or {})
+    if native_outputs:
+        bindings={name:key for key,names in native_outputs.items() for name in names}
+        notes.update(native_file_changes(bindings,native_outputs,lambda name:name in after and name not in content_changes))
     with new_report(path) as write:
-        for name in sorted(before.keys() | after.keys()):
-            if configuration_export.file_equal(name,before,after):continue
-            row=dict(path=name,action='create' if name not in before else 'delete' if name not in after else 'modify')
-            lines=file_diff_lines(before.get(name,b''),after.get(name,b''),name)
+        for name,prior,deleted in review_paths(changed,before.keys()-after.keys(),origins,after,{},sources=before):
+            added=prior is None or prior not in before
+            row=dict(path=name,action='delete' if deleted else 'create' if added else 'modify')
+            if not deleted and name in notes:
+                row['native_record']=notes.pop(name)
+                write(native_file_note(name,row['native_record']))
+            if not added and prior!=name:
+                row.update(action='rename',previous_path=prior,content_changed=name in content_changes)
+                write(rename_header(prior,name))
+                if name not in content_changes:
+                    files.append(row)
+                    continue
+            left=b'' if added else before[prior]
+            right=b'' if deleted else after[name]
+            lines=file_diff_lines(left,right,name,before_name=prior)
             if lines is None:
                 row['binary']=True
-                write('Binary file '+name+' '+row['action']+'\n')
+                write('Binary file '+name+' '+('modify' if row['action']=='rename' else row['action'])+'\n')
             else:
                 pieces=[];truncated=False
                 written=False
@@ -85,11 +133,11 @@ def complete_diff(output,before,after,native_changes=None):
                         pieces.append(line[:remaining])
                     truncated=truncated or len(line)>remaining
                     remaining=max(0,remaining-len(line))
-                if not written and row['action']!='modify':
+                if not written and row['action'] in ('create','delete'):
                     write('Empty file '+name+' '+row['action']+'\n')
                 row.update(diff=''.join(pieces),diff_truncated=truncated)
             files.append(row)
-        for name,key in sorted((native_changes or {}).items()):
+        for name,key in sorted(notes.items()):
             write(native_file_note(name,key))
             files.append(dict(path=name,action='modify',native_record=key))
     return dict(diff_info(path),files=files)
@@ -107,7 +155,10 @@ def pick(value,*keys):
 
 def review_summary(review):
     result=pick(review,'has_changes','prepared_directory','prepared_file','prepared_sha256','review_file',
-                'diff_file','diff_sha256','packet_file','captured','committed','addressed','baseline_kind','restored_from')
+                'diff_file','diff_sha256','packet_file','captured','committed','addressed','baseline_kind','restored_from',
+                'target_profile','component','component_version','preparation_action','workspace_diff_sha256',
+                'environment_commit','task_commit','other_components',
+                'baseline_refresh_required','baseline_update_planned')
     if isinstance(review.get('files'),list):result['file_count']=len(review['files'])
     plan=review.get('plan',{})
     if isinstance(plan.get('operations'),list):result['operation_count']=len(plan['operations'])

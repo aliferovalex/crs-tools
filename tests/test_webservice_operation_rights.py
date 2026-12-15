@@ -9,7 +9,7 @@ import test_partial_rename as partial
 from test_partial_structure_preparation import packet_objects
 from test_web_services import SERVICE, SERVICE_PATH, register, write_package, write_service
 from test_ws_reference import write
-import ibcmd_backend
+import cf_records
 import native_metadata as native
 import native_object_reader
 import repository_cache
@@ -106,7 +106,7 @@ class WebServiceOperationRightsTests(unittest.TestCase):
         self.assertEqual(set(packet_objects(addressed)), {service})
         dto, compiled = model.model.prepare()
         self.assertEqual(set(model.model.verify_packet(dto, compiled)), {service})
-        unchanged = ibcmd_backend.read_records(compiled['compiled_cf'], {key, 'versions'})
+        unchanged = cf_records.read_records(compiled['compiled_cf'], {key, 'versions'})
         self.assertEqual(unchanged[key], original_stream)
         self.assertEqual(repository_cache.versions(unchanged['versions'])[key],
                          repository_cache.versions(case.image['versions'])[key])
@@ -138,7 +138,7 @@ class WebServiceOperationRightsTests(unittest.TestCase):
         self.assertEqual(set(compiled['projected_reference_files']), {RIGHTS})
         self.assertEqual(role_rights_native.file_references(packet[role][2][key]), {operation})
         self.assertNotEqual(packet[role][2][key], original_stream)
-        image = ibcmd_backend.read_records(compiled['compiled_cf'], {service+'.0'})
+        image = cf_records.read_records(compiled['compiled_cf'], {service+'.0'})
         self.assertEqual(image[service+'.0'], original_module)
         model.model.advance(dto, compiled)
         self.assertIn(expected.encode(), rights.read_bytes())

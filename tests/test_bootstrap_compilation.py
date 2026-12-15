@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(next((Path(__file__).resolve().parents[1]/'src').glob('*/bootstrap_context.py')).parent))
 import test_partial_inline as inline_fixture,test_partial_dependencies as native_fixture
-import bootstrap_context,ibcmd_backend,metadata_context,native_metadata as native
+import bootstrap_context,cf_records, ibcmd_backend,metadata_context,native_metadata as native
 import partial_preparation,repository_baseline as baseline,repository_cache
 from test_repository_cache import context,snapshot
 
@@ -46,7 +46,7 @@ class BootstrapCompilationTests(unittest.TestCase):
         expected={self.case.coverage['objects'][self.case.ids[kind]]['definition']['path'] for kind in ('Catalog','Configuration','Language')}
         self.assertEqual(scopes,[sorted(expected)])
         self.assertNotIn(self.case.ids['CommonForm'],proof['object_ids'])
-        before,_=ibcmd_backend.record_fingerprints(source);after,_=ibcmd_backend.record_fingerprints(compiled['compiled_cf'])
+        before,_=cf_records.record_fingerprints(source);after,_=cf_records.record_fingerprints(compiled['compiled_cf'])
         self.assertTrue(all(before[key]==after[key] for key in before if key not in {self.fixture.oid,'versions'}))
         self.assertEqual(dto['review']['compilation_context'],proof)
 

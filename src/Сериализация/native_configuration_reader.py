@@ -269,8 +269,12 @@ def retained_properties(documents,object_id,*,include_extension=False):
                 or val(wrapper[0])!='0' or not isinstance(wrapper[1],list)):
             raise ValueError('Invalid retained Configuration common wrapper')
         common=wrapper[1]
-        valid_layout = (_legacy_common_layout(common, include_extension=include_extension)
-                        if common_size == 9 else len(common) == common_size)
+        if common_size == 9:
+            valid_layout = _legacy_common_layout(common, include_extension=include_extension)
+        elif len(common)>5 and isinstance(common[5],Atom) and val(common[5])=='1':
+            valid_layout = extension_registrations(common)
+        else:
+            valid_layout = len(common) == common_size
         if (not valid_layout
                 or not isinstance(common[0],Atom) or val(common[0])!='3'
                 or not isinstance(common[1],list) or len(common[1])!=3

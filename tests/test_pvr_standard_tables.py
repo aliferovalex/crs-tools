@@ -394,7 +394,7 @@ class PVRStandardTablesTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_read_linked_calculation_xml_through_full_and_addressed_export(self):
         import calculation_predefined_export
-        import ibcmd_backend
+        import cf_records, ibcmd_backend
         import object_bootstrap
         import object_xml_changes
         import repository_cache
@@ -408,7 +408,7 @@ class PVRStandardTablesTests(unittest.TestCase):
         with ibcmd_backend.Compiler(options,base_free=True) as backend:
             source=backend.work/'linked.cf';output=backend.work/'export'
             stock=backend.work/'stock'
-            ibcmd_backend.write_cf(source,origin.image)
+            cf_records.write_cf(source,origin.image)
             digest=repository_cache.digest(source.read_bytes())
             with mock.patch.object(calculation_predefined_export,'supplement',
                     side_effect=lambda compiler,source,folder,platform,report,**options:report):
@@ -448,7 +448,7 @@ class PVRStandardTablesTests(unittest.TestCase):
             del versions[provider_stream]
             incomplete['versions']=repository_cache.version_bytes(versions)
             missing=backend.work/'without-provider.cf';nomatch=backend.work/'without-provider'
-            ibcmd_backend.write_cf(missing,incomplete)
+            cf_records.write_cf(missing,incomplete)
             report=backend.export_configuration(missing,nomatch,origin.platform,allow_partial=True)
             row=next(row for row in report['export']['storage']['entries'] if row['logical_key']==origin.key)
             self.assertEqual(row['disposition'],'opaque')
@@ -466,7 +466,7 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_addressed_predefined_links_use_a_verified_compiled_resource(self):
-        import ibcmd_backend
+        import cf_records
         from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
 
         model=self.linked_source()
@@ -485,9 +485,9 @@ class PVRStandardTablesTests(unittest.TestCase):
         self.assertNotEqual(native_target[model.key],model.image[model.key])
         original=work/'old-calculation-links.cf'
         donor=work/'compiled-calculation-links.cf'
-        ibcmd_backend.write_cf(original,model.image)
-        ibcmd_backend.replace_records(original,donor,{model.key:native_target[model.key]})
-        with mock.patch.object(ibcmd_backend,'read_cf',side_effect=AssertionError('No complete source CF')):
+        cf_records.write_cf(original,model.image)
+        cf_records.replace_records(original,donor,{model.key:native_target[model.key]})
+        with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('No complete source CF')):
             with self.assertRaisesRegex(ValueError,'reverse export differs from whole target files'):
                 harness.prepare_addressed(model.owner,[path],set(),resource_cf=str(original))
             packet=harness.prepare_addressed(model.owner,[path],set(),resource_cf=str(donor))
@@ -536,7 +536,7 @@ class PVRStandardTablesTests(unittest.TestCase):
     def test_partial_predefined_links_use_a_verified_compiled_resource(self):
         import sys
 
-        import ibcmd_backend
+        import cf_records
         import partial_baseline
         import partial_preparation
         import repository_baseline
@@ -567,7 +567,7 @@ class PVRStandardTablesTests(unittest.TestCase):
         original_versions=repository_cache.versions(model.image['versions'])
         donor_version=str(uuid.uuid4())
         donor_versions=original_versions|{model.key:donor_version}
-        ibcmd_backend.replace_records(original,donor,{model.key:native_target[model.key],
+        cf_records.replace_records(original,donor,{model.key:native_target[model.key],
             'versions':repository_cache.version_bytes(donor_versions)})
         snapshots={oid:snapshot(oid,row,model.image[oid],
                                 {s.val(name):model.image[s.val(name)] for name in row[0][11][1::2]})
@@ -592,7 +592,7 @@ class PVRStandardTablesTests(unittest.TestCase):
                 directory='structural' if structural else 'overlay'
                 compiled=compile_workspace(directory,donor)
                 self.assertEqual(compiled['kind'],'partial-structure-compilation' if structural else 'partial-compilation')
-                versions=repository_cache.versions(ibcmd_backend.read_records(work/directory/'compiled.cf',{'versions'})['versions'])
+                versions=repository_cache.versions(cf_records.read_records(work/directory/'compiled.cf',{'versions'})['versions'])
                 self.assertEqual(versions[model.key],donor_version)
                 self.assertTrue(all(versions[key]==value for key,value in original_versions.items()
                                     if key!=model.key and (not structural or key!=model.root)))
@@ -691,7 +691,7 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_complete_predefined_links_use_a_verified_compiled_resource(self):
-        import ibcmd_backend
+        import cf_records, ibcmd_backend
         import repository_cache
         from test_agent_mcp import MCPTests,agent_cli,request,start
         from test_partial_structure_preparation import packet_objects
@@ -709,7 +709,7 @@ class PVRStandardTablesTests(unittest.TestCase):
         extra,=(oid for oid,row in origin.records.items() if row['kind']=='Language')
         versions=repository_cache.versions(origin.image['versions'])
         resource_version=str(uuid.uuid4())
-        ibcmd_backend.replace_records(source,donor,{origin.key:raw,extra:origin.image[extra]+b'\n',
+        cf_records.replace_records(source,donor,{origin.key:raw,extra:origin.image[extra]+b'\n',
             'versions':repository_cache.version_bytes(versions|{origin.key:resource_version,extra:str(uuid.uuid4())})})
         with self.assertRaisesRegex(ValueError,'differs'):
             model.prepare_and_advance(direct_cache=True,resource_cf=source)
@@ -772,7 +772,7 @@ class PVRStandardTablesTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_created_calculation_plan_uses_a_verified_compiled_resource(self):
         import commit_artifacts
-        import ibcmd_backend
+        import cf_records
         import metadata_context
         import native_collections
         import repository_baseline
@@ -837,14 +837,14 @@ class PVRStandardTablesTests(unittest.TestCase):
             compiled=harness.prepare_addressed(root,addressed_files,set())
             verify(compiled,compiled['review'],supplied=False)
             wrong=work/'unregistered-resource.cf'
-            ibcmd_backend.replace_records(donor,wrong,{root:source.image[root]})
+            cf_records.replace_records(donor,wrong,{root:source.image[root]})
             with self.assertRaisesRegex(ValueError,'did not register'):
                 harness.prepare_addressed(root,addressed_files,set(),resource_cf=str(wrong))
             unresolved=work/'unresolved-calculation-value.cf'
             value,=(item for plan,item in predefined.calculation_links(target.image[key],owner_id=owner) if plan==provider)
             missing=target.image[key].replace(value.encode('ascii'),str(uuid.uuid4()).encode('ascii'))
             self.assertNotEqual(missing,target.image[key])
-            ibcmd_backend.replace_records(donor,unresolved,{key:missing})
+            cf_records.replace_records(donor,unresolved,{key:missing})
             with self.assertRaisesRegex(ValueError,'reverse export|predefined'):
                 harness.prepare_addressed(root,addressed_files,set(),resource_cf=str(unresolved))
             packet=harness.prepare_addressed(root,addressed_files,set(),resource_cf=str(donor))
@@ -993,7 +993,7 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_partial_cf_infers_unmaterialized_calculation_consumer(self):
-        import ibcmd_backend
+        import cf_records
         import partial_preparation
         import repository_baseline
         import repository_cache
@@ -1028,8 +1028,8 @@ class PVRStandardTablesTests(unittest.TestCase):
         frozen=Path(basis['manifest_file']).parent/'xml'/origin.relative
         self.assertEqual((review.parent/'submitted'/origin.relative).read_bytes(),frozen.read_bytes())
         self.assertFalse((sparse/origin.relative).exists())
-        before,_=ibcmd_backend.record_fingerprints(source)
-        after,_=ibcmd_backend.record_fingerprints(compiled['compiled_cf'])
+        before,_=cf_records.record_fingerprints(source)
+        after,_=cf_records.record_fingerprints(compiled['compiled_cf'])
         self.assertEqual(set(before),set(after))
         self.assertEqual({key for key,raw in before.items() if after[key]!=raw},{origin.key,provider_stream,'versions'})
 
@@ -1141,7 +1141,7 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_partial_cf_projects_retained_calculation_item_names(self):
-        import ibcmd_backend
+        import cf_records
         import partial_preparation
         import repository_baseline
         from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
@@ -1172,7 +1172,7 @@ class PVRStandardTablesTests(unittest.TestCase):
         self.assertCountEqual(compiled['changed_records'],(origin.key,provider_key))
         self.assertIn(origin.relative,compiled['projected_reference_files'])
         self.assertEqual(consumer.read_bytes(),submitted)
-        with ibcmd_backend.open_cf_records(compiled['compiled_cf'],file_backed=True) as read:
+        with cf_records.open_cf_records(compiled['compiled_cf'],file_backed=True) as read:
             self.assertEqual(predefined.calculation_links(read(origin.key)[1],owner_id=origin.owner),links)
         state,_=model.cache.load_state()
         snapshots={oid:snapshot(oid,row,origin.image[oid],
@@ -1298,7 +1298,7 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_complete_xml_combines_linked_edit_and_creation(self):
-        import ibcmd_backend
+        import cf_records, ibcmd_backend
         import repository_cache
         from test_settings_storage import set_property
 
@@ -1319,9 +1319,9 @@ class PVRStandardTablesTests(unittest.TestCase):
             if args[:2]==('cf','bootstrap') and Path(args[3]).name=='new-branches.cf':
                 candidate=Path(args[3])
                 incomplete=candidate.with_suffix('.incomplete.cf')
-                versions=repository_cache.versions(ibcmd_backend.read_records(candidate,{'versions'})['versions'])
+                versions=repository_cache.versions(cf_records.read_records(candidate,{'versions'})['versions'])
                 del versions[oid]
-                ibcmd_backend.replace_records(candidate,incomplete,{'versions':repository_cache.version_bytes(versions)},
+                cf_records.replace_records(candidate,incomplete,{'versions':repository_cache.version_bytes(versions)},
                                               removed={oid})
                 incomplete.replace(candidate)
             return result
@@ -1445,7 +1445,7 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_complete_xml_rebinds_retained_rights_and_rejects_stale_stream(self):
-        import ibcmd_backend
+        import cf_records, ibcmd_backend
         import role_rights_native
         from test_partial_structure_preparation import set_default_roles
         from test_settings_storage import set_property
@@ -1482,7 +1482,7 @@ class PVRStandardTablesTests(unittest.TestCase):
             if args[:2]==('cf','bootstrap') and Path(args[3]).name=='new-branches.cf':
                 candidate=Path(args[3])
                 stale=candidate.with_suffix('.stale.cf')
-                ibcmd_backend.replace_records(candidate,stale,{key:before[key]})
+                cf_records.replace_records(candidate,stale,{key:before[key]})
                 stale.replace(candidate)
             return result
 
@@ -1976,7 +1976,7 @@ class PVRStandardTablesTests(unittest.TestCase):
             frozen=Path(temp);declaration=frozen/path
             declaration.parent.mkdir(parents=True);declaration.write_bytes(raw)
             cf=frozen/'original.cf'
-            with mock.patch('ibcmd_backend.read_records',return_value={key:image[key]}):
+            with mock.patch('cf_records.read_records',return_value={key:image[key]}):
                 proof,attachment,represented,unavailable=partial_resource_files.prove_sources({},data,frozen,cf,{key},frozen)
                 self.assertIsNone(attachment);self.assertEqual(represented,{})
                 target=next(iter(unavailable))

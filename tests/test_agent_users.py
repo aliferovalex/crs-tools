@@ -77,7 +77,8 @@ class FixtureServer:
     def user_record(node, identifier, row):
         info = ET.SubElement(node, Q+'info')
         for field in ('name', 'rights', 'password'):
-            ET.SubElement(info, Q+field, value=row[field])
+            if row[field] is not None:
+                ET.SubElement(info, Q+field, value=row[field])
         ET.SubElement(info, Q+'id', value=identifier)
         ET.SubElement(node, Q+'removed', value=str(row['deleted']).lower())
         ET.SubElement(node, Q+'online', value='true')
@@ -192,6 +193,36 @@ class AgentUsersTests(unittest.TestCase):
                 self.call('apply', execute=True, **arguments)
             self.assertEqual(failed.exception.code, code)
         self.assertFalse(set(self.server.calls) & set(users.MUTATIONS.values()))
+
+    def test_update_confirms_retained_password_without_retry(self):
+        method = users.MUTATIONS['update']
+        for observed, change in ((password_digest('different'), dict(name='New')),
+                                 (None, dict(role='developer')), (OLD_DIGEST.upper(), dict(name='New'))):
+            with self.subTest(change=change, matches=observed == OLD_DIGEST.upper()):
+                self.server.accounts[ACCOUNT] = dict(name='Original', rights='65535', deleted=False, password=OLD_DIGEST)
+                self.server.calls.clear()
+                before, = self.call('list')['users']
+
+                def readback(node, identifier, row):
+                    if method in self.server.calls:
+                        row = dict(row, password=observed)
+                    FixtureServer.user_record(node, identifier, row)
+
+                with mock.patch.object(self.server, 'user_record', side_effect=readback):
+                    params = dict(operation='update', user_id=ACCOUNT, expected=before, execute=True, **change)
+                    if observed == OLD_DIGEST.upper():
+                        result = self.call('apply', **params)
+                        self.assertFalse(result['password_changed'])
+                        output = json.dumps(result)
+                    else:
+                        with self.assertRaises(cli.CLIError) as failed:
+                            self.call('apply', **params)
+                        self.assertEqual(failed.exception.code, 'outcome_unknown')
+                        output = str(failed.exception)
+                self.assertEqual(self.server.calls.count(method), 1)
+                self.assertNotIn(OLD_DIGEST.lower(), output.lower())
+                if observed:
+                    self.assertNotIn(observed.lower(), output.lower())
 
     def test_timeout_and_wrong_readback_never_retry_or_leak_data(self):
         method = users.MUTATIONS['create']

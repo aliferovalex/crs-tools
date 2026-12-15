@@ -159,6 +159,35 @@ def subprocess_slots(root):
             yield point,node
 
 
+def type_provider_paths(types):
+    """Resolve generated type names to paths without reading provider declarations."""
+    import metadata_type_sets
+    import native_object_profiles
+
+    for token in sorted(types-metadata_type_sets.profile().keys()):
+        kind,name=metadata_type_references.reference_name(token)
+        owners,parts=native_object_profiles.generated_owner_chain(kind),name.split('.')
+        if len(owners)!=len(parts):
+            raise ValueError('Invalid generated type provider owner path: '+token)
+        yield tuple(zip(owners,parts))
+
+
+def template_providers(text):
+    """Classify declaration owners named by a whole template resource."""
+    references,types=read(text)
+    paths=dict.fromkeys(type_provider_paths(types),False)
+    style_ids=set()
+    for name,kind in references:
+        if kind=='NativeStyleItemReference':
+            style_ids.add(name)
+        elif kind in ('OptionalStyleItemReference','PictureReference') or (
+                kind=='MDObjectRef' and name.startswith(('BusinessProcess.','StyleItem.'))):
+            provider,_,local=name.partition('.')
+            path=((provider,local),)
+            paths[path]=paths.get(path,True) and kind=='OptionalStyleItemReference'
+    return dict(paths=sorted(paths.items()),style_ids=sorted(style_ids))
+
+
 def read(text):
     xml_compare.document(text)
     root,scopes=xml_namespaces.parse(text);result=set();types=set();model=schema()

@@ -6,7 +6,7 @@ import unittest
 from uuid import UUID
 from xml.etree import ElementTree as ET
 
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import metadata_identifiers
 import native_metadata as native
 import native_tabular
@@ -90,13 +90,13 @@ class ProcessorFillExportTests(unittest.TestCase):
         image['versions'] = repository_cache.service_versions(image, rows)
         source = base/'empty-fill.cf'
         target = base/'empty-fill-xml'
-        ibcmd_backend.write_cf(source, image)
+        cf_records.write_cf(source, image)
         options = dict(compiler=dict(backend='ibcmd', executable=self.life.request['executable']))
         with ibcmd_backend.Compiler(options, base_free=True) as compiler:
             report = compiler.export_configuration(source, target, self.life.request['platform'], indexed=True)
         row = next(row for row in report['export']['storage']['entries'] if row['logical_key'] == self.oid)
         self.assertEqual(row['message'], 'Recovered verified native export')
-        self.assertEqual(ibcmd_backend.read_records(source, [self.oid])[self.oid], self.source)
+        self.assertEqual(cf_records.read_records(source, [self.oid])[self.oid], self.source)
         original_version = repository_cache.versions(image['versions'])[self.oid]
         index = ET.parse(target/'ConfigDumpInfo.xml').getroot()
         versions = [node.get('configVersion') for node in index.iter() if node.get('id') == self.oid]

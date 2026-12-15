@@ -1,15 +1,16 @@
 """Resolve whole managed-form files and verify their native bindings and BSL."""
+from frozen_inputs import frozen_bytes, relative as relative_path
 import copy
 from pathlib import PurePosixPath
 from uuid import uuid4
 
 import export_coverage
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import native_form_reader
 import native_metadata as native
 import native_owner_paths
 import native_streams
-import partial_baseline as partial
+import partial_baseline
 import repository_cache
 import resource_limits as limits
 import xml_compare
@@ -43,7 +44,7 @@ def opaque_routes(data,owners=None):
 def verify_opaque_paths(data,source,platform,routes):
     chains=[native_owner_paths.owner_chain(data,route['owner_id']) for route in routes.values()]
     paths={route['owner_id']:route['path'][:-len('/Ext/Form.xml')]+'.xml' for route in routes.values()}
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         found={oid:path for oid,_,_,path in native_owner_paths.declarations(data,read,platform,chains,set(paths.values()),label='Form module')}
     if found!=paths:raise ValueError('Form module path differs from native owner identity')
     return found
@@ -70,7 +71,7 @@ def module_index(directory,base,files,bindings,platform):
     dialect='2.21' if tuple(map(int,platform.split('.')[:2]))>=(8,5) else '2.20'
     lines=['# ibcmd-rs tree index 2','base\t'+limits.file_digest(base),'dialect\t'+dialect,'written\t0']
     for name,raw in sorted(files.items()):
-        partial.relative(name)
+        relative_path(name)
         if any(c in name for c in '\t\n\r'):raise ValueError('Invalid compiler index path')
         path=directory/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(raw)
         lines.append(repository_cache.digest(raw)+'\t'+bindings.get(name,'-')+'\t0.0\t'+name)
@@ -131,10 +132,8 @@ def verify_layout_change(before,after,route,original,target,module,*,retargets=N
 
 
 def verify_opaque_edit(data,frozen,targets,route,before,after,*,retargets=None):
-    from partial_compilation import frozen_file
-
     layout=route['path']
-    original=frozen_file(frozen,layout,data['files'][layout]).read_bytes()
+    original=frozen_bytes(frozen,layout,data['files'][layout])
     return verify_form_edit(route,before,after,original,targets,retargets=retargets)
 
 
@@ -223,7 +222,7 @@ def supplied_created_form_routes(donor, structure):
     routes = created_form_routes(structure)
     if not routes:
         return routes
-    versions = repository_cache.versions(ibcmd_backend.read_records(donor, {'versions'})['versions'])
+    versions = repository_cache.versions(cf_records.read_records(donor, {'versions'})['versions'])
     return {key: route for key, route in routes.items() if key in versions or route['owner_id'] in versions}
 
 
@@ -256,8 +255,8 @@ def read_created_form_streams(donor, read_candidate, structure, routes, platform
     objects = data['objects']
     owners = {route['owner_id'] for route in routes.values()}
     parents = {objects[oid]['parent_id'] for oid in owners}
-    original = ibcmd_backend.read_records(donor, owners | parents | routes.keys() | {'root', 'versions'})
-    if str(ibcmd_backend.root_identity(original['root'])) != data['root_id']:
+    original = cf_records.read_records(donor, owners | parents | routes.keys() | {'root', 'versions'})
+    if str(cf_records.root_identity(original['root'])) != data['root_id']:
         raise ValueError('form_cf belongs to another configuration root')
     compiled = read_candidate(owners)
     versions = repository_cache.versions(original['versions'])
@@ -274,9 +273,7 @@ def read_created_form_streams(donor, read_candidate, structure, routes, platform
 
 
 def read_frozen_form_layout(data, frozen, path):
-    from partial_compilation import frozen_file
-
-    return frozen_file(frozen,path,data['files'][path]).read_bytes()
+    return frozen_bytes(frozen,path,data['files'][path])
 
 
 def compile_addressed_appearance(context, routes, files, plan):
@@ -319,7 +316,7 @@ def compile_addressed_appearance(context, routes, files, plan):
 def verify_retained_form_streams(supplied, before, root_id, routes, expected, read_layout, *, retargets=None):
     """Verify donor ownership and native fields against pinned original records."""
     owners = {route['owner_id'] for route in routes.values()}
-    if root_id is not None and str(ibcmd_backend.root_identity(supplied['root'])) != root_id:
+    if root_id is not None and str(cf_records.root_identity(supplied['root'])) != root_id:
         raise ValueError('form_cf belongs to another configuration root')
     bom = b'\xef\xbb\xbf'
     if any(supplied[oid].removeprefix(bom) != before[oid].removeprefix(bom) for oid in owners):
@@ -363,9 +360,9 @@ def supplied_form_versions(supplied, streams):
 def read_supplied_form_streams(source, donor, data, frozen, routes, expected, fingerprints, *, retargets=None):
     owners = {route['owner_id'] for route in routes.values()}
     wanted = owners | routes.keys() | {'root'}
-    before = ibcmd_backend.read_records(source, wanted, expected_names=fingerprints)
-    supplied = ibcmd_backend.read_records(donor, wanted | {'versions'})
-    root_id = str(ibcmd_backend.root_identity(before['root']))
+    before = cf_records.read_records(source, wanted, expected_names=fingerprints)
+    supplied = cf_records.read_records(donor, wanted | {'versions'})
+    root_id = str(cf_records.root_identity(before['root']))
     streams = verify_retained_form_streams(supplied,before,root_id,routes,expected,
         lambda path:read_frozen_form_layout(data,frozen,path),retargets=retargets)
     return streams,supplied_form_versions(supplied,streams)
@@ -394,7 +391,7 @@ def read_registered_form_streams(donor, data, routes, expected, platform, read_s
     before = read_source(owners | routes.keys())
     root_id = data['root_id'] if require_donor_root else None
     service = {'root', 'versions'} if require_donor_root else {'versions'}
-    supplied = ibcmd_backend.read_records(donor, owners | parents | routes.keys() | service)
+    supplied = cf_records.read_records(donor, owners | parents | routes.keys() | service)
     with_modules = {route['module']: expected.get(route['module'], b'') for route in routes.values()}
     from collections import ChainMap
 
@@ -441,11 +438,11 @@ def bootstrap_layout(compiler,work,data,frozen,root_body,platform,key,route,befo
         original_context=data,root_body,source_files
         output=build('original',original,original_refs,original_context)
         if output is None:return None
-        old=ibcmd_backend.read_records(output,{key})[key]
+        old=cf_records.read_records(output,{key})[key]
         if native.render(native_form_reader.bundle(old))!=native.render(native_form_reader.bundle(before)):return None
         output=build('target',target,target_refs,target_context or original_context)
         if output is None:return None
-        result=ibcmd_backend.read_records(output,{key,'versions'})
+        result=cf_records.read_records(output,{key,'versions'})
         try:verify_layout_change(before,result[key],route,original,target,module,retargets=retargets)
         except ValueError:return None
         rendered=work/'exported'
@@ -458,17 +455,15 @@ def bootstrap_layout(compiler,work,data,frozen,root_body,platform,key,route,befo
 
 def compile_opaque_forms(compiler,source,work,platform,data,frozen,routes,targets,*,final_data=None,final_root=None,
                          final_files=None,retargets=None,source_files=None):
-    from partial_compilation import frozen_file
-
     verify_opaque_paths(data,source,platform,routes)
-    before=ibcmd_backend.read_records(source,routes.keys()|{'versions'})
+    before=cf_records.read_records(source,routes.keys()|{'versions'})
     retargets=retargets or {}
     available=data['files'] if source_files is None else source_files
 
     def original_file(path):
         if source_files is not None:
             return source_files[path]
-        return frozen_file(frozen,path,data['files'][path]).read_bytes()
+        return frozen_bytes(frozen,path,data['files'][path])
 
     originals={};bindings={};layouts={};modules={}
     for key,route in routes.items():
@@ -489,7 +484,7 @@ def compile_opaque_forms(compiler,source,work,platform,data,frozen,routes,target
     root_body=None
     for key,(path,module) in layouts.items():
         old=originals[path];target=targets[path]
-        if root_body is None:root_body=ibcmd_backend.read_records(source,{data['root_id']})[data['root_id']]
+        if root_body is None:root_body=cf_records.read_records(source,{data['root_id']})[data['root_id']]
         target_files = targets if final_files is None else final_files
         target_context=(final_data,final_root or root_body,target_files) if final_data is not None else None
         rebuilt=bootstrap_layout(compiler,work/('layout-'+key),data,frozen,root_body,platform,
@@ -506,11 +501,11 @@ def compile_opaque_forms(compiler,source,work,platform,data,frozen,routes,target
         overlay_path.write_bytes(target)
         overlay.extend(['--form-xml',key+'='+str(overlay_path)])
     base=work/'original-form-records.cf'
-    if overlay or modules:ibcmd_backend.write_fragment(base,records)
+    if overlay or modules:cf_records.write_fragment(base,records)
     if overlay:
         output=work/'edited-form-layouts.cf'
         compiler.execute('cf','overlay',base,output,'--platform',platform,*overlay)
-        records=ibcmd_backend.read_fragment(output)
+        records=cf_records.read_fragment(output)
         base=output
     after=records
     if modules:
@@ -523,7 +518,7 @@ def compile_opaque_forms(compiler,source,work,platform,data,frozen,routes,target
         for name in modules.values():
             path=directory/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(targets[name])
         compiler.execute('cf','load',directory,output,'--base',base,'--platform',platform)
-        after=ibcmd_backend.read_fragment(output)
+        after=cf_records.read_fragment(output)
         for key,path in modules.items():
             original=records[key] if key in layouts else before[key]
             verify_module_only(original,after[key],path,targets[path])
@@ -535,15 +530,13 @@ def compile_opaque_forms(compiler,source,work,platform,data,frozen,routes,target
 
 
 def edited_opaque_routes(data,frozen,expected,selected):
-    from partial_compilation import frozen_file
-
     result={}
     for key,route in opaque_routes(data,selected).items():
         path=route['path']
         module=route['module']
         if path not in expected and module not in expected:continue
-        previous=frozen_file(frozen,module,data['files'][module]).read_bytes() if module in data['files'] else b''
-        original=frozen_file(frozen,path,data['files'][path]).read_bytes()
+        previous=frozen_bytes(frozen,module,data['files'][module]) if module in data['files'] else b''
+        original=frozen_bytes(frozen,path,data['files'][path])
         layout_changed=path in expected and not xml_compare.file_equal(path,original,expected[path])
         module_changed=module in expected and not xml_compare.file_equal(module,previous,expected[module])
         if not (layout_changed or module_changed):continue
@@ -554,6 +547,10 @@ def edited_opaque_routes(data,frozen,expected,selected):
 
 
 def modules(data):
+    return partial_baseline.preparation_index(data, _build_modules)
+
+
+def _build_modules(data):
     definitions={oid:row['definition'] for oid,row in data['objects'].items()
         if row.get('definition') and row['definition']['kind'].endswith('Form')}
     by_owner={oid:[] for oid in definitions}
@@ -626,11 +623,10 @@ def verified_relocated_layouts(report, directory, layouts, files):
     return preserved
 
 
-def frozen_form_companions(data,frozen,snapshot,selected,form_modules):
+def frozen_form_companions(data,frozen,snapshot,selected,form_modules,*,renamed_paths=None):
     """Recover missing files of an explicitly edited supported form."""
-    from partial_compilation import frozen_file
-
     files = data['files']
+    moved = renamed_paths or {}
     result = {}
     for module,(owner,key) in form_modules.items():
         if owner not in selected:
@@ -645,13 +641,17 @@ def frozen_form_companions(data,frozen,snapshot,selected,form_modules):
         elif module in snapshot or any(path in snapshot for path in names if path.endswith('/Ext/Form.xml')):
             names.update(name for row in data['entries'].values() if row['owner_id']==owner and row.get('status')=='supported'
                          for name in row['outputs'] if files.get(name,{}).get('owner_ids')==[owner])
-        if not any(snapshot[name]['sha256']!=files.get(name,{}).get('sha256')
-                   for name in (names|{module}) & snapshot.keys()):
+        targets = {moved.get(name,name):name for name in names}
+        moved_declaration = definition is not None and definition['path'] in moved
+        if not moved_declaration and not any(
+                targets.get(name,name)!=name or snapshot[name]['sha256']!=files.get(name,{}).get('sha256')
+                for name in (targets.keys()|{module}) & snapshot.keys()):
             continue
         if any(name not in files or files[name]['owner_ids']!=[owner] for name in names):
             continue
-        for name in names-snapshot.keys():
-            result[name] = owner,frozen_file(frozen,name,files[name]).read_bytes()
+        for target in targets.keys()-snapshot.keys():
+            name=targets[target]
+            result[target] = owner,frozen_bytes(frozen,name,files[name])
     return result
 
 
@@ -734,7 +734,6 @@ def replacement_retargets(data,frozen,working,snapshot,source,aliases,replacemen
     from compiled_dependencies import UUID_BYTES
     from compiled_graph import atoms
     from metadata_type_references import type_ids
-    from partial_compilation import frozen_file
     from xml_metadata_references import read as xml_references, replacement_names
 
     type_proofs,path_proofs,files = {},{},{}
@@ -746,7 +745,7 @@ def replacement_retargets(data,frozen,working,snapshot,source,aliases,replacemen
     candidates = {oid.encode('ascii') for oid in replaced}
     style_replacements = {old:(new,name) for old,(new,name) in replacements.items()
                           if name.startswith('StyleItem.')}
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         for module,(oid,key) in modules(data).items():
             definition = data['objects'][oid]['definition']
             entry = data['entries'][key]
@@ -776,9 +775,9 @@ def replacement_retargets(data,frozen,working,snapshot,source,aliases,replacemen
             native = read(key)[1]
             if not any(match[0].lower() in candidates for match in UUID_BYTES.finditer(native)):
                 continue
-            raw = frozen_file(frozen,layout,data['files'][layout]).read_bytes()
+            raw = frozen_bytes(frozen,layout,data['files'][layout])
             if moved and not carried and snapshot[target_layout]['sha256'] != data['files'][layout]['sha256']:
-                target = frozen_file(working,target_layout,snapshot[target_layout]).read_bytes()
+                target = frozen_bytes(working,target_layout,snapshot[target_layout])
                 original_links, target_links = layout_dependencies(raw,target)
                 if original_links != target_links:
                     continue
@@ -823,7 +822,7 @@ def replacement_retargets(data,frozen,working,snapshot,source,aliases,replacemen
                 if moved:
                     continue
                 files[layout] = oid,raw
-                files.update((name,(oid,frozen_file(frozen,name,data['files'][name]).read_bytes()))
+                files.update((name,(oid,frozen_bytes(frozen,name,data['files'][name])))
                              for name in names-{layout})
     return type_proofs,path_proofs,files
 
@@ -886,7 +885,7 @@ def file_rows(data,paths):
     if added:
         allowed=modules(data)
         for name in added:
-            partial.relative(name)
+            relative_path(name)
             if name not in allowed:raise ValueError('New partial files require explicit creation support: '+name)
             rows[name]=dict(owner_ids=[allowed[name][0]])
     return rows
@@ -922,7 +921,7 @@ def omitted_modules(cf,data,expected,found):
     if not missing:return set()
     allowed=modules(data);candidates=missing & allowed.keys()
     if candidates:
-        image=ibcmd_backend.read_records(cf,{allowed[name][1] for name in candidates})
+        image=cf_records.read_records(cf,{allowed[name][1] for name in candidates})
         for name in candidates:
             module=export_coverage._form_module(image[allowed[name][1]]).encode('utf-8')
             if not xml_compare.file_equal(name,expected[name],module):

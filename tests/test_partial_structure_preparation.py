@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree as ET
 sys.path.insert(0,str(next((Path(__file__).resolve().parents[1]/'src').glob('*/partial_structure_preparation.py')).parent))
-import commit_artifacts,external_data,ibcmd_backend,metadata_context,native_metadata as native
+import commit_artifacts,external_data,cf_records, ibcmd_backend,metadata_context,native_metadata as native
 import partial_preparation,partial_baseline,partial_receipts,repository_baseline,repository_cache
 import configuration_commit,configuration_export,packet_builder,xml_compare,xml_namespaces
 from test_repository_cache import context,snapshot
@@ -184,8 +184,7 @@ def document_movement_form(root_path, document_path, add_form):
     return document_id,register_id,form,layout,plain
 
 
-def document_tabular_form(document_path, add_form, *, catalog_name=None):
-    from test_form_reference_types import platform_form
+def document_tabular_fields(document_path, *, catalog_name=None, direct_reference=False):
     from test_partial_inline import tabular_section
 
     q=configuration_export.Q
@@ -201,6 +200,16 @@ def document_tabular_form(document_path, add_form, *, catalog_name=None):
     core='{'+xml_namespaces.CORE+'}'
     type_name='cfg:CatalogRef.'+catalog_name if catalog_name else 'xs:decimal'
     ET.SubElement(values,core+'Type').text=type_name
+    if direct_reference:
+        from test_partial_inline import catalog_attribute
+        attr=catalog_attribute(str(uuid.uuid4()))
+        props=attr.find(q+'Properties')
+        props.remove(props.find(q+'Use'))
+        value=props.find(q+'FillValue')
+        value.clear()
+        value.set('{http://www.w3.org/2001/XMLSchema-instance}nil','true')
+        props.find(q+'Type')[:]=[copy.deepcopy(values[0])]
+        document.find(q+'ChildObjects').insert(0,attr)
     if catalog_name is None:
         qualifiers=ET.SubElement(values,core+'NumberQualifiers')
         for qualifier,value in (('Digits','12'),('FractionDigits','2'),('AllowedSign','Any')):
@@ -209,6 +218,13 @@ def document_tabular_form(document_path, add_form, *, catalog_name=None):
     tree.set('xmlns:xs','http://www.w3.org/2001/XMLSchema')
     document.find(q+'ChildObjects').append(section)
     document_path.write_text(xml_namespaces.render(tree,source,scopes),encoding='utf-8')
+    return document.get('uuid'),name,table,field
+
+
+def document_tabular_form(document_path, add_form, *, catalog_name=None, direct_reference=False):
+    from test_form_reference_types import platform_form
+
+    owner,name,table,field=document_tabular_fields(document_path,catalog_name=catalog_name,direct_reference=direct_reference)
     form_name='ForeignColumnForm' if catalog_name else 'AggregatesForm'
     form_id=add_form(document_path,form_name)
     path=document_path.with_suffix('')/'Forms'/form_name/'Ext/Form.xml'
@@ -231,7 +247,7 @@ def document_tabular_form(document_path, add_form, *, catalog_name=None):
     controls='\t<ChildItems>\n'+controls+'\t</ChildItems>\n'
     xml=xml.replace('\t<AutoCommandBar',defaults+'\t<AutoCommandBar',1)
     path.write_text(xml.replace('\t<Attributes>',controls+'\t<Attributes>',1),encoding='utf-8')
-    return document.get('uuid'),form_id,path,binding
+    return owner,form_id,path,binding
 
 
 def document_tabular_name_swap(document,add_form):
@@ -328,7 +344,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         for oid in dto['removed_ids']:objects.pop(oid)
         for oid,(docs,_,_) in packet_objects(dto).items():objects[oid]=source_docs(docs)
         state,_=self.case.cache.load_state();state=copy.deepcopy(state);state['objects']=repository_cache.inventory(context(objects))[1]
-        state['repository_version']=str(uuid.uuid4());image=ibcmd_backend.read_cf(Path(compiled['compiled_cf']))
+        state['repository_version']=str(uuid.uuid4());image=cf_records.read_cf(Path(compiled['compiled_cf']))
         image['versions']=repository_cache.service_versions(image,state['objects']);published=self.case.cache.publish(image,state)
         self.case.image=image;self.case.data.update(context=context(objects),repository_version=state['repository_version'])
         self.case.data['snapshots']={oid:snapshot(oid,docs,image[oid],{native.val(key):image[native.val(key)] for key in docs[0][11][1::2]}) for oid,docs in objects.items()}
@@ -338,7 +354,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         return result
 
     def verify_packet(self,dto,compiled):
-        sent=packet_objects(dto);image=ibcmd_backend.read_cf(Path(compiled['compiled_cf']))
+        sent=packet_objects(dto);image=cf_records.read_cf(Path(compiled['compiled_cf']))
         self.assertEqual(set(sent),set(dto['changed_ids'])|set(dto['new_ids']))
         for oid,(docs,body,streams) in sent.items():
             self.assertEqual(body,image[oid])
@@ -347,6 +363,102 @@ class PartialStoredPreparationTests(unittest.TestCase):
             proof=next(row for row in dto['verification'] if row['id']==oid)
             commit_artifacts.verify_contents(native.decode_storage(snapshot(oid,saved,body,all_streams)),oid,proof)
         return sent
+
+    def native_reference_attribute(self,catalog,definitions=None):
+        import test_partial_inline
+
+        q=configuration_export.Q
+        text=catalog.read_text(encoding='utf-8-sig')
+        root,scopes=xml_namespaces.parse(text)
+        field_node=test_partial_inline.catalog_attribute(str(uuid.uuid4()))
+        root[0].find(q+'ChildObjects').insert(0,field_node)
+        root.set('xmlns:xs','http://www.w3.org/2001/XMLSchema')
+        scalar=xml_namespaces.render(root,text,scopes).encode()
+        props=field_node.find(q+'Properties')
+        types=props.find(q+'Type')
+        types[:]=[]
+        field=ET.SubElement(types,'{'+xml_namespaces.CORE+'}Type')
+        fill=props.find(q+'FillValue')
+        fill.clear()
+        fill.set('{http://www.w3.org/2001/XMLSchema-instance}nil','true')
+        root.set('xmlns:cfg','http://v8.1c.ru/8.1/data/enterprise/current-config')
+        references={}
+        for oid,row in (definitions or self.case.coverage['objects']).items():
+            definition=row['definition']
+            if definition and definition['kind'] in ('Document','ExchangePlan'):
+                field.text='cfg:'+definition['kind']+'Ref.'+definition['name']
+                references[definition['kind']]=(oid,xml_namespaces.render(root,text,scopes).encode())
+        return scalar,references['Document'],references['ExchangePlan']
+
+    def test_native_declaration_type_add_retarget_and_remove(self):
+        import compiled_graph,native_input_context
+
+        owner=self.case.ids['Catalog']
+        root=self.case.ids['Configuration']
+        file=self.case.materialize('Catalog')
+        scalar,(doc,typed),(plan,other)=self.native_reference_attribute(file)
+        file.write_bytes(typed)
+        control=packet_objects(self.prepare()[0])[owner][1:]
+        declaration=self.case.coverage['objects'][doc]['definition']
+        raw=(Path(self.case.basis['baseline_directory'])/declaration['path']).read_bytes()
+        aliases=compiled_graph.generated_type_aliases(dict(node=ET.fromstring(raw)[0]))
+        alias='cfg:DocumentRef.'+declaration['name']
+        wrong=aliases['cfg:DocumentObject.'+declaration['name']]
+        with self.assertRaisesRegex(ValueError,'registered native identity'):
+            native_input_context.Bindings(types={alias:(wrong,doc)}).check_types(control[0],layout=False)
+        hidden={doc,plan}
+        with self.hide_from_export(hidden):
+            self.initialize_sparse_copy()
+            file=self.case.materialize('Catalog')
+            source=typed.decode()
+            tree,scopes=xml_namespaces.parse(source)
+            field=next(node for node in tree.iter('{'+xml_namespaces.CORE+'}Type') if node.text==alias)
+            field.tag+='Id'
+            field.text=aliases[alias]
+            file.write_text(xml_namespaces.render(tree,source,scopes),encoding='utf-8')
+            with self.assertRaisesRegex(ValueError,'Unverified explicit metadata TypeId'):
+                self.prepare_addressed(owner,[file],set())
+            for content,linked in ((typed,doc),(other,plan),(scalar,None)):
+                if linked!=doc:file=self.case.materialize('Catalog')
+                file.write_bytes(content)
+                addressed=self.prepare_addressed(owner,[file],hidden)
+                self.assertEqual(addressed['target_files'][file.relative_to(self.case.working).as_posix()],content)
+                compiled=self.fixture.compile()
+                request=self.request(compiled)
+                if linked==doc:
+                    stale=copy.deepcopy(metadata_context.context_objects(request['context']))
+                    stale[doc][0][8]=native.atom(str(uuid.uuid4()))
+                    with self.assertRaisesRegex(ValueError,'version differs'):
+                        partial_preparation.prepare(dict(request,context=context(stale)))
+                dto=partial_preparation.prepare(request)
+                for result in (dto,addressed):
+                    packet=packet_objects(result)
+                    self.assertEqual(set(packet),{owner})
+                    self.assertEqual({row['id'] for row in result['source_descriptions']},{owner})
+                    expected={root:1} if linked is None else {root:1,linked:0}
+                    self.assertEqual(native.metadata_relations(packet[owner][0][0][14]),expected)
+                    if linked==doc:self.assertEqual(packet[owner][1:],control)
+                self.assertEqual(packet_objects(dto)[owner][1:],packet_objects(addressed)[owner][1:])
+                if linked:self.advance(dto,compiled)
+
+    def test_new_catalog_with_native_declaration_type(self):
+        root=self.case.ids['Configuration']
+        definitions=self.case.coverage['objects']
+        doc=next(key for key,row in self.case.coverage['objects'].items()
+                 if row['definition'] and row['definition']['kind']=='Document')
+        with self.hide_from_export({doc}):
+            self.initialize_sparse_copy()
+            owner,file=self.fixture.clone('Catalog','NativeTypesCatalog')
+            _,(_,typed),_=self.native_reference_attribute(file,definitions)
+            file.write_bytes(typed)
+            dto,compiled=self.prepare()
+            companions=[path for path in file.with_suffix('').rglob('*') if path.is_file()]
+            addressed=self.prepare_addressed(root,[self.fixture.root,file,*companions],{doc})
+            for result in (dto,addressed):
+                packet=packet_objects(result)
+                self.assertEqual(set(packet),{root,owner})
+                self.assertEqual(native.metadata_relations(packet[owner][0][0][14]),{root:1,doc:0})
+            self.assertEqual(packet_objects(dto)[owner][1:],packet_objects(addressed)[owner][1:])
 
     def test_new_catalog_uses_shared_allocation_graph_and_exact_native_streams(self):
         oid,_=self.fixture.clone('Catalog','NewStoredCatalog');dto,compiled=self.prepare();self.assertEqual(dto['new_ids'],[oid])
@@ -447,7 +559,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertNotEqual(target,original)
         layout.write_bytes(target)
         _,donor=self.case.prepare()
-        stream=ibcmd_backend.read_records(donor['compiled_cf'],{key})[key]
+        stream=cf_records.read_records(donor['compiled_cf'],{key})[key]
 
         new_name='CatalogAlongsideCompiledForm'
         new,_=self.fixture.clone('Catalog',new_name)
@@ -485,14 +597,14 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertNotEqual(target,original)
         path.write_bytes(target)
         donor=Path(self.fixture.compile()['compiled_cf'])
-        records=ibcmd_backend.read_records(donor,{new,key})
+        records=cf_records.read_records(donor,{new,key})
         ordinary=self.add_owned_form(catalog,'OrdinaryForm')
         _,source=self.case.cache.load_state()
-        without_registration=ibcmd_backend.read_records(source,{parent})
+        without_registration=cf_records.read_records(source,{parent})
         wrong_parent=self.case.work/'wrong-registration.cf'
-        ibcmd_backend.replace_records(donor,wrong_parent,without_registration)
+        cf_records.replace_records(donor,wrong_parent,without_registration)
         wrong_declaration=self.case.work/'wrong-declaration.cf'
-        ibcmd_backend.replace_records(donor,wrong_declaration,{new:records[new].replace(b'NewFormFromCF',b'AnotherFormName')})
+        cf_records.replace_records(donor,wrong_declaration,{new:records[new].replace(b'NewFormFromCF',b'AnotherFormName')})
         for invalid,message in ((wrong_parent,'requested parent'),(wrong_declaration,'declaration differs'),
                                 (donor_without_edit['compiled_cf'],'differs from whole target file')):
             with self.subTest(donor=Path(invalid).name),self.assertRaisesRegex(ValueError,message):
@@ -975,7 +1087,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         image=dict(self.case.image)
         image[root]=target
         final=self.case.work/'incoming-default-roles.cf'
-        ibcmd_backend.write_cf(final,image)
+        cf_records.write_cf(final,image)
         received=dict(state,entries={**state['entries'],root:repository_cache.digest(target)})
         self.initialize_opaque_root('incoming-default-roles-opaque',{root})
         reference=self.case.coverage
@@ -1241,7 +1353,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
                 if stored:
                     created,_=self.fixture.clone('Catalog','AddedAlongsideSparseMetadata')
                 _,source=self.case.cache.load_state()
-                before,service=ibcmd_backend.record_fingerprints(source)
+                before,service=cf_records.record_fingerprints(source)
                 plan=self.fixture.compile(True)
                 self.assertNotIn(owner,plan['external_snapshot_ids'])
                 dto,compiled=self.prepare()
@@ -1251,7 +1363,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
                 self.assertFalse(set(siblings)&set(compiled['changed_files']))
                 if not stored:
                     self.assertEqual(compiled['changed_records'],[owner])
-                after,compiled_service=ibcmd_backend.record_fingerprints(compiled['compiled_cf'])
+                after,compiled_service=cf_records.record_fingerprints(compiled['compiled_cf'])
                 self.assertEqual({key:after[key] for key in streams},{key:before[key] for key in streams})
                 versions=repository_cache.versions(service['versions'])
                 updated=repository_cache.versions(compiled_service['versions'])
@@ -1436,12 +1548,14 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_partial_document_form_reconciles_a_reference_crossing(self):
+        import compiled_metadata
+
         self.case.ids['Document']=next(oid for oid,row in self.case.coverage['objects'].items()
                                        if row['definition'] and row['definition']['kind']=='Document')
         catalog=self.case.ids['Catalog']
         name=self.case.coverage['objects'][catalog]['definition']['name']
         document=self.case.materialize('Document')
-        owner,form,path,binding=document_tabular_form(document,self.add_owned_form,catalog_name=name)
+        owner,form,path,binding=document_tabular_form(document,self.add_owned_form,catalog_name=name,direct_reference=True)
         dto,compiled=self.prepare()
         sent=self.verify_packet(dto,compiled)
         self.assertEqual(dto['new_ids'],[form])
@@ -1475,13 +1589,27 @@ class PartialStoredPreparationTests(unittest.TestCase):
                  '<ExtendedTooltip name="IndexedExtendedTooltip" id="103"/></InputField></ChildItems>\n')
         defaults='<AutoTime>CurrentOrLast</AutoTime><UsePostingMode>Auto</UsePostingMode><RepostOnWrite>true</RepostOnWrite>\n'
         xml=xml.replace('\t<Attributes>',control+'\t<Attributes>',1).replace('\t<AutoCommandBar',defaults+'\t<AutoCommandBar',1)
-        common_path.write_text(xml,encoding='utf-8')
-        dto,compiled=self.prepare()
-        self.assertEqual(dto['changed_ids'],[common])
-        sent=self.verify_packet(dto,compiled)
-        graph=native.metadata_relations(sent[common][0][0][14])
-        self.assertEqual(graph[catalog],1)
-        self.assertIn(owner,graph)
+        root=self.case.ids['Configuration']
+        for target in (field_path,binding+'.Code','PlatformValue.InlineA.Code','PlatformValue.InlineA'):
+            common_path.write_text(xml.replace(field_path,target),encoding='utf-8')
+            addressed=self.prepare_addressed(common,[common_path],set())
+            verify=compiled_metadata.verify_foreign_paths
+            with mock.patch.object(compiled_metadata,'verify_foreign_paths',wraps=verify) as checked:
+                dto,compiled=self.prepare()
+            sent=self.verify_packet(dto,compiled)
+            expected={root:1,owner:1}
+            if target.endswith('.Code'):
+                expected[catalog]=1
+                self.assertIn(catalog,dto['review']['dependency_ids'])
+            for packet in (sent,packet_objects(addressed)):
+                self.assertEqual(set(packet),{common})
+                self.assertEqual(native.metadata_relations(packet[common][0][0][14]),expected)
+                self.assertEqual(packet[common][1:],sent[common][1:])
+            if target==binding+'.Code':
+                text,actual,index=checked.call_args.args
+                with self.assertRaisesRegex(ValueError,'missing a native reference path'):
+                    verify(text.replace(binding+'.Code',binding+'.Description'),actual,index)
+            self.advance(dto,compiled)
 
     def test_partial_rebinds_unchanged_form_after_tabular_columns_swap_names(self):
         self.case.ids['Document']=next(oid for oid,row in self.case.coverage['objects'].items()
@@ -1841,8 +1969,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertNotIn(catalog,used)
         self.assertEqual(native.metadata_relations(self.verify_packet(dto,compiled)[form][0][0][14]),{owner:1,attribute:1})
         state,source=self.case.cache.load_state()
-        old,_=ibcmd_backend.record_fingerprints(source)
-        new,service=ibcmd_backend.record_fingerprints(compiled['compiled_cf'])
+        old,_=cf_records.record_fingerprints(source)
+        new,service=cf_records.record_fingerprints(compiled['compiled_cf'])
         versions=repository_cache.versions(service['versions'])
         for oid in (attribute,catalog):
             self.assertEqual(old[oid],new[oid])
@@ -1880,8 +2008,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertEqual(native.metadata_relations(sent[form][0][0][14]),{owner:1,attribute:1})
         self.assertEqual(native.metadata_relations(sent[attribute][0][0][14])[catalog],1)
         _,source=self.case.cache.load_state()
-        old,old_service=ibcmd_backend.record_fingerprints(source)
-        new,service=ibcmd_backend.record_fingerprints(compiled['compiled_cf'])
+        old,old_service=cf_records.record_fingerprints(source)
+        new,service=cf_records.record_fingerprints(compiled['compiled_cf'])
         before=repository_cache.versions(old_service['versions']);after=repository_cache.versions(service['versions'])
         for oid in (catalog,self.case.ids['Configuration']):
             self.assertEqual(old[oid],new[oid])
@@ -2080,9 +2208,9 @@ class PartialStoredPreparationTests(unittest.TestCase):
                     self.assertEqual(declaration.read_bytes(),original)
                     sent=self.verify_packet(dto,compiled)
                     self.assertEqual(native.metadata_relations(sent[new][0][0][14]),{owner:1,attribute:1})
-                    old,service=ibcmd_backend.record_fingerprints(source)
+                    old,service=cf_records.record_fingerprints(source)
                     before=repository_cache.versions(service['versions'])
-                    latest,service=ibcmd_backend.record_fingerprints(compiled['compiled_cf'])
+                    latest,service=cf_records.record_fingerprints(compiled['compiled_cf'])
                     after=repository_cache.versions(service['versions'])
                     for oid in hidden|{catalog,attribute}:
                         self.assertEqual((old[oid],before[oid]),(latest[oid],after[oid]))
@@ -3071,7 +3199,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertEqual(dto['new_ids'],[created])
             proof,=compiled['command_interface_context'][key]['after'].values()
             self.assertEqual(proof['reference_id'],commands[second])
-            image=ibcmd_backend.read_cf(Path(compiled['compiled_cf']))
+            image=cf_records.read_cf(Path(compiled['compiled_cf']))
             self.assertEqual(native_resource_references.command_interface_references(image[key])[1],{commands[second]})
             self.assertEqual(image[owner],self.case.image[owner])
             self.assertNotIn(owner,packet_objects(dto))
@@ -3358,7 +3486,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             sent=self.verify_packet(dto,compiled)
             self.assertEqual(native_object_reader.subsystem_content(sent[oid][1]),(second,))
             self.assertTrue({first,second}<=native.metadata_relations(sent[oid][0][0][14]).keys())
-            self.assertEqual(ibcmd_backend.read_records(Path(compiled['compiled_cf']),{interface_key})[interface_key],immutable_interface)
+            self.assertEqual(cf_records.read_records(Path(compiled['compiled_cf']),{interface_key})[interface_key],immutable_interface)
             self.advance(dto,compiled)
 
             created,_=self.fixture.clone('Subsystem','SecondSubsystemWithNativeContent')
@@ -3647,7 +3775,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertEqual(set(compiled['changed_records']),streams)
             self.assertEqual({row['name'] for row in dto['externals'] if row['action']==1},streams)
             self.assertEqual(set(dto['changed_ids']),set(pages))
-            image=ibcmd_backend.read_cf(Path(compiled['compiled_cf']))
+            image=cf_records.read_cf(Path(compiled['compiled_cf']))
             self.assertEqual({name for name in old if image[name]!=old[name]}-{'versions'},streams)
             new_versions=repository_cache.versions(image['versions'])
             self.assertEqual({name for name in versions if new_versions[name]!=versions[name]},streams)
@@ -3717,7 +3845,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertEqual(body,original[oid])
             self.assertEqual(native.metadata_relations(previous[0][14]),original_refs)
             self.assertEqual(set(streams),{stream})
-            built=ibcmd_backend.read_cf(Path(compiled['compiled_cf']))
+            built=cf_records.read_cf(Path(compiled['compiled_cf']))
             old_versions=repository_cache.versions(original['versions'])
             new_versions=repository_cache.versions(built['versions'])
             self.assertEqual({key for key,version in old_versions.items() if new_versions[key]!=version},{root_id,stream})
@@ -3933,9 +4061,9 @@ class PartialStoredPreparationTests(unittest.TestCase):
             def damage_layout(compiler,*args,**options):
                 result=execute(compiler,*args,**options)
                 if args[:2]==('cf','load'):
-                    output=Path(args[3]);image=ibcmd_backend.read_fragment(output)
+                    output=Path(args[3]);image=cf_records.read_fragment(output)
                     image[key]=image[key].replace(b'{',b'{ ',1)
-                    ibcmd_backend.write_fragment(output,image)
+                    cf_records.write_fragment(output,image)
                 return result
 
             with mock.patch.object(ibcmd_backend.Compiler,'execute',damage_layout):
@@ -4159,7 +4287,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             docs,body,streams=packet_objects(dto)[oid]
             self.assertEqual(body,initial_body)
             self.assertEqual(set(streams),{oid+'.0'})
-            self.assertEqual(native.metadata_relations(docs[0][14]),{**initial_graph,reference:0})
+            self.assertEqual(native.metadata_relations(docs[0][14]),{**initial_graph,reference:1})
             self.advance(dto,compiled)
 
             target.write_bytes(original)
@@ -4199,7 +4327,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             docs,form_body,streams=self.verify_packet(dto,compiled)[oid]
             self.assertEqual(form_body,body)
             self.assertEqual(set(streams),{oid+'.0'})
-            self.assertEqual(native.metadata_relations(docs[0][14]),{**graph,created:0})
+            self.assertEqual(native.metadata_relations(docs[0][14]),{**graph,created:1})
             self.advance(dto,compiled)
 
             root=self.case.materialize('Configuration')
@@ -4212,7 +4340,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             docs,form_body,streams=self.verify_packet(dto,compiled)[oid]
             self.assertEqual(form_body,body)
             self.assertEqual(set(streams),{oid+'.0'})
-            self.assertEqual(native.metadata_relations(docs[0][14]),{**graph,replaced:0})
+            self.assertEqual(native.metadata_relations(docs[0][14]),{**graph,replaced:1})
             self.advance(dto,compiled)
 
             root=self.case.materialize('Configuration')
@@ -4270,10 +4398,10 @@ class PartialStoredPreparationTests(unittest.TestCase):
             def keep_old_type(driver,*args,**options):
                 result=execute(driver,*args,**options)
                 if args[:2]==('cf','bootstrap') and Path(args[2]).name=='target-source':
-                    output=Path(args[3]);stream=ibcmd_backend.read_records(output,{key})[key]
+                    output=Path(args[3]);stream=cf_records.read_records(output,{key})[key]
                     self.assertIn(new_type.encode(),stream)
                     altered=output.with_suffix('.old-type.cf')
-                    ibcmd_backend.replace_records(output,altered,{key:stream.replace(new_type.encode(),old_type.encode())})
+                    cf_records.replace_records(output,altered,{key:stream.replace(new_type.encode(),old_type.encode())})
                     output.unlink();altered.rename(output)
                 return result
 
@@ -4288,7 +4416,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertEqual(export_coverage._form_module(streams[key]).encode(),bsl)
             types=metadata_type_references.type_ids(native_form_reader.bundle(streams[key]))
             self.assertIn(new_type,types);self.assertNotIn(old_type,types)
-            self.assertEqual(native.metadata_relations(docs[0][14]),{parent:1,replacement:0})
+            self.assertEqual(native.metadata_relations(docs[0][14]),{parent:1,replacement:1})
             self.assertIn(relative+' [native types]',Path(compiled['diff_file']).read_text(encoding='utf-8'))
             self.advance(dto,compiled)
             final_layout=Path(self.case.basis['baseline_directory'])/relative
@@ -4338,7 +4466,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             _,body,streams=packet_objects(dto)[oid]
             self.assertEqual(body,original[oid])
             self.assertEqual(set(streams),{stream})
-            built=ibcmd_backend.read_cf(Path(compiled['compiled_cf']))
+            built=cf_records.read_cf(Path(compiled['compiled_cf']))
             self.assertEqual(built[oid+'.0'],original[oid+'.0'])
             self.assertEqual(repository_cache.versions(built['versions'])[oid+'.0'],layout_version)
             self.advance(dto,compiled)
@@ -4498,6 +4626,62 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.advance(dto,compiled);self.assertNotIn(oid,self.case.coverage['objects']);self.assertIn(new,self.case.coverage['objects'])
         self.assertFalse(self.fixture.compile(True)['has_changes'])
 
+    def check_form_move_to_retired_destination(self,edit,*,keep_page_xml=False):
+        from native_resource_references import home_page
+
+        kept=self.case.ids['CommonForm']
+        original=self.case.coverage['objects'][kept]['definition']
+        source=self.case.working/original['path']
+        source_layout=source.with_suffix('')/'Ext/Form.xml'
+        before=source_layout.read_bytes()
+        removed,target=self.fixture.clone('CommonForm','RetiredForm')
+        layout=target.with_suffix('')/'Ext/Form.xml'
+        changed=before.replace(b'<AutoCommandBar',b'<AutoTitle>false</AutoTitle><AutoCommandBar',1)
+        self.assertNotEqual(before,changed)
+        layout.write_bytes(changed)
+        page=self.case.working/'Ext/HomePageWorkArea.xml'
+        if keep_page_xml:
+            page.write_bytes(page.read_bytes().replace(original['name'].encode(),target.stem.encode()))
+        shared_page=page.read_bytes()
+        self.advance(*self.prepare())
+        self.assertNotEqual(self.case.image[kept+'.0'],self.case.image[removed+'.0'])
+        root_id=self.case.ids['Configuration']
+        page_key,=(key for key in self.case.coverage['objects'][root_id]['entries'] if key.endswith('.8'))
+        self.assertEqual(home_page(self.case.image[page_key]),{removed if keep_page_xml else kept})
+        target.write_bytes(source.read_bytes().replace(original['name'].encode(),target.stem.encode()))
+        source.unlink();source_layout.unlink()
+        if not edit:layout.write_bytes(before)
+        root=self.fixture.root
+        root.write_bytes(root.read_bytes().replace(('<CommonForm>'+original['name']+'</CommonForm>').encode(),b''))
+        page.write_bytes(shared_page.replace(original['name'].encode(),target.stem.encode()))
+        dto,compiled=self.prepare();sent=self.verify_packet(dto,compiled)
+        if keep_page_xml:
+            self.assertEqual(page.read_bytes(),shared_page)
+            self.assertEqual(home_page(sent[root_id][2][page_key]),{kept})
+        self.assertEqual(dto['removed_ids'],[removed])
+        self.assertFalse(dto['new_ids'])
+        self.assertEqual(set(sent[kept][2]),{kept+'.0'} if edit else set())
+        path=layout.relative_to(self.case.working).as_posix()
+        self.assertIn(path,compiled['reoccupied_paths'])
+        self.assertNotIn(path,compiled['deleted_files'])
+        self.assertEqual(compiled['file_moves'][path],dict(
+            previous_path=source_layout.relative_to(self.case.working).as_posix(),content_changed=edit))
+        self.advance(dto,compiled)
+        self.assertEqual(self.case.coverage['files'][path]['owner_ids'],[kept])
+        self.assertNotIn(removed+'.0',self.case.image)
+        self.assertEqual(home_page(self.case.image[page_key]),{kept})
+        self.assertEqual(layout.read_bytes(),changed if edit else before)
+        self.assertFalse(self.fixture.compile(True)['has_changes'])
+
+    def test_move_to_retired_form_keeps_original_layout(self):
+        self.check_form_move_to_retired_destination(False)
+
+    def test_move_to_retired_form_rebinds_unchanged_homepage(self):
+        self.check_form_move_to_retired_destination(False,keep_page_xml=True)
+
+    def test_move_to_retired_form_detects_edit_equal_to_retired_layout(self):
+        self.check_form_move_to_retired_destination(True)
+
     def test_same_named_form_replacement_rebinds_the_unchanged_whole_homepage(self):
         import standalone_exchange as exchange
         from native_resource_references import standalone_content
@@ -4523,13 +4707,28 @@ class PartialStoredPreparationTests(unittest.TestCase):
         links=standalone_content(sent[root][2][resource_key])
         self.assertIn(new,links);self.assertNotIn(old,links)
         self.assertEqual(dto['review']['retargeted_streams'],compiled['retargeted_streams'])
-        review=Path(compiled['review_file']);saved=review.read_bytes();altered=json.loads(saved);altered.pop('retargeted_streams')
-        partial_baseline.json_file(review,altered)
-        request=dict(self.request(compiled),review_sha256=repository_cache.digest(review.read_bytes()))
-        try:
-            with self.assertRaisesRegex(ValueError,'resource reference proof changed'):partial_preparation.prepare(request)
-        finally:review.write_bytes(saved)
+        declaration=self.case.coverage['objects'][old]['definition']['path']
+        layout=declaration[:-4]+'/Ext/Form.xml'
+        self.assertEqual(compiled['replaced_paths'],sorted([declaration,layout]))
+        self.assertEqual(dto['review']['replaced_paths'],compiled['replaced_paths'])
+        self.assertIn(layout,compiled['changed_files'])
+        self.assertNotIn(layout,compiled['deleted_files'])
+        diff=Path(compiled['diff_file']).read_text(encoding='utf-8')
+        self.assertLess(diff.index('deleted file '+layout+'\n'),diff.index('added file '+layout+'\n'))
+        review=Path(compiled['review_file']);saved=review.read_bytes()
+        for field,message in (('replaced_paths','lifecycle review differs'),
+                              ('retargeted_streams','resource reference proof changed')):
+            with self.subTest(field=field):
+                altered=json.loads(saved)
+                if field=='replaced_paths':altered[field].remove(layout)
+                else:altered.pop(field)
+                partial_baseline.json_file(review,altered)
+                request=dict(self.request(compiled),review_sha256=repository_cache.digest(review.read_bytes()))
+                try:
+                    with self.assertRaisesRegex(ValueError,message):partial_preparation.prepare(request)
+                finally:review.write_bytes(saved)
         self.advance(dto,compiled);self.assertFalse(self.fixture.compile(True)['has_changes'])
+        self.assertEqual(self.case.coverage['files'][layout]['owner_ids'],[new])
 
     def add_catalog_with_form(self):
         oid,catalog=self.fixture.clone('Catalog','NewStoredCatalog');source_id=self.case.ids['CommonForm']
@@ -4559,7 +4758,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         oid,new,_=self.add_catalog_with_form()
         dto,compiled=self.prepare();self.assertEqual(set(dto['new_ids']),{oid,new});self.verify_packet(dto,compiled)
         key=new+'.0'
-        supplied=ibcmd_backend.read_records(compiled['compiled_cf'],{key})
+        supplied=cf_records.read_records(compiled['compiled_cf'],{key})
         compiled=self.fixture.compile(form_cf=compiled['compiled_cf'])
         self.assertEqual(compiled['supplied_form_records'],[key])
         dto=partial_preparation.prepare(self.request(compiled))
@@ -4607,7 +4806,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         import metadata_identifiers
         self.fixture.clone('Catalog','NewStoredCatalog');dto,compiled=self.prepare();sent=packet_objects(dto)
         root=self.case.ids['Configuration'];docs,body,_=sent[root];saved=source_docs(docs);saved[0][12]=[native.atom(0)]
-        proof=next(row for row in dto['verification'] if row['id']==root);image=ibcmd_backend.read_cf(Path(compiled['compiled_cf']))
+        proof=next(row for row in dto['verification'] if row['id']==root);image=cf_records.read_cf(Path(compiled['compiled_cf']))
         streams={native.val(key):image[native.val(key)] for key in saved[0][11][1::2]};raw=native.decode_storage(snapshot(root,saved,body,streams))
         with mock.patch.object(metadata_identifiers,'class_labels',return_value={}):commit_artifacts.verify_contents(raw,root,proof)
 
@@ -4622,7 +4821,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
     def test_wrong_child_map_is_rejected_even_if_body_and_streams_match(self):
         self.fixture.clone('Catalog','NewStoredCatalog');dto,compiled=self.prepare();sent=self.verify_packet(dto,compiled)
         root=self.case.ids['Configuration'];docs,body,_=sent[root];saved=source_docs(docs);saved[0][12][1][2]=native.atom(str(uuid.uuid4()))
-        proof=next(row for row in dto['verification'] if row['id']==root);image=ibcmd_backend.read_cf(Path(compiled['compiled_cf']))
+        proof=next(row for row in dto['verification'] if row['id']==root);image=cf_records.read_cf(Path(compiled['compiled_cf']))
         streams={native.val(key):image[native.val(key)] for key in saved[0][11][1::2]}
         with self.assertRaisesRegex(ValueError,'differ from the reviewed packet'):
             commit_artifacts.verify_contents(native.decode_storage(snapshot(root,saved,body,streams)),root,proof)

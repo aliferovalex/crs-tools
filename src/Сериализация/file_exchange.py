@@ -371,14 +371,15 @@ def _extract_storage(xml_file, output, context, *, snapshot=False, validate_stor
 
 
 @contextmanager
-def storage_decoder(output, *, context=False, snapshot=False, expected_version=None, validate_storage=True):
+def storage_decoder(output, *, context=False, snapshot=False, expected_version=None, validate_storage=True,
+                    context_target=None):
     output=Path(output)
     storage_budget=limits.get('storage_bytes') if context or snapshot else limits.overrides().get('storage_bytes')
     if output.exists(): raise ValueError('Version output already exists')
     temporary = output.with_name(output.name+'.'+uuid.uuid4().hex+'.tmp')
     stack=[]; pending=''; padded=False; found=0; results=0; count=0; digest=hashlib.sha256()
     errors=[]
-    space=None if context else OutputSpace(temporary.parent)
+    space=None if context and context_target is None else OutputSpace(temporary.parent)
     result={}
     owned=False
     parser=expat.ParserCreate(namespace_separator='|')
@@ -397,6 +398,41 @@ def storage_decoder(output, *, context=False, snapshot=False, expected_version=N
         ('info','info','versionID'): 'info_id',
     } if expected_version is not None else {}
     version_values={}
+    delta_fields={}
+    removed=set()
+    removal_row={}
+
+    def removal_field(path, attrs):
+        if path==('removed','value'):
+            removal_row.clear()
+            if not attrs:return
+            field='compact'
+        elif 'compact' in removal_row:
+            raise ValueError('Nested element in updateInfo removal UUID')
+        elif path==('removed','value','first'):
+            field='key'
+        elif path==('removed','value','second','_super','id'):
+            field='id'
+        elif path==('removed','value','second','removed'):
+            field='removed'
+        elif path[:3]==('removed','value','second'):
+            return
+        else:
+            raise ValueError('Invalid updateInfo deletion list')
+        if field in removal_row or set(attrs)!={'value'}:
+            raise ValueError('Invalid updateInfo removal field')
+        removal_row[field]=attrs['value']
+
+    def finish_removal():
+        if 'compact' in removal_row:
+            oid=uuid.UUID(removal_row['compact'])
+        else:
+            if (set(removal_row)!={'key','id','removed'} or removal_row['removed'] not in ('true','1')
+                    or uuid.UUID(removal_row['key'])!=uuid.UUID(removal_row['id'])):
+                raise ValueError('Invalid updateInfo removal descriptor')
+            oid=uuid.UUID(removal_row['key'])
+        if not oid.int or str(oid) in removed:raise ValueError('Invalid or duplicate updateInfo removal')
+        removed.add(str(oid))
     try:
         with temporary.open('xb',buffering=0) as destination:
             owned=True
@@ -407,6 +443,13 @@ def storage_decoder(output, *, context=False, snapshot=False, expected_version=N
                 if len(stack)>64:raise ValueError('Excessive repository XML nesting')
                 if len(stack)==1 and local!='call_return': raise ValueError('Repository did not return call_return')
                 if len(stack)==2 and local in envelope: results+=1
+                if context_target is not None:
+                    suffix=tuple(stack[1:])
+                    if suffix in (('info','versionID'),('info','verNum'),('removed',)):
+                        if local in delta_fields:raise ValueError('Duplicate updateInfo delta field')
+                        delta_fields[local]=attrs.get('value')
+                    if suffix[:1]==('removed',) and len(suffix)>1:
+                        removal_field(suffix,attrs)
                 if version_fields:
                     key=version_fields.get(tuple(stack[1:]))
                     if key is not None:
@@ -431,6 +474,8 @@ def storage_decoder(output, *, context=False, snapshot=False, expected_version=N
                     raise ValueError('Nested element in base64 data')
             def characters(value):
                 nonlocal pending,padded,count
+                if context_target is not None and stack[1:2]==['removed'] and value.strip():
+                    raise ValueError('Invalid updateInfo removal text')
                 if stack[-1:] == [field] and (len(stack)==2 if context else len(stack)==3 and stack[1] in envelope):
                     value=value.translate({ord(c):None for c in ' \t\r\n'})
                     if padded and value: raise ValueError('Data after base64 padding')
@@ -452,6 +497,8 @@ def storage_decoder(output, *, context=False, snapshot=False, expected_version=N
                     errors.append(value)
             def end(name):
                 if stack[-1]==field and pending: raise ValueError('Incomplete base64 data')
+                if context_target is not None and stack==['call_return','removed','value']:
+                    finish_removal()
                 stack.pop()
             def forbidden(*args): raise ValueError('DTD and entity declarations are forbidden')
             parser.StartElementHandler=start;parser.EndElementHandler=end;parser.CharacterDataHandler=characters
@@ -470,6 +517,11 @@ def storage_decoder(output, *, context=False, snapshot=False, expected_version=N
                 raise ValueError(message or 'Repository returned an exception')
             if found!=1 or (results!=1 and (validate_storage or not context)):
                 raise ValueError('Missing or duplicate version result')
+            if context_target is not None:
+                number,identifier=context_target
+                if (set(delta_fields)!={'versionID','verNum','removed'}
+                        or delta_fields['verNum']!=str(number) or delta_fields['versionID']!=identifier):
+                    raise ValueError('updateInfo delta does not match the pinned target')
             if version_fields:
                 number,identifier=expected_version
                 if (set(version_values)!=set(version_fields.values())
@@ -477,11 +529,12 @@ def storage_decoder(output, *, context=False, snapshot=False, expected_version=N
                         or any(uuid.UUID(version_values[key])!=uuid.UUID(identifier) for key in ('version_id','info_id'))):
                     raise ValueError('Historical version metadata does not match the requested version')
                 root_id=str(uuid.UUID(version_values['root_id']))
-        if validate_storage:
+        if validate_storage and (count or context_target is None):
             FileStorage(temporary)  # Index, every record and whole-file checksum before publication.
         publish_new(temporary,output)
         result.update(file=str(output.resolve()),bytes=count,sha256=digest.hexdigest())
         if version_fields:result['root_id']=root_id
+        if context_target is not None:result['removed']=sorted(removed)
     except expat.ExpatError:
         raise ValueError('Malformed repository response XML') from None
     except OSError as error:

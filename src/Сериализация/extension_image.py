@@ -12,7 +12,7 @@ from typing import Optional
 
 import cf_container
 import compiled_image
-from ibcmd_backend import RecordUpdate, primary_container_offset, replace_records
+from cf_records import RecordUpdate, primary_container_offset, replace_records
 import metadata_identifiers
 import native_metadata as native
 import native_object_reader
@@ -154,6 +154,12 @@ def read_manifest(path):
         return parse_manifest(decoded(members[MANIFEST]))
 
 
+def collection_features(documents):
+    collections=native_object_reader.stored_collections(documents,'Configuration')
+    return frozenset(feature for kind,feature in ROOT_COLLECTION_FEATURES.items()
+                     if collections.get(metadata_identifiers.class_id(kind)))
+
+
 def read(path):
     path=Path(path)
     budget=limits.get('cf_bytes',file_backed=True)
@@ -170,9 +176,7 @@ def read(path):
         if members.keys()!={MANIFEST}|manifest.entries.keys():
             raise ValueError('CFE records differ from configinfo')
         documents=validate_root(decoded(members[manifest.root_id]),manifest.root_id)
-        collections=native_object_reader.stored_collections(documents,'Configuration')
-        collection_features=frozenset(feature for kind,feature in ROOT_COLLECTION_FEATURES.items()
-                                      if collections.get(metadata_identifiers.class_id(kind)))
+        features=collection_features(documents)
         records={}
         for key,expected in manifest.entries.items():
             sha1,sha256=hashlib.sha1(),hashlib.sha256()
@@ -184,7 +188,7 @@ def read(path):
             records[key]=sha256.hexdigest()
     if stamp(path.stat())!=source:
         raise ValueError('CFE changed during validation')
-    return Image(manifest,records,source,collection_features)
+    return Image(manifest,records,source,features)
 
 
 def write_required_features(source,output,features):
@@ -197,16 +201,8 @@ def write_required_features(source,output,features):
         if stamp(os.fstat(handle.fileno()))!=before.stamp:
             raise ValueError('CFE changed before writing its required features')
         raw=decoded(container_at(handle).files[MANIFEST])
-    text=raw.decode('utf-8-sig')
-    header=native.Parser(text).documents()[0]
     storage_format=before.manifest.storage_format
-    if features:
-        layout=f'{{{storage_format},{len(features)},{{'+','.join(features)+'}}'
-        replacement=f'{{0,{{217,0,{layout}}}}}'
-    else:
-        replacement=f'{{0,{{216,0,{{{storage_format},0}}}}}}'
-    bom=b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b''
-    manifest=bom+(text[:header.start]+replacement+text[header.end:]).encode('utf-8')
+    manifest=manifest_with_features(raw,storage_format,features)
     replace_records(source,output,{MANIFEST:manifest},file_backed=True,required={MANIFEST})
     after=read(output)
     if stamp(Path(source).stat())!=before.stamp:
@@ -215,6 +211,18 @@ def write_required_features(source,output,features):
             or after.manifest.required_features!=features or after.records!=before.records):
         raise ValueError('CFE projection changed native records')
     return after
+
+
+def manifest_with_features(raw,storage_format,features):
+    text=raw.decode('utf-8-sig')
+    header=native.Parser(text).documents()[0]
+    if features:
+        layout=f'{{{storage_format},{len(features)},{{'+','.join(features)+'}}'
+        replacement=f'{{0,{{217,0,{layout}}}}}'
+    else:
+        replacement=f'{{0,{{216,0,{{{storage_format},0}}}}}}'
+    bom=b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b''
+    return bom+(text[:header.start]+replacement+text[header.end:]).encode('utf-8')
 
 
 class VerifiedRecords(Mapping):
@@ -261,30 +269,75 @@ def read_packed(path,image,names):
             yield name,records.packed(name)
 
 
-def install_records(source,image,target,updates,*,omitted=(),storage_format=None):
+def root_storage_format(documents,root,platform,*,designer_export=False):
+    import extension_properties
+    import native_configuration_reader
+
+    props=native_configuration_reader.reference_properties(documents,root,platform,include_extension=True)
+    slots,_=extension_properties.ROOT_SCALARS[extension_properties.COMPATIBILITY_MODE]
+    formats={unsigned(props[slot]) for slot in slots if slot<len(props)}
+    if len(formats)!=1:
+        # A retained extension can have distinct base and extension modes.
+        # Only a temporary Designer export can use the latter as a candidate:
+        # its XML must independently confirm the extension mode.
+        if designer_export and len(formats)==2 and (scalar(props[0]),len(props)) in {('68',61),('67',60)}:
+            return unsigned(props[43])
+        raise ValueError('Addressed extension root compatibility fields disagree')
+    storage_format,=formats
+    return storage_format
+
+
+def initial_manifest(root, storage_format, checksums, *, compiler_scope=False):
+    # ibcmd load locates the digest block at the start of its own line.
+    entries=','.join(native.render(native.atom(name,True))+','+base64.b64encode(digest).decode('ascii')
+                     for name,digest in sorted(checksums.items()))
+    identity = '{2,' + root + (',}' if compiler_scope else '}')
+    return (f'{{0,{{216,0,{{{storage_format},0}}}}}},\r\n{identity},\r\n'
+            f'{{{len(checksums)},{entries}}}').encode('utf-8-sig')
+
+
+def write_compiler_scope(path, members, root, platform):
+    """Write a temporary extension container around verified addressed bodies."""
+    from cf_records import write_container_image
+
+    storage_format=root_storage_format(validate_root(members[root],root),root,platform)
+    packed={name:native.compress(raw) for name,raw in members.items()}
+    checksums={name:hashlib.sha1(raw).digest() for name,raw in packed.items()}
+    manifest=initial_manifest(root,storage_format,checksums,compiler_scope=True)
+    write_container_image(path,{**members,MANIFEST:manifest},{MANIFEST},packed_members=packed)
+
+
+def install_records(source,image,target,updates,*,omitted=(),storage_format=None,new_owners=()):
     """Install verified records and refresh their CFE manifest entries."""
     replacements={key:updates[key] for key in updates.keys()&image.records.keys()}
     additions={key:updates[key] for key in updates.keys()-image.records.keys()}
     return restore_packed(source,image,source,image,set(),target,replacements=replacements,
-                          omitted=omitted,additions=additions,storage_format=storage_format)
+                          omitted=omitted,additions=additions,storage_format=storage_format,new_owners=new_owners)
 
 
 def restore_packed(source,before,candidate,after,names,output,*,replacements=None,root_body=None,storage_format=None,
-                   omitted=(),additions=None,export_donor=None):
+                   omitted=(),additions=None,export_donor=None,new_owners=()):
     """Restore packed source records and apply verified record changes to a CFE."""
     replacements=replacements or {}
     additions=additions or {}
     selected=names|replacements.keys()
     omitted=set(omitted)
     inventory=delta(before,after,storage_format=storage_format)
-    if ((not (selected or omitted or additions) and root_body is None) or not names<=set(inventory['changed'])
+    missing=names&set(inventory['removed'])
+    if ((not (selected or omitted or additions) and root_body is None) or not names<=set(inventory['changed'])|missing
             or not replacements.keys()<=after.records.keys()
             or not omitted<=after.records.keys() or selected&omitted
             or after.manifest.root_id in (selected|omitted) or names&replacements.keys()):
         raise ValueError('CFE can only rewrite verified candidate records outside the root')
-    if additions.keys()&after.records.keys() or any('.' not in key or not key.partition('.')[2]
-            or key.partition('.')[0] not in after.records for key in additions):
-        raise ValueError('Added CFE stream requires a retained owner and an unused native key')
+    introduced=additions.keys()|missing
+    new_owners=set(new_owners)
+    if ({key for key in introduced if '.' not in key}!=new_owners
+            or any(owner not in additions or owner==native.ZERO or str(uuid.UUID(owner))!=owner for owner in new_owners)):
+        raise ValueError('Added CFE declarations differ from the verified new owners')
+    owners=after.records.keys()|new_owners
+    if additions.keys()&(after.records.keys()|missing) or any(not key.partition('.')[2]
+            or key.partition('.')[0] not in owners or key.partition('.')[0] in omitted for key in introduced-new_owners):
+        raise ValueError('Added CFE stream requires a verified owner and an unused native key')
     if export_donor is not None:
         # A stock export can look up an auxiliary declaration outside the root's collections.
         identity,body=export_donor
@@ -293,6 +346,7 @@ def restore_packed(source,before,candidate,after,names,output,*,replacements=Non
                 or identity==native.ZERO):
             raise ValueError('Invalid auxiliary CFE export declaration')
         additions={identity:body}
+        introduced=additions.keys()
     if root_body is not None:
         root=after.manifest.root_id
         validate_root(root_body,root)
@@ -310,7 +364,7 @@ def restore_packed(source,before,candidate,after,names,output,*,replacements=Non
         if stamp(os.fstat(handle.fileno()))!=after.stamp:
             raise ValueError('Candidate CFE changed before restoration')
         raw=decoded(container_at(handle).files[MANIFEST])
-    manifest=updated_manifest(raw,checksums,omitted,added=additions)
+    manifest=updated_manifest(raw,checksums,omitted,added=introduced)
     with Path(source).open('rb') as handle:
         if stamp(os.fstat(handle.fileno()))!=before.stamp:
             raise ValueError('Source CFE changed before restoration')

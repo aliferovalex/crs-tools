@@ -1,9 +1,10 @@
 """Use native registered CommonForms to resolve whole HomePage XML."""
 
+from frozen_inputs import frozen_bytes
 from xml.etree import ElementTree as ET
 
 import configuration_export as export
-import ibcmd_backend
+import cf_records
 import metadata_identifiers
 import native_form_reader
 import native_metadata as native
@@ -104,7 +105,6 @@ def project_complete_names(names, before, bindings, baseline_files, target_files
 
 
 def project_covered_names(names, data, target, frozen, originals, read):
-    from partial_compilation import frozen_file
     from partial_resource_files import root_resource_routes
 
     if PATH not in originals:
@@ -116,7 +116,7 @@ def project_covered_names(names, data, target, frozen, originals, read):
         current = target['entries'].get(key, {})
         if route['path'] != PATH or current.get('owner_id') != data['root_id'] or current.get('outputs') != [PATH]:
             continue
-        old = frozen_file(frozen, PATH, file).read_bytes()
+        old = frozen_bytes(frozen, PATH, file)
         raw = originals[PATH]
         _, effective = project_names(names, old, raw, lambda: read(key))
         return {PATH: effective} if effective != raw else {}
@@ -136,7 +136,7 @@ def native_forms(data,source,platform,raw):
     chains=[native_owner_paths.owner_chain(data,oid) for oid,row in forms.items() if row['definition'] is None]
     dialect='2.20' if version_parts(platform)[:2]<=(8,3) else '2.21'
     result={};matched=set()
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         for oid,kind,name,path in native_owner_paths.declarations(data,read,platform,chains,paths,label='Home page'):
             if name in matched:raise ValueError('Ambiguous native HomePage CommonForm: '+name)
             if data['entries'].get(oid+'.0',{}).get('owner_id')!=oid:
@@ -166,10 +166,8 @@ def compiler_inputs(data,files,source,platform):
 
 def transition(data,target,frozen,files,source,platform):
     """Resolve former and final registered names against their respective coverage."""
-    from partial_compilation import frozen_file
-
     if PATH not in files:return {},{}
-    prior=frozen_file(frozen,PATH,data['files'][PATH]).read_bytes() if PATH in data['files'] else None
+    prior=frozen_bytes(frozen,PATH,data['files'][PATH]) if PATH in data['files'] else None
     return (native_forms(data,source,platform,prior),native_forms(target,source,platform,files[PATH]))
 
 

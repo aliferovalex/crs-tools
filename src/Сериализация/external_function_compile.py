@@ -9,7 +9,7 @@ import bootstrap_context
 import compiled_graph
 from compiler_type_context import TypeProjection, catalog
 import configuration_export
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import metadata_structure
 import native_inline
 import native_metadata as native
@@ -128,7 +128,7 @@ def compile_blocks(compiler, platform, root, root_body, declarations, inventory,
         output = Path(temporary)/'functions.cf'
         ibcmd_backend.write_bootstrap_source(source,files)
         compiler.execute('cf','bootstrap',source,output,'--platform',platform,'--base-free')
-        compiled = ibcmd_backend.read_records(output,{row[1] for row in projected.values()})
+        compiled = cf_records.read_records(output,{row[1] for row in projected.values()})
     return {oid:function_block(compiled[key],key,values,members)
             for oid,(_,key,_,members,values) in projected.items()}
 

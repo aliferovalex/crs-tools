@@ -5,7 +5,7 @@ import unittest
 from uuid import UUID
 from xml.etree import ElementTree as ET
 
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import metadata_structure
 import native_metadata as native
 import object_view_context
@@ -127,7 +127,7 @@ class TaskTemplateExportTests(unittest.TestCase):
         image['versions'] = repository_cache.service_versions(image, rows)
         source = self.life.case.work/'tasks-with-templates.cf'
         output = self.life.case.work/'task-template-export'
-        ibcmd_backend.write_cf(source, image)
+        cf_records.write_cf(source, image)
 
         options = dict(compiler=dict(backend='ibcmd', executable=self.life.request['executable']))
         with ibcmd_backend.Compiler(options, base_free=True) as compiler:
@@ -142,9 +142,9 @@ class TaskTemplateExportTests(unittest.TestCase):
         versions = {node.get('id'): node.get('configVersion') for node in index.iter()}
         for key in [self.oid, *keys]:
             self.assertEqual(versions[key], UUID(originals[key]).bytes_le.hex()+'00000000')
-        self.assertEqual(ibcmd_backend.read_records(source, {self.oid})[self.oid], image[self.oid])
+        self.assertEqual(cf_records.read_records(source, {self.oid})[self.oid], image[self.oid])
 
-        with ibcmd_backend.open_cf_records(source) as read:
+        with cf_records.open_cf_records(source) as read:
             _, proof = task_template_export.project(image[self.oid], self.oid)
             with self.assertRaisesRegex(ValueError, 'outside its native owner'):
                 mixed = {**rows, keys[0]: {**rows[keys[0]], 'outputs': rows[keys[1]]['outputs']}}

@@ -4,6 +4,7 @@ Sparse absence is never deletion. Every new declaration must be registered at
 its schema-derived path; removals originate in an edited parent's child list.
 This is a local compiler plan, not repository metadata or write authorization.
 """
+from frozen_inputs import frozen_bytes, relative as relative_path
 import copy
 from pathlib import PurePosixPath
 
@@ -11,7 +12,6 @@ from compiled_graph import named_inline_replacements
 import configuration_export as export
 import metadata_structure
 import native_streams
-import partial_baseline as partial
 import partial_exchange_content
 import partial_form_files
 import partial_resource_files
@@ -43,13 +43,13 @@ def external_function_context(data,frozen,structure,bodies,source,platform):
     existing=set(bodies)-set(plan['new_ids'])-plan.get('relocated_objects',{}).keys()
     owners={oid for oid in existing if (data['objects'][oid]['definition'] or {}).get('kind')=='ExternalDataSource'}
     if not owners:return {}
-    import bootstrap_context,ibcmd_backend,opaque_root_removals
+    import bootstrap_context,cf_records,opaque_root_removals
 
     removed=set(plan['removed_ids'])
     opaque=set(plan.get('opaque_root_removal_ids',()))
     reference_owners=(set(plan['object_ids'])|removed)-set(plan['new_ids'])-opaque
     if opaque:
-        proof=opaque_root_removals.prove(data,ibcmd_backend.read_records(source,opaque),opaque,platform)
+        proof=opaque_root_removals.prove(data,cf_records.read_records(source,opaque),opaque,platform)
         removed.update(key for row in proof.values() for key in row['generated'])
     return bootstrap_context.plan_external_functions(data,frozen,owners,structure['files'],source,
         reference_owners=reference_owners,removed=removed)
@@ -264,20 +264,18 @@ def stationary_xml_references(raw,old_links,old_types,replacements,aliases,*,han
 
 def stationary_declaration_retargets(data,frozen,snapshot,source,replacements,aliases,excluded):
     """Find unchanged declarations with replaced object, method or type references."""
-    import ibcmd_backend
-    from partial_compilation import frozen_file
-
+    import cf_records
     replaced_types = {old for old,_ in aliases.values()}
     candidates = {oid.encode('ascii') for oid in replacements.keys()|replaced_types}
     references,types = {},{}
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         for oid,path,saved in stationary_declarations(data,snapshot,excluded):
             body = read(oid)[1]
             kind = data['objects'][oid]['definition']['kind']
             old_links,old_types,handler,picture = stationary_native_references(body,candidates,replacements,replaced_types,kind=kind)
             if not (old_links or old_types or picture):
                 continue
-            raw = frozen_file(frozen,path,saved).read_bytes()
+            raw = frozen_bytes(frozen,path,saved)
             bound,type_bound = stationary_xml_references(raw,old_links,old_types,replacements,aliases,
                                                        handler=handler,picture=picture,kind=kind)
             if bound:
@@ -457,7 +455,7 @@ def stored_path(owner_kind,owner_path,kind,name):
     if not name or name in ('.','..') or any(c in name for c in '/\\:'):
         raise ValueError('Invalid partial stored child name')
     prefix='' if owner_kind=='Configuration' else str(PurePosixPath(owner_path).with_suffix(''))+'/'
-    return partial.relative(prefix+export.folder(kind)+'/'+name+'.xml')
+    return relative_path(prefix+export.folder(kind)+'/'+name+'.xml')
 
 
 def child_paths(node,path):
@@ -476,7 +474,167 @@ def child_paths(node,path):
     return found
 
 
-def discover(data,frozen,working,snapshot,*,include_content=False,resource_files=None,replaced_files=(),excluded_files=(),renamed_files=None,additional_owners=(),root_edit=None,root_retargets=None,source=None,platform=None,unchanged_declarations=None,unchanged_resources=None,read_source=None,external_resource_donor=False,unprojected=None):
+def discover_with_retargets(data, frozen, working, snapshot, *, source, platform,
+                            declaration_pass=None, unchanged_declarations=None, **options):
+    """Use one selection rule for initial CF planning and independent review."""
+    reader = declaration_pass or partial_resource_files.DeclarationPass(data, frozen, working)
+    options.update(source=source, platform=platform, declaration_pass=reader,
+                   unchanged_declarations=unchanged_declarations)
+    result = discover(data, frozen, working, snapshot, **options)
+    paths = snapshot
+    if unchanged_declarations:
+        paths = {name:row for name,row in snapshot.items() if name not in unchanged_declarations}
+    dependent, roots = partial_resource_files.retargeted_owners(
+        data, frozen, working, paths, result, source, platform, declaration_pass=reader)
+    if roots or dependent and (result is None or not dependent <= set(result['plan']['object_ids'])):
+        result = discover(data, frozen, working, snapshot, additional_owners=dependent,
+                          root_retargets=roots, **options)
+    return result
+
+
+def displaced_outputs(files,removed,moves):
+    """Release only destinations whose sole old owner retires and whose source survives."""
+    displaced=set()
+    if not removed:return displaced
+    for source,path in moves.items():
+        if path not in files:continue
+        previous=files[path]['owner_ids']
+        if removed.isdisjoint(previous):continue
+        incoming=files[source]['owner_ids']
+        if len(previous)!=1 or len(incoming)!=1 or incoming[0] in removed or path in displaced:
+            raise ValueError('Ambiguous ownership of a relocated partial file: '+path)
+        displaced.add(path)
+    return displaced
+
+
+def record_reoccupied_paths(proof,files,reoccupied):
+    """Include verified owner replacements also when addressed reads finish after discovery."""
+    submitted=proof['submitted_files']
+    if proof['removed_ids'] and proof['new_ids']:
+        def bindings(rows):
+            for name in submitted:
+                if name in rows and len(rows[name]['owner_ids'])==1:
+                    yield rows[name]['owner_ids'][0],name
+        reoccupied.update(export.replaced_object_paths(
+            proof['removed_ids'],proof['new_ids'],bindings(files),bindings(submitted)))
+    if reoccupied:
+        proof['reoccupied_paths']=sorted(reoccupied)
+        if replaced:=sorted(reoccupied-set(proof.get('renamed_paths',{}).values())):
+            proof['replaced_paths']=replaced
+
+
+class _Declarations:
+    """One discovery pass. Keep frozen UUIDs separate from submitted paths."""
+
+    def __init__(self, data, frozen, working, snapshot):
+        self.data = data
+        self.frozen = frozen
+        self.working = working
+        self.snapshot = snapshot
+        self.definitions = {row['definition']['path']: oid for oid, row in data['objects'].items()
+                            if row['definition']}
+        self.original = {}
+        self.target = {}
+        self.by_path = {}
+        self.frozen_parents = {}
+
+    def read(self, path, *, source=False):
+        from compiled_graph import identifier
+
+        base, rows = (self.frozen, self.data['files']) if source else (self.working, self.snapshot)
+        raw = frozen_bytes(base, path, rows[path])
+        text = raw.decode('utf-8-sig')
+        xml_compare.document(text)
+        root, _ = xml_namespaces.parse(text)
+        if root.tag != export.Q + 'MetaDataObject':
+            return None
+        if len(root) != 1:
+            raise ValueError('Invalid partial metadata wrapper')
+        node = root[0]
+        oid = node.get('uuid')
+        if not oid or identifier(oid) != oid:
+            raise ValueError('Invalid partial metadata identity')
+        kind = node.tag.removeprefix(export.Q)
+        metadata_structure.profile(kind)
+        name = node.findtext(export.Q + 'Properties/' + export.Q + 'Name')
+        if not name or name in ('.', '..') or any(c in name for c in '/\\:'):
+            raise ValueError('Invalid partial metadata name')
+        return dict(id=oid, kind=kind, name=name, path=path, node=node, raw=raw)
+
+    def prior(self, oid):
+        if oid not in self.original:
+            definition = self.data['objects'][oid]['definition']
+            if definition is None:
+                raise ValueError('Required partial source declaration is unavailable: ' + oid)
+            row = self.read(definition['path'], source=True)
+            if row['id'] != oid:
+                raise ValueError('Frozen partial metadata UUID changed')
+            self.original[oid] = row
+        return self.original[oid]
+
+    def remember(self, row):
+        oid = row['id']
+        if oid in self.target:
+            raise ValueError('Duplicate partial metadata UUID')
+        if oid in self.data['objects'] and row['kind'] != self.prior(oid)['kind']:
+            raise ValueError('Partial metadata cannot change class')
+        self.target[oid] = row
+        self.by_path[row['path']] = row
+
+    def collect(self, include_content, additional, unchanged):
+        deferred = []
+        files = self.data['files']
+        for name, row in self.snapshot.items():
+            if not xml_compare.xml_source_file(name) or name == 'ConfigDumpInfo.xml':
+                continue
+            if name in files:
+                if name not in self.definitions:
+                    continue
+                if (not include_content and row['sha256'] == files[name]['sha256']
+                        and self.definitions[name] not in additional):
+                    continue
+            item = self.read(name)
+            if item is None:
+                continue
+            if (include_content and item['id'] == self.definitions.get(name)
+                    and xml_compare.file_equal(name, self.prior(item['id'])['raw'], item['raw'])):
+                deferred.append(item)
+            else:
+                self.remember(item)
+        # A submitted move supersedes an unchanged copy at the old path.
+        for item in deferred:
+            if item['id'] not in self.target:
+                self.remember(item)
+        for path in unchanged:
+            oid = self.definitions[path]
+            if oid in additional and oid not in self.target:
+                self.remember(self.prior(oid))
+        missing = additional - self.target.keys()
+        if missing and not include_content:
+            owners = partial_resource_files.resource_source_declarations(
+                self.data, self.frozen, self.snapshot, self.definitions, self.target)
+            for oid in sorted(missing & owners.keys()):
+                self.remember(self.prior(oid))
+
+    def materialized(self, oid, *, allow_frozen=False):
+        if oid in self.target:
+            return self.target[oid]
+        old = self.prior(oid)
+        name = old['path']
+        if name in self.snapshot:
+            row = self.read(name)
+        elif allow_frozen:
+            row = old
+            self.frozen_parents[name] = (oid, row['raw'])
+        else:
+            raise ValueError('Materialize the whole partial parent for rename/registration: ' + name)
+        if row is None or row['id'] != oid:
+            raise ValueError('Missing partial target parent declaration')
+        self.remember(row)
+        return row
+
+
+def discover(data,frozen,working,snapshot,*,include_content=False,resource_files=None,replaced_files=(),excluded_files=(),renamed_files=None,reoccupied=(),additional_owners=(),root_edit=None,root_retargets=None,source=None,platform=None,unchanged_declarations=None,unchanged_resources=None,read_source=None,external_resource_donor=False,unprojected=None,declaration_pass=None):
     """Diff stored UUIDs through schema registrations, including renamed paths.
 
     The parent UUID and class are invariant. An unchanged obsolete source copy
@@ -486,11 +644,15 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
     """
     unchanged_declarations=unchanged_declarations or {}
     if unchanged_declarations:snapshot={name:row for name,row in snapshot.items() if name not in unchanged_declarations}
-    submitted_folders=set()
-    if include_content and read_source is not None:
-        for path in snapshot:
-            parts=path.split('/')
-            submitted_folders.update('/'.join(parts[:index]) for index in range(1,len(parts)))
+    submitted_folders=None
+    def branch_submitted(path):
+        nonlocal submitted_folders
+        if submitted_folders is None:
+            submitted_folders=set()
+            for name in snapshot:
+                parts=name.split('/')
+                submitted_folders.update('/'.join(parts[:index]) for index in range(1,len(parts)))
+        return path in snapshot or path[:-4] in submitted_folders
     support=partial_vendor_support.submitted_change(data,working,snapshot,frozen=frozen)
     if support is None:
         snapshot={name:row for name,row in snapshot.items() if name not in data.get('vendor_support',{})}
@@ -529,81 +691,16 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
         new_help=opaque_help.new_routes(data,snapshot,source,platform)
         opaque_interfaces_found=partial_command_interfaces.opaque_routes(data,snapshot,source,platform)
         standalone=partial_resource_files.needs_standalone_plan(data,frozen,working,snapshot)
-        resources=partial_resource_files.lifecycle(data,frozen,working,snapshot,root_additions=root_added,
-            root_removals=root_removed,module_removals=module_removed,new_help=new_help,
-            interface_additions={key:row for key,row in opaque_interfaces_found.items() if key not in data['entries']})
-        additions=resources['plan']['new_streams'] if resources else {}
-        command_interface_context=partial_command_interfaces.routes(data,frozen,working,snapshot,source,platform,additions,opaque_interfaces_found)
-        compound=partial_resource_files.resolve(data,frozen,snapshot,allow_unknown=True,
-            **(dict(target_routes=resources['resources']['routes'],renamed_paths=resources['renamed_paths']) if resources else {}))
-        resource_files=dict(resource_files or {})
-        resource_files.update({name:dict(owner_id=data['entries'][key]['owner_id']) for name,key in compound['bindings'].items()})
-        replaced_files=set(replaced_files)|compound['omitted'].keys()
-        if resources:
-            resource_files.update(resources['files']);replaced_files.update(resources['replaced'])
-            excluded_files=set(excluded_files)|resources['retired_files']
-            renamed_files=dict(renamed_files or {},**resources.get('renamed_paths',{}))
-        resource_files.update((row['path'],dict(owner_id=row['owner_id'])) for row in index_routes.values())
-    definitions={row['definition']['path']:oid for oid,row in data['objects'].items() if row['definition']}
-    original={};target={};by_path={}
-    def read(path,source=False):
-        base=frozen if source else working;rows=data['files'] if source else snapshot
-        from partial_compilation import frozen_file
-        raw=frozen_file(base,path,rows[path]).read_bytes()
-        if repository_cache.digest(raw)!=rows[path]['sha256']:raise ValueError('Partial structure source changed: '+path)
-        xml_compare.document(raw.decode('utf-8-sig'));root,_=xml_namespaces.parse(raw.decode('utf-8-sig'))
-        if root.tag!=export.Q+'MetaDataObject':return None
-        if len(root)!=1:raise ValueError('Invalid partial metadata wrapper')
-        node=root[0];oid=node.get('uuid')
-        from compiled_graph import identifier
-        if not oid or identifier(oid)!=oid:raise ValueError('Invalid partial metadata identity')
-        metadata_structure.profile(node.tag.removeprefix(export.Q))
-        name=node.findtext(export.Q+'Properties/'+export.Q+'Name')
-        if not name or name in ('.','..') or any(c in name for c in '/\\:'):raise ValueError('Invalid partial metadata name')
-        return dict(id=oid,kind=node.tag.removeprefix(export.Q),name=name,path=path,node=node,raw=raw)
-    def prior(oid):
-        if oid not in original:
-            definition=data['objects'][oid]['definition']
-            if definition is None:raise ValueError('Required partial source declaration is unavailable: '+oid)
-            original[oid]=read(definition['path'],True)
-            if original[oid]['id']!=oid:raise ValueError('Frozen partial metadata UUID changed')
-        return original[oid]
-    def remember(row):
-        oid=row['id']
-        if oid in target:raise ValueError('Duplicate partial metadata UUID')
-        if oid in data['objects'] and row['kind']!=prior(oid)['kind']:raise ValueError('Partial metadata cannot change class')
-        target[oid]=row;by_path[row['path']]=row
-    deferred=[]
-    for name,row in snapshot.items():
-        if not xml_compare.xml_source_file(name) or name=='ConfigDumpInfo.xml':continue
-        if name in data['files'] and (name not in definitions or not include_content and row['sha256']==data['files'][name]['sha256'] and definitions[name] not in additional):continue
-        item=read(name)
-        if item is not None:
-            if include_content and name in definitions and item['id']==definitions[name] and xml_compare.file_equal(name,prior(item['id'])['raw'],item['raw']):
-                deferred.append(item)
-            else:remember(item)
-    # A clean source copy may remain next to its relocated target. Include an
-    # unchanged submitted owner only when no target for its UUID supersedes it.
-    for item in deferred:
-        if item['id'] not in target:remember(item)
-    for path in unchanged_declarations:
-        oid=definitions[path]
-        if oid in additional and oid not in target:remember(prior(oid))
-    missing_dependencies=additional-target.keys()
-    if missing_dependencies and not include_content:
-        resource_owners=partial_resource_files.resource_source_declarations(data,frozen,snapshot,definitions,target)
-        for oid in sorted(missing_dependencies & resource_owners.keys()):remember(prior(oid))
+    declarations = _Declarations(data, frozen, working, snapshot)
+    declarations.collect(include_content, additional, unchanged_declarations)
+    definitions, target, by_path = declarations.definitions, declarations.target, declarations.by_path
+    prior = declarations.prior
     role_rights_context={}
     if not include_content:
         import partial_role_rights
 
         role_rights_context=partial_role_rights.routes(data,frozen,working,snapshot,source,platform,target,
                                                      unprojected=unprojected)
-    if not target and resources is None and not support_lifecycle and not (
-            root_edit or standalone or command_interface_context or role_rights_context or template_changes or index_routes
-            or exchange_content_routes):
-        if additional:raise ValueError('Dependent resource owner requires a whole surviving declaration')
-        return None
     root=next(oid for oid,row in data['objects'].items() if row['parent_id']=='00000000-0000-0000-0000-000000000000')
     if 'Configuration.xml' in by_path and by_path['Configuration.xml']['id']!=root:raise ValueError('Cannot replace the partial configuration root')
     if root in target and target[root]['path']!='Configuration.xml':raise ValueError('Cannot relocate the partial configuration root')
@@ -612,19 +709,8 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
     children_by_parent={}
     for child,entry in data['objects'].items():
         children_by_parent.setdefault(entry['parent_id'],{})[child]=entry['class_id']
-    frozen_parents={}
-    def materialized(oid,*,allow_frozen=False):
-        if oid in target:return target[oid]
-        old=prior(oid);name=old['path']
-        if name in snapshot:
-            row=read(name)
-        elif allow_frozen:
-            row=old
-            frozen_parents[name]=(oid,row['raw'])
-        else:
-            raise ValueError('Materialize the whole partial parent for rename/registration: '+name)
-        if row is None or row['id']!=oid:raise ValueError('Missing partial target parent declaration')
-        remember(row);return row
+    frozen_parents = declarations.frozen_parents
+    materialized = declarations.materialized
     if support_lifecycle:
         _,list_key=partial_vendor_support.root_identity(materialized(root)['node'])
         if support['bindings'][partial_vendor_support.LIST_PATH]!=list_key:
@@ -659,8 +745,8 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
         return oid
     def native_bodies(ids):
         if read_source is not None:return read_source(ids)
-        import ibcmd_backend
-        return ibcmd_backend.read_records(source,ids)
+        import cf_records
+        return cf_records.read_records(source,ids)
     def native_child(owner,pair,path,rule,registered):
         if (source is None and read_source is None) or not rule.get('item_class_id'):
             raise ValueError('Removed partial child has no verified source declaration: '+path)
@@ -703,14 +789,23 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
         if oid not in new_ids and changed:parents.add(oid)
         moved_registrations={pair for pair,(path,_) in current.items()
                              if pair in old and old[pair][0]!=path and old_ids[pair] is None}
-        if include_content and read_source is not None:
+        if oid in relocated and (read_source is not None or source is not None):
             # A file at either path makes the branch an explicit edit.
-            for pair,(path,_) in current.items():
+            for pair,(path,rule) in current.items():
                 if pair not in old:continue
                 old_path=old[pair][0]
-                if (old_path!=path and old_path not in snapshot and path not in snapshot
-                        and old_path[:-4] not in submitted_folders and path[:-4] not in submitted_folders):
+                if old_path==path or branch_submitted(old_path):continue
+                if not branch_submitted(path):
                     moved_registrations.add(pair)
+                elif not include_content and old_ids[pair] is not None and path not in snapshot:
+                    # The submitted resource makes this an ordinary explicit edit.
+                    # Reuse only the declaration of the same registered child.
+                    child=native_child(row,pair,old_path,rule,old)
+                    if child!=old_ids[pair]:
+                        raise ValueError('Native child UUID differs from whole source owner: '+old_path)
+                    original_child=prior(child)
+                    declarations.remember(dict(original_child,path=path))
+                    frozen_parents[path]=(child,original_child['raw'])
         opaque={}
         for pair,(path,rule) in old.items():
             if pair in moved_registrations or pair[0] in changed and old_ids[pair] is None:
@@ -816,17 +911,58 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
             else:walk(row)
         elif row['path'] in definitions and oid not in claims:
             old=definitions[row['path']]
+            parent=data['objects'][old]['parent_id']
+            # The submitted owner resolves a same-path replacement even when
+            # the displaced child's own declaration was never materialized.
+            if parent in target:
+                walk(target[parent])
+                continue
             previous=prior(old)
             same_registration=(row['kind'],row['name'])==(previous['kind'],previous['name'])
-            materialized(data['objects'][old]['parent_id'],allow_frozen=not include_content and same_registration)
+            materialized(parent,allow_frozen=not include_content and same_registration)
     for oid,row in list(target.items()):
         if oid in data['objects'] and (oid==root or row['path']==prior(oid)['path'] and row['name']==prior(oid)['name']):walk(row)
     # A claim in a renamed sibling registration is survival, not deletion.
     removed.difference_update(claims)
+    pending=list(removed)
+    while pending:
+        descendants=children_by_parent.get(pending.pop(),{}).keys()-removed
+        removed.update(descendants)
+        pending.extend(descendants)
     for oid,row in target.items():
         if (oid in data['objects'] and oid!=root and oid not in deferred_moves
                 and (row['path'],row['name'])!=(prior(oid)['path'],prior(oid)['name']) and oid not in claims):
             raise ValueError('Partial stored-object rename needs a matching whole parent registration')
+    if not include_content:
+        # A registered child can be known only after walking its renamed owner.
+        inherited_children = ((prior(oid), target[oid]) for oid in relocated
+                              if target[oid]['path'] in frozen_parents)
+        resources=partial_resource_files.lifecycle(data,frozen,working,snapshot,root_additions=root_added,
+            inherited_children=inherited_children,declaration_pass=declaration_pass,
+            root_removals=root_removed,module_removals=module_removed,new_help=new_help,
+            interface_additions={key:row for key,row in opaque_interfaces_found.items() if key not in data['entries']})
+        additions=resources['plan']['new_streams'] if resources else {}
+        command_interface_context=partial_command_interfaces.routes(data,frozen,working,snapshot,source,platform,additions,opaque_interfaces_found)
+        if resources:
+            import object_resources
+            reoccupied=object_resources.reoccupied_outputs(data,resources['resources'],moves=resources['renamed_paths'])
+            reoccupied.update(displaced_outputs(data['files'],removed,resources['renamed_paths']))
+        compound=partial_resource_files.resolve(data,frozen,snapshot,allow_unknown=True,reoccupied=reoccupied,
+            **(dict(target_routes=resources['resources']['routes'],renamed_paths=resources['renamed_paths']) if resources else {}))
+        resource_files=dict(resource_files or {})
+        resource_files.update({name:dict(owner_id=data['entries'][key]['owner_id'],target_streams=[key])
+                               for name,key in compound['bindings'].items()})
+        replaced_files=set(replaced_files)|compound['omitted'].keys()
+        if resources:
+            resource_files.update(resources['files']);replaced_files.update(resources['replaced'])
+            excluded_files=set(excluded_files)|resources['retired_files']
+            renamed_files=dict(renamed_files or {},**resources.get('renamed_paths',{}))
+        resource_files.update((row['path'],dict(owner_id=row['owner_id'])) for row in index_routes.values())
+    if not target and resources is None and not support_lifecycle and not (
+            root_edit or standalone or command_interface_context or role_rights_context or template_changes or index_routes
+            or exchange_content_routes):
+        if additional:raise ValueError('Dependent resource owner requires a whole surviving declaration')
+        return None
     subsystem_content_context={};inline_command_renames={};frozen_interfaces={}
     if not include_content:
         import partial_subsystem_content
@@ -876,11 +1012,6 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
     inline_replacements=inline_target_replacements(data,target,prior) if source is not None and not include_content else {}
     if not lifecycle_needed and not inline_replacements:return None
     if set(new_rows)!=new_ids:raise ValueError('Orphan new partial metadata declaration')
-    pending=list(removed)
-    while pending:
-        descendants=children_by_parent.get(pending.pop(),{}).keys()-removed
-        removed.update(descendants)
-        pending.extend(descendants)
     for oid in removed:
         if data['objects'][oid]['definition'] is None and oid not in opaque_removals:
             if source is None:raise ValueError('Opaque removal requires the original CF: '+oid)
@@ -896,6 +1027,7 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
             root_edit.collections if root_edit else {},new_rows,read_source=read_source)
     opaque_relocations={};opaque_form_declarations={};opaque_template_declarations={}
     carried_exports={};renamed_paths={};branch_edits={};branch_content_edits=set()
+    frozen_branches={oid for oid in opaque_relocation_roots if data['objects'][oid]['definition'] is not None}
     if opaque_relocation_roots:
         import compiled_graph,metadata_identifiers,native_metadata as native,native_object_reader
         branch={};pending=list(opaque_relocation_roots)
@@ -904,6 +1036,8 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
             if oid in branch or oid in removed or oid in parents or oid in claims:
                 raise ValueError('Renamed native child branch has a competing declaration or removal: '+oid)
             branch[oid]=children_by_parent.get(oid,{})
+            if oid in frozen_branches:
+                frozen_branches.update(branch[oid])
             pending.extend(branch[oid])
         bodies=native_bodies(branch.keys())
         labels=metadata_identifiers.class_labels()
@@ -952,7 +1086,7 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
                 for output in data['entries'][key]['outputs']:
                     if output in explicitly_removed_files:continue
                     if key==oid and definition is not None and output==old_path:target_path=new_path
-                    elif key!=oid and output.startswith(old_prefix):target_path=partial.relative(new_path[:-4]+output[len(old_path)-4:])
+                    elif key!=oid and output.startswith(old_prefix):target_path=relative_path(new_path[:-4]+output[len(old_path)-4:])
                     else:raise ValueError('Cannot identify the exported file of a renamed native child: '+output)
                     if (data['entries'][key]['owner_id']!=oid or data['files'][output]['owner_ids']!=[oid]
                             or output in renamed_paths or target_path in carried_exports):
@@ -975,10 +1109,12 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
         if destinations and next(iter(destinations))!=name:renamed_paths[name]=next(iter(destinations))
     for name,path in (renamed_files or {}).items():
         if name not in data['files']:raise ValueError('Relocated resource has no frozen source: '+name)
-        path=partial.relative(path)
+        path=relative_path(path)
         if renamed_paths.get(name) in carried_exports and path!=renamed_paths[name]:
             raise ValueError('Opaque child resource has competing rename paths: '+name)
         renamed_paths[name]=path
+    displaced=displaced_outputs(data['files'],removed,renamed_paths)
+    reoccupied=set(reoccupied)|displaced
     virtual=copy.deepcopy(data)
     virtual['objects']={oid:row for oid,row in virtual['objects'].items() if oid not in removed};virtual['objects'].update(new_rows)
     for oid,row in relocated.items():virtual['objects'][oid]['definition']=copy.deepcopy(row['after'])
@@ -986,7 +1122,7 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
     for oid,row in new_rows.items():virtual['entries'][oid]=dict(owner_id=oid,status='supported',outputs=[row['definition']['path']],version=None)
     sources={}
     for name,row in data['files'].items():
-        if removed&set(row['owner_ids']):continue
+        if name in reoccupied or removed&set(row['owner_ids']):continue
         path=renamed_paths.get(name,name)
         if path in sources:raise ValueError('Partial target file has multiple source paths')
         sources[path]=(name,row)
@@ -998,9 +1134,8 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
     retired={name for name in set(renamed_paths)-sources.keys() if created_owner(name) is None}
     for name,row in snapshot.items():
         old_file=data['files'].get(name)
-        if old_file and (name in retired or removed&set(old_file['owner_ids'])) and created_owner(name) is None and row['sha256']!=old_file['sha256']:
-            from partial_compilation import frozen_file
-            before=frozen_file(frozen,name,old_file).read_bytes();after=(working/name).read_bytes()
+        if old_file and name not in displaced and (name in retired or removed&set(old_file['owner_ids'])) and created_owner(name) is None and row['sha256']!=old_file['sha256']:
+            before=frozen_bytes(frozen,name,old_file);after=(working/name).read_bytes()
             if repository_cache.digest(after)!=row['sha256'] or not xml_compare.file_equal(name,before,after):
                 raise ValueError('Deleted or relocated partial object has competing local edits: '+name)
     selected=set(parents)|new_ids|(relocated.keys()-opaque_relocations.keys())
@@ -1094,7 +1229,10 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
     selected.update(inferred_owners|native_subsystem_content.keys())
     if not selected<=virtual['objects'].keys():raise ValueError('Partial structure changes have an unverified owner')
     surviving=selected-new_ids-relocated.keys()
-    companions=partial_form_files.frozen_form_companions(data,frozen,snapshot,surviving,optional_modules)
+    moved_inputs=relocated.keys()-opaque_relocations.keys() if not include_content else set()
+    represented=surviving|moved_inputs
+    companions=partial_form_files.frozen_form_companions(
+        data,frozen,snapshot,represented,optional_modules,renamed_paths=renamed_paths)
     omitted_companions=set(replaced_files)|set(excluded_files)
     for name in omitted_companions:companions.pop(name,None)
     if not include_content:
@@ -1104,11 +1242,11 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
         companions.update(partial_resource_files.frozen_resource_companions(
             data,frozen,snapshot,surviving,sources.keys()-omitted_companions,new_routes=new_routes,
             removed_modules=module_removed.values(),recompiled_declarations=recompiled_declarations))
-        if resources and renamed_paths:
-            companions.update(partial_resource_files.frozen_moved_modules(
-                data,frozen,snapshot,selected-new_ids,resources['resources'],renamed_paths))
+        if resources and resources['renamed_paths']:
+            companions.update(partial_resource_files.frozen_moved_resources(data,frozen,snapshot,selected-new_ids,resources))
     companions.update(unchanged_resources or {})
-    companions.update((name,(oid,raw)) for name,(oid,raw) in frozen_parents.items() if oid in surviving)
+    companions.update((name,(oid,raw)) for name,(oid,raw) in frozen_parents.items() if oid in represented)
+    inherited={name for name,(oid,_) in companions.items() if oid in moved_inputs and name not in snapshot}
     frozen_inputs={**{name:(oid,raw) for oid,(name,raw,_) in frozen_declarations.items()},
         **form_files,**resource_inputs,**predefined_inputs,**companions}
     for name,raw in unchanged_declarations.items():
@@ -1131,14 +1269,16 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
         virtual['entries'][key].update(status='supported',reason='',outputs=[route['path']])
     carried_template_routes={};carried_template_files=set();carried_template_omissions=set()
     empty_template_moves={}
-    if carried_exports or opaque_form_declarations or opaque_template_declarations or template_changes:
+    if inherited or carried_exports or opaque_form_declarations or opaque_template_declarations or template_changes:
         from form_attribute_types import project_type_names,renamed_type_aliases
-        from partial_compilation import frozen_file
         import resource_limits as limits
 
         aliases={}
         for oid in sorted(relocated.keys()-opaque_relocations.keys()):
             aliases.update(renamed_type_aliases(prior(oid),target[oid]))
+        for name in inherited:
+            if name in expected and name.endswith('/Ext/Form.xml'):
+                expected[name]=project_type_names(expected[name],aliases)
         editable={}
         new_modules={}
         forms=partial_form_files.opaque_routes(data,opaque_relocations)
@@ -1226,7 +1366,7 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
             if name in carried_help_files or name in carried_template_files:
                 continue
             origin,row=sources[name]
-            raw=frozen_file(frozen,origin,row).read_bytes()
+            raw=frozen_bytes(frozen,origin,row)
             key=carried_exports[name]
             if branch_edits.get(key)==name:expected[name]=target[key]['raw']
             else:expected[name]=project_type_names(raw,aliases) if name.endswith('/Ext/Form.xml') else raw
@@ -1243,7 +1383,7 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
                         branch_edits[key]=name
                         branch_content_edits.add(key)
             if name in snapshot:
-                actual=frozen_file(working,name,snapshot[name]).read_bytes()
+                actual=frozen_bytes(working,name,snapshot[name])
                 if not xml_compare.file_equal(name,expected[name],actual):
                     route=editable.get(name)
                     if route is None:
@@ -1263,7 +1403,7 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
                     carried_form_changes[key]=route
                     selected.add(route['owner_id'])
         for name,(key,route) in new_modules.items():
-            raw=frozen_file(working,name,snapshot[name]).read_bytes()
+            raw=frozen_bytes(working,name,snapshot[name])
             if xml_compare.file_equal(name,raw,b''):
                 empty_new_form_modules.add(name)
                 continue
@@ -1417,13 +1557,12 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
             if retained:proof['retained_root_resources']=retained
         name=standalone_exchange.PATH
         if name in expected:
-            import ibcmd_backend
-            from partial_compilation import frozen_file
+            import cf_records
             additions=resources['plan']['new_streams'] if resources else {}
             routes={**partial_resource_files.root_resource_routes(data),**additions}
             key,=(key for key,route in routes.items() if route['path']==name and route['owner_id']==root)
-            old=ibcmd_backend.read_records(source,{key})[key] if key in data['entries'] else None
-            previous=frozen_file(frozen,name,data['files'][name]).read_bytes() if name in data['files'] else None
+            old=cf_records.read_records(source,{key})[key] if key in data['entries'] else None
+            previous=frozen_bytes(frozen,name,data['files'][name]) if name in data['files'] else None
             removed_streams=resources['plan']['removed_streams'] if resources else {}
             available=(data['entries'].keys()|additions.keys())-removed_streams.keys()
             decoder=native_streams.decoder_context('Configuration',{key},available,required=False)
@@ -1447,6 +1586,8 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
     if carried_collections:proof['carried_collections']=carried_collections
     if opaque_relocations:proof['opaque_relocations']=opaque_relocations
     if carried_exports:proof['carried_exports']=dict(sorted(carried_exports.items()))
+    if frozen_branches:proof['frozen_branch_ids']=sorted(frozen_branches)
+    if inherited:proof['inherited_relocation_files']=sorted(inherited)
     if branch_edits:proof['branch_edits']=dict(sorted(branch_edits.items()))
     if branch_content_edits:proof['branch_content_edits']=sorted(branch_content_edits)
     if branch_content_retargets:proof['branch_content_retargets']=branch_content_retargets
@@ -1490,6 +1631,7 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
             proof.setdefault('resource_entries',{})[key]=copy.deepcopy(row)
     if relocated:proof['relocated_objects']=relocated
     if relocated or renamed_paths:proof['renamed_paths']=renamed_paths
+    record_reoccupied_paths(proof,data['files'],reoccupied)
     if resources:
         proof['resource_lifecycle']=resources['plan']
         proof['removed_records']=sorted(set(proof['removed_records'])|resources['plan']['removed_streams'].keys())

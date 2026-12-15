@@ -23,10 +23,7 @@ Q = configuration_export.Q
 
 def project_xml(raw):
     """Make the submitted shape and group values readable by stock bootstrap."""
-    text = raw.decode('utf-8-sig')
-    if '<!DOCTYPE' in text.upper() or '<!ENTITY' in text.upper():
-        raise ValueError('Unsafe graphical template XML')
-    root, scopes = xml_namespaces.parse(text)
+    text, root, scopes = scheme.parse_template(raw)
     if root.tag != scheme.Q+'GraphicalSchema':
         raise ValueError('Expected whole graphical template XML')
     properties = []
@@ -89,8 +86,7 @@ def inputs(source):
         raw = native_export_recovery.output_bytes(source, owner.relative_to(source).as_posix())
         if b'GraphicalSchema' not in raw:
             continue
-        if b'<!DOCTYPE' in raw.upper() or b'<!ENTITY' in raw.upper():
-            raise ValueError('Unsafe graphical template declaration')
+        xml_namespaces.check_declarations(raw, 'Unsafe graphical template declaration')
         root = ET.fromstring(raw)
         if (root.tag != Q+'MetaDataObject' or len(root) != 1 or root[0].tag not in (Q+'Template', Q+'CommonTemplate')
                 or root[0].findtext(Q+'Properties/'+Q+'TemplateType') != 'GraphicalSchema'):
@@ -130,7 +126,7 @@ def stage(source, directory, substitutions):
 
 def bootstrap(execute, args):
     """Run stock bootstrap with staged values and publish a bound native image."""
-    from ibcmd_backend import open_cf_records, replace_records
+    from cf_records import open_cf_records, replace_records
 
     source, output = Path(args[2]).resolve(), Path(args[3])
     substitutions, expected = inputs(source)

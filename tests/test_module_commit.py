@@ -16,7 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
 import module_commit as module
-import ibcmd_backend
+import cf_records, ibcmd_backend
 import metadata_identifiers
 import native_content
 import native_metadata as s
@@ -78,12 +78,12 @@ class ModuleCommitTests(unittest.TestCase):
 
     def overlay(self, compiler, *args):
         self.assertEqual(args[:2], ('cf', 'overlay'))
-        before = ibcmd_backend.read_fragment(args[2])
+        before = cf_records.read_fragment(args[2])
         self.assertEqual(set(before), {self.name, 'versions'})
         name, path = args[-1].split('=', 1)
         self.assertEqual(name, self.name)
         target = Path(path).read_bytes().decode('utf-8-sig')
-        ibcmd_backend.write_fragment(args[3], dict(before, **{name: native_module(target)}))
+        cf_records.write_fragment(args[3], dict(before, **{name: native_module(target)}))
         return dict(ok=True)
 
     def prepare(self, request=None, overlay=None):
@@ -564,10 +564,10 @@ class ModuleCommitTests(unittest.TestCase):
 
         def altered_layout(compiler,*args):
             self.assertEqual(args[:2],('cf','load'))
-            source=ibcmd_backend.read_fragment(args[5])
+            source=cf_records.read_fragment(args[5])
             self.assertEqual(source[self.name],native)
             source[self.name]=native+b'\n'
-            ibcmd_backend.write_fragment(args[3],source)
+            cf_records.write_fragment(args[3],source)
 
         output=Path(self.tmp.name)/'forbidden.bin'
         with self.assertRaisesRegex(ValueError,'changed native layout'):
@@ -630,15 +630,15 @@ class ModuleCommitTests(unittest.TestCase):
 
     def test_compiler_errors_readback_mismatches_and_extra_members_do_not_produce_packets(self):
         def extra(compiler, *args):
-            image = ibcmd_backend.read_fragment(args[2])
+            image = cf_records.read_fragment(args[2])
             image['unexpected'] = b'foreign'
-            ibcmd_backend.write_fragment(args[3], image)
+            cf_records.write_fragment(args[3], image)
         def unchanged(compiler, *args):
-            ibcmd_backend.write_fragment(args[3], ibcmd_backend.read_fragment(args[2]))
+            cf_records.write_fragment(args[3], cf_records.read_fragment(args[2]))
         def companion(compiler, *args):
-            image = ibcmd_backend.read_fragment(args[2])
+            image = cf_records.read_fragment(args[2])
             image[self.name] = native_module(self.request['module_text'], info=b'changed companion')
-            ibcmd_backend.write_fragment(args[3], image)
+            cf_records.write_fragment(args[3], image)
         for callback in (extra, unchanged, companion, mock.Mock(side_effect=ValueError('compiler refused'))):
             with mock.patch.object(module.packet_builder, 'assemble') as assemble:
                 with self.assertRaises(ValueError): self.prepare(overlay=callback)
@@ -646,8 +646,8 @@ class ModuleCommitTests(unittest.TestCase):
 
     def test_fragment_never_passes_as_complete_cf_and_compiler_requires_no_supplied_base(self):
         path = Path(self.tmp.name)/'fragment.cf'
-        ibcmd_backend.write_fragment(path, module.fragment(self.name, self.streams[self.name], OLD))
-        with self.assertRaisesRegex(ValueError, 'Incomplete'): ibcmd_backend.read_cf(path)
+        cf_records.write_fragment(path, module.fragment(self.name, self.streams[self.name], OLD))
+        with self.assertRaisesRegex(ValueError, 'Incomplete'): cf_records.read_cf(path)
         with self.assertRaisesRegex(ValueError, 'no base CF'):
             self.prepare(dict(self.request, compiler=dict(self.request['compiler'], base_cf=str(path))))
 

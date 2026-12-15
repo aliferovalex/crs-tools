@@ -3,8 +3,22 @@ import os,re,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(next((Path(__file__).resolve().parents[1]/'src').glob('*/partial_structure.py')).parent))
-import ibcmd_backend,metadata_structure,partial_compilation,repository_baseline as baseline,xml_namespaces
+import cf_records, ibcmd_backend,metadata_structure,partial_compilation,repository_baseline as baseline,xml_namespaces
 import test_partial_form_modules as fixtures
+
+
+class SelectionTests(unittest.TestCase):
+    def test_only_implicit_consumers_can_be_omitted(self):
+        from partial_structure_compilation import _verify_selection
+        data = {'files': {'removed': {'owner_ids': ['b']}}}
+        plan = dict(object_ids=['a','b','c','d'], submitted_files={'edited': {'owner_ids': ['a']}},
+                    predefined_body_retargets={'b': {}, 'd': {}})
+        references = {'s1': {'owner_id': 'a'}, 's2': {'owner_id': 'c'}}
+        for wanted in (['a','b'], ['d','b','a','c']):
+            _verify_selection(wanted, data, plan, ['edited'], ['removed'], references)
+        for wanted in ([], ['a'], ['b'], ['a','b','b'], ['a','b','unexpected']):
+            with self.subTest(wanted=wanted), self.assertRaisesRegex(ValueError, 'complete parent'):
+                _verify_selection(wanted, data, plan, ['edited'], ['removed'], references)
 
 
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
@@ -46,7 +60,7 @@ class PartialStoredCompilationTests(unittest.TestCase):
         return owner.get('uuid'),path
 
     def assert_preserved(self,result):
-        _,source=self.case.cache.load_state();before,_=ibcmd_backend.record_fingerprints(source);after,_=ibcmd_backend.record_fingerprints(result['compiled_cf'])
+        _,source=self.case.cache.load_state();before,_=cf_records.record_fingerprints(source);after,_=cf_records.record_fingerprints(result['compiled_cf'])
         changed=set(result['changed_records'])|set(result['removed_records'])|{'versions'}
         self.assertTrue(all(before[key]==after[key] for key in before.keys()-changed))
         self.assertFalse(result['packet_ready']);self.assertFalse(result['committed'])
@@ -89,8 +103,8 @@ class PartialStoredCompilationTests(unittest.TestCase):
         def lost(driver,*args):
             result=execute(driver,*args)
             if args[:2]==('cf','bootstrap'):
-                output=Path(args[3]);before=ibcmd_backend.read_records(self.case.cache.load_state()[1],{self.case.ids['Configuration']})
-                altered=output.with_suffix('.lost.cf');ibcmd_backend.replace_records(output,altered,before);output.unlink();altered.rename(output)
+                output=Path(args[3]);before=cf_records.read_records(self.case.cache.load_state()[1],{self.case.ids['Configuration']})
+                altered=output.with_suffix('.lost.cf');cf_records.replace_records(output,altered,before);output.unlink();altered.rename(output)
             return result
         with mock.patch.object(ibcmd_backend.Compiler,'execute',lost):
             with self.assertRaisesRegex(ValueError,'differs from whole target|failed to represent|file inventory'):self.compile()

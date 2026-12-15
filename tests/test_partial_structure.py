@@ -8,6 +8,16 @@ MD=fixtures.MD
 
 
 class PartialStructureTests(unittest.TestCase):
+    def test_only_a_retired_destination_can_release_a_verified_move(self):
+        files={path:dict(owner_ids=[path]) for path in ('first','second','retired')}
+        move=partial_structure.displaced_outputs
+        self.assertEqual(move(files,{'retired'},{'first':'second'}),set())
+        self.assertEqual(move(files,{'retired'},{'first':'retired'}),{'retired'})
+        for moves in ({'first':'retired','second':'retired'},{'retired':'retired'}):
+            with self.assertRaisesRegex(ValueError,'Ambiguous ownership'):move(files,{'retired'},moves)
+        files['retired']['owner_ids'].append('live')
+        with self.assertRaisesRegex(ValueError,'Ambiguous ownership'):move(files,{'retired'},{'first':'retired'})
+
     def setUp(self):
         self.fixture=fixtures.BootstrapContextTests();self.fixture.setUp();self.addCleanup(self.fixture.doCleanups)
         self.data=self.fixture.data;self.frozen=self.fixture.frozen;self.working=self.fixture.root/'working';self.working.mkdir()
@@ -19,6 +29,61 @@ class PartialStructureTests(unittest.TestCase):
     def materialize(self,oid):
         name=self.data['objects'][oid]['definition']['path'];path=self.working/name;path.parent.mkdir(parents=True,exist_ok=True)
         path.write_bytes((self.frozen/name).read_bytes());return path
+
+    def test_preserving_moved_bundles_requires_all_members_and_single_ownership(self):
+        from partial_structure_compilation import preserved_resource_moves
+
+        oid = self.fixture.catalog
+        key = oid + '.1'
+        outputs = ['Catalogs/Old/Ext/Help.xml', 'Catalogs/Old/Ext/Help/_files/source.bsl']
+        moves = {old:old.replace('/Old/', '/New/') for old in outputs}
+        self.data['entries'][key] = dict(owner_id=oid, outputs=outputs, status='supported')
+        target = dict(owner_id=oid, outputs=list(moves.values()))
+        submitted = {}
+        for i, (old, new) in enumerate(moves.items()):
+            self.data['files'][old] = dict(owner_ids=[oid], sha256=str(i))
+            submitted[new] = self.data['files'][old].copy()
+        plan = dict(renamed_paths=moves, submitted_files=submitted, resource_entries={key:target})
+        def preserved():
+            return preserved_resource_moves(self.data, plan, self.frozen, dict.fromkeys(moves.values(), b''))
+        self.assertEqual(preserved(), {v:k for k,v in moves.items()})
+        for members in (list(moves.values())[:1], [*moves.values(), 'extra'], [*moves.values()][:1]*2):
+            target['outputs'] = members
+            self.assertFalse(preserved())
+        target['outputs'] = list(moves.values())
+        primary = submitted[moves[outputs[0]]]
+        primary['owner_ids'] = [oid, self.fixture.root_id]
+        self.assertFalse(preserved())
+        primary['owner_ids'] = [oid]
+        submitted[moves[outputs[1]]]['sha256'] = 'changed'
+        self.assertFalse(preserved())
+
+    def test_declaration_reuse_is_local_to_one_verified_selection(self):
+        from unittest.mock import patch
+        import partial_resource_files as resources
+
+        oid = self.fixture.catalog
+        path = self.materialize(oid)
+        snapshot = partial_baseline.scan(self.working)
+        reader = resources.DeclarationPass(self.data, self.frozen, self.working)
+        with patch.object(resources, 'declarations', wraps=resources.declarations) as read:
+            old, new = reader.read(snapshot)
+            self.assertIn(oid, old)
+            old.clear()
+            new['inferred'] = {}
+            old, new = reader.read(dict(snapshot))
+            self.assertEqual(set(old), {oid})
+            self.assertEqual(set(new), {oid})
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(reader.read({}), ({}, {}))
+            reader.read(snapshot)
+            self.assertEqual(read.call_count, 3)
+            path.write_bytes(path.read_bytes()+b'\n')
+            with self.assertRaisesRegex(ValueError, 'changed or unsafe frozen'):
+                resources.DeclarationPass(self.data, self.frozen, self.working).read(snapshot)
+            fresh = partial_baseline.scan(self.working)
+            reader.read(fresh)
+            self.assertEqual(read.call_count, 5)
 
     def test_dependent_owner_can_select_an_unchanged_whole_declaration(self):
         oid=self.fixture.catalog;self.materialize(oid)
@@ -138,6 +203,24 @@ class PartialStructureTests(unittest.TestCase):
         result=self.discover();proof=result['plan'];self.assertEqual(proof['new_ids'],[]);self.assertEqual(proof['removed_ids'],[])
         self.assertIn(self.fixture.catalog,proof['relocated_objects']);self.assertEqual(proof['renamed_paths'][module],companion.relative_to(self.working).as_posix())
         self.assertEqual(result['data']['objects'][self.fixture.catalog]['definition']['name'],'Renamed')
+
+    def test_same_path_replacement_with_only_the_original_owner_materialized(self):
+        owner = self.fixture.catalog
+        name = 'Catalogs/Items/Forms/Main.xml'
+        old = self.fixture.define('Form', 'Main', name, owner, runtime='CatalogForm')
+        self.data['entries'][old] = dict(owner_id=old, status='opaque', outputs=[], version=None)
+        path = self.materialize(old)
+        new = str(uuid.uuid4())
+        path.write_bytes(path.read_bytes().replace(old.encode(), new.encode()))
+        self.materialize(owner)
+        del self.data['files'][name]
+        (self.frozen/name).unlink()
+        snapshot = partial_baseline.scan(self.working)
+        for inputs in (snapshot, dict(reversed(list(snapshot.items())))):
+            result = partial_structure.discover(self.data, self.frozen, self.working, inputs, include_content=True)
+            self.assertEqual(result['plan']['new_ids'], [new])
+            self.assertEqual(result['plan']['removed_ids'], [old])
+            self.assertEqual(result['data']['objects'][new]['parent_id'], owner)
 
     def test_same_name_replacement_reuses_frozen_nested_parent(self):
         owner=self.fixture.catalog
@@ -283,7 +366,7 @@ class PartialStructureTests(unittest.TestCase):
         self.fixture.put(path,page,root);local=self.working/path;local.parent.mkdir(parents=True)
         local.write_bytes(page)
         with mock.patch.object(partial_resource_files,'opaque_root_references',return_value={key:{old}}) as references, \
-             mock.patch('ibcmd_backend.read_records',side_effect=lambda _,names:{oid:b'{0}' for oid in names}):
+             mock.patch('cf_records.read_records',side_effect=lambda _,names:{oid:b'{0}' for oid in names}):
             snapshot=partial_baseline.scan(self.working)
             initial=self.discover()
             _,proof=partial_resource_files.retargeted_owners(self.data,self.frozen,self.working,snapshot,initial,Path('source.cf'),'8.5.1.1529')
@@ -310,7 +393,7 @@ class PartialStructureTests(unittest.TestCase):
         self.data['entries'][child+'.0']=dict(owner_id=child,status='opaque',outputs=[],version=None)
         parent=self.materialize(owner)
         parent.write_bytes(parent.read_bytes().replace(b'<Form>Main</Form>',b''))
-        with mock.patch('ibcmd_backend.read_records',side_effect=lambda _,ids:{oid:b'body' for oid in ids}), \
+        with mock.patch('cf_records.read_records',side_effect=lambda _,ids:{oid:b'body' for oid in ids}), \
              mock.patch('native_collections.groups',return_value=('',{cls:[child]},{})), \
              mock.patch('reference_name_projection.project_partial',return_value={}), \
              mock.patch('opaque_root_removals.prove',return_value={child:dict(name='Main')}) as proof:
@@ -338,7 +421,7 @@ class PartialStructureTests(unittest.TestCase):
         path=self.materialize(root)
         path.write_bytes(path.read_bytes().replace(b'<Catalog>Items</Catalog>',b''))
         cls=metadata_identifiers.class_id('Catalog')
-        with mock.patch('ibcmd_backend.read_records',return_value={root:b'root',catalog:b'catalog'}), \
+        with mock.patch('cf_records.read_records',return_value={root:b'root',catalog:b'catalog'}), \
              mock.patch('native_collections.groups',return_value=('',{cls:[catalog,sibling]},{})) as groups, \
              mock.patch('reference_name_projection.project_partial',return_value={}), \
              mock.patch('opaque_root_removals.prove',return_value={catalog:dict(name='Items')}):

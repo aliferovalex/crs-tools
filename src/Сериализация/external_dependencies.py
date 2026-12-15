@@ -13,13 +13,19 @@ import repository_metadata
 DIRECT_RESOURCE_ROLES = frozenset(native_resource_references.READERS) | {'rights'}
 
 
-def direct_resource_references(role,raw):
+def picture_ids(owners):
+    return {row.get('object_id',oid) for oid,row in (owners or {}).items() if row['kind']=='CommonPicture'}
+
+
+def direct_resource_references(role,raw,owners=None):
     """Read UUID links from a resource with a known direct native layout."""
     if role == 'rights':
         from role_rights_native import file_references
         return set(file_references(raw))
     if role == 'graphical-template':
-        return native_resource_references.graphical_template_links(raw)[0]
+        return native_resource_references.graphical_template_links(raw,picture_ids=picture_ids(owners))[0]
+    if role == 'flowchart':
+        return native_resource_references.flowchart_links(raw,picture_ids=picture_ids(owners))[0]
     return native_resource_references.references(role,raw)
 
 
@@ -42,17 +48,18 @@ def form_ids(raw):
 
     item_classes = {ids.group_id(name) for name in ('ManagedFormUI','ManagedFormCommand')}
     result=set()
+    body = native_form_reader.bundle(raw)
+    event_atoms={id(atom) for row in body[1] for atom in native_form_reader.form_event_identities(row)}
     def visit(node):
         if isinstance(node,list):
             if (len(node)==2 and all(isinstance(item,s.Atom) and not item.quoted for item in node)
                     and s.val(node[0]).lstrip('-').isdecimal() and s.val(node[1]) in item_classes):return
             for child in node:visit(child)
-        elif not node.quoted:
+        elif not node.quoted and id(node) not in event_atoms:
             try:
                 value=str(uuid.UUID(s.val(node)))
                 if value!=s.ZERO:result.add(value)
             except ValueError:pass
-    body = native_form_reader.bundle(raw)
     visit(body)
     result.update(native_style_ids(body))
     return result
@@ -64,7 +71,8 @@ def stream_ids(kind,body,raw,owners=None):
     if kind.endswith('Form'):
         return form_ids(raw)
     code=native_streams.template_content_code(kind,body)
-    if code=='8':return direct_resource_references('graphical-template',raw)
+    if code=='8':
+        return direct_resource_references('graphical-template',raw,owners)
     if code not in ('6','7'):return set()  # Other template formats are preserved without reference analysis.
     import schema_content
     styles={}
@@ -89,7 +97,7 @@ def stream_references(kind, object_id, body, streams, owners=None,*,partial=Fals
             import native_predefined_reader
             result.update(native_predefined_reader.calculation_references(streams[name]))
         elif role in native_resource_references.READERS:
-            result.update(direct_resource_references(role,streams[name]))
+            result.update(direct_resource_references(role,streams[name],owners))
     return result
 
 

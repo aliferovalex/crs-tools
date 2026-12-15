@@ -27,6 +27,25 @@ def omitted_properties(kind, body):
     return ()
 
 
+def report_variant_layout(source,target):
+    """Recognize the full and compact native Report headers."""
+    profile=profiles()['Report']
+    group,slot=profile['properties']['AuxiliaryVariantForm']
+    for docs in (source,target):
+        if (len(docs)!=1 or not isinstance(docs[0],list) or len(docs[0])!=profile['body_size']
+                or not isinstance(docs[0][0],native.Atom) or docs[0][0].quoted
+                or native.val(docs[0][0])!=profile['body_version'] or not isinstance(docs[0][group],list)):
+            return None
+    before,after=source[0][group],target[0][group]
+    if len(before)!=slot+1 or len(after)!=slot:
+        return None
+    markers=(before[0],after[0])
+    if (not all(isinstance(marker,native.Atom) and not marker.quoted for marker in markers)
+            or tuple(native.val(marker) for marker in markers)!=(profile['header_version'],'19')):
+        return None
+    return before,after,slot
+
+
 def assignment_atoms(documents, kind, owner, roles):
     """Read scalar references from the verified owner form-role slots."""
     profile = profiles().get(kind)

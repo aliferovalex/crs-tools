@@ -81,6 +81,25 @@ def declarations(data,read,platform,chains,paths,*,root_body=None,label):
         yield oid,kind,name(oid),declaration
 
 
+def registered_owners(context,keys,*,label):
+    """Check all requested native paths with one body batch and shared parent parsing."""
+    data=context.data
+    chains={key:owner_chain(data,key) for key in sorted(keys)}
+    if not chains:return {}
+    expected=[]
+    for key in chains:
+        definition=data['objects'][key]['definition']
+        if not definition:raise ValueError(label+' has no canonical metadata path: '+key)
+        expected.append((key,definition['kind'],definition['name'],definition['path']))
+    context.load_bodies(chains)
+    actual=list(declarations(data,lambda oid:(None,context.read({oid})[oid]),
+        context.request['platform'],chains.values(),{row[3] for row in expected},label=label))
+    if actual!=expected:
+        raise ValueError(label+' differs from its native registration')
+    return {key:'.'.join(kind+'.'+data['objects'][oid]['definition']['name'] for oid,kind,_ in chain)
+            for key,chain in chains.items()}
+
+
 def registered_names(data,read,platform,names,*,label,include_represented=False):
     """Resolve qualified names whose complete native registration path is known."""
     routes=stored_kinds()
@@ -118,7 +137,7 @@ def registered_names(data,read,platform,names,*,label,include_represented=False)
 
 def retained_resource_routes(data,paths,source,platform,*,kind,codec):
     """Find an existing whole resource on a verified owner without XML."""
-    import ibcmd_backend
+    import cf_records
     import native_streams
     from metadata_identifiers import class_id
 
@@ -133,7 +152,7 @@ def retained_resource_routes(data,paths,source,platform,*,kind,codec):
             if name.startswith(export.folder(kind)+'/') and name.endswith(ending)}
     if not wanted:return {}
     result={}
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         for oid,owner_kind,name,declaration in declarations(data,read,platform,chains,wanted,label=codec):
             key=oid+suffix;path=declaration[:-4]+ending
             entry=data['entries'].get(key);file=data['files'][path]
@@ -175,7 +194,7 @@ def write_generated_types(node,kind,name,oid,raw,layout):
 def compiler_resource_owners(data,inputs,source,platform,routes,*,read_records=None):
     """Supply temporary compiler declarations for verified native resource owners."""
     from platform_profiles import version_parts
-    import ibcmd_backend
+    import cf_records
     import native_object_profiles
 
     if not routes:return data,inputs
@@ -195,7 +214,7 @@ def compiler_resource_owners(data,inputs,source,platform,routes,*,read_records=N
             registered[row['parent_id']].append((definition['kind'],definition['name']))
     generated={oid for oid,row in owners.items() if row['kind']=='ExchangePlan'}
     bodies=(read_records(generated) if read_records is not None else
-            ibcmd_backend.read_records(source,generated)) if generated else {}
+            cf_records.read_records(source,generated)) if generated else {}
     for oid,row in owners.items():
         kind=row['kind']
         tree=ET.Element(q+'MetaDataObject',version=version)

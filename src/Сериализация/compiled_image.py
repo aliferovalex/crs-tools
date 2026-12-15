@@ -3,8 +3,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import native_metadata as s
 import native_streams
-
-SERVICE_RECORDS=frozenset(('root','version','versions'))
+from cf_records import SERVICE_RECORDS
 
 
 class ImageEdits(Mapping):

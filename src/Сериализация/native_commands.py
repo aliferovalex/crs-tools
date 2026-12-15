@@ -36,7 +36,7 @@ def owner_profiles():
             for name in (row['xml_name'], row['runtime_name'])}
 
 
-def owner_names(documents, oid, owner_name, kind, platform):
+def owner_names(documents, oid, owner_name, kind, platform, *, metadata=None):
     """Bind the owner name and UUID before reading its command identities."""
     import compiled_graph
     import native_object_profiles
@@ -46,10 +46,18 @@ def owner_names(documents, oid, owner_name, kind, platform):
     layout = native_object_profiles.layout(owner_profiles()[kind], platform)
     if not layout.get('command_collections'):
         raise ValueError('Missing native command collection layout: '+kind)
-    commands = names(body, layout)
-    if len({name.casefold() for name in commands.values()}) != len(commands):
-        raise ValueError('Ambiguous native inline command names')
-    return commands
+    return checked_names(body, layout, metadata)
+
+
+def verified_inline_commands(index, owner):
+    from partial_command_interfaces import declared_inline_commands
+
+    record=index.inventory[owner]
+    if record['kind'] not in owner_profiles():
+        return {}
+    body=s.Parser(index.image[owner].decode('utf-8-sig')).documents()
+    names=owner_names(body,owner,record['name'],record['kind'],index.platform)
+    return {oid:name for oid,name in declared_inline_commands(record).items() if names.get(oid)==name}
 
 
 def features(body,layout):
@@ -82,8 +90,8 @@ def names(body,layout):
     return result
 
 
-def named_module_streams(body, layout, metadata=None):
-    """Resolve command names, checking the descriptor's feature map when supplied."""
+def checked_names(body, layout, metadata=None):
+    """Verify unique names and, when available, the owner's feature map."""
     import native_streams
 
     labels = names(body, layout)
@@ -91,6 +99,11 @@ def named_module_streams(body, layout, metadata=None):
         raise ValueError('Command stream owner is absent from the feature map')
     if len({name.casefold() for name in labels.values()}) != len(labels):
         raise ValueError('Ambiguous native inline command names')
+    return labels
+
+
+def named_module_streams(body, layout, metadata=None):
+    labels = checked_names(body, layout, metadata)
     stream_keys = streams(body, layout)
     return {name: stream_keys[oid] for oid, name in labels.items()}
 

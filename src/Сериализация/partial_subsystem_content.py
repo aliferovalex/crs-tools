@@ -3,7 +3,7 @@ from collections import defaultdict
 
 import compiled_graph
 import configuration_export as export
-import ibcmd_backend
+import cf_records
 import native_metadata as native
 import native_object_reader
 import native_owner_paths
@@ -136,7 +136,7 @@ def native_retargets(data,source,platform,replacements,excluded):
     cls=class_id('Subsystem')
     search=[oid.encode('ascii') for oid in replacements]
     candidates={}
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         for oid,row in data['objects'].items():
             if row['class_id']!=cls or row['definition'] is not None or oid in excluded:continue
             raw=read(oid)[1]
@@ -221,7 +221,7 @@ def routes(data,source,platform,target,prior,relocated,new_rows,*,include_unchan
                     raise ValueError('Ambiguous final external form name: '+name)
                 created[name]=dict(definition,owner_id=oid)
     result={}
-    with ibcmd_backend.open_cf_records(source,file_backed=True) as read:
+    with cf_records.open_cf_records(source,file_backed=True) as read:
         registered=native_owner_paths.registered_names(data,read,platform,names-external,label='Subsystem Content')
         registered.update(native_owner_paths.registered_names(data,read,platform,external|{old for _,old,_ in moves.values()},
             label='Subsystem Content',include_represented=True))
@@ -259,7 +259,7 @@ def verify_bindings(data,target_data,source,target,platform,plans,objects,projec
     result=[]
     for coverage,cf,context,side in ((data,source,objects,'before'),(target_data,target,projected,'after')):
         checked={};bound={}
-        with ibcmd_backend.open_cf_records(cf,file_backed=True) as read:
+        with cf_records.open_cf_records(cf,file_backed=True) as read:
             for oid,plan in plans.items():
                 proofs=plan[side]
                 if not proofs:continue

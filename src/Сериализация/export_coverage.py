@@ -284,5 +284,9 @@ def require_complete_export(image,records,files,*,exact_streams=()):
             if path in files:require(path)  # Confirmed empty interface may be omitted.
         elif codec=='Aggregates' and path not in files and native_resource_references.empty_aggregates(raw):
             continue
+        elif codec=='RawBinary' and name in exact_streams:
+            require(path)
+            if files[path]!=raw:
+                raise ValueError('Compiler changed native binary resource: '+path)
         else:require(path)
     return bindings

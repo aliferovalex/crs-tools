@@ -18,10 +18,11 @@ import configuration_export as export
 import external_data
 import export_snapshot
 import ibcmd_backend
+import cf_records
 import native_metadata as s
 import packet_builder as packets
 import serialization_context
-from test_repository_cache import context,snapshot
+from test_repository_cache import context,snapshot,joined_snapshots
 
 
 def decode(values):return {name:base64.b64decode(raw) if raw is not None else None for name,raw in values.items()}
@@ -129,12 +130,15 @@ class EmbeddedCommandLifecycleTests(unittest.TestCase):
             snapshots[oid]=snapshot(oid,docs,before[oid],streams)
             originals[oid]=uuid.UUID(s.val(docs[0][7])).bytes_le.hex()+'00000000'
         placeholder=self.work/'compiler';placeholder.write_bytes(b'compiler test seam')
+        base = self.work/'source.cf'
+        cf_records.write_cf(base, before)
         request=dict(directory=str(directory),baseline_directory=str(source),context=context(objects),snapshots=snapshots,originals=originals,
+                     storage=joined_snapshots(list(snapshots.values())),
                      platform='8.5.1.1529',repository='Synthetic',repository_version=str(uuid.uuid4()),
-                     compiler=dict(backend='ibcmd',executable=str(placeholder),base_cf=str(placeholder)))
+                     compiler=dict(backend='ibcmd',executable=str(placeholder),base_cf=str(base)))
         plan=export.plan(request)
         for key in ('target_fingerprint','baseline_fingerprint'):request[key]=plan[key]
-        def prepare(compiler,request,plan,changes,objects):
+        def prepare(compiler,request,plan,changes,objects,root):
             compiler.before=before;compiler.after=after
             compiler.delta=compiled_image.Delta(before,after,records,wanted,objects,target_index=compiled_graph.TypeIndex(wanted,after))
             compiler.object_ids=set(compiler.delta.objects)
