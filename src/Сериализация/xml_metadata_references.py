@@ -142,12 +142,18 @@ def replace_values(raw, root, replacements, *, attribute=None):
     parser.StartElementHandler = opening
     parser.EndElementHandler = closing
     parser.Parse(raw, True)
+    return apply_edits(raw, edits)
+
+
+def apply_edits(raw, edits):
+    # Views avoid a second copy of the unchanged ranges in large XML documents.
+    view = memoryview(raw)
     parts = []
     offset = 0
     for start, end, value in sorted(edits):
-        parts.extend((raw[offset:start], value))
+        parts.extend((view[offset:start], value))
         offset = end
-    parts.append(raw[offset:])
+    parts.append(view[offset:])
     return b''.join(parts)
 
 

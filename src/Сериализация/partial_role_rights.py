@@ -3,6 +3,7 @@ from frozen_inputs import frozen_bytes
 from collections import defaultdict
 from contextlib import nullcontext
 from xml.etree import ElementTree as ET
+from xml.parsers import expat
 
 import compiled_graph
 import configuration_export as export
@@ -31,6 +32,68 @@ REGISTER_CONTEXT={
     'AccountingRegister':('ChartOfAccounts','ExtDimensionTypes'),
     'CalculationRegister':('ChartOfCalculationTypes',),
 }
+
+
+def project_selectors(raw, renames, tokens):
+    """Change exact object selectors only, keeping all other role bytes intact."""
+    # Resolve typed selectors and their original byte ranges in one parse.
+    # Retaining a complete ElementTree for a large role costs hundreds of MiB.
+    parser = expat.ParserCreate(encoding='UTF-8', namespace_separator='}')
+    tag = RIGHTS_TAG[1:]
+    seen, edits = set(), []
+    depth = 0
+    in_object = False
+    start = None
+    text = []
+
+    def opening(name, attrs):
+        nonlocal depth, in_object, start
+        depth += 1
+        if depth == 1 and name != tag+'Rights':
+            raise ValueError('Expected role rights')
+        if depth == 2:
+            in_object = name == tag+'object'
+        if depth > 3 and start is not None:
+            raise ValueError('Unexpected markup inside a typed metadata reference')
+        if depth == 3 and in_object and name == tag+'name':
+            start = parser.CurrentByteIndex
+            parser.CharacterDataHandler = text.append
+
+    def closing(name):
+        nonlocal depth, start
+        if depth == 3 and start is not None:
+            parser.CharacterDataHandler = None
+            value = ''.join(text)
+            text.clear()
+            target = renames.get(value, value)
+            if target in seen:
+                raise ValueError('Ambiguous role selector')
+            seen.add(target)
+            if target != value:
+                pos = xml_compare.XML_START_TAG.match(raw, start).end()
+                end = parser.CurrentByteIndex
+                if b'<' in raw[pos:end] or not all(part.isidentifier() for part in target.split('.')):
+                    raise ValueError('Unexpected markup inside a typed metadata reference')
+                edits.append((pos, end, target.encode()))
+            start = None
+        depth -= 1
+
+    def unsupported(*args):
+        raise ValueError('Unsupported role XML')
+
+    parser.StartDoctypeDeclHandler = unsupported
+    parser.StartElementHandler = opening
+    parser.EndElementHandler = closing
+    try:
+        parser.Parse(raw, True)
+    except expat.ExpatError as exc:
+        raise ValueError('Invalid role XML') from exc
+    finally:
+        # Break Expat's handler cycle so the large input is freed immediately.
+        parser.StartElementHandler = parser.EndElementHandler = parser.CharacterDataHandler = None
+    if not edits or sum(raw.count(token.encode()) for token in tokens) != len(edits):
+        raise ValueError('Unverified occurrence of renamed member in rights')
+    return xml_metadata_references.apply_edits(raw, edits)
 
 
 def target_names(path,raw):

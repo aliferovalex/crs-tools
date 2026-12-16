@@ -25,6 +25,25 @@ import resource_limits
 
 
 class SelectionTests(unittest.TestCase):
+    def test_role_byte_ranges_respect_namespace_collisions_and_xml_boundaries(self):
+        import partial_role_rights as rights
+        ns = rights.RIGHTS_TAG[1:-1]
+        def apply(body, prefix=''):
+            raw = (prefix + f'<Rights xmlns="{ns}">' + body + '</Rights>').encode()
+            return rights.project_selectors(raw, {'A.X':'A.Y', 'A.Y':'A.Z'}, {'X','Y'})
+        first = '<object><name k=">">A.X</name></object>'
+        second = '<object><name>A.Y</name></object>'
+        raw = apply(first + second)
+        self.assertIn((first.replace('A.X','A.Y') + second.replace('A.Y','A.Z')).encode(),raw)
+        for bad in [first + first, second + '<object><name>A.Z</name></object>',
+                    first + '<!--X-->', first.replace('A.X','<![CDATA[A.X]]>'),
+                    first.replace('A.X','A.<x/>X'), first.replace('<object>', '<object xmlns="unknown">'),
+                    first[:-1]]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                apply(bad)
+        with self.assertRaisesRegex(ValueError,'Unsupported role'):
+            apply(first, '<!DOCTYPE Rights>')
+
     def test_compact_root_proves_reorder_with_new_and_existing_collections(self):
         import partial_delta_inventory as inventory
         classes = {r['xml_name']:r['item_class_id'] for r in
