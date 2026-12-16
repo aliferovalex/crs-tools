@@ -31,7 +31,7 @@ def verify_extension(source, image, saved):
     return dict(records=len(image.records), recompressed=len(changed))
 
 
-def designer_export(source, xml, platform, executable, timeout):
+def _extension_identity(source, platform):
     image = extension_image.read(source)
     root = image.manifest.root_id
     with extension_image.open_records(source, image) as records:
@@ -41,23 +41,53 @@ def designer_export(source, xml, platform, executable, timeout):
         name = native_metadata.val(common[2])
     if not re.fullmatch(r'[^\W\d]\w*', name):
         raise ValueError('Invalid native extension name')
+    return image, name
+
+
+def _designer(work, executable, timeout):
+    db = work / 'db'
+    def run(step, *args):
+        log = work / (step + '.log')
+        result = subprocess.run([executable, *args, '/DisableStartupDialogs', '/DisableStartupMessages',
+                                 '/Out', str(log)], cwd=work, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout,
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        if result.returncode:
+            raise ValueError('Local Designer failed at ' + step + ' (exit ' + str(result.returncode) + ')')
+
+    run('create', 'CREATEINFOBASE', 'File=db;Locale=ru_RU;')
+    args = ('DESIGNER', '/F', str(db))
+    return run, args
+
+
+def check_extensions(main, extensions, executable, timeout):
+    with TemporaryDirectory(prefix='designer-', dir=main.parent) as temp:
+        work = Path(temp)
+        run, args = _designer(work, executable, timeout)
+        run('load-main', *args, '/LoadCfg', str(main))
+        run('update-main', *args, '/UpdateDBCfg')
+        images = {}
+        for source, platform in extensions:
+            image, name = _extension_identity(source, platform)
+            if name.casefold() in images:
+                raise ValueError('Duplicate extension name')
+            images[name.casefold()] = (source, image, name)
+            run('load', *args, '/LoadCfg', str(source), '-Extension', name)
+        run('apply', *args, '/CheckCanApplyConfigurationExtensions')
+        for i, (source, image, name) in enumerate(images.values()):
+            saved = work / (str(i) + '.cfe')
+            run('verify', *args, '/DumpCfg', str(saved), '-Extension', name)
+            verify_extension(source, image, saved)
+
+
+def designer_export(source, xml, platform, executable, timeout):
+    image, name = _extension_identity(source, platform)
     # Only a new file database, without a repository connection or an existing session.
     with TemporaryDirectory(prefix='designer-', dir=source.parent) as temp:
         work = Path(temp)
-        db = work / 'db'
         saved = work / 'result.cfe'
 
-        def run(step, *args):
-            log = work / (step + '.log')
-            result = subprocess.run([executable, *args, '/DisableStartupDialogs', '/DisableStartupMessages',
-                                     '/Out', str(log)], cwd=work, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout,
-                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-            if result.returncode:
-                raise ValueError('Local Designer failed at ' + step + ' (exit ' + str(result.returncode) + ')')
-
-        run('create', 'CREATEINFOBASE', 'File=db;Locale=ru_RU;')
-        args = ('DESIGNER', '/F', str(db))
+        run, args = _designer(work, executable, timeout)
         xml.mkdir()
         run('load', *args, '/LoadCfg', str(source), '-Extension', name)
         run('export', *args, '/DumpConfigToFiles', str(xml), '-Extension', name, '-Format', 'Hierarchical')

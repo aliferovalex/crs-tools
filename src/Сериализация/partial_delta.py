@@ -37,14 +37,19 @@ def module_file(data, key, before, after, source):
             or data['files'][names[0]]['owner_ids'] != [owner]):
         raise UnsupportedDelta('No unique module output for changed stream: ' + key)
     name = names[0]
+    original = frozen_bytes(source, name, data['files'][name])
+    return name, project_module(owner, data['objects'][owner]['class_id'], key, name, original, before, after)
+
+
+def project_module(owner, class_id, key, name, original, before, after):
+    """Project one whole module from a verified pair of native CF or CFE records."""
     route = native_streams.module_source_path(name)
     if not route or route[2] is not None:
         raise UnsupportedDelta('Unknown module path: ' + name)
     _, path, _ = route
-    _, expected = module_commit.module_stream(owner, data['objects'][owner]['class_id'], path)
+    _, expected = module_commit.module_stream(owner, class_id, path)
     if expected != key:
         raise UnsupportedDelta('Module stream does not match the XML owner: ' + name)
-    original = frozen_bytes(source, name, data['files'][name])
     if module_commit.addressed_text(original) != module_commit.snapshot_module_text(before, path):
         raise ValueError('Frozen module differs from its source CF: ' + name)
     text = module_commit.snapshot_module_text(after, path)
@@ -53,7 +58,7 @@ def module_file(data, key, before, after, source):
         partial_form_files.verify_module_only(before, after, name, updated)
     else:
         module_commit.verify_companions(before, after)
-    return name, updated
+    return updated
 
 
 def replacements(data, source, old_cf, state, cf, config):

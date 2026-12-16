@@ -157,13 +157,16 @@ class History:
         path = self.repository._xml(method, params, authenticated=bind)
         return ET.parse(path).getroot()
 
+    def supports_object_filter(self):
+        # A false negative would hide an edit or deletion. Only narrow the scan
+        # on a build verified against the full CF and CFE change lists.
+        return self.platform == '8.5.1.1529'
+
     def versions(self, number=None, *, only_labels=False, include_file=True, candidate_object=None):
         if number is not None:
             require(type(number) is int and number > 0, 'Нужен положительный целый номер версии метки.')
         require(type(only_labels) is bool, 'Нужен булев фильтр меток.')
-        # A false negative would hide an edit or deletion. Only narrow the scan
-        # on a build verified against the full CF and CFE change lists.
-        selector = candidate_object if self.platform == '8.5.1.1529' else None
+        selector = candidate_object if self.supports_object_filter() else None
         root = self.response(VERSION_LIST, lambda p: version_filter(
             p, -1 if number is None else number, only_labels=only_labels, object_id=selector), bind=False)
         return parse_versions(root, number, include_file=include_file)
@@ -408,7 +411,7 @@ class History:
         return dict(object_id=oid, **endpoints, action=action, **content)
 
     def compare_content(self, oid, before, after, old, new, numbers, format, *, executable=None,
-                        client_version=None):
+                        client_version=None, include_payloads=False):
         import object_changes
 
         result = dict(representation=format, status='available')
@@ -418,7 +421,7 @@ class History:
 
         if client_version is None:
             client_version = self.repository.session.version()
-        request = dict(object_id=oid, include_payloads=False)
+        request = dict(object_id=oid, include_payloads=include_payloads)
         for side, number, row in (('before', before, old), ('after', after, new)):
             if row is not None:
                 request[side] = (self.cached(row, client_version) if format == 'native' else
