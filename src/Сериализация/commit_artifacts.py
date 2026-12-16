@@ -730,7 +730,7 @@ def verify_stream_hash(packed, oid, name, expected, *, evidence='prepared packet
         raise PacketContentMismatch(oid, 'stream_sha256', name, evidence=evidence)
 
 
-def validate_packet_metadata(directory,packet,work_directory):
+def validate_packet_metadata(directory,packet,work_directory,*,consume=None):
     """Bind reviewed object metadata and content to the binary packet."""
     proofs={proof['id']:proof for proof in packet['verification']}
     external=defaultdict(dict)
@@ -794,6 +794,8 @@ def validate_packet_metadata(directory,packet,work_directory):
             commit_graph_check.verify(graph,packet,graph_headers)
         except ValueError as error:
             fail(str(error))
+        if consume is not None:
+            consume(index)
     return unresolved
 
 

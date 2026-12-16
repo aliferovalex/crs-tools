@@ -117,6 +117,22 @@ def service_versions(image,records):
     return version_bytes(values)
 
 
+def advance_versions(service, records, entries):
+    """Retain root and format tokens, bind header and versions to the new inventory."""
+    previous=versions(service['versions'])
+    values={name:repository_metadata.compiler_uuid(value) for name,value in record_versions(records).items()}
+    for name in SERVICE|{''}:values[name]=previous[name]
+    payload_digest=b''.join(key.encode()+b'\0'+value.encode() for key,value in sorted(entries.items()) if key!='versions')
+    revision_map=json.dumps({key:value for key,value in values.items() if key not in ('','versions')},sort_keys=True).encode()
+    anchor=digest(payload_digest+b'\0'+revision_map)
+    values['versions']=str(uuid.uuid5(uuid.NAMESPACE_OID,anchor))
+    values['']=str(uuid.uuid5(uuid.NAMESPACE_OID,'header:'+anchor))
+    raw = version_bytes(values)
+    service['versions'] = raw
+    entries['versions'] = digest(raw)
+    return raw
+
+
 def version_bytes(values):
     atoms=[s.atom(1),s.atom(len(values))]
     for key in sorted(values):atoms.extend([s.atom(key,True),s.atom(values[key])])
@@ -592,18 +608,8 @@ class Cache:
             updates={name:value for name,value in changed.items() if name not in packed_streams}
             # Keep all payload records supplied by the server; only service
             # versions are assembled here, without metadata property writers.
-            previous=versions(service['versions'])
-            values={name:repository_metadata.compiler_uuid(value) for name,value in record_versions(records).items()}
-            for name in SERVICE|{''}:values[name]=previous[name]
             if changed or plan['removed_entries']:
-                payload_digest=b''.join(key.encode()+b'\0'+value.encode() for key,value in sorted(entries.items()) if key!='versions')
-                revision_map=json.dumps({key:value for key,value in values.items() if key not in ('','versions')},sort_keys=True).encode()
-                anchor=digest(payload_digest+b'\0'+revision_map)
-                values['versions']=str(uuid.uuid5(uuid.NAMESPACE_OID,anchor))
-                values['']=str(uuid.uuid5(uuid.NAMESPACE_OID,'header:'+anchor))
-                atoms=[s.atom(1),s.atom(len(values))]
-                for key in sorted(values):atoms.extend([s.atom(key,True),s.atom(values[key])])
-                updates['versions']=s.text_bytes([atoms]);service['versions']=updates['versions'];entries['versions']=digest(updates['versions'])
+                updates['versions'] = advance_versions(service, records, entries)
             validate_inventory(entries,service,root,records)
             if plan_only:
                 if verify is not None:verify()

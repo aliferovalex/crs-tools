@@ -218,7 +218,15 @@ def _changes(updates, packed):
         yield name, dict(bytes=len(data), sha256=cache.digest(data)), (data,), attr
 
 
-def _restore(db, env, state, target):
+def _members(db, env, sizes, replacements):
+    for name, _, attr, blob, sha, size in db.execute(_ROWS, (env,)):
+        if name in sizes and name not in replacements:
+            yield name, attr, size, _parts(db, blob, sha, size)
+    for name, info, parts, attr in _changes({}, replacements):
+        yield name, attr, info['bytes'], parts
+
+
+def _restore(db, env, state, target, *, replacements=None):
     sizes = state['packed_entries']
     packed_versions = {name: version for obj in state['objects'].values()
                        for name, version in obj['externals'].items()
@@ -233,11 +241,11 @@ def _restore(db, env, state, target):
         f.write(prefix)
         writer.file = cf_records._OffsetWriter(f, len(prefix)) if prefix else f
         writer.write_header(len(sizes))
-        for name, decoded, attr, blob, sha, size in db.execute(_ROWS, (env,)):
+        for name, attr, size, chunks in _members(db, env, sizes, replacements or {}):
             cf_records._reserve_cf_member(writer, name, size, space)
-            header = cf_container.Document(writer).write(io.BytesIO(attr))
+            header = cf_container.Document(writer).write_chunks((attr,), len(attr), doc_size=len(attr), append=True)
             offset = cf_container.Document(writer).write_chunks(
-                _parts(db, blob, sha, size), size, doc_size=size, min_block_size=writer.default_block_size)
+                chunks, size, doc_size=size, min_block_size=writer.default_block_size, append=True)
             writer.toc.append((header, offset))
             if budget is not None and f.tell() > budget:
                 raise ValueError('Oversized assembled CF')
