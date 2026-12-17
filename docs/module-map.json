@@ -126,6 +126,12 @@
       "path": "src/agent_setup.py",
       "purpose": "Добавляет недостающие настройки профилей и клиента MCP, проверяет сервер через stdio."
     },
+    "python:agent_storage": {
+      "name": "agent_storage",
+      "language": "Python",
+      "path": "src/agent_storage.py",
+      "purpose": "Объединяет локальный отчёт об объёме данных, защищённую очистку устаревших поколений и уплотнение SQLite для CLI и MCP."
+    },
     "python:agent_sync": {
       "name": "agent_sync",
       "language": "Python",
@@ -191,6 +197,12 @@
       "language": "Python",
       "path": "src/agent_xml_merge.py",
       "purpose": "Сопоставляет свойства по UUID объекта метаданных или по месту и идентификаторам элемента управляемой формы. Объединяет правки с сохранением остальных байтов XML."
+    },
+    "python:workspace_usage": {
+      "name": "workspace_usage",
+      "language": "Python",
+      "path": "src/workspace_usage.py",
+      "purpose": "Измеряет логический и выделенный объём файлов по идентификаторам на томах без повторного учёта жёстких ссылок."
     },
     "python:addressed_exchange_content": {
       "name": "addressed_exchange_content",
@@ -1559,6 +1571,12 @@
       "language": "Python",
       "path": "src/Сериализация/value_name_projection.py",
       "purpose": "Обновляет читаемые имена значений DesignTimeRef по подтверждённой паре TypeId и UUID значения. Общий механизм работает с CF, CFE и адресными снимками."
+    },
+    "python:workspace_compact": {
+      "name": "workspace_compact",
+      "language": "Python",
+      "path": "src/Сериализация/workspace_compact.py",
+      "purpose": "Проверяет схему базы CRS, доступное место и отпечаток плана. Выполняет VACUUM под исключительной блокировкой SQLite и проверяет результат."
     },
     "python:workspace_index": {
       "name": "workspace_index",
@@ -7256,6 +7274,10 @@
     },
     {
       "caller": "python:agent_cli",
+      "callee": "python:agent_storage"
+    },
+    {
+      "caller": "python:agent_cli",
       "callee": "python:agent_sync"
     },
     {
@@ -8005,6 +8027,50 @@
     {
       "caller": "python:agent_setup",
       "callee": "python:native_storage_file"
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:agent_config"
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:agent_environment"
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:agent_workspace_status"
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:agent_worktree"
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:generation_retention"
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:repository_baseline"
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:repository_cache"
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:shared_native"
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:workspace_compact"
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:workspace_index"
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:workspace_usage"
     },
     {
       "caller": "python:agent_sync",
@@ -19667,6 +19733,22 @@
       "callee": "python:type_name_projection"
     },
     {
+      "caller": "python:workspace_compact",
+      "callee": "python:generation_retention"
+    },
+    {
+      "caller": "python:workspace_compact",
+      "callee": "python:repository_cache"
+    },
+    {
+      "caller": "python:workspace_compact",
+      "callee": "python:shared_native"
+    },
+    {
+      "caller": "python:workspace_compact",
+      "callee": "python:workspace_index"
+    },
+    {
       "caller": "python:workspace_recovery",
       "callee": "python:commit_artifacts"
     },
@@ -21118,6 +21200,13 @@
     },
     {
       "caller": "python:agent_cli",
+      "callee": "python:agent_storage",
+      "functions": [
+        "run"
+      ]
+    },
+    {
+      "caller": "python:agent_cli",
       "callee": "python:agent_sync",
       "functions": [
         "read_head",
@@ -22462,6 +22551,73 @@
       "callee": "python:native_storage_file",
       "functions": [
         "publish_new"
+      ]
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:agent_config",
+      "functions": [
+        "rlm_settings"
+      ]
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:agent_environment",
+      "functions": [
+        "local_snapshot",
+        "settings"
+      ]
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:agent_workspace_status",
+      "functions": [
+        "_marker",
+        "maintenance_settings"
+      ]
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:agent_worktree",
+      "functions": [
+        "registered_worktrees"
+      ]
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:generation_retention",
+      "functions": [
+        "_physical",
+        "finish"
+      ]
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:repository_baseline",
+      "functions": [
+        "header"
+      ]
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:repository_cache",
+      "functions": [
+        "Cache"
+      ]
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:workspace_compact",
+      "functions": [
+        "compact",
+        "inspect"
+      ]
+    },
+    {
+      "caller": "python:agent_storage",
+      "callee": "python:workspace_usage",
+      "functions": [
+        "measure"
       ]
     },
     {
@@ -45219,6 +45375,20 @@
       "callee": "python:type_name_projection",
       "functions": [
         "native_binding"
+      ]
+    },
+    {
+      "caller": "python:workspace_compact",
+      "callee": "python:generation_retention",
+      "functions": [
+        "_physical"
+      ]
+    },
+    {
+      "caller": "python:workspace_compact",
+      "callee": "python:repository_cache",
+      "functions": [
+        "cf_stamp"
       ]
     },
     {

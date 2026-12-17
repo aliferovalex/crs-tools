@@ -64,6 +64,36 @@ class EnvironmentTests(unittest.TestCase):
         document = dict(schema=1, environments=dict(test=entry), repositories=profiles)
         return agent_environment.settings(document, config, 'test')
 
+    def test_storage_combines_environments_once_without_server_access(self):
+        import agent_mcp
+        self.publish(self.main, self.extra, expected=None)
+        env = self.registry(self.main,self.extra)
+        doc = env['document']
+        doc['environments']['test']['source_directory'] = 'test/src'
+        doc['environments']['second'] = dict(doc['environments']['test'],source_directory='second/src')
+        doc['environments']['other'] = dict(doc['environments']['test'],git_directory='other.git')
+        for name in ['test','second']:
+            folder = self.work/name/'src'/'cf'
+            folder.mkdir(parents=True)
+            if name == 'test':
+                (folder/'sample').write_bytes(b'abc'*4000)
+            else:
+                os.link(self.work/'test/src/cf/sample',folder/'sample')
+        env['config_path'].write_text(json.dumps(doc))
+        runner = agent_mcp.CLIRunner(env['config_path'],self.work)
+        def inspect(**params):
+            response = runner(dict(schema=1,action='workspace.storage',profile='test',params=params))
+            self.assertTrue(response['ok'],response)
+            return response['result']
+        project = inspect()
+        selected = inspect(scope='environment')
+        self.assertEqual(project['status'],'measured')
+        self.assertEqual(project['unique_files'],selected['unique_files'])
+        self.assertEqual(project['logical_bytes']-selected['logical_bytes'],12000)
+        self.assertEqual(project['allocated_bytes'],selected['allocated_bytes'])
+        self.assertGreater(project['repeated_bytes'],0)
+        self.assertFalse(any(row['component'].startswith('other/') for row in project['components']))
+
     def test_frozen_selection_reads_one_batch_before_projection(self):
         import agent_indexed
         import git_baseline

@@ -56,6 +56,29 @@ class GenerationRetentionTests(unittest.TestCase):
         agent_sync.finish_workspace(self.config, result, self.bid, ready)
         return result['generation_cleanup']
 
+    def test_manual_cleanup_rechecks_the_exact_candidates(self):
+        import agent_storage
+        env = dict(self.config['environment_sync'],config_path=self.root/'crs.config.json',
+                   environment='demo', components={'src/cf':'demo'},
+                   document={'repositories':{'demo':dict(cache_directory=str(self.root),
+                                                          shared_native_directory='shared')}})
+        def run(**params):
+            return agent_storage.run(env,'workspace.cleanup',params)
+        plan = run(dry_run=True)
+        self.assertEqual(plan['candidates'],[self.old])
+        extra = 'd'*32
+        self.path(extra).parent.mkdir()
+        index.store(self.path(extra), dict(self.old_state, generation=extra))
+        with self.assertRaisesRegex(agent_storage.StorageError,'cleanup_plan_changed'):
+            run(dry_run=False,plan_sha256=plan['plan_sha256'])
+        self.assertTrue(self.path(self.old).exists())
+        self.assertTrue(self.path(extra).exists())
+        plan = run(dry_run=True)
+        out = run(dry_run=False,plan_sha256=plan['plan_sha256'])
+        self.assertEqual(out['removed'],2)
+        self.assertTrue(self.path(self.new).exists())
+        self.assertEqual(run(dry_run=True)['status'],'unchanged')
+
     def test_release_index_and_coverage_preserves_shared_blocks_and_next_refresh(self):
         for gen, bid in [(self.old,'d'*32),(self.new,self.bid)]:
             data = dict(self.meta,cache_generation=gen,files={'one':1},

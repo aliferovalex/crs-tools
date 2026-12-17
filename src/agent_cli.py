@@ -28,6 +28,7 @@ MAX_RESULT_BYTES = 32 * 1024 * 1024
 MODULE_PREPARE_ACTIONS = ('modules.prepare', MODULE_RESTORE)
 RESTORE_ACTIONS = (MODULE_RESTORE, OBJECT_RESTORE, OBJECTS_RESTORE, OBJECTS_RECREATE)
 PREPARATION_ACTIONS = ('changes.prepare', 'modules.prepare', *RESTORE_ACTIONS)
+STORAGE_ACTIONS = ('workspace.storage', 'workspace.cleanup', 'workspace.compact')
 TASK_ACTIONS = ('workspace.create', 'workspace.edit', 'workspace.close', 'workspace.update', 'workspace.diff', 'workspace.prepare', 'workspace.transfer', 'workspace.export_cf')
 RECOVERY_ACTIONS = {
     'workspace.conflicts': {'prepared_directory','refresh'},
@@ -53,6 +54,16 @@ def validate(request, *, recovery=False, workspace_extension=False):
     keys(params, actions[action], 'params')
     if action == 'workspace.instructions' and params.setdefault('interface', 'both') not in ('cli','mcp','both'):
         fail('Expected interface cli, mcp or both')
+    if action == 'workspace.storage' and params.setdefault('scope','project') not in ('project','environment'):
+        fail('Expected project or environment scope')
+    if action in ('workspace.cleanup', 'workspace.compact'):
+        if type(params.setdefault('dry_run', True)) is not bool:
+            fail('dry_run must be boolean')
+        if not params['dry_run'] or 'plan_sha256' in params:
+            if not re.fullmatch('[0-9a-f]{64}', string(params.get('plan_sha256'), 'plan_sha256')):
+                fail('Expected plan_sha256 from preview')
+        if action == 'workspace.compact' and params.setdefault('database','workspace') not in ('workspace','native'):
+            fail('Expected workspace or native database')
     if action == 'workspace.status':
         for key in ('check_remote', 'preview_cleanup'):
             if type(params.get(key, False)) is not bool:
@@ -310,11 +321,11 @@ def require_git():
 
 def configuration(path, profile, action, params, *, document=None):
     local_only = action in RECOVERY_ACTIONS
-    if action in ('workspace.init', 'workspace.sync', 'workspace.status', 'workspace.instructions', *TASK_ACTIONS):
+    if action in ('workspace.init', 'workspace.sync', 'workspace.status', 'workspace.instructions', *STORAGE_ACTIONS, *TASK_ACTIONS):
         require_git()
     path = Path(path).resolve()
     config = agent_config.document(path, document)
-    if action in ('workspace.sync', 'workspace.status', 'workspace.instructions', *TASK_ACTIONS):
+    if action in ('workspace.sync', 'workspace.status', 'workspace.instructions', *STORAGE_ACTIONS, *TASK_ACTIONS):
         import agent_environment
         try:
             return agent_environment.settings(config, path, profile)
@@ -605,6 +616,14 @@ def _task_backend(request, config):
 
 def backend(request, config):
     """Dispatch checked operations to their Python implementation."""
+    if request['action'] in STORAGE_ACTIONS:
+        import agent_storage
+        try:
+            return agent_storage.run(config, request['action'], request['params'])
+        except agent_storage.StorageError as exc:
+            fail(str(exc), 'workspace_conflict')
+        except agent_storage.LOCAL_ERRORS as exc:
+            raise CLIError('workspace_conflict', 'Cannot inspect local workspace storage safely') from exc
     if request['action'] in (*TASK_ACTIONS, 'workspace.status'):
         import agent_worktree
         import subprocess

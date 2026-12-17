@@ -262,10 +262,16 @@ def _overlap(incoming, local):
             or any(parent in names for parent in prefixes(path.casefold()))}
 
 
-def registered_tasks(git, config):
+def registered_worktrees(git):
     entries = git.execute('worktree', 'list', '--porcelain', '-z').stdout.decode().split('\0\0')
     for row in entries:
         fields = dict(p.split(' ', 1) for p in row.split('\0') if ' ' in p)
+        if 'worktree' in fields and 'HEAD' in fields:
+            yield fields
+
+
+def registered_tasks(git, config):
+    for fields in registered_worktrees(git):
         ref = fields.get('branch', '')
         if not ref.startswith('refs/heads/'):
             continue

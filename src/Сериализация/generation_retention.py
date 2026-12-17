@@ -90,7 +90,7 @@ def _check_idle(root, env):
         raise ValueError('workspace_locked')
 
 
-def finish(config, baseline_id, *, dry_run=False, inspected=None):
+def finish(config, baseline_id, *, dry_run=False, inspected=None, expected_plan=None):
     """Check all consumers first. The cache lock serializes publication and collection."""
     report = dict(status='unchanged', removed=0, bytes_removed=0, released_snapshots=0)
     env = config.get('environment_sync') or {}
@@ -104,6 +104,8 @@ def finish(config, baseline_id, *, dry_run=False, inspected=None):
         if current['baseline_id'] != baseline_id or not current.get('git_xml', {}).get('commit'):
             raise ValueError('baseline_not_published')
         if not any(_candidates(root, generation)):
+            if expected_plan is not None:
+                raise ValueError('cleanup_plan_changed')
             return report
         if dry_run and inspected is not None:
             git, head, layers = inspected
@@ -138,8 +140,14 @@ def finish(config, baseline_id, *, dry_run=False, inspected=None):
                     raise ValueError('pending_receipt')
                 plan.append((path, stamp, signature))
             candidates = [(path.parent.name, signature) for path, _, signature in plan]
-            if dry_run:
+            if dry_run or expected_plan is not None:
                 sizes = workspace_index.preview_generations(root, candidates, current, protected)
+                proof = [str(root), head, baseline_id, generation, expected, sorted(candidates),
+                         sorted(protected.baselines), sorted(protected.versions), sizes]
+                token = repository_cache.digest(json.dumps(proof, sort_keys=True).encode())
+                if expected_plan is not None and token != expected_plan:
+                    raise ValueError('cleanup_plan_changed')
+            if dry_run:
                 if repository_baseline.retained_inputs(root, current) != protected:
                     raise ValueError('pending_receipts_changed')
                 _check_binding(cache, current, expected, git, head)
@@ -147,7 +155,7 @@ def finish(config, baseline_id, *, dry_run=False, inspected=None):
                     if repository_cache.cf_stamp(_physical(path)) != stamp:
                         raise ValueError('generation_changed')
                 _check_idle(root, env)
-                return dict(report, status='preview', candidates=sorted(key for key, _ in candidates),
+                return dict(report, status='preview', plan_sha256=token, candidates=sorted(key for key, _ in candidates),
                             bytes_planned=sum(stamp[2] for _, stamp, _ in plan), **sizes)
             _check_binding(cache, current, expected, git, head)
             _retire(root, plan, candidates, current, protected, report)

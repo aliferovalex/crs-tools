@@ -194,17 +194,24 @@ def layers_ready(layers):
             and layers.get('rlm', {}).get('status') in ('ready', 'not_configured'))
 
 
-def _cleanup_preview(config, git, head, layers):
-    import generation_retention
+def maintenance_settings(config):
     if 'source_directory' not in config:
-        return dict(status='not_configured')
+        return None
     profile = config['document']['repositories'][config['components']['src/cf']]
     if not (profile.get('cache_directory') and profile.get('shared_native_directory')):
+        return None
+    base = config['config_path'].parent
+    return dict(cache_directory=base/profile['cache_directory'],
+                shared_native_directory=base/profile['shared_native_directory'], environment_sync=config)
+
+
+def _cleanup_preview(config, git, head, layers):
+    import generation_retention
+    settings = maintenance_settings(config)
+    if not settings:
         return dict(status='not_configured')
     if not layers_ready(layers):
         return dict(status='deferred', reason='workspace_not_ready')
-    settings = dict(cache_directory=config['config_path'].parent / profile['cache_directory'],
-                    shared_native_directory=profile['shared_native_directory'], environment_sync=config)
     return generation_retention.finish(settings, layers['xml']['baseline_id'], dry_run=True,
                                        inspected=(git, head, layers))
 
