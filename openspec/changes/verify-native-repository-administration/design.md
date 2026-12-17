@@ -23,3 +23,9 @@ The required mutation evidence remains separate from the preview. Do not treat t
 The isolated 8.5.1.1529 test copy contained 23 versions. Through MCP, rollback to version 20 showed versions 21–23, truncation to version 2 showed version 1, and merge of versions 21–23 showed all three revisions. The historical CF of version 20 was exported through MCP and loaded by Configurator into a separate file infobase. The existing lab capture was inspected twice through read-only calls and had a stable digest. Tests on HTTP and TCP also cover target changes, stable pagination, and capture changes during inspection.
 
 Configurator opened a test infobase, but the desktop could not bring the window forward to invoke the administration actions. The proxy logged read traffic only. The native write calls, permissions and actual resulting state for release, rollback, truncation and merge remain open.
+
+## Decisions
+
+### Reuse and removal
+
+Reuse the existing preview, history and capture readers. The read-only CLI and MCP checks covered native requests on fixtures, history paging, target identity, and a capture changing between reads. No replacement of write code is justified by these results. Keep execution unavailable until a separately approved isolated experiment proves native request, permissions, concurrency behavior, and readback. The preview digest alone does not grant permission to execute.
