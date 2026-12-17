@@ -26,8 +26,13 @@ def legacy(version):
 
 
 def compiler_version(version):
-    parts=version_parts(version)
-    return '.'.join(map(str,parts[:3])) if parts[:3] in ((8,3,27),(8,5,1)) else version
+    """Select an XML dialect only. Repository operations keep the exact build."""
+    release = version_parts(version)[:3]
+    if release[:2] == (8, 3) and release[2] <= 27:
+        return '8.3.27'
+    if release == (8, 5, 1):
+        return '8.5.1'
+    return version
 
 
 def configuration_layout(version):

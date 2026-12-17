@@ -10,7 +10,7 @@ from xml.etree import ElementTree as ET
 
 import external_data
 from file_exchange import (NS, OutputSpace, RepositoryHTTPError, TransferLimitError,
-                           inspect_xml, read_selected_objects, storage_decoder)
+                           inspect_xml, numeric_value, read_selected_objects, storage_decoder)
 import native_metadata as native
 from native_storage_file import FileStorage
 import object_changes
@@ -48,6 +48,12 @@ def _entry(parent, key):
     return _element(row, 'second')
 
 
+def numeric_field(node):
+    if len(node):
+        raise ValueError('Nested repository number')
+    return numeric_value(node.get('value'), node.text)
+
+
 def _description(row, *, allow_deleted=False):
     info = row.find(f'{Q}second/{Q}info')
     if info is None:
@@ -56,9 +62,14 @@ def _description(row, *, allow_deleted=False):
     for node in info.iter():
         key = FIELDS.get(node.tag.removeprefix(Q))
         if key is not None:
-            if key in result or 'value' not in node.attrib:
+            if key in result:
                 raise ValueError('Malformed object descriptor')
-            result[key] = node.attrib['value']
+            if key in ('pos', 'version', 'own_version'):
+                result[key] = numeric_field(node)
+            elif 'value' in node.attrib:
+                result[key] = node.attrib['value']
+            else:
+                raise ValueError('Malformed object descriptor')
     removed = result.get('deleted')
     if removed not in ('false', '0', 'true', '1'):
         raise ValueError('Invalid object deletion flag')

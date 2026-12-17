@@ -14,7 +14,7 @@ from metadata_identifiers import class_id
 import native_metadata as native
 import repository_metadata
 from repository_history import History, HistoryStateError, VERSION_LIST, version_filter, version_identities
-from repository_objects import MissingSnapshotStream, Q
+from repository_objects import MissingSnapshotStream, Q, numeric_field
 import repository_user_rpc
 
 
@@ -154,6 +154,8 @@ def verify_commit_history(repository,plan,packet,number):
 
 def _attribute(node, name):
     value = node.find(Q + name)
+    if name == 'verNum' and value is not None:
+        return numeric_field(value)
     if value is None or 'value' not in value.attrib:
         raise ValueError('Missing commit inspection field: ' + name)
     return value.attrib['value']

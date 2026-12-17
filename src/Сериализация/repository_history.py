@@ -11,7 +11,7 @@ from direct_packet_graph import description, guid, require
 from native_metadata import ZERO
 from repository_connection import RepositorySession
 from repository_commit_rpc import label_params
-from repository_objects import Q, RepositoryObjects, _description, _element, _value, encoded_snapshot
+from repository_objects import Q, RepositoryObjects, _description, _element, _value, encoded_snapshot, numeric_field
 
 
 VERSION_LIST = 'DevDepot_devDepotVersions'
@@ -72,7 +72,15 @@ def checked_root(root):
 
 
 def attributes(node, *, include_file=True):
-    result = {child.tag.removeprefix(Q): child.get('value') for child in node if 'value' in child.attrib}
+    result = {}
+    for child in node:
+        key = child.tag.removeprefix(Q)
+        if key in ('verNum', 'cvermajor', 'cverminor'):
+            if key in result:
+                raise ValueError('Duplicate history number')
+            result[key] = numeric_field(child)
+        elif 'value' in child.attrib:
+            result[key] = child.get('value')
     comment = node.find(Q + 'comment')
     if comment is not None:
         result['comment'] = comment.text or ''

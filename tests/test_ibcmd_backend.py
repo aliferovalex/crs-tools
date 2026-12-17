@@ -87,9 +87,25 @@ class BackendTests(unittest.TestCase):
 
     def test_compiler_accepts_supported_release_without_requiring_exact_build_catalog(self):
         with mock.patch.object(backend.subprocess,'run',return_value=subprocess.CompletedProcess([],0,b'{"ok":true}',b'')) as run:
-            for version,expected in [('8.3.27.1936','8.3.27'),('8.5.1.1529','8.5.1'),('8.5.4.1878','8.5.4.1878')]:
+            for version,expected in [('8.3.26.1000','8.3.27'),('8.3.27.1936','8.3.27'),
+                                     ('8.5.1.1529','8.5.1'),('8.5.4.1878','8.5.4.1878')]:
                 self.compiler().execute('cf','export',self.base,self.root/'xml','--platform',version)
                 self.assertEqual(run.call_args.args[0][-1],expected)
+
+    def test_extension_retries_older_build_without_xml_profile_only_on_argument_error(self):
+        version = '8.3.24.1819'
+        message = (f"error: invalid value '{version}' for '--platform <VERSION>': "
+                   f"platform {version} is not supported: ibcmd-rs reads and writes only the XML of the platforms it knows")
+        rejected = subprocess.CompletedProcess([], 2, b'', message.encode())
+        success = subprocess.CompletedProcess([], 0, b'{"ok":true}', b'')
+        args = ('cf', 'export', self.base, self.root/'xml', '--platform', version)
+        with mock.patch.object(backend.subprocess, 'run', side_effect=[rejected, success]) as run:
+            self.compiler()._execute(*args, preserve_platform=True)
+            self.assertEqual([call.args[0][-1] for call in run.call_args_list], [version, '8.3.27'])
+        with mock.patch.object(backend.subprocess, 'run', return_value=success) as run:
+            self.compiler()._execute(*args, preserve_platform=True)
+            self.assertEqual(run.call_args.args[0][-1], version)
+            run.assert_called_once()
 
     def test_compiler_timeout_is_configurable_and_invalid_values_never_launch(self):
         with mock.patch.object(backend.subprocess,'run',return_value=subprocess.CompletedProcess([],0,b'{"ok":true}',b'')) as run:

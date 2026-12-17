@@ -50,6 +50,39 @@ class Fixture(History):
 
 
 class HistorySelectorTests(unittest.TestCase):
+    def test_filter_numbers_only_change_for_8325_reads(self):
+        from repository_connection import _request
+        from repository_history import version_filter
+        from repository_objects import Q, _value
+        for platform in ('8.3.25.1445', '8.3.27.1936', '8.5.1.1529'):
+            def request(method, build):
+                return ET.fromstring(_request(method, 'test', platform, None, None, None, build))
+            root = request(VERSION_LIST, version_filter)
+            self.assertEqual(root.get('version'), platform)
+            self.assertEqual(root.find('.//'+Q+'mask').get('value'), '0')
+            for field in ('beginVerNum', 'endVerNum'):
+                node = root.find('.//'+Q+field)
+                self.assertEqual((node.text, node.get('value')),
+                                 ('-1', None) if platform == '8.3.25.1445' else (None, '-1'))
+            label = request('DevDepot_createVersionLabel', lambda p: _value(p, 'verNum', 7))
+            self.assertEqual(label.find('.//'+Q+'verNum').get('value'), '7')
+
+    def test_history_and_commit_inspection_share_numeric_fields(self):
+        from repository_history import parse_versions
+        from repository_objects import Q
+        reply = history_response([80], {80: ('release', 'test')})
+        expected = parse_versions(reply)
+        for node in reply.iter():
+            if node.tag in (Q+'verNum', Q+'cvermajor', Q+'cverminor'):
+                node.text = node.attrib.pop('value')
+        self.assertEqual(parse_versions(reply), expected)
+        repository = SimpleNamespace(xml_reply=lambda *a, **k: reply)
+        rows = list(commit_inspection._versions(repository, 80, only_labels=True))
+        self.assertEqual(rows[0][2][0]['version'], 80)
+        reply.find('.//'+Q+'verNum').set('value', '81')
+        with self.assertRaises(ValueError):
+            parse_versions(reply)
+
     def test_commit_inspection_always_uses_unrestricted_history(self):
         for number in (-1, 80):
             for only in (False, True):

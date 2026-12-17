@@ -545,6 +545,18 @@ def storage_decoder(output, *, context=False, snapshot=False, expected_version=N
         if owned:temporary.unlink(missing_ok=True)
 
 
+def numeric_value(attribute, text):
+    """Read one unambiguous numeric field from either CRS wire format."""
+    text = (text or '').strip()
+    if attribute is not None:
+        if text:
+            raise ValueError('Ambiguous repository number')
+        return attribute
+    if not re.fullmatch(r'[0-9]{1,19}', text):
+        raise ValueError('Invalid repository number')
+    return text
+
+
 def inspect_xml(path, target=None, *, statistics=False, object_ids=None, versions_only=False):
     """Validate the whole reply, optionally selecting statistics without a DOM."""
     from decimal import Decimal, InvalidOperation
@@ -560,6 +572,7 @@ def inspect_xml(path, target=None, *, statistics=False, object_ids=None, version
     parser=expat.ParserCreate(namespace_separator='|');parser.buffer_text=True
     stack=[];errors=[];matches=0;found=None;row={};root=None;rows={};seen=set();maps=0
     selecting=statistics or target is not None
+    version_path = ['call_return', 'statMap', 'value', 'second', 'verNum']
     def selected(oid):return (wanted is None or oid in wanted) if statistics else oid==target
     def start(name,attrs):
         nonlocal row,root,matches,maps
@@ -578,6 +591,7 @@ def inspect_xml(path, target=None, *, statistics=False, object_ids=None, version
             maps+=1
             if statistics and maps>1:raise ValueError('Duplicate statistics map')
         if not selecting:return
+        if 'version_text' in row:raise ValueError('Nested statistics version')
         if stack==['call_return','statMap','value']:row={}
         if stack[:3]!=['call_return','statMap','value']:return
         if len(stack)==4 and name=='first':
@@ -593,13 +607,16 @@ def inspect_xml(path, target=None, *, statistics=False, object_ids=None, version
         if len(stack)==5 and stack[3]=='second':
             value=attrs.get('value','')
             if name=='verNum':
-                try:row['version']=Decimal(value)
-                except InvalidOperation:raise ValueError('Invalid object version') from None
-                if not row['version'].is_finite():raise ValueError('Invalid object version')
+                if 'version' in row:raise ValueError('Duplicate statistics version')
+                row['version_attribute']=attrs.get('value')
+                row['version_text']=''
             elif name=='revised':row['captured']=value.lower()=='true'
             elif name=='revisorID':row['user']=value
             elif name=='reviseDate':row['capture_date']=value
     def text(value):
+        if selecting and stack==version_path:
+            if len(row['version_text'])+len(value)>64:raise ValueError('Oversized statistics version')
+            row['version_text']+=value
         if root=='call_exception' or any(n in ('exc','exception') for n in stack):errors.append(value)
     def number(value, complete=False):
         version=value.get('version')
@@ -610,6 +627,11 @@ def inspect_xml(path, target=None, *, statistics=False, object_ids=None, version
         return None if version is None else int(version) if version==version.to_integral_value() else float(version)
     def end(name):
         nonlocal found
+        if selecting and stack==version_path:
+            raw=numeric_value(row.pop('version_attribute'),row.pop('version_text'))
+            try:row['version']=Decimal(raw)
+            except InvalidOperation:raise ValueError('Invalid object version') from None
+            if not row['version'].is_finite():raise ValueError('Invalid object version')
         if selecting and stack==['call_return','statMap','value']:
             if statistics and not row.get('id'):raise ValueError('Missing statistics object ID')
             if selected(row.get('id')):

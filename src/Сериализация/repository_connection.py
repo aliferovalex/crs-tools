@@ -12,6 +12,14 @@ from file_exchange import NS, RepositoryHTTPError, receive_rpc, receive_staged_r
 DEPOT_INFO = 'DevDepot_depotInfo'
 LATEST_VERSION = 'DevDepot_latestVerID'
 
+# Only these numeric fields use element text in the 8.3.25 read protocol.
+_TEXT_NUMBERS = {
+    'DevDepot_devDepotVersions': {'crs:beginVerNum', 'crs:endVerNum'},
+    'DevDepot_versionObjects': {'crs:verNum'},
+    'DevDepot_devObjectsVersionEx': {'crs:verNum'},
+    'DevDepot_updateObjects': {'crs:pos', 'crs:verNum', 'crs:selfVerNum'},
+}
+
 
 class AuthenticationError(ValueError):
     def __init__(self, http_status=None):
@@ -46,6 +54,10 @@ def _request(method, alias, platform, username, password_hash, bind_id, build_pa
     params = ET.SubElement(root, 'crs:params')
     if build_params is not None:
         build_params(params)
+        if method in _TEXT_NUMBERS and platform.startswith('8.3.25.'):
+            for node in params.iter():
+                if node.tag in _TEXT_NUMBERS[method]:
+                    node.text = node.attrib.pop('value')
     return ET.tostring(root, encoding='utf-8', xml_declaration=True)
 
 

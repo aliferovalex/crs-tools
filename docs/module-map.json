@@ -24585,6 +24585,13 @@
     },
     {
       "caller": "python:commit_inspection",
+      "callee": "python:repository_objects",
+      "functions": [
+        "numeric_field"
+      ]
+    },
+    {
+      "caller": "python:commit_inspection",
       "callee": "python:repository_user_rpc",
       "functions": [
         "current_user"
@@ -43274,7 +43281,8 @@
         "_description",
         "_element",
         "_value",
-        "encoded_snapshot"
+        "encoded_snapshot",
+        "numeric_field"
       ]
     },
     {
@@ -43341,6 +43349,7 @@
       "functions": [
         "OutputSpace",
         "inspect_xml",
+        "numeric_value",
         "read_selected_objects",
         "storage_decoder"
       ]

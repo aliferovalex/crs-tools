@@ -27,6 +27,19 @@ class StatisticsXmlTests(unittest.TestCase):
         self.assertTrue(result['found']);self.assertEqual(result['state']['version'],343)
         self.assertTrue(result['state']['captured']);self.assertEqual(result['state']['capture_date'],'2026-09-30T14:00:15')
 
+    def test_text_numbers_across_chunks_and_malformed_versions(self):
+        from unittest.mock import patch
+        template = reply('<statMap>'+row()+'</statMap>')
+        def read_field(field):
+            return self.read(template.replace('<verNum value="343"/>', field))
+        with patch.object(exchange, 'CHUNK', 1):
+            self.assertEqual(read_field('<verNum>343</verNum>')['state']['version'], 343)
+        for field in ('<verNum value="1">2</verNum>', '<verNum>1</verNum><verNum>2</verNum>',
+                      '<verNum><value>1</value></verNum>', '<verNum>1.5</verNum>', '<verNum/>',
+                      '<verNum>'+'9'*65+'</verNum>'):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                read_field(field)
+
     def test_rejects_duplicate_target_in_same_or_separate_entries(self):
         for body in [row()+row(),row().replace('<first value="'+TARGET+'"/>',('<first value="'+TARGET+'"/>')*2)]:
             with self.subTest(body=body),self.assertRaisesRegex(ValueError,'Duplicate'):

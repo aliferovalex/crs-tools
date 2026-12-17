@@ -284,6 +284,34 @@ class RepositoryObjectTests(unittest.TestCase):
                 self.assertCountEqual(fixture.requested_versions, [1, 3, 3, 3])
                 self.assertEqual(fixture.references, [[]] * 6)
 
+    def test_8325_mcp_reads_text_numbers_in_statistics_descriptors_and_snapshot_requests(self):
+        original = Fixture.reply
+        numeric = {Q + key for key in ('verNum', 'selfVerNum', 'pos')}
+
+        def reply_8325(fixture, call):
+            self.assertEqual(call.get('version'), '8.3.25.1445')
+            request = copy.deepcopy(call)
+            for field in request.iter():
+                if field.tag in numeric:
+                    self.assertFalse(field.attrib)
+                    self.assertRegex(field.text, r'^-?[0-9]+$')
+                    field.set('value', field.text)
+                    field.text = None
+            status, data = original(fixture, request)
+            response = ET.fromstring(data)
+            for field in response.iter():
+                if field.tag in numeric:
+                    field.text = field.attrib.pop('value')
+            return status, ET.tostring(response)
+
+        with mock.patch.object(Fixture, 'reply', reply_8325):
+            fixture, replies, _ = self.call('http', 'success', [
+                ('objects_read', dict(object_id=CHILD, format='native'))], platform='8.3.25.1445')
+        self.assertTrue(replies[2]['ok'], replies)
+        self.assertEqual(replies[2]['result']['description']['version'], 3)
+        self.assertEqual(fixture.snapshots[-1][:3], (NEW, '-1', '3'))
+        self.assertEqual(len(fixture.snapshots[-1][3]), 1)
+
     def test_description_on_modern_platform_filters_statistics_without_loading_body(self):
         fixture, results, calls = self.call('tcp', 'success', [('objects_describe', dict(object_id=CHILD))],
                                             platform='8.5.4.1878')

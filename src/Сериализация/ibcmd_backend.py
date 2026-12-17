@@ -641,29 +641,32 @@ class Compiler:
             raise ValueError('CRS_COMPILER_TIMEOUT_SECONDS must be an integer from 1 to 86400')
         ibcmd_runtime.require(self.executable)
         args=list(args)
-        native_platform=str(args[args.index('--platform')+1]) if '--platform' in args else None
-        fallback=None
+        native_platform = None
+        fallback_errors = ()
         if '--platform' in args:
-            position=args.index('--platform')+1
-            # ibcmd explicitly supports release selectors. Its build catalog is
-            # smaller than the set of repository server builds; retain the exact
-            # version in CRS state/authentication and select only the XML release.
-            version=str(args[position])
-            if re.fullmatch(r'8\.(?:3\.27|5\.1)\.[0-9]+',version):
-                import platform_profiles
-                selector=platform_profiles.compiler_version(version)
-                if preserve_platform:
-                    fallback=(position,selector)
-                else:
-                    args[position]=selector
+            import platform_profiles
+
+            position = args.index('--platform') + 1
+            native_platform = str(args[position])
+            # Some callers already supply a three-part release selector.
+            if native_platform.count('.') == 3:
+                selector = platform_profiles.compiler_version(native_platform)
+                if not preserve_platform:
+                    args[position] = selector
+                elif selector != native_platform:
+                    prefix = f"error: invalid value '{native_platform}' for '--platform <VERSION>': "
+                    fallback_errors = ((prefix + 'unknown platform build ').encode(),)
+                    # A registered older build can lack an XML profile entirely.
+                    if selector != native_platform.rsplit('.', 1)[0]:
+                        fallback_errors += ((
+                            prefix + f'platform {native_platform} is not supported: ibcmd-rs reads and writes only the XML '
+                        ).encode(),)
         try:
             result = subprocess.run([str(self.executable), *map(str, args)], stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, timeout=int(timeout))
-            if (fallback is not None and result.returncode==2 and not result.stdout and
-                    result.stderr.startswith(
-                        f"error: invalid value '{native_platform}' for '--platform <VERSION>': unknown platform build ".encode())):
-                position,selector=fallback
-                args[position]=selector
+            if (fallback_errors and result.returncode == 2 and not result.stdout
+                    and result.stderr.startswith(fallback_errors)):
+                args[position] = selector
                 result=subprocess.run([str(self.executable), *map(str,args)], stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, timeout=int(timeout))
         except subprocess.TimeoutExpired:
