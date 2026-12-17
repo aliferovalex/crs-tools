@@ -25,6 +25,7 @@ import metadata_structure
 import native_form_bindings
 import native_form_reader
 import native_metadata as native
+import resource_limits as limits
 import native_streams
 import partial_baseline
 import partial_compilation
@@ -34,7 +35,7 @@ import xml_type_text
 
 
 def type_names(text):
-    if not isinstance(text,str) or len(text.encode('utf-8'))>native.MAX_BYTES or '<!DOCTYPE' in text.upper() or '<!ENTITY' in text.upper():
+    if not isinstance(text,str) or len(text.encode('utf-8'))>limits.get('export_file_bytes') or '<!DOCTYPE' in text.upper() or '<!ENTITY' in text.upper():
         raise ValueError('Invalid partial reference XML')
     root,scopes=xml_namespaces.parse(text);result=set()
     for node in root.iter():

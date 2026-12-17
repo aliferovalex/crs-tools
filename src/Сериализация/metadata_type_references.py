@@ -2,6 +2,7 @@
 import re
 import uuid
 import native_metadata as s
+import resource_limits as limits
 import native_references
 import native_object_profiles as profiles
 import native_tabular
@@ -49,7 +50,7 @@ def reference_name(value):
 
 
 def required(xml,index=None):
-    if not isinstance(xml,str) or len(xml.encode('utf-8'))>s.MAX_BYTES or '<!DOCTYPE' in xml.upper() or '<!ENTITY' in xml.upper():raise ValueError('Invalid metadata type XML')
+    if not isinstance(xml,str) or len(xml.encode('utf-8'))>limits.get('export_file_bytes') or '<!DOCTYPE' in xml.upper() or '<!ENTITY' in xml.upper():raise ValueError('Invalid metadata type XML')
     root,scopes=xml_namespaces.parse(xml)
     return required_nodes(root.iter(),index,scopes)
 

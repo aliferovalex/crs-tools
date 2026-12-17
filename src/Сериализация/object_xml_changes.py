@@ -21,6 +21,7 @@ import metadata_structure
 import native_configuration_reader
 import native_form_roles
 import native_metadata as s
+import resource_limits as limits
 import object_changes
 import repository_cache
 import object_view_context
@@ -807,10 +808,10 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
         path = target/name
         if Path(name).is_absolute() or '..' in Path(name).parts or target.resolve() not in path.resolve().parents or path.is_symlink():
             raise ValueError('Unsafe compiler output path')
-        if not path.is_file() or path.stat().st_size > s.MAX_BYTES:
+        if not path.is_file() or path.stat().st_size > limits.get('export_file_bytes'):
             raise ExportUnavailable('Missing or oversized compiler file')
         raw = path.read_bytes(); total += len(raw)
-        if total > s.MAX_STORAGE_BYTES: raise ValueError('Oversized selected export')
+        if total > limits.get('export_total_bytes'): raise ValueError('Oversized selected export')
         if not declaration_only:files[name.replace('\\', '/')] = raw
         if xml_compare.xml_source_file(name):
             xml_namespaces.check_declarations(raw, 'DOCTYPE is unsupported', forbid_entities=False)
@@ -858,7 +859,7 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
                 if not xml_compare.file_equal(name,files[name],whole):raise ExportUnavailable('Compiler changed source feature module: '+name)
             else:
                 total+=len(whole)
-                if len(whole)>s.MAX_BYTES or total>s.MAX_STORAGE_BYTES:raise ExportUnavailable('Oversized source feature module')
+                if len(whole)>limits.get('export_file_bytes') or total>limits.get('export_total_bytes'):raise ExportUnavailable('Oversized source feature module')
                 files[name]=whole
         bindings=export_coverage.require_complete_export(owned,{oid:dict(id=oid,kind=selected_kind,path=definition,node=node)},files,exact_streams=help_proofs)
         if scoped_assets is not None:files={name:raw for name,raw in files.items() if name==definition or name in bindings}

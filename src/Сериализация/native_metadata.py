@@ -24,8 +24,8 @@ EOF_MARKER = bytes.fromhex("eee6eb24e5811f44ab292f34ce20ab33")
 HEADER = struct.pack("<III", 0x11223344, 2, 3)
 
 
-MAX_BYTES = limits.get('record_bytes',16 * 1024 * 1024)
-MAX_STORAGE_BYTES = limits.get('storage_bytes',256 * 1024 * 1024)
+MAX_BYTES = limits.DEFAULTS['record_bytes']
+MAX_STORAGE_BYTES = limits.DEFAULTS['storage_bytes']
 
 
 def decode_storage(encoded, error='Oversized or invalid native storage'):

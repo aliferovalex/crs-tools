@@ -153,6 +153,26 @@ class ConfigurationVersionTests(unittest.TestCase):
         props[15]=s.atom(123)
         with self.assertRaisesRegex(ValueError,'not a string'):version.from_body(s.text_bytes(documents),OID,'8.3.27.1936')
 
+    def test_retained_main_67_checks_identity_and_separates_extension_registration(self):
+        platform='8.3.25.1445'
+        documents=body(children=(OTHER,),version='11.5')
+        props=documents[0][3][1][1]
+        props[:]=props[:60]
+        props[0]=s.atom(67)
+        props[1][1][2]=s.atom('Config',True)
+        catalog=version.metadata_identifiers.class_id('Catalog')
+        reader=version.reader
+        self.assertEqual(reader.stored_collections(documents,OID,platform)[catalog],[OTHER])
+        self.assertEqual(version.from_body(s.text_bytes(documents),OID,platform),'11.5')
+        with self.assertRaisesRegex(ValueError,'UUID mismatch'):
+            reader.stored_collections(documents,OTHER,platform)
+        with self.assertRaisesRegex(ValueError,'Unsupported Configuration property layout'):
+            reader.configuration_properties(documents,platform)
+        props[1][1][5:]=[s.atom(1),s.atom(0),s.atom(s.ZERO),s.atom(0)]
+        with self.assertRaisesRegex(ValueError,'Invalid retained Configuration identity'):
+            reader.stored_collections(documents,OID,platform)
+        self.assertEqual(reader.configuration_version(documents,OID,platform),'11.5')
+
     def test_retained_extension_root_supplies_version_from_verified_layout(self):
         documents=body(version='4.1.0.8')
         props=documents[0][3][1][1]
@@ -185,6 +205,32 @@ class ConfigurationVersionTests(unittest.TestCase):
         documents[0][3][1][1][15]=s.atom(1)
         with self.assertRaisesRegex(ValueError,'Configuration Version is not a string'):
             version.from_body(s.text_bytes(documents),OID,'8.3.27.1936')
+
+    def test_old_registered_extension_root_requires_exact_layout_and_designer_for_split_modes(self):
+        import extension_image
+        platform='8.3.25.1445'
+        for marker,length,count in ((62,55,3),(63,56,7)):
+            with self.subTest(marker=marker):
+                docs=extension_root_documents(count=count)
+                props=docs[0][3][1][1]
+                props[:]=props[:length]
+                props[0]=s.atom(marker)
+                props[26]=props[43]=s.atom(80312)
+                self.assertIsNone(version.reader.retained_properties(docs,OID))
+                read=extension_image.root_storage_format
+                self.assertEqual(read(docs,OID,platform),80312)
+                props[26]=s.atom(80310)
+                with self.assertRaisesRegex(ValueError,'compatibility fields disagree'):
+                    read(docs,OID,platform)
+                self.assertEqual(read(docs,OID,platform,designer_export=True),80312)
+                with self.assertRaisesRegex(ValueError,'UUID mismatch'):
+                    read(docs,OTHER,platform,designer_export=True)
+                props[1][1][6]=s.atom(count+1)
+                with self.assertRaisesRegex(ValueError,'Invalid retained Configuration identity'):
+                    read(docs,OID,platform,designer_export=True)
+                props.pop()
+                with self.assertRaisesRegex(ValueError,'Unsupported Configuration property layout'):
+                    read(docs,OID,platform,designer_export=True)
 
     def test_retained_67_extension_uses_registration_count(self):
         for count in (6,11):

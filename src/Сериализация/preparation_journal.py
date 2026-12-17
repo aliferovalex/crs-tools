@@ -14,7 +14,7 @@ import uuid
 import repository_cache
 import resource_limits as limits
 
-MAX_PACKET=256*1024*1024
+MAX_PACKET=limits.DEFAULTS['packet_bytes']
 PHASES={'Подготовка','Готово','НетИзменений','Отменено','ЗахватыНеОсвобождены',
         'Отправка','ИсходНеизвестен','Помещено','ПомещеноОсноваНеОбновлена','Восстановлено'}
 

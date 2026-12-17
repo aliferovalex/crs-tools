@@ -780,10 +780,12 @@ class CacheTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Ambiguous'):cache.inventory(context(objects),compact=True)
 
     def test_complete_version_can_exceed_one_record_limit_and_still_validates_checksums(self):
-        payload=s.storage([b'a'*(s.MAX_BYTES//2),b'b'*(s.MAX_BYTES//2)],s.text_bytes([[s.atom(0),s.atom(0)]]))
-        self.assertGreater(len(payload),s.MAX_BYTES)
-        s.validate_storage(payload)
-        values,manifest=external_data.records(payload)
+        with resource_limits.scope(dict(record_bytes=8192)):
+            limit=resource_limits.get('record_bytes')
+            payload=s.storage([b'a'*(limit//2),b'b'*(limit//2)],s.text_bytes([[s.atom(0),s.atom(0)]]))
+            self.assertGreater(len(payload),limit)
+            s.validate_storage(payload)
+            values,manifest=external_data.records(payload)
         self.assertEqual(len(values),3)
         self.assertEqual(s.render(manifest),'{0,0}')
         with mock.patch.object(external_data,'MAX_STORAGE_BYTES',len(payload)-1):
@@ -805,7 +807,8 @@ class CacheTests(unittest.TestCase):
         large_cache=cache.Cache(self.work/'large-cache')
         large_cache.initialize(dict(self.request,seed_cf=str(seed)))
         result=large_cache.source(dict(self.request,snapshot_ids=[CHILD]))
-        self.assertGreater(len(result['storage']),s.MAX_BYTES*2)
+        old_record_limit = 16*1024*1024
+        self.assertGreater(len(result['storage']),old_record_limit*2)
         data=serialization_context.decode(result['storage'],'Oversized version storage')
         s.validate_storage(data)
         records=external_data.extract_many(data,{CHILD})[CHILD]

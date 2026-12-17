@@ -134,7 +134,7 @@ class ExportFiles(MutableMapping):
         return raw
 
     def __setitem__(self, name, raw):
-        if len(raw)>limits.get('export_file_bytes',s.MAX_BYTES):raise ValueError('Oversized export replacement: '+name)
+        if len(raw)>limits.get('export_file_bytes'):raise ValueError('Oversized export replacement: '+name)
         self.overrides[name]=raw
 
     def __delitem__(self, name):
@@ -151,9 +151,9 @@ class ExportFiles(MutableMapping):
 
 def index_files(directory, *, exclude=(), file_backed=True):
     base=complete_directory(directory)
-    per_file=limits.get('export_file_bytes',s.MAX_BYTES)
-    total_budget=limits.get('export_total_bytes',s.MAX_BYTES*8,file_backed=file_backed)
-    count_budget=limits.get('export_files',65536,file_backed=file_backed)
+    per_file=limits.get('export_file_bytes')
+    total_budget=limits.get('export_total_bytes',file_backed=file_backed)
+    count_budget=limits.get('export_files',file_backed=file_backed)
     entries={};files={};total=0
     for path in export_paths(base,exclude=exclude):
         if count_budget is not None and len(entries)>=count_budget:raise ValueError('Configuration export exceeds export_files')

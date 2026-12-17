@@ -31,7 +31,7 @@ import serialization_context
 import resource_limits as limits
 import xml_compare
 
-MAX_MODULE_BYTES = 8 * 1024 * 1024
+MAX_MODULE_BYTES = limits.DEFAULTS['module_bytes']
 FORM_MODULE_PATH = native_streams.FORM_MODULE_SUFFIX.lstrip('/')
 
 

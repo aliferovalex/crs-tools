@@ -4,6 +4,7 @@ import metadata_structure
 import re
 import uuid
 import native_metadata as s
+import resource_limits as limits
 import metadata_identifiers as ids
 import xml_qnames as values
 import xml_namespaces
@@ -40,7 +41,7 @@ def named_value_nodes(root,scopes):
 
 
 def _named_value_document(xml):
-    if not isinstance(xml,str) or len(xml.encode('utf-8'))>s.MAX_BYTES or '<!DOCTYPE' in xml.upper() or '<!ENTITY' in xml.upper():raise ValueError('Invalid reference XML')
+    if not isinstance(xml,str) or len(xml.encode('utf-8'))>limits.get('export_file_bytes') or '<!DOCTYPE' in xml.upper() or '<!ENTITY' in xml.upper():raise ValueError('Invalid reference XML')
     return xml_namespaces.parse(xml)
 
 

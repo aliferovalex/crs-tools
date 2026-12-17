@@ -273,14 +273,15 @@ def root_storage_format(documents,root,platform,*,designer_export=False):
     import extension_properties
     import native_configuration_reader
 
-    props=native_configuration_reader.reference_properties(documents,root,platform,include_extension=True)
+    retained=native_configuration_reader.retained_properties(documents,root,include_extension=True)
+    props=retained if retained is not None else native_configuration_reader.configuration_properties(documents,platform)
     slots,_=extension_properties.ROOT_SCALARS[extension_properties.COMPATIBILITY_MODE]
     formats={unsigned(props[slot]) for slot in slots if slot<len(props)}
     if len(formats)!=1:
         # A retained extension can have distinct base and extension modes.
         # Only a temporary Designer export can use the latter as a candidate:
         # its XML must independently confirm the extension mode.
-        if designer_export and len(formats)==2 and (scalar(props[0]),len(props)) in {('68',61),('67',60)}:
+        if designer_export and len(formats)==2 and retained is not None:
             return unsigned(props[43])
         raise ValueError('Addressed extension root compatibility fields disagree')
     storage_format,=formats

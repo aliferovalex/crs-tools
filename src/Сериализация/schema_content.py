@@ -13,13 +13,12 @@ XMLNS = 'http://www.w3.org/2000/xmlns/'
 CORE = 'http://v8.1c.ru/8.1/data/core'
 CONFIG = 'http://v8.1c.ru/8.1/data/enterprise/current-config'
 APPEARANCE='http://v8.1c.ru/8.1/data-composition-system/appearance-template'
-MAX_BYTES = 64 * 1024 * 1024
 
 
 def _parse(raw):
     if isinstance(raw, str):
         raw = raw.encode('utf-8')
-    if len(raw) > limits.get('export_file_bytes',MAX_BYTES):
+    if len(raw) > limits.get('export_file_bytes'):
         raise ValueError('Schema XML exceeds size limit')
     if b'<!DOCTYPE' in raw.upper().replace(b'\x00', b'') or b'<!ENTITY' in raw.upper().replace(b'\x00', b''):
         raise ValueError('Schema XML must not contain a DTD or entities')
@@ -50,10 +49,10 @@ def _namespaces(target, source):
 
 def unpack(raw):
     """Validate native framing and return main, variants and layout XML bytes."""
-    if len(raw) > limits.get('record_bytes',MAX_BYTES) or len(raw) < 16:
+    if len(raw) > limits.get('record_bytes') or len(raw) < 16:
         raise ValueError('Invalid schema stream size')
     reserved, count = struct.unpack_from('<II', raw)
-    if reserved != 0 or count > limits.get('export_files',10000):
+    if reserved != 0 or count > limits.get('export_files'):
         raise ValueError('Invalid schema stream header')
     offset = 8 + 8 * (count + 1)
     if offset > len(raw):

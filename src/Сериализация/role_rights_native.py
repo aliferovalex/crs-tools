@@ -9,6 +9,7 @@ from collections import Counter
 from dataclasses import dataclass
 import uuid
 import native_metadata as s
+import resource_limits as limits
 
 
 @dataclass(frozen=True)
@@ -261,7 +262,7 @@ def reference_atoms(docs, *, expected_adopted=None):
 
 
 def file_references(raw, *, expected_adopted=None):
-    if not isinstance(raw,bytes) or len(raw)>s.MAX_BYTES:
+    if not isinstance(raw,bytes) or len(raw)>limits.get('record_bytes'):
         raise ValueError('Invalid native role file')
     docs = s.Parser(raw.decode('utf-8-sig')).documents()
     return frozenset(s.val(atom) for atom in reference_atoms(docs, expected_adopted=expected_adopted))

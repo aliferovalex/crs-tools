@@ -8,10 +8,11 @@ from pathlib import Path
 import shutil
 
 MiB = 1024 * 1024
+GiB = 1024 * MiB
 DISK_CHECK_INTERVAL = 16*MiB
-DEFAULTS = dict(message_bytes=256*MiB, storage_bytes=256*MiB, record_bytes=16*MiB,
-                cf_bytes=256*MiB, image_bytes=512*MiB, export_file_bytes=16*MiB,
-                export_total_bytes=128*MiB, export_files=65536, packet_bytes=256*MiB, module_bytes=8*MiB,
+DEFAULTS = dict(message_bytes=8*GiB, storage_bytes=4*GiB, record_bytes=4*GiB,
+                cf_bytes=4*GiB, image_bytes=8*GiB, export_file_bytes=4*GiB,
+                export_total_bytes=16*GiB, export_files=262144, packet_bytes=4*GiB, module_bytes=16*MiB,
                 read_context_bodies=256)
 _scope=ContextVar('crs_resource_limits',default=None)
 

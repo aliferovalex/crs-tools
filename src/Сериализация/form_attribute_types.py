@@ -1,6 +1,7 @@
 """Resolve form reference types through version-checked native metadata bodies."""
 import metadata_context
 import native_metadata as s
+import resource_limits as limits
 import metadata_identifiers as ids
 import metadata_type_references as references
 import metadata_type_sets as type_sets
@@ -51,7 +52,7 @@ def project_type_names(raw,renamed):
 
 def required(xml,index=None):
     if xml is None:return set()
-    if not isinstance(xml,str) or len(xml.encode('utf-8'))>s.MAX_BYTES or '<!DOCTYPE' in xml.upper() or '<!ENTITY' in xml.upper():raise ValueError('Invalid reference type XML')
+    if not isinstance(xml,str) or len(xml.encode('utf-8'))>limits.get('export_file_bytes') or '<!DOCTYPE' in xml.upper() or '<!ENTITY' in xml.upper():raise ValueError('Invalid reference type XML')
     root,scopes=xml_namespaces.parse(xml)
     return references.required_nodes(root.iter(),index,scopes)
 

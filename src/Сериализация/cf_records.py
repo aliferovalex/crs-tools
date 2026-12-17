@@ -25,8 +25,8 @@ import resource_limits as limits
 
 
 SERVICE_RECORDS = frozenset(('root', 'version', 'versions'))
-MAX_CF_BYTES = 256 * 1024 * 1024
-MAX_IMAGE_BYTES = 512 * 1024 * 1024
+MAX_CF_BYTES = limits.DEFAULTS['cf_bytes']
+MAX_IMAGE_BYTES = limits.DEFAULTS['image_bytes']
 FORMAT15_OFFSET_LIMIT = 2**31-1
 CF_IO_CHUNK_BYTES = 1024*1024
 FORMAT16_BASE_OFFSET = 0x1359

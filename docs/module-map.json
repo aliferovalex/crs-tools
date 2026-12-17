@@ -1777,7 +1777,7 @@
       "function": "ПроверитьРазмерСообщения",
       "signature": "ПроверитьРазмерСообщения(Знач Размер)",
       "inputs": "Размер полного UTF-8 XML-запроса с base64 либо объявленная длина TCP-ответа",
-      "outputs": "Общий предел 256 МиБ; слишком большое сообщение отклоняется до сетевой отправки"
+      "outputs": "Предел по умолчанию 8 ГиБ. Слишком большое сообщение отклоняется до сетевой отправки"
     },
     {
       "module": "python:predefined_rebinding",
@@ -10396,10 +10396,6 @@
     },
     {
       "caller": "python:export_xml",
-      "callee": "python:native_metadata"
-    },
-    {
-      "caller": "python:export_xml",
       "callee": "python:resource_limits"
     },
     {
@@ -12700,6 +12696,10 @@
     },
     {
       "caller": "python:form_attribute_types",
+      "callee": "python:resource_limits"
+    },
+    {
+      "caller": "python:form_attribute_types",
       "callee": "python:xml_namespaces"
     },
     {
@@ -13768,6 +13768,10 @@
     },
     {
       "caller": "python:metadata_references",
+      "callee": "python:resource_limits"
+    },
+    {
+      "caller": "python:metadata_references",
       "callee": "python:serializer_cli"
     },
     {
@@ -13841,6 +13845,10 @@
     {
       "caller": "python:metadata_type_references",
       "callee": "python:native_tabular"
+    },
+    {
+      "caller": "python:metadata_type_references",
+      "callee": "python:resource_limits"
     },
     {
       "caller": "python:metadata_type_references",
@@ -14581,6 +14589,10 @@
     {
       "caller": "python:native_references",
       "callee": "python:repository_metadata"
+    },
+    {
+      "caller": "python:native_references",
+      "callee": "python:resource_limits"
     },
     {
       "caller": "python:native_references",
@@ -15529,6 +15541,10 @@
     {
       "caller": "python:object_xml_changes",
       "callee": "python:repository_metadata"
+    },
+    {
+      "caller": "python:object_xml_changes",
+      "callee": "python:resource_limits"
     },
     {
       "caller": "python:object_xml_changes",
@@ -16513,6 +16529,10 @@
     {
       "caller": "python:partial_dependencies",
       "callee": "python:platform_profiles"
+    },
+    {
+      "caller": "python:partial_dependencies",
+      "callee": "python:resource_limits"
     },
     {
       "caller": "python:partial_dependencies",
@@ -18945,6 +18965,10 @@
     {
       "caller": "python:role_rights_native",
       "callee": "python:native_metadata"
+    },
+    {
+      "caller": "python:role_rights_native",
+      "callee": "python:resource_limits"
     },
     {
       "caller": "python:root_append",
@@ -28031,7 +28055,8 @@
       "caller": "python:extension_image",
       "callee": "python:native_configuration_reader",
       "functions": [
-        "reference_properties"
+        "configuration_properties",
+        "retained_properties"
       ]
     },
     {
@@ -31537,6 +31562,13 @@
     },
     {
       "caller": "python:form_attribute_types",
+      "callee": "python:resource_limits",
+      "functions": [
+        "get"
+      ]
+    },
+    {
+      "caller": "python:form_attribute_types",
       "callee": "python:xml_namespaces",
       "functions": [
         "context",
@@ -33666,6 +33698,13 @@
     },
     {
       "caller": "python:metadata_references",
+      "callee": "python:resource_limits",
+      "functions": [
+        "get"
+      ]
+    },
+    {
+      "caller": "python:metadata_references",
       "callee": "python:serializer_cli",
       "functions": [
         "run"
@@ -33812,6 +33851,13 @@
       "functions": [
         "generated_types",
         "kinds"
+      ]
+    },
+    {
+      "caller": "python:metadata_type_references",
+      "callee": "python:resource_limits",
+      "functions": [
+        "get"
       ]
     },
     {
@@ -35144,6 +35190,13 @@
       "functions": [
         "stream_versions",
         "version_bytes"
+      ]
+    },
+    {
+      "caller": "python:native_references",
+      "callee": "python:resource_limits",
+      "functions": [
+        "get"
       ]
     },
     {
@@ -37083,6 +37136,13 @@
     },
     {
       "caller": "python:object_xml_changes",
+      "callee": "python:resource_limits",
+      "functions": [
+        "get"
+      ]
+    },
+    {
+      "caller": "python:object_xml_changes",
       "callee": "python:scoped_cf_export",
       "functions": [
         "selected"
@@ -38993,6 +39053,13 @@
       "callee": "python:platform_profiles",
       "functions": [
         "version_parts"
+      ]
+    },
+    {
+      "caller": "python:partial_dependencies",
+      "callee": "python:resource_limits",
+      "functions": [
+        "get"
       ]
     },
     {
@@ -43852,6 +43919,13 @@
         "render",
         "render_native_text",
         "val"
+      ]
+    },
+    {
+      "caller": "python:role_rights_native",
+      "callee": "python:resource_limits",
+      "functions": [
+        "get"
       ]
     },
     {

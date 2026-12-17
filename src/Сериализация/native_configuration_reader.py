@@ -258,18 +258,23 @@ def retained_properties(documents,object_id,*,include_extension=False):
             or val(outer[0])!='1' or not isinstance(outer[1],list)):
         raise ValueError('Unsupported Configuration feature wrapper')
     props=outer[1]
+    registered_only = (include_extension and len(props) in (55,56) and isinstance(props[0],Atom)
+                       and (val(props[0]),len(props)) in {('62',55),('63',56)})
     common_size=0
     if len(props)==61 and isinstance(props[0],Atom) and val(props[0])=='68':
         common_size=9
-    elif include_extension and len(props)==60 and isinstance(props[0],Atom) and val(props[0])=='67':
-        common_size=31
-    if common_size:
+    elif len(props)==60 and isinstance(props[0],Atom) and val(props[0])=='67':
+        # Main configurations also use this envelope. Only extensions can have a long common block.
+        common_size=31 if include_extension else 9
+    if common_size or registered_only:
         wrapper=props[1]
         if (not isinstance(wrapper,list) or len(wrapper)!=2 or not isinstance(wrapper[0],Atom)
                 or val(wrapper[0])!='0' or not isinstance(wrapper[1],list)):
             raise ValueError('Invalid retained Configuration common wrapper')
         common=wrapper[1]
-        if common_size == 9:
+        if registered_only:
+            valid_layout = extension_registrations(common)
+        elif common_size == 9 or len(common) == 9:
             valid_layout = _legacy_common_layout(common, include_extension=include_extension)
         elif len(common)>5 and isinstance(common[5],Atom) and val(common[5])=='1':
             valid_layout = extension_registrations(common)

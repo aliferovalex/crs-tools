@@ -48,7 +48,7 @@ class FileExchangeTests(unittest.TestCase):
                         conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 2087878948\r\n\r\n')
                 except BaseException as error:errors.append(error)
             worker=threading.Thread(target=serve,daemon=True);worker.start()
-            with mock.patch.dict(os.environ,CRS_RPC_TRACE=str(trace)),self.assertRaisesRegex(ValueError,'RPC DevDepot_updateObjects: Response Content-Length 2087878948'):
+            with limits.scope(dict(message_bytes=256*1024*1024)),mock.patch.dict(os.environ,CRS_RPC_TRACE=str(trace)),self.assertRaisesRegex(ValueError,'RPC DevDepot_updateObjects: Response Content-Length 2087878948'):
                 exchange.receive('tcp://127.0.0.1:'+str(listener.getsockname()[1]),request,self.output)
             worker.join(5)
         self.assertEqual(errors,[]);self.assertFalse(self.output.exists())
@@ -257,13 +257,13 @@ class FileExchangeTests(unittest.TestCase):
 
     def test_policy_defaults_validation_and_scopes_do_not_leak(self):
         with mock.patch.dict(os.environ,{},clear=True):
-            self.assertEqual(limits.get('message_bytes'),256*1024*1024)
+            self.assertEqual(limits.get('message_bytes'),8*limits.GiB)
             for value in (True,0,-1,1.5,'32'):
                 with self.assertRaises(ValueError):limits.validate(dict(message_bytes=value))
             with self.assertRaises(ValueError):limits.validate(dict(unlimited=True))
             with self.assertRaises(ValueError):limits.parse('{"message_bytes":1,"message_bytes":2}')
             with limits.scope(dict(message_bytes=17)):self.assertEqual(limits.get('message_bytes'),17)
-            self.assertEqual(limits.get('message_bytes'),256*1024*1024)
+            self.assertEqual(limits.get('message_bytes'),8*limits.GiB)
             path=self.work/'limits.json';path.write_text('{"message_bytes":19}',encoding='utf-8')
             with mock.patch.dict(os.environ,CRS_LIMITS_FILE=str(path)):self.assertEqual(limits.get('message_bytes'),19)
 

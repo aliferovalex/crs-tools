@@ -10,6 +10,7 @@ import external_data
 import metadata_context
 import metadata_targets
 import native_metadata as s
+import resource_limits as limits
 import serialization_context as contexts
 import native_object_profiles
 import repository_metadata
@@ -70,7 +71,7 @@ class Catalog:
 
     def register(self,oid,body,features):
         matches=[row for row in self.targets.targets if row.object_id==oid]
-        if len(matches)!=1 or not isinstance(body,bytes) or len(body)>s.MAX_BYTES:raise ValueError('Invalid compiled reference body')
+        if len(matches)!=1 or not isinstance(body,bytes) or len(body)>limits.get('record_bytes'):raise ValueError('Invalid compiled reference body')
         self.compiled[oid]=Entry(matches[0],body,frozenset(features))
 
     def source_identity(self,identity):

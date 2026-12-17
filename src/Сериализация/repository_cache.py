@@ -269,7 +269,7 @@ def initial_service(root, records, platform):
 
 
 def depot_identifiers(text, *, include_root=True):
-    if len(text)>s.MAX_BYTES or '<!DOCTYPE' in text.upper():raise ValueError('Invalid repository information')
+    if len(text)>limits.get('record_bytes') or '<!DOCTYPE' in text.upper():raise ValueError('Invalid repository information')
     root=E.fromstring(text);q='{'+s.NS+'}'
     for node in root.iter():
         if node.tag in (q+'exc',q+'exception') and (node.text or '').strip():raise ValueError('Repository information failed')
