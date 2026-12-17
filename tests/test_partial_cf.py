@@ -47,6 +47,22 @@ class PartialFragmentTests(unittest.TestCase):
         review = dict(object_ids=[self.owner],fragment_records=names)
         return partial_cf.bind(self.source,self.target,self.data,self.state,review,self.route)
 
+    def test_nested_type_provider_uses_qualified_parent_and_preserves_simple_types(self):
+        import xml_namespaces
+        def row(parent, kind, name):
+            return dict(parent_id=parent, definition=dict(kind=kind, name=name))
+        objects = dict(left=row('root','ExternalDataSource','A'),right=row('root','ExternalDataSource','B'),
+                       table_a=row('left','Table','Items'),table_b=row('right','Table','Items'),
+                       catalog=row('root','Catalog','Products'))
+        data = dict(root_id='root',objects=objects)
+        xml = (f'<Types xmlns="{xml_namespaces.CORE}" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config">'
+               '<Type>cfg:ExternalDataSourceTableRef.B.Items</Type>'
+               '<Type>cfg:CatalogRef.Products</Type></Types>').encode()
+        self.assertEqual(partial_cf.xml_providers(data,[xml]),{'right','table_b','catalog'})
+        objects['duplicate'] = row('right','Table','Items')
+        with self.assertRaisesRegex(partial_cf.ProjectionError,'Ambiguous'):
+            partial_cf.xml_providers(data,[xml])
+
     def test_fragment_preserves_parent_reference_and_packed_context(self):
         self.assertTrue(partial_cf.eligible(self.data,self.owners,self.route))
         with patch.object(cf_records,'read_cf',side_effect=AssertionError('Full CF decoded')):

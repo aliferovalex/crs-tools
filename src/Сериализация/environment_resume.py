@@ -2,8 +2,6 @@
 from hashlib import sha256
 import json
 import re
-import subprocess
-import tempfile
 from xml.etree import ElementTree as ET
 
 import environment_snapshot as snapshot
@@ -34,44 +32,29 @@ def _inventory(git, tree, *, target=None, previous=None):
             continue
         entries.append((name, oid))
 
-    if not entries:
-        return files
-    cmd, env = git.command('cat-file', '--batch')
-    # Feed only IDs through the temporary file. The XML can be several GiB.
-    with tempfile.TemporaryFile() as batch:
-        batch.writelines(oid + b'\n' for _, oid in entries)
-        batch.seek(0)
-        with subprocess.Popen(cmd, env=env, stdin=batch, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL) as proc:
-            with proc.stdout as pipe:
-                for name, oid in entries:
-                    header = pipe.readline().split()
-                    if len(header) != 3 or header[:2] != [oid, b'blob']:
-                        raise ValueError('Missing saved XML blob')
-                    remaining = size = int(header[2])
-                    digest = sha256()
-                    output = None
-                    if target is not None:
-                        path = target / name
-                        path.parent.mkdir(parents=True, exist_ok=True)
-                        output = path.open('xb')
-                    try:
-                        while remaining > 0:
-                            chunk = pipe.read(min(remaining, 1024 * 1024))
-                            if not chunk:
-                                raise ValueError('Truncated saved XML blob')
-                            digest.update(chunk)
-                            if output:
-                                output.write(chunk)
-                            remaining -= len(chunk)
-                    finally:
-                        if output:
-                            output.close()
-                    if pipe.read(1) != b'\n':
-                        raise ValueError('Invalid saved XML blob')
-                    files[name] = dict(bytes=size, sha256=digest.hexdigest())
-                if pipe.read(1) or proc.wait():
-                    raise ValueError('Invalid saved XML tree')
+    def record(name, pipe, size):
+        remaining = size
+        digest = sha256()
+        output = None
+        if target is not None:
+            path = target / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            output = path.open('xb')
+        try:
+            while remaining:
+                chunk = pipe.read(min(remaining, 1024 * 1024))
+                if not chunk:
+                    raise ValueError('Truncated saved XML blob')
+                digest.update(chunk)
+                if output:
+                    output.write(chunk)
+                remaining -= len(chunk)
+        finally:
+            if output:
+                output.close()
+        files[name] = dict(bytes=size, sha256=digest.hexdigest())
+
+    git.read_blobs(entries, record)
     return files
 
 

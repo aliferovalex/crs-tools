@@ -534,7 +534,6 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_partial_predefined_links_use_a_verified_compiled_resource(self):
-        import sys
 
         import cf_records
         import partial_baseline
@@ -543,7 +542,6 @@ class PVRStandardTablesTests(unittest.TestCase):
         import repository_cache
         from test_partial_structure_preparation import packet_objects
         from test_repository_cache import snapshot
-        from test_agent_mcp import MCPTests,agent_cli,request,start
 
         model=self.linked_source()
         temporary=TemporaryDirectory()
@@ -612,36 +610,33 @@ class PVRStandardTablesTests(unittest.TestCase):
                 self.assertEqual(set(sent),{model.owner,model.root,constant} if structural else {model.owner})
                 self.assert_compiled_predefined(sent,model.owner,model.key,model.image[model.owner],native_target[model.key])
 
-        def read_repository(call,config):
-            self.assertEqual(call['action'],'partial.sources')
-            ids=set(call['params']['snapshot_ids'])
-            self.assertTrue({model.root,model.owner}<=ids)
+        packet=self.prepare_partial_resource(cache,basis,working,work/'agent',current,snapshots,
+            {model.root,model.owner},resource_cf=str(donor))
+        self.assertEqual(packet['plan']['supplied_resource_records'],[model.key])
+        self.assertTrue(packet['baseline_update_planned'])
+        self.assertEqual(repository_baseline.header(cache.directory)['baseline_id'],basis['baseline_id'])
+
+    def prepare_partial_resource(self,cache,basis,working,output,current,snapshots,required,**resources):
+        import agent_partial
+        import repository_baseline
+
+        def read(request):
+            ids=set(request['snapshot_ids'])
+            self.assertTrue(required<=ids<=snapshots.keys())
             return dict(current,snapshots={oid:snapshots[oid] for oid in ids})
 
-        def run(call):
-            checked=agent_cli.validate(call)
-            Path(checked['params']['output_directory']).mkdir()
-            config=dict(url='tcp://localhost:1542/fixture',repository='fixture',platform=model.platform,
-                        cache_directory=str(cache.directory),ibcmd=compiler['executable'],python=sys.executable)
-            result=agent_cli.backend(checked,config)
-            return dict(schema=1,ok=True,action=checked['action'],result=result)
-
-        harness=MCPTests()
-        self.addCleanup(harness.doCleanups)
-        server,output=harness.server(run)
-        with mock.patch.object(agent_cli,'python_repository_backend',side_effect=read_repository) as reader:
-            start(server)
-            server.receive(request('tools/call',2,name='crs_changes_prepare',
-                arguments=dict(profile='fixture',directory=str(working),output_directory=str(work/'mcp'),
-                               resource_cf=str(donor))))
-            server.pool.shutdown(wait=True)
-            self.assertEqual(reader.call_count,1)
-        response=harness.messages(output)[-1]['result']['structuredContent']
-        self.assertTrue(response['ok'],response)
-        self.assertEqual(response['result']['plan']['supplied_resource_records'],[model.key])
-        self.assertTrue(response['result']['baseline_update_planned'])
-        self.assertFalse(response['result']['committed'])
-        self.assertEqual(repository_baseline.header(cache.directory)['baseline_id'],basis['baseline_id'])
+        output.mkdir()
+        config=dict(url='tcp://localhost:1542/fixture',repository='fixture',platform=current['platform'],
+                    cache_directory=str(cache.directory),ibcmd=os.environ['CRS_IBCMD_TEST_EXE'],python=sys.executable)
+        active=repository_baseline.read(cache.directory)
+        self.assertEqual(active['baseline_id'],basis['baseline_id'])
+        reader=mock.Mock(side_effect=read)
+        result=agent_partial.prepare(dict(directory=str(working),output_directory=str(output),**resources),
+                                     config,active,reader)
+        reader.assert_called_once()
+        self.assertEqual(result['baseline_id'],basis['baseline_id'])
+        self.assertFalse(result['captured'] or result['committed'])
+        return result
 
     def complete_model(self,origin):
         import repository_baseline
@@ -722,8 +717,9 @@ class PVRStandardTablesTests(unittest.TestCase):
         repository.session.alias='fixture'
         repository.repository_id.return_value=state['repository_id']
         repository.context_graph.return_value=origin.context
-        repository.descriptions.return_value={}
-        repository.cache_snapshots.return_value={}
+        archive=repository.work/'source.bin'
+        model.cache.source(dict(state,context=origin.context,snapshot_ids=[],storage_output=str(archive)))
+        repository.version_storage.return_value=archive
         options=dict(url='tcp://localhost:1542/fixture',repository='fixture',platform=origin.platform,
                      username='reader',password_env='CRS_RESOURCE_FIXTURE_PASSWORD',cache_directory=str(model.cache.directory),
                      ibcmd=model.executable,python=sys.executable)
@@ -748,6 +744,8 @@ class PVRStandardTablesTests(unittest.TestCase):
         reply=harness.messages(output)[-1]['result']['structuredContent']
         self.assertTrue(reply['ok'],reply)
         result=reply['result']
+        repository.version_storage.assert_called_once_with(state['repository_version'])
+        self.assertFalse(result['captured'])
         self.assertEqual(result['plan']['supplied_resource_records'],[origin.key])
         prepared=dict(data=base64.b64encode(Path(result['packet_file']).read_bytes()))
         self.assertEqual(packet_objects(prepared)[origin.owner][2],{origin.key:raw})
@@ -779,7 +777,6 @@ class PVRStandardTablesTests(unittest.TestCase):
         import repository_cache
         from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
         from test_repository_cache import context,snapshot
-        from test_agent_mcp import MCPTests,agent_cli,request,start
 
         target=self.linked_source()
         owner,key,root=target.owner,target.key,target.root
@@ -877,38 +874,13 @@ class PVRStandardTablesTests(unittest.TestCase):
             snapshots={oid:snapshot(oid,row,source.image[oid],
                 {s.val(name):source.image[s.val(name)] for name in row[0][11][1::2]}) for oid,row in source.objects.items()}
 
-            def read_repository(call,config):
-                self.assertEqual(call['action'],'partial.sources')
-                ids=set(call['params']['snapshot_ids'])
-                self.assertTrue({root,provider}<=ids)
-                self.assertNotIn(owner,ids)
-                return dict(repository_id=state['repository_id'],repository='fixture',platform=source.platform,
-                    repository_version=state['repository_version'],repository_version_after=state['repository_version'],
-                    context=source.context,snapshots={oid:snapshots[oid] for oid in ids})
-
-            def run(call):
-                checked=agent_cli.validate(call)
-                Path(checked['params']['output_directory']).mkdir()
-                config=dict(url='tcp://localhost:1542/fixture',repository='fixture',platform=source.platform,
-                            cache_directory=str(cache.directory),ibcmd=compiler['executable'],python=sys.executable)
-                return dict(schema=1,ok=True,action=checked['action'],result=agent_cli.backend(checked,config))
-
+            current=dict(repository_id=state['repository_id'],repository='fixture',platform=source.platform,
+                         repository_version=state['repository_version'],repository_version_after=state['repository_version'],
+                         context=source.context)
             for supplied in (True,False):
-                mcp=MCPTests()
-                self.addCleanup(mcp.doCleanups)
-                server,output=mcp.server(run)
                 resources=dict(resource_cf=str(donor)) if supplied else {}
-                with mock.patch.object(agent_cli,'python_repository_backend',side_effect=read_repository) as reader:
-                    start(server)
-                    server.receive(request('tools/call',2,name='crs_changes_prepare',
-                        arguments=dict(profile='fixture',directory=str(working),output_directory=str(work/f'mcp-{supplied}'),**resources)))
-                    server.pool.shutdown(wait=True)
-                    self.assertEqual(reader.call_count,1)
-                result=mcp.messages(output)[-1]['result']['structuredContent']
-                self.assertTrue(result['ok'],result)
-                packet=result['result']
-                self.assertEqual(packet['baseline_id'],basis['baseline_id'])
-                self.assertFalse(packet['committed'])
+                packet=self.prepare_partial_resource(cache,basis,working,work/f'agent-{supplied}',current,
+                                                     snapshots,{root,provider},**resources)
                 packet_file=Path(packet['packet_file'])
                 manifest=commit_artifacts.artifact(packet_file.parent)['packet']
                 verify(dict(manifest,data=base64.b64encode(packet_file.read_bytes())),packet['plan'],supplied=supplied)

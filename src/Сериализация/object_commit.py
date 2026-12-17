@@ -760,8 +760,7 @@ def fragment_records(source_objects,before):
         for name,value in {key:versions['local'],**versions['externals']}.items():
             if name in stamps and stamps[name]!=value:raise ValueError('Conflicting addressed source version stamp')
             stamps[name]=value
-    members['versions']=native.text_bytes([[native.atom(1),native.atom(len(stamps))]+[
-        atom for key,value in sorted(stamps.items()) for atom in (native.atom(key,True),native.atom(value))]])
+    members['versions'] = repository_cache.version_bytes(stamps)
     return members
 
 

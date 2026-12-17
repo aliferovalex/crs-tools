@@ -1,10 +1,34 @@
 {
   "modules": {
+    "python:agent_bootstrap": {
+      "name": "agent_bootstrap",
+      "language": "Python",
+      "path": "src/agent_bootstrap.py",
+      "purpose": "Готовит согласованные среды через штатную синхронизацию, проверяет чтение и компактную задачу."
+    },
     "python:agent_cli": {
       "name": "agent_cli",
       "language": "Python",
       "path": "src/agent_cli.py",
       "purpose": "Проверка JSON и профилей. Чтение, подготовка, помещение и управление пользователями через Python."
+    },
+    "python:agent_config": {
+      "name": "agent_config",
+      "language": "Python",
+      "path": "src/agent_config.py",
+      "purpose": "Единые правила JSON, разрешения путей и проверки привязки профилей к среде."
+    },
+    "python:agent_contract": {
+      "name": "agent_contract",
+      "language": "Python",
+      "path": "src/agent_contract.py",
+      "purpose": "Общий каталог действий CLI и MCP, допустимые параметры и отдельные допуски на запись."
+    },
+    "python:agent_doctor": {
+      "name": "agent_doctor",
+      "language": "Python",
+      "path": "src/agent_doctor.py",
+      "purpose": "Проверяет зависимости, место, настройки и доступ к 1С, исключает секреты из отчёта."
     },
     "python:agent_environment": {
       "name": "agent_environment",
@@ -76,7 +100,7 @@
       "name": "agent_partial",
       "language": "Python",
       "path": "src/agent_partial.py",
-      "purpose": "Общий changes.prepare для связанной частичной рабочей папки: локальная компиляция, адресные снимки без захвата, неизменность файлов, запечатанный пакет, diff и квитанция продвижения основы с явной политикой рабочих файлов."
+      "purpose": "Проверяет временную частичную проекцию адресной подготовки, компиляцию, снимки, неизменность файлов, пакет и diff."
     },
     "python:agent_preparation": {
       "name": "agent_preparation",
@@ -96,6 +120,12 @@
       "path": "src/agent_reports.py",
       "purpose": "Полный файловый diff и обзор подготовки. Большие результаты CLI/MCP возвращают краткий итог и путь с SHA-256 к полному файлу."
     },
+    "python:agent_setup": {
+      "name": "agent_setup",
+      "language": "Python",
+      "path": "src/agent_setup.py",
+      "purpose": "Добавляет недостающие настройки профилей и клиента MCP, проверяет сервер через stdio."
+    },
     "python:agent_sync": {
       "name": "agent_sync",
       "language": "Python",
@@ -106,13 +136,19 @@
       "name": "agent_task_changes",
       "language": "Python",
       "path": "src/agent_task_changes.py",
-      "purpose": "Сверяет изменения задачи с зеркалом и передаёт один проверенный компонент штатной подготовке без захвата."
+      "purpose": "Сверяет правки задачи с выборкой исходных версий Git, проверяет удаления и переименования поддеревьев CF и передаёт один компонент штатной подготовке без захвата."
     },
     "python:agent_task_merge": {
       "name": "agent_task_merge",
       "language": "Python",
       "path": "src/agent_task_merge.py",
       "purpose": "Сопоставляет коммит, индекс и рабочие файлы задачи с изменениями из зеркала. Выбирает способ слияния BSL и XML и применяет результат через Git."
+    },
+    "python:agent_transfer": {
+      "name": "agent_transfer",
+      "language": "Python",
+      "path": "src/agent_transfer.py",
+      "purpose": "Отбирает помещения автора и переносит подтверждённые правки по порядку в отдельную задачу другой среды."
     },
     "python:agent_users": {
       "name": "agent_users",
@@ -130,7 +166,13 @@
       "name": "agent_workspace",
       "language": "Python",
       "path": "src/agent_workspace.py",
-      "purpose": "Локальные workspace.conflicts/resolve: проверка привязки подготовленного пакета к профилю и кэшу, без транспорта и компилятора."
+      "purpose": "Проверяет привязку старой квитанции к профилю и кэшу при автономном восстановлении."
+    },
+    "python:agent_workspace_export": {
+      "name": "agent_workspace_export",
+      "language": "Python",
+      "path": "src/agent_workspace_export.py",
+      "purpose": "Собирает полные CF и CFE по проверенной разнице задачи и проверяет применимость расширений в изолированной базе."
     },
     "python:agent_workspace_status": {
       "name": "agent_workspace_status",
@@ -142,7 +184,7 @@
       "name": "agent_worktree",
       "language": "Python",
       "path": "src/agent_worktree.py",
-      "purpose": "Управляет компактными рабочими копиями задач, входами и стартовыми коммитами. Проверяет изоляцию, версии и конфликты путей."
+      "purpose": "Создаёт ветку и привязывает компактную копию к стартовому коммиту одной транзакцией Git. Проверяет изоляцию, версии и конфликты путей."
     },
     "python:agent_xml_merge": {
       "name": "agent_xml_merge",
@@ -214,7 +256,7 @@
       "name": "cf_container",
       "language": "Python",
       "path": "src/Сериализация/cf_container.py",
-      "purpose": "Читает и записывает блоки контейнеров Format15 и Format16. Адаптированный MIT-код без внешних Python-зависимостей."
+      "purpose": "Читает и записывает блоки Format15 и Format16. Передаёт имена, исходные описания и позиции данных за один проход. Адаптированный MIT-код без внешних Python-зависимостей."
     },
     "python:cf_integrity": {
       "name": "cf_integrity",
@@ -478,7 +520,7 @@
       "name": "export_xml",
       "language": "Python",
       "path": "src/Сериализация/export_xml.py",
-      "purpose": "Чтение и проверка XML: export_xml."
+      "purpose": "Проверяет декларацию объекта XML и извлекает класс, UUID и имя."
     },
     "python:extension_adopted_type": {
       "name": "extension_adopted_type",
@@ -557,6 +599,12 @@
       "language": "Python",
       "path": "src/Сериализация/extension_member_types.py",
       "purpose": "Находит заимствованные реквизиты и колонки внутри владельца, применяет скомпилированный Type и сверяет поля вне проверенного изменения."
+    },
+    "python:extension_module_delta": {
+      "name": "extension_module_delta",
+      "language": "Python",
+      "path": "src/Сериализация/extension_module_delta.py",
+      "purpose": "Проверяет адресные снимки двух версий расширения и обновляет модули и опись выгрузки в Git."
     },
     "python:extension_predefined": {
       "name": "extension_predefined",
@@ -719,6 +767,12 @@
       "language": "Python",
       "path": "src/Сериализация/frozen_inputs.py",
       "purpose": "Проверяет относительный путь, принадлежность исходному каталогу, размер и SHA-256 файла по снимку. Работает независимо от компилятора."
+    },
+    "python:generation_retention": {
+      "name": "generation_retention",
+      "language": "Python",
+      "path": "src/Сериализация/generation_retention.py",
+      "purpose": "Оценивает объём файлов и общих блоков SQLite без удаления. После успешного обновления Git-среды сверяет привязки и освобождает устаревшие локальные индексы без CF. При сбое продолжает очистку на следующем запуске."
     },
     "python:git_baseline": {
       "name": "git_baseline",
@@ -1258,7 +1312,7 @@
       "name": "preparation_journal",
       "language": "Python",
       "path": "src/Сериализация/preparation_journal.py",
-      "purpose": "Журнал составной подготовки: атомарное состояние, владение процессом, блокировка записи, неизменяемый пакет и явное восстановление без повторной отправки."
+      "purpose": "Журнал составной подготовки, владение процессом, неизменяемый пакет и восстановление без повторной отправки. Межпроцессная блокировка записи журнала и операций задачи."
     },
     "python:prepared_locks": {
       "name": "prepared_locks",
@@ -1374,11 +1428,17 @@
       "path": "src/Сериализация/retained_form_attributes.py",
       "purpose": "Компилирует таблицу реквизитов из полного адресного Form.xml с неизменёнными визуальными элементами. Сверяет ID, имена и сохранённые реквизиты. Возвращает исходный макет с новыми реквизитами и модулем из результата ibcmd-rs."
     },
+    "python:rlm_delta": {
+      "name": "rlm_delta",
+      "language": "Python",
+      "path": "src/Сериализация/rlm_delta.py",
+      "purpose": "Под блокировкой RLM обновляет индекс по проверенным путям или только перехваты расширений и сверяет итоговую привязку."
+    },
     "python:rlm_workspace": {
       "name": "rlm_workspace",
       "language": "Python",
       "path": "src/Сериализация/rlm_workspace.py",
-      "purpose": "Обновляет исходники и индекс RLM, проверяет состав модулей и связывает индекс с коммитом среды и деревом основной конфигурации."
+      "purpose": "Обновляет исходники и индекс RLM, проверяет состав модулей и связывает индекс с коммитом среды и деревьями основной конфигурации и расширений."
     },
     "python:role_name_projection": {
       "name": "role_name_projection",
@@ -1482,6 +1542,12 @@
       "path": "src/Сериализация/task_template_export.py",
       "purpose": "Восстанавливает коллекцию макетов задачи после выгрузки временной декларации через ibcmd-rs."
     },
+    "python:tool_version": {
+      "name": "tool_version",
+      "language": "Python",
+      "path": "src/Сериализация/tool_version.py",
+      "purpose": "Проверяет имя и минимальную стабильную версию индексатора RLM и компилятора ibcmd-rs по выводу настроенной программы."
+    },
     "python:type_name_projection": {
       "name": "type_name_projection",
       "language": "Python",
@@ -1506,6 +1572,12 @@
       "path": "src/Сериализация/workspace_recovery.py",
       "purpose": "Снимки base/local/incoming и выбор целых файлов при конфликте частичной основы; проверка SHA256, неизменности кэша и активной основы, восстановление после прерывания без повторного помещения."
     },
+    "python:workspace_timing": {
+      "name": "workspace_timing",
+      "language": "Python",
+      "path": "src/Сериализация/workspace_timing.py",
+      "purpose": "Измеряет собственное время этапов workspace.init в пределах одного запроса."
+    },
     "python:xml_compare": {
       "name": "xml_compare",
       "language": "Python",
@@ -1516,7 +1588,7 @@
       "name": "xml_git",
       "language": "Python",
       "path": "src/Сериализация/xml_git.py",
-      "purpose": "XML-проект Git: коммит каждой полученной версии хранилища в настраиваемой source_branch, трёхстороннее слияние и отдельные рабочие копии без изменения входных папок."
+      "purpose": "Записывает версии XML в выбранную ветку Git, читает наборы файлов по идентификаторам одной командой, выполняет трёхстороннее слияние в отдельных копиях."
     },
     "python:xml_metadata_references": {
       "name": "xml_metadata_references",
@@ -1558,7 +1630,7 @@
       "name": "crs",
       "language": "Python",
       "path": "tools/crs.py",
-      "purpose": "Точка запуска JSON CLI из любой рабочей папки."
+      "purpose": "Точка запуска JSON CLI и локальной диагностики из любой рабочей папки."
     },
     "python:crs_mcp": {
       "name": "crs_mcp",
@@ -2885,6 +2957,13 @@
     },
     {
       "module": "python:object_bootstrap",
+      "function": "Context.load_selected",
+      "signature": "Context.load_selected(self, selection)",
+      "inputs": "UUID владельцев с перечнями потоков и лимит размера порции",
+      "outputs": "Загружает недостающие снимки. При делении группы потоки одного владельца запрашиваются вместе"
+    },
+    {
+      "module": "python:object_bootstrap",
       "function": "Context.load_bodies",
       "signature": "Context.load_bodies(self, keys)",
       "inputs": "Известные UUID и лимит read_context_bodies",
@@ -4167,7 +4246,7 @@
     {
       "module": "python:commit_artifacts",
       "function": "validate_packet_metadata",
-      "signature": "validate_packet_metadata(directory, packet, work_directory)",
+      "signature": "validate_packet_metadata(directory, packet, work_directory, *, consume=None)",
       "inputs": "Каталог пакета, целевые дескрипторы, состав операций и доказательства содержимого",
       "outputs": "Сверяет заголовки, тела, записываемые потоки и целевой граф. Возвращает записи, для которых нужно подтвердить исходную ревизию."
     },
@@ -4335,7 +4414,7 @@
     {
       "module": "python:workspace_index",
       "function": "store",
-      "signature": "store(path, data, *, descriptors=None, previous=None, removed=())",
+      "signature": "store(path, data, *, descriptors=None, previous=None, removed=(), inline=False)",
       "inputs": "Путь ссылки поколения и словари индекса",
       "outputs": "Проверяемая ссылка на снимок SQLite с общими блоками записей"
     },
@@ -5523,6 +5602,27 @@
       "outputs": "Объединённые байты BSL или конфликт пересекающихся строк"
     },
     {
+      "module": "python:configuration_export",
+      "function": "bind_companions",
+      "signature": "bind_companions(objects, companions, *, root=None)",
+      "inputs": "Проверенные декларации и список связанных файлов",
+      "outputs": "Каждый файл отнесён к ближайшей декларации. При переименовании владельца макет формы остаётся у формы"
+    },
+    {
+      "module": "python:agent_workspace_export",
+      "function": "run",
+      "signature": "run(config, params, sync, invoke)",
+      "inputs": "Задача, отпечаток разницы, компоненты и каталог",
+      "outputs": "Проверенные файлы CF и CFE, версии основ и контрольные суммы"
+    },
+    {
+      "module": "python:agent_transfer",
+      "function": "run",
+      "signature": "run(config, params, sync, fetch)",
+      "inputs": "Исходная среда, автор, интервал, задача получателя",
+      "outputs": "Выбранные версии, конфликты, разница и при применении рабочая копия задачи"
+    },
+    {
       "module": "python:agent_task_changes",
       "function": "compare",
       "signature": "compare(config, params, sync)",
@@ -5532,9 +5632,16 @@
     {
       "module": "python:agent_task_changes",
       "function": "prepare",
-      "signature": "prepare(config, params, sync, invoke)",
+      "signature": "prepare(config, params, sync, invoke, *, reviewed=None, verify=None)",
       "inputs": "Задача, хеш просмотра, компонент и новый выходной каталог",
       "outputs": "Проверенный локальный пакет и профиль для плана или отчёт без изменений"
+    },
+    {
+      "module": "python:agent_environment",
+      "function": "bootstrap_selection",
+      "signature": "bootstrap_selection(path, document, components)",
+      "inputs": "Конфиг проекта и согласованные списки расширений по средам",
+      "outputs": "Одинаковый состав для doctor и workspace bootstrap. Ошибка до запуска подключения, если список расходится с реестром"
     },
     {
       "module": "python:agent_environment",
@@ -5594,6 +5701,13 @@
     },
     {
       "module": "python:extension_refresh",
+      "function": "from_archive",
+      "signature": "from_archive(repository, output, binding, storage, *, expected_root=None, compiler_scope=False)",
+      "inputs": "Проверяемый архив ревизии 6, привязка версии и ожидаемый корень",
+      "outputs": "Исходный CFE с проверенными записями для подготовки задачи или обновления среды"
+    },
+    {
+      "module": "python:extension_refresh",
       "function": "refresh",
       "signature": "refresh(repository, source, output, *, source_archive=None, expected=None)",
       "inputs": "Хранилище расширения, необязательный исходный CFE, новый выходной файл и ожидаемая версия",
@@ -5608,8 +5722,15 @@
     },
     {
       "module": "python:environment_snapshot",
+      "function": "removal_digest",
+      "signature": "removal_digest(before, after, removed)",
+      "inputs": "Исходный и целевой компоненты CF, удалённые пути проверенной дельты",
+      "outputs": "SHA-256 перехода. При несовпадении публикация частичного дерева останавливается"
+    },
+    {
+      "module": "python:environment_snapshot",
       "function": "publish",
-      "signature": "publish(git, environment, sources, *, expected, confirmed_deletions=(), stage=import_tree, recheck=None)",
+      "signature": "publish(git, environment, sources, *, expected, removal_sha256=None, stage=import_tree, recheck=None)",
       "inputs": "Проверенные деревья компонентов, ожидаемый коммит и повторная сверка источников",
       "outputs": "При добавлении расширения прежнее дерево src/cf сохраняется. Ветка storage/demo получает один новый коммит, если проверки пройдены"
     },
@@ -5754,6 +5875,20 @@
       "outputs": "Актуальные описания и состояния в одной версии хранилища для последующей адресной проверки владельца и отметки"
     },
     {
+      "module": "python:native_metadata",
+      "function": "snapshot_storage",
+      "signature": "snapshot_storage(oid, metadata, body, streams)",
+      "inputs": "UUID, нативный заголовок, упакованные тело и потоки",
+      "outputs": "Одиночный снимок для одного владельца из SQLite или общей порции без пересжатия"
+    },
+    {
+      "module": "python:repository_objects",
+      "function": "RepositoryObjects.sources",
+      "signature": "RepositoryObjects.sources(self, params)",
+      "inputs": "Версия графа, UUID двух независимых объектов и имена требуемых потоков",
+      "outputs": "Одиночные снимки по UUID. Два тела читаются вместе, отдельный запрос потоков включает только их владельцев"
+    },
+    {
       "module": "python:repository_objects",
       "function": "RepositoryObjects.readback_snapshots",
       "signature": "RepositoryObjects.readback_snapshots(self, descriptions, version, streams)",
@@ -5838,9 +5973,58 @@
       "outputs": "JSON CLI в structuredContent и content; ошибки CLI → isError, неизвестный результат записи → outcome_unknown"
     },
     {
+      "module": "python:agent_bootstrap",
+      "function": "bootstrap",
+      "signature": "bootstrap(path, components, *, allow_partial=False)",
+      "inputs": "Путь к настройкам, карта сред со списками расширений, разрешение частичной основы",
+      "outputs": "Результат по средам с коммитом, состоянием индекса и этапом остановки"
+    },
+    {
+      "module": "python:agent_config",
+      "function": "rlm_settings",
+      "signature": "rlm_settings(document, profile)",
+      "inputs": "Документ конфигурации и профиль с включённым RLM",
+      "outputs": "Явный путь индекса или общий каталог рядом с зеркалом. Относительные пути разрешаются от файла настроек"
+    },
+    {
+      "module": "python:agent_config",
+      "function": "rlm_timeout",
+      "signature": "rlm_timeout(settings)",
+      "inputs": "Настройки индексатора в профиле основной конфигурации",
+      "outputs": "Время для RLM в секундах. CLI, MCP и установщик используют один диапазон и значение по умолчанию"
+    },
+    {
+      "module": "python:agent_setup",
+      "function": "setup",
+      "signature": "setup(path, client_path, client, profile, *, source=None, workspace=None, rlm_command=None, offline=False)",
+      "inputs": "Настройки проекта и клиента, профиль, опции проверки",
+      "outputs": "Изменённые настройки, проверка сервера, статус проверки клиента"
+    },
+    {
+      "module": "python:repository_user_rpc",
+      "function": "current_user",
+      "signature": "current_user(session)",
+      "inputs": "Текущий сеанс",
+      "outputs": "UUID действующего пользователя и числовые права без чтения списка"
+    },
+    {
+      "module": "python:agent_contract",
+      "function": "operations",
+      "signature": "operations(allow_user_writes=False, allow_configuration_writes=False)",
+      "inputs": "Допуски к записи пользователей и конфигурации",
+      "outputs": "Действия с описанием, схемой, обязательными полями и признаком чтения"
+    },
+    {
+      "module": "python:agent_doctor",
+      "function": "diagnose",
+      "signature": "diagnose(path, *, profiles=(), components=None, mode='native', offline=False, minimum_free=0)",
+      "inputs": "Настройки проекта, профили или список сред, режим, выбор сети и минимум места",
+      "outputs": "Состояние локальных проверок и подключений, причины и действия"
+    },
+    {
       "module": "python:agent_cli",
       "function": "main",
-      "signature": "main(argv=None)",
+      "signature": "main(argv=None, *, recovery=False)",
       "inputs": "CONFIG и один UTF-8 JSON-запрос: чтение, подготовка, план или одобренная запись",
       "outputs": "Один JSON в stdout, exit code 0/1; запись конфигурации только changes.commit с хешем плана и execute=true"
     },
@@ -6999,6 +7183,46 @@
       "callee": "python:xml_compare"
     },
     {
+      "caller": "python:agent_bootstrap",
+      "callee": "python:agent_cli"
+    },
+    {
+      "caller": "python:agent_bootstrap",
+      "callee": "python:agent_config"
+    },
+    {
+      "caller": "python:agent_bootstrap",
+      "callee": "python:agent_environment"
+    },
+    {
+      "caller": "python:agent_bootstrap",
+      "callee": "python:agent_sync"
+    },
+    {
+      "caller": "python:agent_bootstrap",
+      "callee": "python:agent_worktree"
+    },
+    {
+      "caller": "python:agent_bootstrap",
+      "callee": "python:export_xml"
+    },
+    {
+      "caller": "python:agent_bootstrap",
+      "callee": "python:git_baseline"
+    },
+    {
+      "caller": "python:agent_bootstrap",
+      "callee": "python:xml_git"
+    },
+    {
+      "caller": "python:agent_cli",
+      "callee": "python:agent_config"
+    },
+    {
+      "caller": "python:agent_cli",
+      "callee": "python:agent_contract"
+    },
+    {
       "caller": "python:agent_cli",
       "callee": "python:agent_environment"
     },
@@ -7017,10 +7241,6 @@
     {
       "caller": "python:agent_cli",
       "callee": "python:agent_object"
-    },
-    {
-      "caller": "python:agent_cli",
-      "callee": "python:agent_partial"
     },
     {
       "caller": "python:agent_cli",
@@ -7044,6 +7264,10 @@
     },
     {
       "caller": "python:agent_cli",
+      "callee": "python:agent_transfer"
+    },
+    {
+      "caller": "python:agent_cli",
       "callee": "python:agent_users"
     },
     {
@@ -7053,6 +7277,10 @@
     {
       "caller": "python:agent_cli",
       "callee": "python:agent_workspace"
+    },
+    {
+      "caller": "python:agent_cli",
+      "callee": "python:agent_workspace_export"
     },
     {
       "caller": "python:agent_cli",
@@ -7084,10 +7312,6 @@
     },
     {
       "caller": "python:agent_cli",
-      "callee": "python:environment_sources"
-    },
-    {
-      "caller": "python:agent_cli",
       "callee": "python:extension_refresh"
     },
     {
@@ -7105,10 +7329,6 @@
     {
       "caller": "python:agent_cli",
       "callee": "python:object_bootstrap"
-    },
-    {
-      "caller": "python:agent_cli",
-      "callee": "python:partial_baseline"
     },
     {
       "caller": "python:agent_cli",
@@ -7149,6 +7369,70 @@
     {
       "caller": "python:agent_cli",
       "callee": "python:shared_native"
+    },
+    {
+      "caller": "python:agent_cli",
+      "callee": "python:workspace_timing"
+    },
+    {
+      "caller": "python:agent_config",
+      "callee": "python:agent_environment"
+    },
+    {
+      "caller": "python:agent_config",
+      "callee": "python:environment_sources"
+    },
+    {
+      "caller": "python:agent_config",
+      "callee": "python:repository_connection"
+    },
+    {
+      "caller": "python:agent_config",
+      "callee": "python:resource_limits"
+    },
+    {
+      "caller": "python:agent_contract",
+      "callee": "python:agent_labels"
+    },
+    {
+      "caller": "python:agent_contract",
+      "callee": "python:agent_queries"
+    },
+    {
+      "caller": "python:agent_doctor",
+      "callee": "python:agent_cli"
+    },
+    {
+      "caller": "python:agent_doctor",
+      "callee": "python:agent_config"
+    },
+    {
+      "caller": "python:agent_doctor",
+      "callee": "python:agent_environment"
+    },
+    {
+      "caller": "python:agent_doctor",
+      "callee": "python:agent_sync"
+    },
+    {
+      "caller": "python:agent_doctor",
+      "callee": "python:ibcmd_runtime"
+    },
+    {
+      "caller": "python:agent_doctor",
+      "callee": "python:rlm_workspace"
+    },
+    {
+      "caller": "python:agent_doctor",
+      "callee": "python:tool_version"
+    },
+    {
+      "caller": "python:agent_doctor",
+      "callee": "python:xml_git"
+    },
+    {
+      "caller": "python:agent_environment",
+      "callee": "python:agent_config"
     },
     {
       "caller": "python:agent_environment",
@@ -7340,10 +7624,6 @@
     },
     {
       "caller": "python:agent_indexed",
-      "callee": "python:repository_baseline"
-    },
-    {
-      "caller": "python:agent_indexed",
       "callee": "python:repository_cache"
     },
     {
@@ -7368,11 +7648,11 @@
     },
     {
       "caller": "python:agent_mcp",
-      "callee": "python:agent_labels"
+      "callee": "python:agent_config"
     },
     {
       "caller": "python:agent_mcp",
-      "callee": "python:agent_queries"
+      "callee": "python:agent_contract"
     },
     {
       "caller": "python:agent_object",
@@ -7572,6 +7852,10 @@
     },
     {
       "caller": "python:agent_preparation",
+      "callee": "python:extension_refresh"
+    },
+    {
+      "caller": "python:agent_preparation",
       "callee": "python:extension_resource_relations"
     },
     {
@@ -7616,10 +7900,6 @@
     },
     {
       "caller": "python:agent_preparation",
-      "callee": "python:repository_baseline"
-    },
-    {
-      "caller": "python:agent_preparation",
       "callee": "python:repository_cache"
     },
     {
@@ -7629,6 +7909,10 @@
     {
       "caller": "python:agent_preparation",
       "callee": "python:repository_objects"
+    },
+    {
+      "caller": "python:agent_preparation",
+      "callee": "python:resource_limits"
     },
     {
       "caller": "python:agent_preparation",
@@ -7703,6 +7987,26 @@
       "callee": "python:resource_limits"
     },
     {
+      "caller": "python:agent_setup",
+      "callee": "python:agent_cli"
+    },
+    {
+      "caller": "python:agent_setup",
+      "callee": "python:agent_config"
+    },
+    {
+      "caller": "python:agent_setup",
+      "callee": "python:agent_environment"
+    },
+    {
+      "caller": "python:agent_setup",
+      "callee": "python:agent_mcp"
+    },
+    {
+      "caller": "python:agent_setup",
+      "callee": "python:native_storage_file"
+    },
+    {
       "caller": "python:agent_sync",
       "callee": "python:agent_environment"
     },
@@ -7724,6 +8028,10 @@
     },
     {
       "caller": "python:agent_sync",
+      "callee": "python:generation_retention"
+    },
+    {
+      "caller": "python:agent_sync",
       "callee": "python:repository_baseline"
     },
     {
@@ -7741,6 +8049,14 @@
     {
       "caller": "python:agent_sync",
       "callee": "python:rlm_workspace"
+    },
+    {
+      "caller": "python:agent_sync",
+      "callee": "python:shared_native"
+    },
+    {
+      "caller": "python:agent_sync",
+      "callee": "python:workspace_timing"
     },
     {
       "caller": "python:agent_sync",
@@ -7768,6 +8084,10 @@
     },
     {
       "caller": "python:agent_task_changes",
+      "callee": "python:configuration_export"
+    },
+    {
+      "caller": "python:agent_task_changes",
       "callee": "python:environment_snapshot"
     },
     {
@@ -7776,11 +8096,19 @@
     },
     {
       "caller": "python:agent_task_changes",
+      "callee": "python:export_xml"
+    },
+    {
+      "caller": "python:agent_task_changes",
       "callee": "python:native_streams"
     },
     {
       "caller": "python:agent_task_changes",
       "callee": "python:object_changes"
+    },
+    {
+      "caller": "python:agent_task_changes",
+      "callee": "python:partial_structure"
     },
     {
       "caller": "python:agent_task_merge",
@@ -7793,6 +8121,82 @@
     {
       "caller": "python:agent_task_merge",
       "callee": "python:environment_snapshot"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:agent_environment"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:agent_queries"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:agent_reports"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:agent_task_changes"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:agent_task_merge"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:agent_worktree"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:configuration_export"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:environment_snapshot"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:git_baseline"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:ibcmd_runtime"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:metadata_identifiers"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:metadata_structure"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:module_commit"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:native_metadata"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:native_streams"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:object_changes"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:partial_baseline"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:partial_delta"
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:repository_history"
     },
     {
       "caller": "python:agent_users",
@@ -7815,6 +8219,54 @@
       "callee": "python:workspace_recovery"
     },
     {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:agent_config"
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:agent_task_changes"
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:agent_worktree"
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:commit_artifacts"
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:environment_export"
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:extension_image"
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:native_metadata"
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:repository_cache"
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:repository_metadata"
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:resource_limits"
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:shared_native"
+    },
+    {
+      "caller": "python:agent_workspace_status",
+      "callee": "python:agent_config"
+    },
+    {
       "caller": "python:agent_workspace_status",
       "callee": "python:agent_environment"
     },
@@ -7824,7 +8276,19 @@
     },
     {
       "caller": "python:agent_workspace_status",
+      "callee": "python:environment_sources"
+    },
+    {
+      "caller": "python:agent_workspace_status",
+      "callee": "python:generation_retention"
+    },
+    {
+      "caller": "python:agent_workspace_status",
       "callee": "python:repository_baseline"
+    },
+    {
+      "caller": "python:agent_workspace_status",
+      "callee": "python:shared_native"
     },
     {
       "caller": "python:agent_worktree",
@@ -7841,6 +8305,10 @@
     {
       "caller": "python:agent_worktree",
       "callee": "python:partial_snapshot"
+    },
+    {
+      "caller": "python:agent_worktree",
+      "callee": "python:preparation_journal"
     },
     {
       "caller": "python:agent_worktree",
@@ -8283,6 +8751,10 @@
       "callee": "python:repository_cache"
     },
     {
+      "caller": "python:cf_retention",
+      "callee": "python:shared_native"
+    },
+    {
       "caller": "python:characteristic_type_fill_export",
       "callee": "python:compiled_graph"
     },
@@ -8619,6 +9091,10 @@
       "callee": "python:repository_locks"
     },
     {
+      "caller": "python:commit_execution",
+      "callee": "python:repository_user_rpc"
+    },
+    {
       "caller": "python:commit_graph_check",
       "callee": "python:metadata_identifiers"
     },
@@ -8669,6 +9145,10 @@
     {
       "caller": "python:commit_inspection",
       "callee": "python:repository_objects"
+    },
+    {
+      "caller": "python:commit_inspection",
+      "callee": "python:repository_user_rpc"
     },
     {
       "caller": "python:commit_journal",
@@ -9404,7 +9884,19 @@
     },
     {
       "caller": "python:crs",
+      "callee": "python:agent_bootstrap"
+    },
+    {
+      "caller": "python:crs",
       "callee": "python:agent_cli"
+    },
+    {
+      "caller": "python:crs",
+      "callee": "python:agent_doctor"
+    },
+    {
+      "caller": "python:crs",
+      "callee": "python:agent_setup"
     },
     {
       "caller": "python:crs_mcp",
@@ -9456,10 +9948,6 @@
     },
     {
       "caller": "python:direct_commit",
-      "callee": "python:commit_inspection"
-    },
-    {
-      "caller": "python:direct_commit",
       "callee": "python:configuration_version"
     },
     {
@@ -9489,6 +9977,10 @@
     {
       "caller": "python:direct_commit",
       "callee": "python:repository_objects"
+    },
+    {
+      "caller": "python:direct_commit",
+      "callee": "python:repository_user_rpc"
     },
     {
       "caller": "python:direct_commit",
@@ -9604,10 +10096,6 @@
     },
     {
       "caller": "python:direct_preparation",
-      "callee": "python:commit_inspection"
-    },
-    {
-      "caller": "python:direct_preparation",
       "callee": "python:direct_commit"
     },
     {
@@ -9633,6 +10121,10 @@
     {
       "caller": "python:direct_preparation",
       "callee": "python:repository_objects"
+    },
+    {
+      "caller": "python:direct_preparation",
+      "callee": "python:repository_user_rpc"
     },
     {
       "caller": "python:direct_preparation",
@@ -9665,10 +10157,6 @@
     {
       "caller": "python:direct_read",
       "callee": "python:repository_objects"
-    },
-    {
-      "caller": "python:direct_workspace",
-      "callee": "python:commit_inspection"
     },
     {
       "caller": "python:direct_workspace",
@@ -9712,6 +10200,10 @@
     },
     {
       "caller": "python:direct_workspace",
+      "callee": "python:repository_user_rpc"
+    },
+    {
+      "caller": "python:direct_workspace",
       "callee": "python:resource_limits"
     },
     {
@@ -9725,6 +10217,10 @@
     {
       "caller": "python:environment_export",
       "callee": "python:extension_image"
+    },
+    {
+      "caller": "python:environment_export",
+      "callee": "python:extension_module_delta"
     },
     {
       "caller": "python:environment_export",
@@ -9767,6 +10263,10 @@
       "callee": "python:repository_xml_view"
     },
     {
+      "caller": "python:environment_export",
+      "callee": "python:workspace_timing"
+    },
+    {
       "caller": "python:environment_resume",
       "callee": "python:environment_snapshot"
     },
@@ -9781,6 +10281,10 @@
     {
       "caller": "python:environment_snapshot",
       "callee": "python:partial_snapshot"
+    },
+    {
+      "caller": "python:environment_snapshot",
+      "callee": "python:repository_baseline"
     },
     {
       "caller": "python:environment_sources",
@@ -9809,6 +10313,10 @@
     {
       "caller": "python:environment_sources",
       "callee": "python:rlm_workspace"
+    },
+    {
+      "caller": "python:environment_sources",
+      "callee": "python:workspace_timing"
     },
     {
       "caller": "python:environment_sources",
@@ -10741,6 +11249,66 @@
     {
       "caller": "python:extension_member_types",
       "callee": "python:xml_compare"
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:configuration_export"
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:environment_snapshot"
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:export_snapshot"
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:extension_refresh"
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:frozen_inputs"
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:git_baseline"
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:metadata_identifiers"
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:module_commit"
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:native_streams"
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:partial_baseline"
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:partial_delta"
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:repository_cache"
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:repository_history"
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:repository_objects"
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:xml_metadata_references"
     },
     {
       "caller": "python:extension_predefined",
@@ -12359,12 +12927,40 @@
       "callee": "python:resource_limits"
     },
     {
+      "caller": "python:generation_retention",
+      "callee": "python:agent_environment"
+    },
+    {
+      "caller": "python:generation_retention",
+      "callee": "python:agent_workspace_status"
+    },
+    {
+      "caller": "python:generation_retention",
+      "callee": "python:partial_baseline"
+    },
+    {
+      "caller": "python:generation_retention",
+      "callee": "python:repository_baseline"
+    },
+    {
+      "caller": "python:generation_retention",
+      "callee": "python:repository_cache"
+    },
+    {
+      "caller": "python:generation_retention",
+      "callee": "python:workspace_index"
+    },
+    {
       "caller": "python:git_baseline",
       "callee": "python:environment_resume"
     },
     {
       "caller": "python:git_baseline",
       "callee": "python:environment_snapshot"
+    },
+    {
+      "caller": "python:git_baseline",
+      "callee": "python:frozen_inputs"
     },
     {
       "caller": "python:git_baseline",
@@ -12765,6 +13361,10 @@
     {
       "caller": "python:ibcmd_backend",
       "callee": "python:zero_subkonto_predefined"
+    },
+    {
+      "caller": "python:ibcmd_runtime",
+      "callee": "python:tool_version"
     },
     {
       "caller": "python:indexed_cf",
@@ -15372,11 +15972,7 @@
     },
     {
       "caller": "python:partial_cf",
-      "callee": "python:metadata_type_references"
-    },
-    {
-      "caller": "python:partial_cf",
-      "callee": "python:metadata_type_sets"
+      "callee": "python:metadata_structure"
     },
     {
       "caller": "python:partial_cf",
@@ -15489,6 +16085,10 @@
     {
       "caller": "python:partial_compilation",
       "callee": "python:external_form_creation"
+    },
+    {
+      "caller": "python:partial_compilation",
+      "callee": "python:external_form_types"
     },
     {
       "caller": "python:partial_compilation",
@@ -15692,7 +16292,15 @@
     },
     {
       "caller": "python:partial_delta",
+      "callee": "python:shared_native"
+    },
+    {
+      "caller": "python:partial_delta",
       "callee": "python:workspace_index"
+    },
+    {
+      "caller": "python:partial_delta",
+      "callee": "python:workspace_timing"
     },
     {
       "caller": "python:partial_delta_export",
@@ -15700,7 +16308,15 @@
     },
     {
       "caller": "python:partial_delta_export",
+      "callee": "python:compiled_graph"
+    },
+    {
+      "caller": "python:partial_delta_export",
       "callee": "python:frozen_inputs"
+    },
+    {
+      "caller": "python:partial_delta_export",
+      "callee": "python:git_baseline"
     },
     {
       "caller": "python:partial_delta_export",
@@ -15732,11 +16348,27 @@
     },
     {
       "caller": "python:partial_delta_export",
+      "callee": "python:partial_role_rights"
+    },
+    {
+      "caller": "python:partial_delta_export",
+      "callee": "python:partial_structure"
+    },
+    {
+      "caller": "python:partial_delta_export",
       "callee": "python:repository_cache"
     },
     {
       "caller": "python:partial_delta_export",
       "callee": "python:resource_limits"
+    },
+    {
+      "caller": "python:partial_delta_export",
+      "callee": "python:workspace_timing"
+    },
+    {
+      "caller": "python:partial_delta_export",
+      "callee": "python:xml_compare"
     },
     {
       "caller": "python:partial_delta_inventory",
@@ -15793,6 +16425,10 @@
     {
       "caller": "python:partial_dependencies",
       "callee": "python:external_dependencies"
+    },
+    {
+      "caller": "python:partial_dependencies",
+      "callee": "python:external_function_types"
     },
     {
       "caller": "python:partial_dependencies",
@@ -16964,10 +17600,6 @@
     },
     {
       "caller": "python:partial_structure_compilation",
-      "callee": "python:native_metadata"
-    },
-    {
-      "caller": "python:partial_structure_compilation",
       "callee": "python:native_owner_paths"
     },
     {
@@ -17852,7 +18484,15 @@
     },
     {
       "caller": "python:repository_baseline",
+      "callee": "python:shared_native"
+    },
+    {
+      "caller": "python:repository_baseline",
       "callee": "python:standalone_exchange"
+    },
+    {
+      "caller": "python:repository_baseline",
+      "callee": "python:workspace_timing"
     },
     {
       "caller": "python:repository_baseline",
@@ -17980,10 +18620,6 @@
     },
     {
       "caller": "python:repository_locks",
-      "callee": "python:commit_inspection"
-    },
-    {
-      "caller": "python:repository_locks",
       "callee": "python:direct_packet_graph"
     },
     {
@@ -18001,6 +18637,10 @@
     {
       "caller": "python:repository_locks",
       "callee": "python:repository_objects"
+    },
+    {
+      "caller": "python:repository_locks",
+      "callee": "python:repository_user_rpc"
     },
     {
       "caller": "python:repository_metadata",
@@ -18189,6 +18829,18 @@
     {
       "caller": "python:rlm_workspace",
       "callee": "python:resource_limits"
+    },
+    {
+      "caller": "python:rlm_workspace",
+      "callee": "python:rlm_delta"
+    },
+    {
+      "caller": "python:rlm_workspace",
+      "callee": "python:tool_version"
+    },
+    {
+      "caller": "python:rlm_workspace",
+      "callee": "python:workspace_timing"
     },
     {
       "caller": "python:role_name_projection",
@@ -18685,6 +19337,10 @@
     {
       "caller": "python:shared_native",
       "callee": "python:native_metadata"
+    },
+    {
+      "caller": "python:shared_native",
+      "callee": "python:repository_baseline"
     },
     {
       "caller": "python:shared_native",
@@ -20292,6 +20948,84 @@
       ]
     },
     {
+      "caller": "python:agent_bootstrap",
+      "callee": "python:agent_cli",
+      "functions": [
+        "configuration",
+        "run_configured",
+        "validate"
+      ]
+    },
+    {
+      "caller": "python:agent_bootstrap",
+      "callee": "python:agent_config",
+      "functions": [
+        "document",
+        "load_json"
+      ]
+    },
+    {
+      "caller": "python:agent_bootstrap",
+      "callee": "python:agent_environment",
+      "functions": [
+        "bootstrap_selection",
+        "local_snapshot"
+      ]
+    },
+    {
+      "caller": "python:agent_bootstrap",
+      "callee": "python:agent_sync",
+      "functions": [
+        "designer_available"
+      ]
+    },
+    {
+      "caller": "python:agent_bootstrap",
+      "callee": "python:agent_worktree",
+      "functions": [
+        "_entry",
+        "_start_ref",
+        "registered_tasks"
+      ]
+    },
+    {
+      "caller": "python:agent_bootstrap",
+      "callee": "python:export_xml",
+      "functions": [
+        "metadata"
+      ]
+    },
+    {
+      "caller": "python:agent_bootstrap",
+      "callee": "python:git_baseline",
+      "functions": [
+        "Tree"
+      ]
+    },
+    {
+      "caller": "python:agent_bootstrap",
+      "callee": "python:xml_git",
+      "functions": [
+        "Git",
+        "require_task_git",
+        "source_reference"
+      ]
+    },
+    {
+      "caller": "python:agent_cli",
+      "callee": "python:agent_config",
+      "functions": [
+        "CLIError",
+        "bind_workspace",
+        "document",
+        "fail",
+        "keys",
+        "load_json",
+        "repository",
+        "string"
+      ]
+    },
+    {
       "caller": "python:agent_cli",
       "callee": "python:agent_environment",
       "functions": [
@@ -20330,14 +21064,6 @@
     },
     {
       "caller": "python:agent_cli",
-      "callee": "python:agent_partial",
-      "functions": [
-        "baseline",
-        "prepare"
-      ]
-    },
-    {
-      "caller": "python:agent_cli",
       "callee": "python:agent_preparation",
       "functions": [
         "prepare_complete",
@@ -20370,7 +21096,6 @@
       "caller": "python:agent_cli",
       "callee": "python:agent_sync",
       "functions": [
-        "finish_initialization",
         "read_head",
         "run"
       ]
@@ -20381,6 +21106,15 @@
       "functions": [
         "compare",
         "prepare"
+      ]
+    },
+    {
+      "caller": "python:agent_cli",
+      "callee": "python:agent_transfer",
+      "functions": [
+        "collect",
+        "run",
+        "validate"
       ]
     },
     {
@@ -20406,6 +21140,13 @@
     },
     {
       "caller": "python:agent_cli",
+      "callee": "python:agent_workspace_export",
+      "functions": [
+        "run"
+      ]
+    },
+    {
+      "caller": "python:agent_cli",
       "callee": "python:agent_workspace_status",
       "functions": [
         "status"
@@ -20418,6 +21159,7 @@
         "close",
         "create",
         "edit",
+        "guard",
         "task_name",
         "update",
         "validate"
@@ -20465,13 +21207,6 @@
     },
     {
       "caller": "python:agent_cli",
-      "callee": "python:environment_sources",
-      "functions": [
-        "validate"
-      ]
-    },
-    {
-      "caller": "python:agent_cli",
       "callee": "python:extension_refresh",
       "functions": [
         "refresh"
@@ -20508,13 +21243,6 @@
     },
     {
       "caller": "python:agent_cli",
-      "callee": "python:partial_baseline",
-      "functions": [
-        "materialize"
-      ]
-    },
-    {
-      "caller": "python:agent_cli",
       "callee": "python:repository_baseline",
       "functions": [
         "initialize_workspace"
@@ -20533,8 +21261,7 @@
       "caller": "python:agent_cli",
       "callee": "python:repository_connection",
       "functions": [
-        "RepositorySession",
-        "repository_alias"
+        "RepositorySession"
       ]
     },
     {
@@ -20556,9 +21283,7 @@
       "callee": "python:resource_limits",
       "functions": [
         "file_digest",
-        "overrides",
-        "scope",
-        "validate"
+        "scope"
       ]
     },
     {
@@ -20566,6 +21291,105 @@
       "callee": "python:shared_native",
       "functions": [
         "refresh"
+      ]
+    },
+    {
+      "caller": "python:agent_cli",
+      "callee": "python:workspace_timing",
+      "functions": [
+        "profile"
+      ]
+    },
+    {
+      "caller": "python:agent_config",
+      "callee": "python:agent_environment",
+      "functions": [
+        "settings"
+      ]
+    },
+    {
+      "caller": "python:agent_config",
+      "callee": "python:environment_sources",
+      "functions": [
+        "validate"
+      ]
+    },
+    {
+      "caller": "python:agent_config",
+      "callee": "python:repository_connection",
+      "functions": [
+        "repository_alias"
+      ]
+    },
+    {
+      "caller": "python:agent_config",
+      "callee": "python:resource_limits",
+      "functions": [
+        "overrides",
+        "validate"
+      ]
+    },
+    {
+      "caller": "python:agent_doctor",
+      "callee": "python:agent_cli",
+      "functions": [
+        "run_configured",
+        "validate"
+      ]
+    },
+    {
+      "caller": "python:agent_doctor",
+      "callee": "python:agent_config",
+      "functions": [
+        "bind_workspace",
+        "document",
+        "load_json",
+        "repository",
+        "runtime_paths"
+      ]
+    },
+    {
+      "caller": "python:agent_doctor",
+      "callee": "python:agent_environment",
+      "functions": [
+        "bootstrap_selection",
+        "settings"
+      ]
+    },
+    {
+      "caller": "python:agent_doctor",
+      "callee": "python:agent_sync",
+      "functions": [
+        "designer_available"
+      ]
+    },
+    {
+      "caller": "python:agent_doctor",
+      "callee": "python:ibcmd_runtime",
+      "functions": [
+        "require"
+      ]
+    },
+    {
+      "caller": "python:agent_doctor",
+      "callee": "python:tool_version",
+      "functions": [
+        "require"
+      ]
+    },
+    {
+      "caller": "python:agent_doctor",
+      "callee": "python:xml_git",
+      "functions": [
+        "git_version",
+        "supports_task_creation"
+      ]
+    },
+    {
+      "caller": "python:agent_environment",
+      "callee": "python:agent_config",
+      "functions": [
+        "rlm_settings"
       ]
     },
     {
@@ -20885,13 +21709,6 @@
     },
     {
       "caller": "python:agent_indexed",
-      "callee": "python:repository_baseline",
-      "functions": [
-        "editable_directory"
-      ]
-    },
-    {
-      "caller": "python:agent_indexed",
       "callee": "python:repository_cache",
       "functions": [
         "Cache",
@@ -20931,6 +21748,22 @@
       "callee": "python:agent_cli",
       "functions": [
         "load_json"
+      ]
+    },
+    {
+      "caller": "python:agent_mcp",
+      "callee": "python:agent_config",
+      "functions": [
+        "rlm_timeout"
+      ]
+    },
+    {
+      "caller": "python:agent_mcp",
+      "callee": "python:agent_contract",
+      "functions": [
+        "obj",
+        "operations",
+        "text_schema"
       ]
     },
     {
@@ -21312,7 +22145,16 @@
       "functions": [
         "compile_verified",
         "extension_files",
-        "verified_streams"
+        "source_paths",
+        "verified_streams",
+        "verify_export"
+      ]
+    },
+    {
+      "caller": "python:agent_preparation",
+      "callee": "python:extension_refresh",
+      "functions": [
+        "from_archive"
       ]
     },
     {
@@ -21410,17 +22252,10 @@
     },
     {
       "caller": "python:agent_preparation",
-      "callee": "python:repository_baseline",
-      "functions": [
-        "editable_directory",
-        "read"
-      ]
-    },
-    {
-      "caller": "python:agent_preparation",
       "callee": "python:repository_cache",
       "functions": [
-        "refresh"
+        "refresh",
+        "repository_binding"
       ]
     },
     {
@@ -21435,6 +22270,13 @@
       "callee": "python:repository_objects",
       "functions": [
         "public_description"
+      ]
+    },
+    {
+      "caller": "python:agent_preparation",
+      "callee": "python:resource_limits",
+      "functions": [
+        "file_digest"
       ]
     },
     {
@@ -21566,6 +22408,39 @@
       ]
     },
     {
+      "caller": "python:agent_setup",
+      "callee": "python:agent_config",
+      "functions": [
+        "bind_workspace",
+        "document",
+        "load_json",
+        "repository",
+        "rlm_timeout",
+        "runtime_paths"
+      ]
+    },
+    {
+      "caller": "python:agent_setup",
+      "callee": "python:agent_environment",
+      "functions": [
+        "settings"
+      ]
+    },
+    {
+      "caller": "python:agent_setup",
+      "callee": "python:agent_mcp",
+      "functions": [
+        "tool_definitions"
+      ]
+    },
+    {
+      "caller": "python:agent_setup",
+      "callee": "python:native_storage_file",
+      "functions": [
+        "publish_new"
+      ]
+    },
+    {
       "caller": "python:agent_sync",
       "callee": "python:agent_environment",
       "functions": [
@@ -21607,8 +22482,16 @@
     },
     {
       "caller": "python:agent_sync",
+      "callee": "python:generation_retention",
+      "functions": [
+        "finish"
+      ]
+    },
+    {
+      "caller": "python:agent_sync",
       "callee": "python:repository_baseline",
       "functions": [
+        "WorkspaceBindingError",
         "header"
       ]
     },
@@ -21640,6 +22523,20 @@
       "callee": "python:rlm_workspace",
       "functions": [
         "refresh"
+      ]
+    },
+    {
+      "caller": "python:agent_sync",
+      "callee": "python:shared_native",
+      "functions": [
+        "available"
+      ]
+    },
+    {
+      "caller": "python:agent_sync",
+      "callee": "python:workspace_timing",
+      "functions": [
+        "stage"
       ]
     },
     {
@@ -21690,6 +22587,15 @@
     },
     {
       "caller": "python:agent_task_changes",
+      "callee": "python:configuration_export",
+      "functions": [
+        "bind_companions",
+        "relocated_files",
+        "replaced_object_paths"
+      ]
+    },
+    {
+      "caller": "python:agent_task_changes",
       "callee": "python:environment_snapshot",
       "functions": [
         "checked_path",
@@ -21706,8 +22612,17 @@
     },
     {
       "caller": "python:agent_task_changes",
+      "callee": "python:export_xml",
+      "functions": [
+        "declaration",
+        "metadata"
+      ]
+    },
+    {
+      "caller": "python:agent_task_changes",
       "callee": "python:native_streams",
       "functions": [
+        "FORM_MODULE_SUFFIX.lstrip",
         "module_source_path"
       ]
     },
@@ -21716,6 +22631,13 @@
       "callee": "python:object_changes",
       "functions": [
         "file_diff"
+      ]
+    },
+    {
+      "caller": "python:agent_task_changes",
+      "callee": "python:partial_structure",
+      "functions": [
+        "child_paths"
       ]
     },
     {
@@ -21737,6 +22659,133 @@
       "callee": "python:environment_snapshot",
       "functions": [
         "checked_path"
+      ]
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:agent_environment",
+      "functions": [
+        "local_snapshot",
+        "settings"
+      ]
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:agent_queries",
+      "functions": [
+        "authors"
+      ]
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:agent_task_changes",
+      "functions": [
+        "compare"
+      ]
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:agent_task_merge",
+      "functions": [
+        "_merge",
+        "_replace"
+      ]
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:agent_worktree",
+      "functions": [
+        "Task",
+        "WorktreeError",
+        "create",
+        "registered_tasks"
+      ]
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:configuration_export",
+      "functions": [
+        "folder"
+      ]
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:environment_snapshot",
+      "functions": [
+        "checked_path"
+      ]
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:git_baseline",
+      "functions": [
+        "Tree"
+      ]
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:ibcmd_runtime",
+      "functions": [
+        "require"
+      ]
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:metadata_identifiers",
+      "functions": [
+        "class_labels"
+      ]
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:metadata_structure",
+      "functions": [
+        "xml_name"
+      ]
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:module_commit",
+      "functions": [
+        "snapshot_module_text"
+      ]
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:native_streams",
+      "functions": [
+        "routes"
+      ]
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:object_changes",
+      "functions": [
+        "file_diff",
+        "snapshot"
+      ]
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:partial_baseline",
+      "functions": [
+        "metadata_xml"
+      ]
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:partial_delta",
+      "functions": [
+        "project_module"
+      ]
+    },
+    {
+      "caller": "python:agent_transfer",
+      "callee": "python:repository_history",
+      "functions": [
+        "DIFF_FIELDS.values",
+        "History",
+        "version_identities"
       ]
     },
     {
@@ -21782,6 +22831,102 @@
       ]
     },
     {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:agent_config",
+      "functions": [
+        "runtime_paths"
+      ]
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:agent_task_changes",
+      "functions": [
+        "append_preview",
+        "prepare",
+        "reviewed_task"
+      ]
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:agent_worktree",
+      "functions": [
+        "WorktreeError"
+      ]
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:commit_artifacts",
+      "functions": [
+        "validate_packet_metadata"
+      ]
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:environment_export",
+      "functions": [
+        "check_extensions"
+      ]
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:extension_image",
+      "functions": [
+        "read"
+      ]
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:native_metadata",
+      "functions": [
+        "compress",
+        "inflate"
+      ]
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:repository_cache",
+      "functions": [
+        "_inventory",
+        "advance_versions",
+        "digest",
+        "record_versions",
+        "validate_inventory"
+      ]
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:repository_metadata",
+      "functions": [
+        "PACKED_VERSION.fullmatch",
+        "cached_version",
+        "documents"
+      ]
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:resource_limits",
+      "functions": [
+        "file_digest"
+      ]
+    },
+    {
+      "caller": "python:agent_workspace_export",
+      "callee": "python:shared_native",
+      "functions": [
+        "SharedCache",
+        "_restore",
+        "_snapshot",
+        "database"
+      ]
+    },
+    {
+      "caller": "python:agent_workspace_status",
+      "callee": "python:agent_config",
+      "functions": [
+        "rlm_settings"
+      ]
+    },
+    {
       "caller": "python:agent_workspace_status",
       "callee": "python:agent_environment",
       "functions": [
@@ -21793,9 +22938,22 @@
       "caller": "python:agent_workspace_status",
       "callee": "python:agent_worktree",
       "functions": [
-        "check_origin",
-        "registered_tasks",
-        "task_state"
+        "TaskReader",
+        "check_origin"
+      ]
+    },
+    {
+      "caller": "python:agent_workspace_status",
+      "callee": "python:environment_sources",
+      "functions": [
+        "extension_trees"
+      ]
+    },
+    {
+      "caller": "python:agent_workspace_status",
+      "callee": "python:generation_retention",
+      "functions": [
+        "finish"
       ]
     },
     {
@@ -21803,6 +22961,13 @@
       "callee": "python:repository_baseline",
       "functions": [
         "header"
+      ]
+    },
+    {
+      "caller": "python:agent_workspace_status",
+      "callee": "python:shared_native",
+      "functions": [
+        "available"
       ]
     },
     {
@@ -21841,8 +23006,16 @@
     },
     {
       "caller": "python:agent_worktree",
+      "callee": "python:preparation_journal",
+      "functions": [
+        "file_lock"
+      ]
+    },
+    {
+      "caller": "python:agent_worktree",
       "callee": "python:xml_git",
       "functions": [
+        "require_task_git",
         "source_reference"
       ]
     },
@@ -22637,7 +23810,8 @@
       "callee": "python:repository_baseline",
       "functions": [
         "activate",
-        "manifest_for"
+        "manifest_for",
+        "retained_inputs"
       ]
     },
     {
@@ -22648,6 +23822,13 @@
         "cf_digest",
         "cf_stamp",
         "verified_generations"
+      ]
+    },
+    {
+      "caller": "python:cf_retention",
+      "callee": "python:shared_native",
+      "functions": [
+        "SharedCache"
       ]
     },
     {
@@ -23246,7 +24427,6 @@
       "caller": "python:commit_execution",
       "callee": "python:commit_inspection",
       "functions": [
-        "_user",
         "_versions",
         "inspect",
         "target_state",
@@ -23298,6 +24478,13 @@
       "callee": "python:repository_locks",
       "functions": [
         "owns_capture"
+      ]
+    },
+    {
+      "caller": "python:commit_execution",
+      "callee": "python:repository_user_rpc",
+      "functions": [
+        "current_user"
       ]
     },
     {
@@ -23398,9 +24585,9 @@
     },
     {
       "caller": "python:commit_inspection",
-      "callee": "python:repository_objects",
+      "callee": "python:repository_user_rpc",
       "functions": [
-        "_value"
+        "current_user"
       ]
     },
     {
@@ -24794,7 +25981,28 @@
     },
     {
       "caller": "python:crs",
+      "callee": "python:agent_bootstrap",
+      "functions": [
+        "main"
+      ]
+    },
+    {
+      "caller": "python:crs",
       "callee": "python:agent_cli",
+      "functions": [
+        "main"
+      ]
+    },
+    {
+      "caller": "python:crs",
+      "callee": "python:agent_doctor",
+      "functions": [
+        "main"
+      ]
+    },
+    {
+      "caller": "python:crs",
+      "callee": "python:agent_setup",
       "functions": [
         "main"
       ]
@@ -24894,13 +26102,6 @@
     },
     {
       "caller": "python:direct_commit",
-      "callee": "python:commit_inspection",
-      "functions": [
-        "_user"
-      ]
-    },
-    {
-      "caller": "python:direct_commit",
       "callee": "python:configuration_version",
       "functions": [
         "from_packet_file",
@@ -24954,6 +26155,13 @@
       "callee": "python:repository_objects",
       "functions": [
         "RepositoryObjects"
+      ]
+    },
+    {
+      "caller": "python:direct_commit",
+      "callee": "python:repository_user_rpc",
+      "functions": [
+        "current_user"
       ]
     },
     {
@@ -25151,13 +26359,6 @@
     },
     {
       "caller": "python:direct_preparation",
-      "callee": "python:commit_inspection",
-      "functions": [
-        "_user"
-      ]
-    },
-    {
-      "caller": "python:direct_preparation",
       "callee": "python:direct_commit",
       "functions": [
         "ensure_version",
@@ -25218,6 +26419,13 @@
     },
     {
       "caller": "python:direct_preparation",
+      "callee": "python:repository_user_rpc",
+      "functions": [
+        "current_user"
+      ]
+    },
+    {
+      "caller": "python:direct_preparation",
       "callee": "python:resource_limits",
       "functions": [
         "file_digest"
@@ -25272,13 +26480,6 @@
       "functions": [
         "RepositoryObjects",
         "encoded_snapshot"
-      ]
-    },
-    {
-      "caller": "python:direct_workspace",
-      "callee": "python:commit_inspection",
-      "functions": [
-        "_user"
       ]
     },
     {
@@ -25361,6 +26562,13 @@
     },
     {
       "caller": "python:direct_workspace",
+      "callee": "python:repository_user_rpc",
+      "functions": [
+        "current_user"
+      ]
+    },
+    {
+      "caller": "python:direct_workspace",
       "callee": "python:resource_limits",
       "functions": [
         "file_digest",
@@ -25391,6 +26599,13 @@
         "open_records",
         "read",
         "validate_root"
+      ]
+    },
+    {
+      "caller": "python:environment_export",
+      "callee": "python:extension_module_delta",
+      "functions": [
+        "refresh"
       ]
     },
     {
@@ -25468,6 +26683,13 @@
       ]
     },
     {
+      "caller": "python:environment_export",
+      "callee": "python:workspace_timing",
+      "functions": [
+        "stage"
+      ]
+    },
+    {
       "caller": "python:environment_resume",
       "callee": "python:environment_snapshot",
       "functions": [
@@ -25501,6 +26723,13 @@
       "callee": "python:partial_snapshot",
       "functions": [
         "require_link"
+      ]
+    },
+    {
+      "caller": "python:environment_snapshot",
+      "callee": "python:repository_baseline",
+      "functions": [
+        "header"
       ]
     },
     {
@@ -25560,6 +26789,13 @@
         "_save",
         "project",
         "refresh"
+      ]
+    },
+    {
+      "caller": "python:environment_sources",
+      "callee": "python:workspace_timing",
+      "functions": [
+        "stage"
       ]
     },
     {
@@ -27347,6 +28583,102 @@
       "callee": "python:xml_compare",
       "functions": [
         "element_spans"
+      ]
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:configuration_export",
+      "functions": [
+        "folder"
+      ]
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:environment_snapshot",
+      "functions": [
+        "check_root",
+        "index_hash",
+        "snapshot_endpoint"
+      ]
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:export_snapshot",
+      "functions": [
+        "version_map"
+      ]
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:extension_refresh",
+      "functions": [
+        "descriptor_rows",
+        "prepare_members",
+        "target_records"
+      ]
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:frozen_inputs",
+      "functions": [
+        "frozen_bytes"
+      ]
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:git_baseline",
+      "functions": [
+        "Git",
+        "Tree"
+      ]
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:metadata_identifiers",
+      "functions": [
+        "class_labels"
+      ]
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:native_streams",
+      "functions": [
+        "routes"
+      ]
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:partial_baseline",
+      "functions": [
+        "metadata_xml"
+      ]
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:partial_delta",
+      "functions": [
+        "project_module"
+      ]
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:repository_cache",
+      "functions": [
+        "repository_binding"
+      ]
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:repository_history",
+      "functions": [
+        "History"
+      ]
+    },
+    {
+      "caller": "python:extension_module_delta",
+      "callee": "python:xml_metadata_references",
+      "functions": [
+        "replace_values"
       ]
     },
     {
@@ -29394,7 +30726,6 @@
       "callee": "python:native_metadata",
       "functions": [
         "Parser",
-        "text_bytes",
         "val"
       ]
     },
@@ -30619,6 +31950,55 @@
       ]
     },
     {
+      "caller": "python:generation_retention",
+      "callee": "python:agent_environment",
+      "functions": [
+        "local_snapshot"
+      ]
+    },
+    {
+      "caller": "python:generation_retention",
+      "callee": "python:agent_workspace_status",
+      "functions": [
+        "layers_ready",
+        "local_layers"
+      ]
+    },
+    {
+      "caller": "python:generation_retention",
+      "callee": "python:partial_baseline",
+      "functions": [
+        "lookup"
+      ]
+    },
+    {
+      "caller": "python:generation_retention",
+      "callee": "python:repository_baseline",
+      "functions": [
+        "header",
+        "manifest_for",
+        "retained_inputs"
+      ]
+    },
+    {
+      "caller": "python:generation_retention",
+      "callee": "python:repository_cache",
+      "functions": [
+        "Cache",
+        "cf_stamp",
+        "digest"
+      ]
+    },
+    {
+      "caller": "python:generation_retention",
+      "callee": "python:workspace_index",
+      "functions": [
+        "decode",
+        "preview_generations",
+        "release_generations"
+      ]
+    },
+    {
       "caller": "python:git_baseline",
       "callee": "python:environment_resume",
       "functions": [
@@ -30634,7 +32014,18 @@
         "checked_path",
         "import_tree",
         "index_hash",
-        "read_snapshot"
+        "projection_identity",
+        "read_snapshot",
+        "removal_digest",
+        "snapshot_name"
+      ]
+    },
+    {
+      "caller": "python:git_baseline",
+      "callee": "python:frozen_inputs",
+      "functions": [
+        "checked_bytes",
+        "frozen_bytes"
       ]
     },
     {
@@ -30642,6 +32033,7 @@
       "callee": "python:repository_baseline",
       "functions": [
         "activate",
+        "git_pointer",
         "manifest_for",
         "publish"
       ]
@@ -30650,7 +32042,8 @@
       "caller": "python:git_baseline",
       "callee": "python:repository_cache",
       "functions": [
-        "Cache"
+        "Cache",
+        "digest"
       ]
     },
     {
@@ -31460,6 +32853,13 @@
       ]
     },
     {
+      "caller": "python:ibcmd_runtime",
+      "callee": "python:tool_version",
+      "functions": [
+        "require"
+      ]
+    },
+    {
       "caller": "python:indexed_cf",
       "callee": "python:external_data",
       "functions": [
@@ -31481,6 +32881,7 @@
       "functions": [
         "atom",
         "inflate",
+        "snapshot_storage",
         "storage",
         "text_bytes",
         "val"
@@ -32592,13 +33993,11 @@
       "caller": "python:module_commit",
       "callee": "python:native_metadata",
       "functions": [
-        "atom",
         "compress",
         "decode_storage",
         "inflate",
         "metadata_relations",
         "render",
-        "text_bytes",
         "val",
         "validate_storage"
       ]
@@ -32651,6 +34050,7 @@
       "caller": "python:module_commit",
       "callee": "python:repository_cache",
       "functions": [
+        "version_bytes",
         "versions"
       ]
     },
@@ -34328,7 +35728,6 @@
         "inflate",
         "metadata_relations",
         "read_record",
-        "text_bytes",
         "val",
         "validate_storage"
       ]
@@ -34487,7 +35886,8 @@
       "caller": "python:object_commit",
       "callee": "python:repository_cache",
       "functions": [
-        "digest"
+        "digest",
+        "version_bytes"
       ]
     },
     {
@@ -34724,7 +36124,8 @@
       "caller": "python:object_lifecycle",
       "callee": "python:module_commit",
       "functions": [
-        "recover_modules"
+        "recover_modules",
+        "source_text"
       ]
     },
     {
@@ -34882,6 +36283,7 @@
       "callee": "python:partial_baseline",
       "functions": [
         "copy_files",
+        "json_file",
         "metadata",
         "scan"
       ]
@@ -36505,16 +37907,9 @@
     },
     {
       "caller": "python:partial_cf",
-      "callee": "python:metadata_type_references",
+      "callee": "python:metadata_structure",
       "functions": [
-        "reference_name"
-      ]
-    },
-    {
-      "caller": "python:partial_cf",
-      "callee": "python:metadata_type_sets",
-      "functions": [
-        "profile"
+        "xml_name"
       ]
     },
     {
@@ -36537,7 +37932,8 @@
       "caller": "python:partial_cf",
       "callee": "python:xml_metadata_references",
       "functions": [
-        "read"
+        "read",
+        "type_provider_paths"
       ]
     },
     {
@@ -36693,7 +38089,8 @@
         "open_cf_records",
         "read_records",
         "record_fingerprints",
-        "replace_records"
+        "replace_records",
+        "require_root"
       ]
     },
     {
@@ -36730,6 +38127,13 @@
       "functions": [
         "compile_context_layouts",
         "existing_layout_routes"
+      ]
+    },
+    {
+      "caller": "python:partial_compilation",
+      "callee": "python:external_form_types",
+      "functions": [
+        "recover_addressed"
       ]
     },
     {
@@ -36859,7 +38263,8 @@
       "functions": [
         "build",
         "eligible",
-        "verify_versions"
+        "verify_versions",
+        "xml_providers"
       ]
     },
     {
@@ -37084,6 +38489,7 @@
       "functions": [
         "candidates",
         "owners",
+        "prior_index",
         "prior_records"
       ]
     },
@@ -37154,6 +38560,14 @@
     },
     {
       "caller": "python:partial_delta",
+      "callee": "python:shared_native",
+      "functions": [
+        "SharedCache",
+        "refresh"
+      ]
+    },
+    {
+      "caller": "python:partial_delta",
       "callee": "python:workspace_index",
       "functions": [
         "release_xml",
@@ -37161,10 +38575,24 @@
       ]
     },
     {
+      "caller": "python:partial_delta",
+      "callee": "python:workspace_timing",
+      "functions": [
+        "stage"
+      ]
+    },
+    {
       "caller": "python:partial_delta_export",
       "callee": "python:cf_records",
       "functions": [
         "write_cf"
+      ]
+    },
+    {
+      "caller": "python:partial_delta_export",
+      "callee": "python:compiled_graph",
+      "functions": [
+        "named_features"
       ]
     },
     {
@@ -37217,6 +38645,7 @@
       "caller": "python:partial_delta_export",
       "callee": "python:partial_compilation",
       "functions": [
+        "inline_changes",
         "topology"
       ]
     },
@@ -37235,6 +38664,20 @@
     },
     {
       "caller": "python:partial_delta_export",
+      "callee": "python:partial_role_rights",
+      "functions": [
+        "project_selectors"
+      ]
+    },
+    {
+      "caller": "python:partial_delta_export",
+      "callee": "python:partial_structure",
+      "functions": [
+        "stored_qualified_name"
+      ]
+    },
+    {
+      "caller": "python:partial_delta_export",
       "callee": "python:repository_cache",
       "functions": [
         "digest"
@@ -37246,6 +38689,20 @@
       "functions": [
         "file_digest",
         "get"
+      ]
+    },
+    {
+      "caller": "python:partial_delta_export",
+      "callee": "python:workspace_timing",
+      "functions": [
+        "stage"
+      ]
+    },
+    {
+      "caller": "python:partial_delta_export",
+      "callee": "python:xml_compare",
+      "functions": [
+        "is_role_rights_file"
       ]
     },
     {
@@ -37273,6 +38730,7 @@
       "caller": "python:partial_delta_inventory",
       "callee": "python:partial_baseline",
       "functions": [
+        "covered_object",
         "metadata_xml"
       ]
     },
@@ -37357,6 +38815,13 @@
         "stream_ids",
         "stream_references",
         "watched"
+      ]
+    },
+    {
+      "caller": "python:partial_dependencies",
+      "callee": "python:external_function_types",
+      "functions": [
+        "verify_bindings"
       ]
     },
     {
@@ -39198,8 +40663,16 @@
       "caller": "python:partial_role_rights",
       "callee": "python:xml_compare",
       "functions": [
+        "XML_START_TAG.match",
         "file_document",
         "file_equal"
+      ]
+    },
+    {
+      "caller": "python:partial_role_rights",
+      "callee": "python:xml_metadata_references",
+      "functions": [
+        "apply_edits"
       ]
     },
     {
@@ -39621,8 +41094,7 @@
       "functions": [
         "compile_partial",
         "form_moves",
-        "partial_plan",
-        "version_bytes"
+        "partial_plan"
       ]
     },
     {
@@ -39701,14 +41173,6 @@
         "read_external_function_donor",
         "restore_members",
         "transplant_root"
-      ]
-    },
-    {
-      "caller": "python:partial_structure_compilation",
-      "callee": "python:native_metadata",
-      "functions": [
-        "atom",
-        "text_bytes"
       ]
     },
     {
@@ -39933,6 +41397,7 @@
       "callee": "python:repository_cache",
       "functions": [
         "digest",
+        "version_bytes",
         "versions"
       ]
     },
@@ -41457,6 +42922,7 @@
       "callee": "python:partial_baseline",
       "functions": [
         "initialize",
+        "key",
         "materialize",
         "verify",
         "verify_clean_workspace",
@@ -41545,6 +43011,13 @@
     },
     {
       "caller": "python:repository_baseline",
+      "callee": "python:shared_native",
+      "functions": [
+        "SharedCache"
+      ]
+    },
+    {
+      "caller": "python:repository_baseline",
       "callee": "python:standalone_exchange",
       "functions": [
         "restore_complete_source",
@@ -41552,6 +43025,13 @@
         "settings_need_restore",
         "verify",
         "verify_configuration"
+      ]
+    },
+    {
+      "caller": "python:repository_baseline",
+      "callee": "python:workspace_timing",
+      "functions": [
+        "stage"
       ]
     },
     {
@@ -41799,13 +43279,6 @@
     },
     {
       "caller": "python:repository_locks",
-      "callee": "python:commit_inspection",
-      "functions": [
-        "_user"
-      ]
-    },
-    {
-      "caller": "python:repository_locks",
       "callee": "python:direct_packet_graph",
       "functions": [
         "description"
@@ -41837,6 +43310,13 @@
       "callee": "python:repository_objects",
       "functions": [
         "RepositoryObjects"
+      ]
+    },
+    {
+      "caller": "python:repository_locks",
+      "callee": "python:repository_user_rpc",
+      "functions": [
+        "current_user"
       ]
     },
     {
@@ -41878,6 +43358,7 @@
       "caller": "python:repository_objects",
       "callee": "python:native_metadata",
       "functions": [
+        "snapshot_storage",
         "val"
       ]
     },
@@ -42119,7 +43600,6 @@
       "caller": "python:rlm_workspace",
       "callee": "python:frozen_inputs",
       "functions": [
-        "frozen_bytes",
         "frozen_file",
         "relative"
       ]
@@ -42128,6 +43608,8 @@
       "caller": "python:rlm_workspace",
       "callee": "python:git_baseline",
       "functions": [
+        "Tree",
+        "_oid",
         "source"
       ]
     },
@@ -42166,6 +43648,27 @@
       "callee": "python:resource_limits",
       "functions": [
         "file_digest"
+      ]
+    },
+    {
+      "caller": "python:rlm_workspace",
+      "callee": "python:rlm_delta",
+      "functions": [
+        "navigation_digest"
+      ]
+    },
+    {
+      "caller": "python:rlm_workspace",
+      "callee": "python:tool_version",
+      "functions": [
+        "require"
+      ]
+    },
+    {
+      "caller": "python:rlm_workspace",
+      "callee": "python:workspace_timing",
+      "functions": [
+        "stage"
       ]
     },
     {
@@ -43075,10 +44578,20 @@
     },
     {
       "caller": "python:shared_native",
+      "callee": "python:repository_baseline",
+      "functions": [
+        "header",
+        "retained_inputs"
+      ]
+    },
+    {
+      "caller": "python:shared_native",
       "callee": "python:repository_cache",
       "functions": [
         "Cache",
         "advance_delta",
+        "cf_digest",
+        "cf_stamp",
         "check_packed_stream",
         "digest",
         "refresh_delta",
@@ -43248,6 +44761,7 @@
       "callee": "python:repository_cache",
       "functions": [
         "digest",
+        "version_bytes",
         "versions"
       ]
     },
@@ -43910,7 +45424,8 @@
       "functions": [
         "activate",
         "checked_manifest",
-        "header"
+        "header",
+        "retained_inputs"
       ]
     },
     {

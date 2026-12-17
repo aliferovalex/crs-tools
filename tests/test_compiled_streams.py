@@ -1,20 +1,16 @@
 """Compiled module payloads and repository stream-version reconciliation."""
-import base64,copy,sys,unittest,uuid
+import copy,sys,unittest,uuid
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
 import native_content as n
 import native_metadata as s
-import serialization_context as c
-OID='11111111-1111-4111-8111-111111111111'
-VERSION='22222222-2222-4222-8222-222222222222'
+from test_repository_cache import CHILD as OID, OLD as VERSION, ROOT, docs
+
+
 class CompiledStreamsTests(unittest.TestCase):
- def frame(self,streams):
-  a=s.atom;m=[a(0) for _ in range(17)];m[11]=[a(len(streams))]+[v for k in streams for v in (a(k,True),a(VERSION))]
-  m[1]=a(OID);m[13]=[a(0)]
-  return [m,[a(0)],[a(0)]]
  def run_change(self,before,after,previous,names):
-  docs=self.frame(previous)
-  return n.compiled_stream_changes(docs,copy.deepcopy(docs),b'body',OID,before,after,set(names))
+  saved=docs(OID,ROOT,streams=dict.fromkeys(previous,VERSION))
+  return n.compiled_stream_changes(copy.deepcopy(saved),saved,b'body',OID,before,after,set(names))
  def test_add_module_preserves_other_streams_without_resending_them(self):
   old=OID+'.3';new=OID+'.0';before={old:b'manager'};after=dict(before,**{new:b'object'})
   result=self.run_change(before,after,[old],[old,new]);rows={r['name']:r for r in result.externals}
@@ -33,6 +29,16 @@ class CompiledStreamsTests(unittest.TestCase):
   self.assertEqual(result.streams,[]);self.assertEqual(result.externals,[]);self.assertEqual(s.val(result.docs[0][11][0]),'0')
  def test_missing_or_unrequested_source_changes_are_rejected(self):
   name=OID+'.0'
-  for before,after,previous,names in [({}, {name:b'new'},[name],[name]),({name:b'old'},{name:b'new'},[name],[]),({name:b'old'},{name:b'old'},[],[name])]:
-   with self.subTest(before=before),self.assertRaises(ValueError):self.run_change(before,after,previous,names)
+  for reason,before,after,previous,names in [
+      ('Missing source compiled stream',{}, {name:b'new'},[name],[name]),
+      ('Unrequested compiled stream change',{name:b'old'},{name:b'new'},[name],[]),
+      ('Source CF stream is absent',{name:b'old'},{name:b'old'},[],[name])]:
+   with self.subTest(reason=reason),self.assertRaisesRegex(ValueError,reason):
+    self.run_change(before,after,previous,names)
+
+ def test_invalid_revision_is_rejected_before_stream_comparison(self):
+  saved=docs(OID,ROOT)
+  saved[0][0]=s.atom(0)
+  with self.assertRaisesRegex(ValueError,'Unsupported repository metadata revision'):
+   n.compiled_stream_changes(copy.deepcopy(saved),saved,b'body',OID,{},{},set())
 if __name__=='__main__':unittest.main()

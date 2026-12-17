@@ -168,7 +168,13 @@ def partial_component(folder, *, profile, endpoint, number, binding=None):
     folder = Path(folder)
     import git_baseline
     if binding is None:
-        binding = json.loads((folder / 'manifest.json').read_bytes())
+        if (folder/'manifest.json').is_file():
+            binding = json.loads((folder / 'manifest.json').read_bytes())
+        else:
+            import repository_baseline
+            binding = repository_baseline.header(folder.parent.parent)
+            if binding['baseline_id'] != folder.name or 'git_xml' not in binding:
+                raise ValueError('Missing requested Git baseline')
     if binding.get('kind') != 'partial':
         raise ValueError('Expected a partial baseline')
     data = partial_baseline.verify(folder, binding)
@@ -288,18 +294,34 @@ def stage_component(git, source, old, stage=import_tree):
     if isinstance(folder, StagedTree):
         return folder.oid
     if isinstance(folder, TreeDelta):
-        if (not old or folder.base != old['tree'] or row['coverage'] != 'partial'
+        extension = row['kind'] == 'cfe'
+        if (not old or folder.base != old['tree'] or any(old[k] != row[k] for k in BINDING)
+                or row['coverage'] != ('complete' if extension else 'partial')
+                or (extension and old['coverage'] != row['coverage'])
+                or (extension and ('ConfigDumpInfo.xml' not in folder.replacements or len(folder.replacements) < 2))
                 or files.keys() != _paths(git, folder.base) or index_hash(files) != row['index_sha256']):
             raise ValueError('Module delta differs from snapshot inventory')
         for name, raw in folder.replacements.items():
-            if (not checked_path(name).endswith('.bsl') or name not in files
+            module = checked_path(name).endswith('.bsl') or (extension and name == 'ConfigDumpInfo.xml')
+            if (not module or name not in files
                     or len(raw) != files[name]['bytes'] or sha256(raw).hexdigest() != files[name]['sha256']):
                 raise ValueError('Invalid module replacement')
         return git.tree(folder.replacements, base=folder.base)
     return stage(git, folder, files)
 
 
-def publish(git, environment, sources, *, expected, confirmed_deletions=(), stage=import_tree, recheck=None):
+def projection_identity(row):
+    return [row[k] for k in ('repository_id', 'root_id', 'platform', 'repository_version',
+                             'tree', 'index_sha256')]
+
+
+def removal_digest(before, after, removed):
+    # Bind the verified native delta to both CF projections, including on resume.
+    transition = [projection_identity(before), projection_identity(after), sorted(removed)]
+    return sha256(_encoded(transition)).hexdigest()
+
+
+def publish(git, environment, sources, *, expected, removal_sha256=None, stage=import_tree, recheck=None):
     """Publish a complete component set, with one compare-and-swap on the source ref."""
     if git.source_branch != 'storage/' + snapshot_name(environment):
         raise ValueError('Wrong environment branch')
@@ -315,7 +337,6 @@ def publish(git, environment, sources, *, expected, confirmed_deletions=(), stag
         if len({r[key].casefold() for r in rows}) != len(rows):
             raise ValueError('Duplicate component ' + key)
     prior, legacy = _prior(git, expected, environment, rows)
-    confirmed = set(confirmed_deletions)
     for row, (_, folder, files) in zip(rows, sources):
         path = row['path']
         old = prior.get(path)
@@ -324,7 +345,9 @@ def publish(git, environment, sources, *, expected, confirmed_deletions=(), stag
             continue
         if row['coverage'] == 'partial' and not isinstance(folder, TreeDelta):
             before = _paths(git, old['tree']) if old else legacy if path == 'src/cf' else set()
-            if any(path + '/' + p not in confirmed for p in before - files.keys()):
+            removed = before - files.keys()
+            if removed and (path != 'src/cf' or not old or not isinstance(folder, StagedTree)
+                            or removal_sha256 != removal_digest(old, dict(row, tree=folder.oid), removed)):
                 raise ValueError('Partial snapshot requires confirmed deletion evidence')
         row['tree'] = stage_component(git, (row, folder, files), old, stage)
     if prior and all(row == prior.get(row['path']) for row in rows):

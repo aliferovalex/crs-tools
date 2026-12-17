@@ -88,6 +88,46 @@ def plan(oid, platform, body, metadata, streams):
 
 
 class RepositoryXMLViewTests(unittest.TestCase):
+    def test_addressed_batches_preserve_owner_projection_and_total_snapshot_budget(self):
+        from repository_connection import RepositorySession
+        from repository_objects import RepositoryObjects, SnapshotBatchTooLarge
+        from test_repository_cache import joined_snapshots
+        objects={ROOT:docs(ROOT,native.ZERO),CHILD:docs(CHILD,ROOT),REFERENCE:docs(REFERENCE,ROOT)}
+        image={oid:b'identical packed body' for oid in objects}
+        server=ReadRepository(objects,image)
+        methods=('DevDepot_depotInfo','DevDepot_latestVerID','DevDepot_devObjectsStatistic',
+                 'DevDepot_versionObjects','DevDepot_updateObjects')
+        expected={oid:snapshot(oid,row,image[oid]) for oid,row in objects.items()}
+        siblings=[CHILD,REFERENCE]
+        with tempfile.TemporaryDirectory() as work, protocol.repository_socket(
+                'tcp',dict.fromkeys(methods,server.reply)) as (url,calls):
+            repo=RepositoryObjects(RepositorySession(url,None,'8.3.27.1936','fixture','',20),work)
+            def read(ids):
+                return repo.sources(dict(snapshot_ids=ids,streams=[],include_context=False,
+                                         expected_repository_version=NEW))['snapshots']
+            for ids in ([ROOT,*siblings],[*siblings,ROOT]):
+                calls.clear()
+                self.assertEqual(read(ids),expected)
+                portions=[[row.find(Q+'first').get('value') for row in call.find(Q+'params/'+Q+'changes')]
+                          for _,call,_ in calls if call.get('name')=='DevDepot_updateObjects']
+                self.assertCountEqual(portions,[[ROOT],siblings])
+                self.assertFalse(list(Path(work).rglob('*.bin')))
+            # The first snapshot fits. Reject the next before loading its whole file.
+            budget=max(len(base64.b64decode(value)) for value in expected.values())
+            original=Path.read_bytes
+            with limits.scope(dict(storage_bytes=budget)), mock.patch.object(
+                    Path,'read_bytes',autospec=True,side_effect=original) as reads:
+                with self.assertRaises(SnapshotBatchTooLarge):
+                    read([ROOT,CHILD])
+                self.assertEqual(reads.call_count,1)
+            self.assertFalse(list(Path(work).rglob('*.bin')))
+            group=[expected[key] for key in siblings]
+            budget=len(base64.b64decode(joined_snapshots(group)))
+            self.assertLess(budget,sum(len(base64.b64decode(value)) for value in group))
+            with limits.scope(dict(storage_bytes=budget)), self.assertRaises(SnapshotBatchTooLarge):
+                read(siblings)
+            self.assertFalse(list(Path(work).rglob('*.bin')))
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -316,6 +356,54 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
             server.pool.shutdown(wait=True)
         return json.loads(output.getvalue().splitlines()[-1])['result']['structuredContent']
 
+    def test_grouped_and_individual_module_sources_give_identical_packets(self):
+        import agent_cli as cli
+        import packet_builder
+        from test_object_lifecycle import ObjectLifecycleTests
+
+        life=ObjectLifecycleTests()
+        self.addCleanup(life.doCleanups)
+        life.setUp()
+        owner,key,path=life.metadata_module_group(root_edit=False,owner_edit=False,with_common=True)
+        other='CommonModules/AddressedBatch/Ext/Module.bsl'
+        repo=ReadRepository(life.case.objects,life.model.image)
+        methods=('DevDepot_depotInfo','DevDepot_latestVerID','DevDepot_devObjectsStatistic',
+                 'DevDepot_versionObjects','DevDepot_updateInfo','DevDepot_updateObjects')
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ,CRS_MCP_EMPTY_PASSWORD=''), \
+                protocol.repository_socket('tcp',dict.fromkeys(methods,repo.reply)) as (url,calls):
+            folder=Path(tmp)
+            working=folder/'modules'
+            for name in (path,other):
+                target=working/name
+                target.parent.mkdir(parents=True)
+                target.write_bytes((life.working/name).read_bytes())
+            config=protocol.connection_config(folder,url)
+            doc=json.loads(config.read_bytes())
+            doc['repositories']['lab']['platform']=life.request['platform']
+            doc['runtime']['ibcmd']=life.request['executable']
+            packets=[]
+            original=packet_builder.content_version
+            for limit in (1,16):
+                calls.clear()
+                output=folder/str(limit)
+                request=cli.validate(dict(schema=1,action='changes.prepare',profile='lab',params=dict(
+                    object_id=owner,expected_version=int(native.val(repo.objects[owner][0][5])),
+                    directory=str(working),output_directory=str(output))))
+                cfg=cli.configuration(config,'lab',request['action'],request['params'],document=doc)
+                cfg['limits']=dict(read_context_bodies=limit)
+                ids=iter(UUID(int=i) for i in range(1,10))
+                with mock.patch.object(packet_builder,'content_version',side_effect=lambda raw:original(raw,next(ids))), \
+                        mock.patch.object(packet_builder,'external_version',side_effect=lambda:next(ids).bytes_le+bytes(4)):
+                    result=cli.run_configured(request,cfg)
+                self.assertFalse(result['captured'] or result['committed'])
+                packets.append((output/'packet.bin').read_bytes())
+                selections=[{entry.get('value') for entry in call.findall(f'.//{Q}externals/{Q}value/{Q}first')}
+                            for _,call,_ in calls if call.get('name')=='DevDepot_updateObjects']
+                expected=[{key},{life.common_module_id+'.0'}]
+                if limit>1:expected=[set.union(*expected)]
+                self.assertCountEqual([row for row in selections if row],expected)
+            self.assertEqual(*packets)
+
     def test_revision6_module_group_prepares_and_plans_with_full_versions(self):
         import commit_artifacts
         from test_object_lifecycle import ObjectLifecycleTests
@@ -356,6 +444,9 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
             self.assertTrue(response['ok'],response)
             self.assertEqual(Counter(call.get('name') for _,call,_ in calls)['DevDepot_updateInfo'],1)
             self.assertEqual({name for _,_,names in repository.snapshots for name in names},{object_key,common+'.0'})
+            groups=[{entry.get('value') for entry in call.findall(f'.//{Q}externals/{Q}value/{Q}first')}
+                    for _,call,_ in calls if call.get('name')=='DevDepot_updateObjects']
+            self.assertEqual([keys for keys in groups if keys],[{object_key,common+'.0'}])
             artifact=commit_artifacts.artifact(output)
             self.assertEqual(artifact['packet']['source_metadata_revision'],6)
             self.assertEqual({row['id'] for row in artifact['sources']},{catalog,common})
@@ -1121,8 +1212,6 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
 
     def test_mcp_prepares_partial_workspace_with_root_and_module_removals(self):
         import metadata_context
-        import partial_baseline
-        import partial_resource_files
         from test_partial_structure_preparation import PartialStoredPreparationTests
 
         life = PartialStoredPreparationTests()
@@ -1142,43 +1231,15 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
         home, = [name for name, row in entries.items() if row['outputs']==[page]]
         stream = owner+'.0'
         remove = {page: entries[home]['version'], module: entries[stream]['version']}
-        partial_baseline.json_file(case.working/partial_resource_files.ROOT_RESOURCE_PLAN,
-                                   dict(schema=1, remove=remove))
         repository = ReadRepository(metadata_context.context_objects(case.data['context']), case.image,
                                     repository_id=case.data['repository_id'])
         repository.version = case.data['repository_version']
-        methods = ('DevDepot_depotInfo', 'DevDepot_latestVerID', 'UserManager_depotUserByName',
-                   'DevDepot_devObjectsStatistic', 'DevDepot_versionObjects', 'DevDepot_updateInfo', 'DevDepot_updateObjects')
-        with mock.patch.dict(os.environ, CRS_MCP_EMPTY_PASSWORD=''), \
-                protocol.repository_socket('tcp', dict.fromkeys(methods, repository.reply)) as (url, calls):
-            config = protocol.connection_config(case.work, url, cache_directory=str(case.cache.directory))
-            profile = json.loads(config.read_text(encoding='utf-8'))
-            profile['runtime']['ibcmd'] = case.compiler
-            config.write_text(json.dumps(profile), encoding='utf-8')
-            runner = protocol.mcp.CLIRunner(config, case.work)
-            output = case.work/'partial-removals'
-            response = self.call_mcp(runner, 'crs_changes_prepare', dict(
-                directory=str(case.working), output_directory=str(output)))
-            self.assertTrue(response['ok'], response)
-            result = response['result']
-            self.assertEqual(result['baseline_kind'], 'partial')
-            self.assertFalse(result['captured'] or result['committed'])
-            self.assertTrue(result['baseline_update_planned'])
-            self.assertEqual(result['plan']['module_removals'], {module: remove[module]})
-            self.assertEqual(result['plan']['root_resource_removals'], {page: remove[page]})
-            self.assertEqual({row['path'] for row in result['files'] if row['action']=='delete'}, set(remove))
-            self.assertEqual({name for _, _, names in repository.snapshots for name in names}, {home, stream})
-            plan = self.call_mcp(runner, 'crs_changes_plan', dict(
-                prepared_directory=str(output), comment='Verify the partial workspace removal'))
-            self.assertTrue(plan['ok'], plan)
-            self.assertTrue(plan['result']['plan']['ready'], plan)
-            self.assertEqual(set(call.get('name') for _, call, _ in calls), set(methods))
+        self.check_removal_plan(case.work, case.cache, case.compiler, repository, case.coverage['root_id'],
+                                owner, remove, page, module, {home, stream}, case.working)
 
     def test_mcp_prepares_complete_workspace_with_root_and_module_removals(self):
         import configuration_export
         import object_resources
-        import partial_baseline
-        from partial_resource_files import ROOT_RESOURCE_PLAN
         from test_configuration_commit import CompleteStandaloneTests
 
         life = CompleteStandaloneTests()
@@ -1194,31 +1255,49 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
         home, = [name for name, row in routes.items() if row['path']==page]
         remove = {page: life.state['objects'][life.root]['externals'][home],
                   module_path: life.state['objects'][life.catalog]['externals'][life.catalog+'.0']}
-        partial_baseline.json_file(life.working/ROOT_RESOURCE_PLAN,dict(schema=1,remove=remove))
         repository = ReadRepository(life.objects, life.image,repository_id=life.state['repository_id'])
         repository.version = life.state['repository_version']
+        self.check_removal_plan(life.fixture.case.work, life.cache, life.executable, repository, life.root,
+                                life.catalog, remove, page, module_path, {home, life.catalog+'.0'}, life.working)
+
+    def check_removal_plan(self, folder, cache, compiler, repository, root, owner, remove, page, module, streams, working):
+        from partial_resource_files import ROOT_RESOURCE_PLAN
         methods = ('DevDepot_depotInfo', 'DevDepot_latestVerID', 'UserManager_depotUserByName',
                    'DevDepot_devObjectsStatistic', 'DevDepot_versionObjects', 'DevDepot_updateInfo', 'DevDepot_updateObjects')
         with mock.patch.dict(os.environ, CRS_MCP_EMPTY_PASSWORD=''), \
                 protocol.repository_socket('tcp', dict.fromkeys(methods, repository.reply)) as (url, calls):
-            folder=life.fixture.case.work
-            config=protocol.connection_config(folder,url,cache_directory=str(life.cache.directory))
-            profile=json.loads(config.read_text(encoding='utf-8'))
-            profile['runtime']['ibcmd']=life.executable
-            config.write_text(json.dumps(profile),encoding='utf-8')
-            runner=protocol.mcp.CLIRunner(config,folder)
-            output=folder/'complete-resource-removals'
-            response=self.call_mcp(runner,'crs_changes_prepare',dict(directory=str(life.working),output_directory=str(output)))
-            self.assertTrue(response['ok'],response)
-            result=response['result']
+            config = protocol.connection_config(folder, url, cache_directory=str(cache.directory))
+            profile = json.loads(config.read_text(encoding='utf-8'))
+            profile['runtime']['ibcmd'] = compiler
+            config.write_text(json.dumps(profile), encoding='utf-8')
+            runner = protocol.mcp.CLIRunner(config, folder)
+            output = folder/'prepared-removals'
+            implicit = self.call_mcp(runner, 'crs_changes_prepare', dict(
+                directory=str(working), output_directory=str(output)))
+            self.assertFalse(implicit['ok'])
+            self.assertIn('baseline_directory', implicit['error']['message'])
+            self.assertFalse(calls)
+            self.assertFalse(output.exists())
+            selected = folder/'selected-removals'
+            selected.mkdir()
+            (selected/ROOT_RESOURCE_PLAN).write_text(json.dumps(dict(schema=1, remove=remove)), encoding='utf-8')
+            response = self.call_mcp(runner, 'crs_changes_prepare', dict(
+                object_id=root, expected_version=int(native.val(repository.objects[root][0][5])),
+                directory=str(selected), output_directory=str(output)))
+            self.assertTrue(response['ok'], response)
+            result = response['result']
             self.assertTrue(result['has_changes'])
-            self.assertFalse(result['captured'] or result['committed'])
-            self.assertEqual(result['plan']['module_removals'],{module_path:remove[module_path]})
-            self.assertEqual(result['plan']['root_resource_removals'],{page:remove[page]})
-            plan=self.call_mcp(runner,'crs_changes_plan',dict(prepared_directory=str(output),comment='Verify complete XML removals'))
-            self.assertTrue(plan['ok'],plan)
-            self.assertTrue(plan['result']['plan']['ready'],plan)
-            self.assertTrue(set(call.get('name') for _, call, _ in calls)<=set(methods))
+            self.assertFalse(result['captured'] or result['committed'] or result.get('baseline_update_planned'))
+            self.assertEqual(result['plan']['module_removals'], {module: remove[module]})
+            self.assertEqual(result['plan']['root_resource_removals'], {page: remove[page]})
+            self.assertEqual({row['path'] for row in result['files'] if row['action']=='delete'}, set(remove))
+            self.assertEqual({name for _, _, names in repository.snapshots for name in names}, streams)
+            plan = self.call_mcp(runner, 'crs_changes_plan', dict(
+                prepared_directory=str(output), comment='Verify pinned native removals'))
+            self.assertTrue(plan['ok'], plan)
+            self.assertTrue(plan['result']['plan']['ready'], plan)
+            self.assertEqual({row['id'] for row in plan['result']['plan']['captures']}, {root, owner})
+            self.assertTrue(set(call.get('name') for _, call, _ in calls) <= set(methods))
 
     def test_scoped_named_values_are_read_and_feed_addressed_preparation(self):
         import copy

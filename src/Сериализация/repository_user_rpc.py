@@ -25,7 +25,7 @@ class UserRequestRejected(ValueError):
     pass
 
 
-def _reply(session, method, build_params, *, include_online=False):
+def _reply(session, method, build_params, *, include_online=False, identity_only=False):
     reading_users = method == STATISTICS
     finding_user = method == FIND_USER
     parser = expat.ParserCreate(namespace_separator='|')
@@ -36,16 +36,26 @@ def _reply(session, method, build_params, *, include_online=False):
     has_exception = False
     exception_depth = None
 
+    required = {'id', 'rights', 'removed'}
+    if not identity_only:
+        required.add('name')
+
     def read_row():
-        if not {'id', 'name', 'rights', 'removed'} <= row.keys():
+        if not required <= row.keys():
             raise ValueError('Incomplete repository user')
-        identifier = str(UUID(row['id']))
+        identity = UUID(row['id'])
+        identifier = str(identity)
         rights = row['rights']
         deleted, online = row['removed'], row.get('online', 'false')
         if (reading_users and identifier != str(UUID(row.get('first', ''))) or identifier in users or
                 not rights.isascii() or not rights.isdecimal() or int(rights) > 2**32-1 or
                 deleted not in ('true', 'false', '1', '0') or online not in ('true', 'false', '1', '0')):
             raise ValueError('Invalid repository user')
+        if identity_only:
+            if deleted in ('true', '1') or identity.int == 0:
+                raise ValueError('Invalid or removed repository user')
+            users[identifier] = (identifier, int(rights))
+            return
         public = dict(id=identifier, name=row['name'], role=ROLE_BY_RIGHTS.get(rights, 'unknown'),
                       rights=rights, deleted=deleted in ('true', '1'))
         if include_online:
@@ -82,6 +92,15 @@ def _reply(session, method, build_params, *, include_online=False):
                 if users:
                     raise ValueError('Duplicate repository user')
                 row = {}
+            if identity_only:
+                if stack[2:] == ['info']:
+                    if 'info' in row:
+                        raise ValueError('Duplicate repository user info')
+                    row['info'] = True
+                if name not in required:
+                    return
+                if stack[2:-1] != ([] if name == 'removed' else ['info']):
+                    raise ValueError('Invalid repository identity field')
             field = stack[2:-1] in ([], ['info'])
         else:
             return
@@ -130,11 +149,23 @@ def read_users(session, *, include_online=False):
     return _reply(session, STATISTICS, params, include_online=include_online)
 
 
-def find_user(session, name):
+def _lookup(session, name, *, identity_only):
     def params(root):
         ET.SubElement(root, 'crs:name', value=name)
-    rows = _reply(session, FIND_USER, params, include_online=True)
+    rows = _reply(session, FIND_USER, params, include_online=True, identity_only=identity_only)
     return next(iter(rows.values()), None)
+
+
+def find_user(session, name):
+    return _lookup(session, name, identity_only=False)
+
+
+def current_user(session):
+    """Read the session actor without retaining credentials or requesting the user map."""
+    actor = _lookup(session, session.username, identity_only=True)
+    if actor is None:
+        raise ValueError('Unknown commit user')
+    return actor
 
 
 def write_user(session, operation, identifier, after, digest=None):

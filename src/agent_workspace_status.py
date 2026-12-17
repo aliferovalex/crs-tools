@@ -5,8 +5,10 @@ from pathlib import Path
 import re
 import subprocess
 
+from agent_config import rlm_settings
 import agent_environment
 import agent_worktree
+import environment_sources
 import repository_baseline
 
 
@@ -26,13 +28,14 @@ def _marker(path):
     return value
 
 
-def _cache(cache):
+def _cache(cache, shared=None):
+    import shared_native
     pointer = json.loads((cache / 'current.json').read_bytes())
     generation = pointer['generation']
     if not re.fullmatch('[0-9a-f]{32}', generation) or not re.fullmatch('[0-9a-f]{64}', pointer['state_sha256']):
         raise ValueError('Invalid cache pointer')
     folder = cache / 'generations' / generation
-    present = all((folder / name).is_file() for name in ('repository-state.json', 'base.cf'))
+    present = (folder/'repository-state.json').is_file() and shared_native.available(cache, generation, shared)
     return dict(status='ready' if present else 'missing', generation=generation)
 
 
@@ -46,7 +49,9 @@ def _xml(cache, native, main, head=None):
     result = dict(status='ready' if current and bound else 'stale',
                   baseline_id=manifest['baseline_id'], repository_version=manifest['repository_version'],
                   cache_generation=generation, kind=manifest.get('kind','complete'), layout=manifest.get('workspace_layout', 'xml'))
-    if 'git_xml' in manifest:
+    if manifest.get('working_directory'):
+        result['status'] = 'migration_required'
+    elif 'git_xml' in manifest:
         pin = manifest['git_xml']
         result.update(commit=pin['commit'], tree=pin['tree'])
         if pin['commit'] is None:
@@ -75,7 +80,8 @@ def _sources(config, head, rows, xml):
     return result
 
 
-def _rlm(root, base, settings, xml, main, head):
+def _rlm(root, base, settings, xml, rows, head):
+    main = rows.get('src/cf', {})
     directory = (base / settings['directory']).resolve()
     if directory != root / 'cf':
         return dict(status='invalid')
@@ -91,6 +97,7 @@ def _rlm(root, base, settings, xml, main, head):
     if index_root not in index.parents:
         return dict(status='invalid')
     if (not head or result['commit'] != head or result['tree'] != main.get('tree')
+            or state.get('extension_trees', {}) != environment_sources.extension_trees(root, rows)
             or state.get('index_sha256') != main.get('index_sha256')
             or state['profile'] != profile or state['baseline_id'] != xml.get('baseline_id')
             or any(state[k] != main.get(k) for k in ('repository_id','root_id','repository_version'))):
@@ -111,7 +118,8 @@ def local_layers(config, head, rows):
     main = rows.get('src/cf', {})
     if primary.get('cache_directory'):
         cache = base / primary['cache_directory']
-        layers['cache'] = _read(_cache, cache)
+        shared = primary.get('shared_native_directory')
+        layers['cache'] = _read(_cache, cache, base/shared if shared else None)
         layers['xml'] = _read(_xml, cache, layers['cache'], main, head)
         xml = layers['xml']
         if xml['status'] == 'ready':
@@ -125,27 +133,29 @@ def local_layers(config, head, rows):
     if (root / '.sources.sync' / 'write.lock').exists():
         layers['sources']['status'] = 'locked'
     if primary.get('rlm'):
-        layers['rlm'] = _read(_rlm, root, base, primary['rlm'], layers['xml'], main, head)
+        settings = rlm_settings(config['document'], primary)
+        layers['rlm'] = _read(_rlm, root, base, settings, layers['xml'], rows, head)
     return layers
 
 
-def _task(config, params, git, head, rows):
-    task, revision, base, origin, committed, dirty = agent_worktree.task_state(config, params, git, head, rows)
+def _task(reader, name, rows):
+    task, revision, base, origin, committed, dirty = reader.read(dict(task=name))
     agent_worktree.check_origin(origin, rows)
     if task.head() != revision:
         raise ValueError('Task advanced during inspection')
-    return dict(status='behind' if base != head else 'ready', **task.location(),
+    return dict(status='behind' if base != reader.initial else 'ready', **task.location(),
                 task_commit=revision, base_commit=base, committed_files=len(committed), dirty_files=len(dirty))
 
 
 def _tasks(config, git, head, rows):
-    if not head:
+    if not head or 'tree' not in rows['src/cf']:
         return {}
     found = {}
-    for name, _, commit, _ in agent_worktree.registered_tasks(git, config):
-        if '/' in name or git.execute('merge-base', commit, head, allowed=(0, 1)).returncode:
+    reader = agent_worktree.TaskReader(config, git, head, rows)
+    for name, _, commit, _ in reader.registrations:
+        if '/' in name or not reader.base(commit):
             continue
-        found[name] = _read(_task, config, dict(task=name), git, head, rows)
+        found[name] = _read(_task, reader, name, rows)
     return found
 
 
@@ -178,6 +188,27 @@ def _server(preview, head):
                             for row in plan['components']])
 
 
+def layers_ready(layers):
+    """Only an explicitly unconfigured RLM layer may be absent from the publication."""
+    return (all(layers.get(name, {}).get('status') == 'ready' for name in ('cache', 'xml', 'sources'))
+            and layers.get('rlm', {}).get('status') in ('ready', 'not_configured'))
+
+
+def _cleanup_preview(config, git, head, layers):
+    import generation_retention
+    if 'source_directory' not in config:
+        return dict(status='not_configured')
+    profile = config['document']['repositories'][config['components']['src/cf']]
+    if not (profile.get('cache_directory') and profile.get('shared_native_directory')):
+        return dict(status='not_configured')
+    if not layers_ready(layers):
+        return dict(status='deferred', reason='workspace_not_ready')
+    settings = dict(cache_directory=config['config_path'].parent / profile['cache_directory'],
+                    shared_native_directory=profile['shared_native_directory'], environment_sync=config)
+    return generation_retention.finish(settings, layers['xml']['baseline_id'], dry_run=True,
+                                       inspected=(git, head, layers))
+
+
 def status(config, params, preview):
     git, head, rows = agent_environment.local_snapshot(config)
     items = list(_components(config, rows))
@@ -186,14 +217,18 @@ def status(config, params, preview):
     task = tasks.get(params['task'], dict(status='invalid')) if 'task' in params else None
     local = bool(head) and all(i['status'] == 'ready' for i in items)
     if 'source_directory' in config:
-        local = local and all(layer['status'] == 'ready' for layer in layers.values())
+        local = local and layers_ready(layers)
     server = (_server(preview, head) if params.get('check_remote')
               else dict(status='not_checked', checked=False, checked_at=None))
+    if params.get('preview_cleanup'):
+        layers = dict(layers, generation_cleanup=_read(_cleanup_preview, config, git, head, layers))
     if git.head() != head:
         raise ValueError('Environment changed during inspection')
     action = None
     if any(v['status'] == 'locked' for v in layers.values()):
         action = 'check_lock'
+    elif layers['xml']['status'] == 'migration_required':
+        action = 'workspace.init'
     elif not local or server['status'] in ('blocked', 'needs_sync'):
         action = 'workspace.sync'
     elif task and task['status'] != 'ready':

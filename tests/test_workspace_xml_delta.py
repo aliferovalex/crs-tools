@@ -128,6 +128,53 @@ class WorkspaceDeltaTests(unittest.TestCase):
         self.repository.context_graph.assert_not_called()
         self.repository.version_storage.assert_not_called()
 
+    def test_shared_git_delta_survives_interrupted_publish_without_baselines_or_cf(self):
+        import git_baseline
+        import shared_native
+        c = self.case
+        self.start()
+        root = c.cache.parent/'isolated'
+        pool = root/'shared'
+        target = root/'cache'
+        store = shared_native.SharedCache(target, pool)
+        store.publish(self.image, c.state)
+        self.params = dict(allow_partial=True)
+        self.config = dict(cache_directory=str(target), shared_native_directory=str(pool),
+                           environment_sync=dict(git_directory=root/'xml.git', environment='test',
+                                                 source_directory=root/'src'),ibcmd='unused')
+        version = self.repository.session.version
+        new = version.return_value
+        version.return_value = c.state['repository_version']
+        def export(cf, directory, platform, allow_partial):
+            shutil.copytree(c.xml,directory,ignore=shutil.ignore_patterns(partial.MARKER))
+            return dict(c.report, input=str(cf), output_dir=str(directory))
+        with mock.patch.object(partial.ibcmd_backend,'Compiler') as compiler, mock.patch('ibcmd_runtime.require'):
+            compiler.return_value.__enter__.return_value.export_configuration.side_effect=export
+            result = baseline.initialize_workspace(self.repository,self.params,self.config)
+        self.assertEqual(result['cf_storage'],'shared')
+        self.assertFalse((target/'baselines').exists())
+        self.assertFalse(list(target.rglob('*.cf')))
+        old = baseline.header(target)
+        version.return_value = new
+        state = store.load_metadata()[0]
+        state['repository_version'] = new
+        obj = state['objects'][c.selected]
+        obj['local'] = obj['externals'][self.stream] = str(uuid.uuid4())
+        changes = {self.stream:b'\xef\xbb\xbf// modified\r\n'}
+        changes['versions'] = native.service_versions(dict(self.image, **changes),state['objects'])
+        entries = dict(state['entries'], **{k:native.digest(v) for k,v in changes.items()})
+        store.publish_delta(None, state, entries, changes, [], None)
+        with mock.patch.object(shared_native,'_restore',side_effect=AssertionError('unexpected CF')):
+            with mock.patch.object(baseline, 'activate', side_effect=ValueError('interrupted')):
+                with self.assertRaisesRegex(ValueError, 'interrupted'):
+                    self.run_init()
+            self.assertEqual(baseline.header(target), old)
+            self.assertTrue(self.run_init()['incremental'])
+            self.assertTrue(self.run_init()['reused'])
+        self.assertEqual(git_baseline.Source(baseline.header(target)).blob(self.module),b'// modified\r\n')
+        self.assertFalse((target/'baselines').exists())
+        self.assertFalse(list(target.rglob('*.cf')))
+
     def test_initial_git_export_is_temporary(self):
         import git_baseline
         import environment_snapshot as snapshot
@@ -265,6 +312,25 @@ class WorkspaceDeltaTests(unittest.TestCase):
         self.assertEqual(pointer.read_bytes(), original)
         self.assertEqual((self.working/'Configuration.xml').read_bytes(), b'local')
 
+    def test_git_migration_keeps_pending_receipt_and_previous_files(self):
+        self.start()
+        self.config['environment_sync'] = {'environment':'test'}
+        self.params = {}
+        prior = baseline.header(self.case.cache)
+        pointer = (self.case.cache/'baseline.json').read_bytes()
+        files = {f:f.read_bytes() for f in self.working.rglob('*') if f.is_file()}
+        with self.assertRaisesRegex(ValueError, 'separate cache'):
+            self.run_init()
+        self.repository.session.version.return_value = prior['repository_version']
+        receipt = self.case.cache/'pending'/('a'*32)/'receipt.json'
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text(json.dumps(dict(baseline_id=prior['baseline_id'])))
+        with self.assertRaisesRegex(ValueError, 'receipt'):
+            self.run_init()
+        self.assertTrue(receipt.is_file())
+        self.assertEqual((self.case.cache/'baseline.json').read_bytes(), pointer)
+        self.assertEqual(files, {f:f.read_bytes() for f in self.working.rglob('*') if f.is_file()})
+
     def test_directory_still_required_for_standalone(self):
         self.params = {}
         with self.assertRaisesRegex(ValueError, 'directory is required'):
@@ -273,10 +339,9 @@ class WorkspaceDeltaTests(unittest.TestCase):
 
     def update_and_clean(self, **config):
         settings = dict(self.config, limits={}, auto_remove_previous_cf=True, **config)
-        request = dict(action='workspace.init', profile='demo', params=self.params)
-        with mock.patch.object(agent_cli, 'python_repository_backend', side_effect=lambda req, cfg:
-                               baseline.initialize_workspace(self.repository, req['params'], cfg)):
-            return agent_cli.run_configured(request, settings)
+        import agent_sync
+        with native.verified_generations():
+            return agent_sync.finish_initialization(settings, baseline.initialize_workspace(self.repository, self.params, settings))
 
     def test_retire_after_delta_keeps_shared_xml_and_next_refresh(self):
         self.start(form=True)
@@ -390,6 +455,32 @@ class WorkspaceDeltaTests(unittest.TestCase):
         self.assertEqual((self.case.cache/'baseline.json').read_bytes(), before)
         self.assertTrue(self.first_xml.exists() and self.second_xml.exists())
 
+    def pending(self):
+        current = baseline.header(self.case.cache)
+        token = 'a'*32
+        folder = self.case.cache/'pending'/token
+        folder.mkdir(parents=True)
+        record = {k: current[k] for k in ('repository_id', 'platform', 'root_id', 'baseline_id')}
+        record.update(schema=1, receipt_id=token, source_version=current['repository_version'])
+        (folder/'receipt.json').write_text(json.dumps(record))
+
+    def test_receipt_keeps_previous_cf(self):
+        self.start()
+        self.pending()
+        self.advance()
+        report = self.update_and_clean()
+        self.assertEqual(report['cf_cleanup']['reason'], 'pending_receipt', report)
+        self.assertTrue(self.case.cf.exists())
+
+    def test_receipt_keeps_xml_dependency_chain_after_compaction(self):
+        self.start_shared()
+        self.pending()
+        result = self.xml_update()
+        self.assertTrue(result['xml_compacted'])
+        self.assertEqual(result['xml_cleanup']['removed'], 0)
+        self.assertTrue(self.first_xml.exists() and self.second_xml.exists())
+        baseline.read(self.case.cache, verify_all_files=True)
+
     def test_automatic_cleanup_waits_for_rlm_and_retries_file_in_use(self):
         self.start()
         self.advance()
@@ -443,7 +534,7 @@ class WorkspaceDeltaTests(unittest.TestCase):
         self.advance()
         environment = dict(environment='demo', components={'src/cf':'primary'})
         settings = dict(self.config, limits={}, auto_remove_previous_cf=True, environment_sync=environment)
-        request = dict(action='workspace.init', params=self.params)
+        request = dict(action='workspace.init', params=dict(allow_partial=True))
         head = native.repository_binding(self.repository)
         def execute(req, cfg):
             self.assertEqual(req['action'], 'workspace.init')

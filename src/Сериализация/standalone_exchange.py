@@ -438,14 +438,12 @@ def configure_image(image,resource,*,include):
 
 
 def version_record(raw,key,version):
-    from repository_cache import versions
+    from repository_cache import version_bytes, versions
 
     values=versions(raw)
     if version is None:values.pop(key,None)
     else:values[key]=version
-    atoms=[native.atom(1),native.atom(len(values))]
-    for name,value in sorted(values.items()):atoms.extend((native.atom(name,True),native.atom(value)))
-    return native.text_bytes([atoms])
+    return version_bytes(values)
 
 
 def restore_configuration_export(image,prepared,received,proof):

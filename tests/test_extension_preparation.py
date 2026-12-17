@@ -13916,14 +13916,11 @@ class ExtensionPreparationTests(unittest.TestCase):
         return root,document,(journal,column,journal_path),(sequence,dimension,sequence_path)
 
     def test_adds_extension_journal_column_and_creates_sequence_with_dimension(self):
-        import native_streams
-
         root,document,(journal,column,_),(sequence,dimension,_)=self.extension_document_collections_fixture()
         relations={journal:{root:1,document:0},sequence:{root:1,document:0}}
         result,planned=self.prepare_and_plan({root:'Configuration',journal:'DocumentJournal'},self.extension_names(),
             created={sequence},incoming={journal:{document:0}},relations=relations,features={journal:[column],sequence:[dimension]})
-        sequence_slot,=native_streams.routes('Sequence')
-        self.assertCountEqual(result['plan']['native_records']['added'],[sequence,sequence+sequence_slot])
+        self.assertCountEqual(result['plan']['native_records']['added'],[sequence,sequence+'.0'])
         self.assertCountEqual(result['plan']['native_records']['changed'],[root,journal])
         self.assertCountEqual(planned['plan']['capture_ids'],[root,journal])
 
@@ -13980,13 +13977,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         return root,document,sequence,names
 
     def test_removes_extension_sequence_with_dimension_and_record_set_module(self):
-        import native_streams
-
         root,document,sequence,names=self.remove_extension_sequence()
         result,planned=self.prepare_and_plan({root:'Configuration',sequence:'Sequence'},names,removed={sequence},
                                              incoming={sequence:{document:0}})
-        sequence_slot,=native_streams.routes('Sequence')
-        self.assertCountEqual(result['plan']['native_records']['removed'],[sequence,sequence+sequence_slot])
+        self.assertCountEqual(result['plan']['native_records']['removed'],[sequence,sequence+'.0'])
         self.assertCountEqual(planned['plan']['capture_ids'],[root,sequence])
 
     def test_rejects_removing_extension_sequence_with_retained_reference(self):

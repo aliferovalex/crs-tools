@@ -11,7 +11,7 @@ import math
 import os
 import tempfile
 from datetime import datetime, timedelta
-from struct import pack, unpack, calcsize
+from struct import pack, unpack, calcsize, iter_unpack
 
 Header = collections.namedtuple('Header', 'first_empty_block_offset default_block_size count_files')
 Block = collections.namedtuple('Block', 'doc_size current_block_size next_block_offset data')
@@ -73,6 +73,20 @@ class Container:
         self.allow_absent = False
 
     def read(self, file, offset=0, *, index_only=False):
+        files = {} if index_only else collections.OrderedDict()
+        for name, size, data_offset, attr in self.iter_members(file, offset):
+            if name in files:
+                raise ValueError('Empty or duplicate CF member name')
+            if index_only:
+                files[name] = (size, data_offset)
+            else:
+                created, modified = unpack('<QQ', attr[:16])
+                data = () if data_offset == self.end_marker else MemberData(self, file, data_offset)
+                files[name] = File(name, size, self.parse_datetime(created), self.parse_datetime(modified), data)
+        self.files = files
+
+    def iter_members(self, file, offset=0):
+        """Read one descriptor per row. The consumer checks uniqueness against its inventory."""
         self.offset = offset
         self.size = 0
         header = self.read_header(file)
@@ -82,7 +96,7 @@ class Container:
         self.file = file
         self.first_empty_block_offset = header.first_empty_block_offset
         self.default_block_size = header.default_block_size
-        self.files = self.read_files(self.file, index_only=index_only)
+        yield from self._members(file)
 
     def read_header(self, file):
         file.seek(0 + self.offset)
@@ -99,48 +113,35 @@ class Container:
         except OverflowError:
             return datetime(9999, 12, 31, 23, 59, 59)
 
-    def read_files(self, file, *, index_only=False):
+    def _members(self, file):
         doc = Document(self)
-        doc_data = doc.read(file, self.header_size, self.index_block_size)
-        row_size = calcsize('<3' + self.index_fmt)
-        if len(doc_data) % row_size:
+        table = doc.read(file, self.header_size, self.index_block_size)
+        fmt = '<3' + self.index_fmt
+        if len(table) % calcsize(fmt):
             raise ValueError('Invalid CF table of contents')
-        table_of_contents = []
-        for pos in range(0, len(doc_data), row_size):
-            description, data, marker = unpack('<3' + self.index_fmt, doc_data[pos:pos + row_size])
+        self.size += self.header_size + doc.full_size
+        for description, data, marker in iter_unpack(fmt, table):
             if marker != self.end_marker:
                 raise ValueError('Invalid CF table marker')
-            table_of_contents.append((description, data))
-        self.size += self.header_size + doc.full_size
-        files = {} if index_only else collections.OrderedDict()
-        for (file_description_offset, file_data_offset) in table_of_contents:
             doc = Document(self)
-            doc_data = doc.read(file, file_description_offset)
+            attr = doc.read(file, description)
             self.size += doc.full_size
-            if len(doc_data) < 20:
+            if len(attr) < 20:
                 raise ValueError('Truncated CF file description')
-            fmt = '<QQi' + str(len(doc_data) - 20) + 's'
-            file_description = unpack(fmt, doc_data)
-            name = file_description[3].decode('utf-16-le').partition('\x00')[0]
-            if not name or name in files:
+            name = attr[20:].decode('utf-16-le').partition('\x00')[0]
+            if not name:
                 raise ValueError('Empty or duplicate CF member name')
-            doc = Document(self)
-            if file_data_offset==self.end_marker and not self.allow_absent:
-                raise ValueError('CF member has no payload: '+name)
-            if file_data_offset==self.end_marker:
-                file_data=()
+            if data == self.end_marker:
+                if not self.allow_absent:
+                    raise ValueError('CF member has no payload: '+name)
+                size = 0
             else:
-                # The first iterator step reads the header and records the member size.
-                doc.read_chunk(file,file_data_offset,self.default_block_size)
-                if not index_only:
-                    file_data=MemberData(self,file,file_data_offset)
-            self.size += doc.full_size
-            if index_only:
-                files[name] = (doc.data_size, file_data_offset)
-                continue
-            inner_file = File(name, doc.data_size, self.parse_datetime(file_description[0]), self.parse_datetime(file_description[1]), file_data)
-            files[inner_file.name] = inner_file
-        return files
+                # Read only the header. MemberData reads payload blocks on demand.
+                doc = Document(self)
+                doc.read_chunk(file, data, self.default_block_size)
+                self.size += doc.full_size
+                size = doc.data_size
+            yield name, size, data, attr
 
     def write_header(self, count_files=0):
         self.file.seek(self.offset)
@@ -294,8 +295,10 @@ class Document:
         return self.write_chunks(iter(lambda: data.read(READ_CHUNK_SIZE), b''), block_size, doc_size=doc_size,
                                  min_block_size=min_block_size, offset=offset, next_block_offset=next_block_offset)
 
-    def write_chunks(self, chunks, block_size, *, doc_size=0, min_block_size=0, offset=None, next_block_offset=None):
-        if offset is not None:
+    def write_chunks(self, chunks, block_size, *, doc_size=0, min_block_size=0, offset=None, next_block_offset=None, append=False):
+        if append:
+            offset = self.container.file.tell()
+        elif offset is not None:
             self.container.file.seek(offset)
         else:
             offset = file_size(self.container.file)

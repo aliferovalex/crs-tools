@@ -121,6 +121,18 @@ def declaration_aliases(wanted, definitions, read_body):
     return names
 
 
+def verify_bindings(xml, oid, body, hints, index):
+    """Treat the inverse export as a lookup hint, never as proof of the owner."""
+    def resolve(wanted):
+        if wanted != hints.keys() or any(index.reference(alias)[0] != value for value,alias in hints.items()):
+            raise ValueError('External function return type differs from its verified provider')
+        return hints
+
+    raw = xml.encode()
+    if recover(raw,oid,lambda:body,resolve)==raw:
+        raise ValueError('Unconfirmed external function return type')
+
+
 def matches_legacy(path, expected, actual, oid, read_body, resolve):
     """Compare older ibcmd XML containing raw TypeIds to verified named XML."""
     if expected is None or actual is None or b'TypeId' not in expected:

@@ -15,7 +15,6 @@ import compiled_graph
 import external_form_creation
 import external_native_donor
 import cf_records, ibcmd_backend
-import native_metadata as native
 import native_owner_paths
 import native_streams
 import object_changes
@@ -179,7 +178,7 @@ def merge_external_forms(normal, forms, output):
         raise ValueError('External forms have incompatible native version keys')
     versions.update((name, external_versions[name]) for name in records)
     updates = cf_records.read_records(forms, records)
-    updates['versions'] = external_form_creation.version_bytes(versions)
+    updates['versions'] = repository_cache.version_bytes(versions)
     cf_records.replace_records(normal, output, updates, expected_source=inventory, file_backed=True)
 
 
@@ -274,6 +273,37 @@ def _reference_diff(structure, reference_changes, root_routes, changed):
             ''.join(value+'\n' for value in delta['before']).encode(),
             ''.join(value+'\n' for value in delta['after']).encode(),path)
     return difference
+
+
+def _discard_unchanged_streams(source, before, updates, existing_root_streams, data, virtual, plan, exchange):
+    """Compare candidates only where a new XML name may still mean the old stream."""
+    stream_comparison=existing_root_streams & updates.keys()
+    # A renamed dependency can change the exported name without altering the native stream.
+    stream_comparison.update(key for key,route in partial_resource_files.root_resource_routes(data).items()
+                             if key in updates and route['codec']=='HomePageWorkArea')
+    stream_comparison.update(key for key,_ in partial_command_interfaces.interface_routes(data,data['files'].keys())
+                             if key in updates)
+    projected=plan.get('projected_reference_files',{})
+    stream_comparison.update(key for key in updates.keys() & before.keys() & virtual['entries'].keys()
+                             if projected.keys() & set(virtual['entries'][key]['outputs']))
+    if exchange and exchange['key'] in updates and exchange['key'] in before:stream_comparison.add(exchange['key'])
+    if stream_comparison:
+        for key,raw in cf_records.read_records(source,stream_comparison).items():
+            if (updates[key]==raw or exchange and key==exchange['key']
+                    and standalone_exchange.contents(updates[key])==standalone_exchange.contents(raw)):
+                updates.pop(key)
+
+
+def _apply_versions(updates, old_versions, built_versions, deleted):
+    if deleted & updates.keys():
+        raise ValueError('Deleted stored object retains compiled records')
+    versions = {name: value for name, value in old_versions.items() if name not in deleted}
+    for name in updates:
+        if name not in built_versions:
+            raise ValueError('Stored compiler omitted record version')
+        versions[name] = built_versions[name]
+    updates['versions'] = repository_cache.version_bytes(versions)
+    return versions
 
 
 def run(request,basis,state,source,data,frozen,working,snapshot,structure,*,plan_only=False):
@@ -953,21 +983,7 @@ def run(request,basis,state,source,data,frozen,working,snapshot,structure,*,plan
         if form_streams:
             old=cf_records.read_records(source,form_streams)
             partial_form_files.verify_retargets(form_types,form_paths,old,updates,expected)
-        stream_comparison=existing_root_streams & updates.keys()
-        # A renamed dependency can change the exported name without altering the native stream.
-        stream_comparison.update(key for key,route in partial_resource_files.root_resource_routes(data).items()
-                                 if key in updates and route['codec']=='HomePageWorkArea')
-        stream_comparison.update(key for key,_ in partial_command_interfaces.interface_routes(data,data['files'].keys())
-                                 if key in updates)
-        projected=plan.get('projected_reference_files',{})
-        stream_comparison.update(key for key in updates.keys() & before.keys() & virtual['entries'].keys()
-                                 if projected.keys() & set(virtual['entries'][key]['outputs']))
-        if exchange and exchange['key'] in updates and exchange['key'] in before:stream_comparison.add(exchange['key'])
-        if stream_comparison:
-            for key,raw in cf_records.read_records(source,stream_comparison).items():
-                if (updates[key]==raw or exchange and key==exchange['key']
-                        and standalone_exchange.contents(updates[key])==standalone_exchange.contents(raw)):
-                    updates.pop(key)
+        _discard_unchanged_streams(source, before, updates, existing_root_streams, data, virtual, plan, exchange)
         built_root=updates.pop('root')
         if built_root!=service['root'] and cf_records.root_identity(built_root)!=cf_records.root_identity(service['root']):
             raise ValueError('Stored compiler changed configuration root')
@@ -979,13 +995,7 @@ def run(request,basis,state,source,data,frozen,working,snapshot,structure,*,plan
         else:
             replacement=partial_vendor_support.submitted_replacement(data,working,plan['submitted_files'])
             partial_vendor_support.verify_replacement(data,replacement,updates,updates,removed=deleted)
-        if deleted & updates.keys():raise ValueError('Deleted stored object retains compiled records')
-        versions={name:value for name,value in old_versions.items() if name not in deleted}
-        for name in updates:
-            if name not in built_versions:raise ValueError('Stored compiler omitted record version')
-            versions[name]=built_versions[name]
-        updates['versions']=native.text_bytes([[native.atom(1),native.atom(len(versions))]+[
-            atom for name,value in sorted(versions.items()) for atom in (native.atom(name,True),native.atom(value))]])
+        versions = _apply_versions(updates, old_versions, built_versions, deleted)
         if branch_edits.keys()&updates.keys():raise ValueError('Relocated subsystem compiled by two routes')
         exported = compiler.work/'exported'
         recover_standalone = bool(exchange and not exchange.get('without_export'))

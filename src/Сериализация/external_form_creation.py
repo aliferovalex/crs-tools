@@ -197,13 +197,6 @@ def compile_context_layouts(compiler, data, root_body, platform, routes, files):
     return compile_existing_layouts(compiler,data['root_id'],root_body,platform,routes,files,records,{})
 
 
-def version_bytes(versions):
-    a = native.atom
-    return native.text_bytes([[a(1), a(len(versions)), *(
-        atom for key, version in sorted(versions.items()) for atom in (a(key, True), a(version))
-    )]])
-
-
 def compile_projection(compiler, before, platform, root, source, target, files, objects, forms, removed, *,
                        supplied_form_ids=(), default_rebindings=None, owner_headers=None):
     image = compiled_image.ImageEdits(before)
@@ -245,7 +238,7 @@ def compile_projection(compiler, before, platform, root, source, target, files, 
                 raise ValueError('Missing record for a replaced external form: '+key)
             image.discard(key)
             del versions[key]
-    image['versions'] = version_bytes(versions)
+    image['versions'] = repository_cache.version_bytes(versions)
     return image
 
 
@@ -757,11 +750,11 @@ def compile_partial(compiler, source, output, platform, structure, files, frozen
         updates.update(compiled_help)
         versions.update((key, original_versions[key] if compiled_help[key] == original_help.get(key) else built[name])
                         for key, name in names.items())
-    updates['versions'] = version_bytes(versions)
+    updates['versions'] = repository_cache.version_bytes(versions)
     settings = {oid: row for oid, row in (projection | moved).items() if row['properties']}
     if settings:
         bodies, built = overlay_headers(compiler, platform, updates, structure['files'], settings)
         updates.update(bodies)
         versions.update(built)
-        updates['versions'] = version_bytes(versions)
+        updates['versions'] = repository_cache.version_bytes(versions)
     cf_records.write_fragment(output, updates)

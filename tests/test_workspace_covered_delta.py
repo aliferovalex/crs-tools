@@ -25,6 +25,42 @@ import resource_limits
 
 
 class SelectionTests(unittest.TestCase):
+    def test_pinned_rights_projection_requires_an_exact_unchanged_selector(self):
+        import git_baseline
+        import partial_role_rights as rights
+        from xml_git import Git
+        tag = rights.RIGHTS_TAG[1:-1]
+        raw = (f'<Rights xmlns="{tag}"><object><name>Catalog.Items.Attribute.ПолеА</name>'
+               '</object></Rights>').encode()
+        path = 'Roles/Reader/Ext/Rights.xml'
+        edits = {'Catalog.Items.Attribute.ПолеА':'Catalog.Items.Attribute.ПолеБ'}
+        key = 'role' + rights.RIGHTS_STREAM
+        data = dict(files={path:dict(owner_ids=['role'],bytes=len(raw),sha256=native.digest(raw))},
+                    entries={key:dict(outputs=[path],owner_id='role',status='supported')})
+        def read(k):
+            self.assertEqual(k, key)
+            return None,b'original'
+        with tempfile.TemporaryDirectory() as work:
+            git = Git(Path(work)/'xml.git')
+            git.initialize()
+            source = git_baseline.Tree(git,git.tree({path:raw}))
+            def project(src, new=read):
+                return scoped.dependent_files(data, src, edits, {}, set(), read, new)
+            expected = raw.replace('ПолеА'.encode(),'ПолеБ'.encode())
+            proofs = {}
+            self.assertEqual(scoped.dependent_files(data, source, edits, {}, set(), read, read, proofs),
+                             {path:expected})
+            self.assertEqual(proofs[path], (native.digest(raw), native.digest(expected),
+                                             sorted(edits.keys() | set(edits.values()))))
+            with self.assertRaisesRegex(ValueError,'role stream'):
+                project(source,lambda k:(None,b'changed'))
+            other = git_baseline.Tree(git,git.tree({'Other.xml':raw}))
+            with self.assertRaisesRegex(ValueError,'Unverified dependency'):
+                project(other)
+            with self.assertRaisesRegex(ValueError,'Unverified occurrence'):
+                rights.project_selectors(raw.replace(b'</object>', '<note>ПолеА</note></object>'.encode()),
+                                         edits,{'ПолеА'})
+
     def test_role_byte_ranges_respect_namespace_collisions_and_xml_boundaries(self):
         import partial_role_rights as rights
         ns = rights.RIGHTS_TAG[1:-1]
@@ -43,6 +79,33 @@ class SelectionTests(unittest.TestCase):
                 apply(bad)
         with self.assertRaisesRegex(ValueError,'Unsupported role'):
             apply(first, '<!DOCTYPE Rights>')
+
+    def test_inline_rename_keeps_identity_and_parent(self):
+        from xml.etree import ElementTree as ET
+        owner, child = str(uuid.uuid4()), str(uuid.uuid4())
+        def node(name, identity=child):
+            return ET.fromstring(f'<Catalog xmlns="{partial_baseline.export.Q[1:-1]}" uuid="{owner}">'
+                '<Properties><Name>Items</Name></Properties><ChildObjects>'
+                f'<Attribute uuid="{identity}"><Properties><Name>{name}</Name></Properties></Attribute>'
+                '</ChildObjects></Catalog>')
+        data = dict(root_id='root',objects={owner:dict(parent_id='root',definition=dict(kind='Catalog',name='Items'))})
+        self.assertEqual(scoped.inline_renames(data,owner,node('Old'),node('New')),
+                         {'Catalog.Items.Attribute.Old':'Catalog.Items.Attribute.New'})
+        with self.assertRaises(ValueError):
+            scoped.inline_renames(data,owner,node('Old'),node('New',str(uuid.uuid4())))
+
+    def test_external_record_cannot_change_owner(self):
+        import partial_delta_inventory as inventory
+        previous = {oid:dict(parent_id='',class_id='class',externals={}) for oid in ('root','old')}
+        previous['old']['externals']['stream'] = 'v1'
+        current = copy.deepcopy(previous)
+        current['root']['externals'] = current['old'].pop('externals')
+        current['old']['externals'] = {}
+        for remove in (False, True):
+            if remove:
+                del current['old']
+            with self.assertRaisesRegex(ValueError, 'stream ownership'):
+                inventory.owners(previous, current, 'root', {'stream':dict(owner_id='old')})
 
     def test_compact_root_proves_reorder_with_new_and_existing_collections(self):
         import partial_delta_inventory as inventory
@@ -96,6 +159,13 @@ class SelectionTests(unittest.TestCase):
             types.add('cfg:UnknownPlatformType')
             with self.assertRaisesRegex(ValueError, 'Unsupported metadata reference type'):
                 scoped.providers(self.data, ['A.xml'], None)
+
+    def test_generated_type_resolves_xml_class_of_its_owner(self):
+        self.data.update(root_id='root')
+        self.data['objects']['a'].update(parent_id='root', definition=dict(kind='ChartOfCharacteristicTypes',name='Items'))
+        for token in ('cfg:ChartOfCharacteristicTypesRef.Items', 'cfg:Characteristic.Items'):
+            with mock.patch('xml_metadata_references.read', return_value=([], {token})):
+                self.assertEqual(scoped.xml_providers(self.data,[b'<doc/>']), {'a'})
 
     def test_decline_incomplete_or_shared_records(self):
         for status in ('opaque', 'failed'):
@@ -167,14 +237,16 @@ class CoveredWorkspaceTests(unittest.TestCase):
         self.driver.execute('cf','load',tree,output,'--base',source,'--platform',self.platform)
         return cf_records.read_cf(output)
 
-    def start(self, with_module=False):
+    def start(self, with_module=False, *, git_export=None):
         if with_module:
             self.original = self.compile(self.base, {self.module: lambda _: b'// previous\r\n'})
             self.original['versions'] = native.service_versions(self.original, self.state['objects'])
         published = self.cache.publish(self.original, self.state)
-        self.first = baseline.initialize(dict(self.config, working_directory=str(self.working),
-            executable=self.executable, allow_partial=True, generation=published['generation']))
-        self.source = Path(self.first['baseline_directory'])
+        layout = (dict(workspace_layout='git', git_export=git_export) if git_export
+                  else dict(working_directory=str(self.working)))
+        self.first = baseline.initialize(dict(self.config, executable=self.executable,
+            allow_partial=True, generation=published['generation'], **layout))
+        self.source = self.cache.directory / 'baselines' / self.first['baseline_id'] / 'xml'
         self.data = partial_baseline.verify(self.source.parent, self.first)
         self.paths = {row['definition']['kind']:row['definition']['path']
                       for row in self.data['objects'].values() if row['definition']}
@@ -337,7 +409,7 @@ class CoveredWorkspaceTests(unittest.TestCase):
             self.refresh()
         self.unchanged()
 
-    def structural_pair(self):
+    def structural_pair(self, *, git_export=None):
         # Remove unrelated resources referring to the form before making the fixture.
         import native_collections
         root = self.state['root_id']
@@ -345,7 +417,7 @@ class CoveredWorkspaceTests(unittest.TestCase):
             del self.original[k]
         self.state['objects'][root]['externals'] = {}
         self.original['versions'] = native.service_versions(self.original,self.state['objects'])
-        self.start()
+        self.start(git_export=git_export)
         self.small = copy.deepcopy(self.state)
         image = self.original.copy()
         form_id, = self.data['files'][self.form]['owner_ids']
@@ -361,11 +433,12 @@ class CoveredWorkspaceTests(unittest.TestCase):
         self.repository.session.version.return_value = self.small['repository_version']
         return form_id
 
-    def assert_oracle(self, result):
+    def assert_oracle(self, result, projection=None):
         oracle = self.work / uuid.uuid4().hex
         self.driver.export_configuration(self.next['base_cf'],oracle,self.platform,allow_partial=True)
-        target = Path(result['baseline_directory'])
-        rows = partial_baseline.verify(target.parent, result, all_files=True)
+        folder = self.cache.directory / 'baselines' / result['baseline_id']
+        target = projection or folder / 'xml'
+        rows = partial_baseline.verify(folder, result, all_files=True)
         self.assertEqual(len(rows['files']), result['file_count'])
         self.assertEqual(len(rows['objects']), result['object_count'])
         self.assertEqual(set(rows['files']), {p.relative_to(oracle).as_posix() for p in oracle.rglob('*') if p.is_file()})
@@ -376,6 +449,118 @@ class CoveredWorkspaceTests(unittest.TestCase):
             else:
                 self.assertEqual(reference,actual,name)
         return rows
+
+    def test_git_structural_delta_preserves_conflict_and_replays_both_trees(self):
+        import agent_sync
+        import agent_cli
+        import environment_snapshot as snapshot
+        import environment_sources
+        import git_baseline
+        from xml_git import Git
+
+        cache = self.cache.directory
+        src = self.work/'src'
+        sync = dict(environment='test', git_directory=self.work/'xml.git', source_directory=src)
+        endpoint = 'tcp://localhost/test'
+        sync.update(components={'src/cf':'test'}, document=dict(repositories={
+            'test':dict(url=endpoint, platform=self.platform)}))
+        self.config['environment_sync'] = sync
+        oid = self.structural_pair(git_export=sync)
+        git = Git(sync['git_directory'], 'storage/test')
+
+        def publish(number, *, evidence=None):
+            header = baseline.header(cache)
+            def probe(profile, prior):
+                return dict(number=number, repository_id=header['repository_id'],
+                            repository_version=header['repository_version'])
+            def export(row, folder):
+                return snapshot.partial_component(cache/'baselines'/header['baseline_id'], binding=header,
+                    profile='test', endpoint=endpoint, number=number), {}
+            pin = header if evidence is None else dict(header, git_xml=dict(header['git_xml'], removal_sha256=evidence))
+            return agent_sync.synchronize(sync, dict(dry_run=False), probe, export, agent_cli.CLIError,
+                                          prepare_main=lambda target:pin)
+
+        environment_sources.refresh(sync, self.config, publish(1))
+        first = git_baseline.Source(baseline.header(cache))
+        original = first.blob(self.form)
+        local = src/'cf'/self.form
+        self.assertEqual(local.read_bytes(), original)
+        local.write_bytes(b'local edits')
+        drop = baseline.initialize_workspace(self.repository, {}, self.config)
+        self.assertIn(self.form, drop['changed_files'])
+        head = git.head()
+        # A newer version arrives after staging, before publication.
+        self.small['repository_version'] = str(uuid.uuid4())
+        self.next = self.cache.publish(cf_records.read_cf(self.next['base_cf']), self.small)
+        self.repository.session.version.return_value = self.small['repository_version']
+
+        def pending_trees():
+            return git.execute('for-each-ref', '--format=%(refname)', 'refs/crs/xml-trees/').stdout.decode().splitlines()
+
+        original_ref = 'refs/crs/xml-trees/' + drop['baseline_id']
+        self.assertEqual(pending_trees(), [original_ref])
+        stale = baseline.header(cache)
+        stale['git_xml'].pop('removal_sha256')
+        before = partial_baseline.verify(cache/'baselines'/stale['baseline_id'], stale)['files']
+        with self.assertRaisesRegex(ValueError, 'Invalid pending deletion evidence'):
+            git_baseline._publication_base(stale, before, before, set())
+        with mock.patch.object(baseline, 'publish', side_effect=OSError('pointer failed')), \
+                self.assertRaisesRegex(OSError, 'pointer failed'):
+            baseline.initialize_workspace(self.repository, {}, self.config)
+        self.assertEqual(pending_trees(), [original_ref])
+        newer = baseline.initialize_workspace(self.repository, {}, self.config)
+        self.assertEqual(pending_trees(), ['refs/crs/xml-trees/' + newer['baseline_id']])
+        self.assertEqual(newer['changed_files'], [])
+        with self.assertRaisesRegex(ValueError, 'confirmed deletion'):
+            publish(3, evidence=drop['git_xml']['removal_sha256'])
+        self.assertEqual(git.head(), head)
+        pending = publish(3)
+        self.assertEqual(pending['resumed_components'], ['src/cf'])
+        with self.assertRaisesRegex(ValueError, 'edited RLM file'):
+            environment_sources.refresh(sync, self.config, pending)
+        self.assertEqual(local.read_bytes(), b'local edits')
+        self.assertEqual(json.loads((src/'.crs-sources.json').read_bytes())['status'], 'pending')
+        local.write_bytes(original)
+        report = environment_sources.refresh(sync, self.config, pending)
+        deleted = baseline.header(cache)
+        self.assertFalse(local.exists())
+        self.assertNotIn(oid, self.assert_oracle(deleted, src/'cf')['objects'])
+        missing = self.data['files'].keys() - git.files(pending['commit']+':src/cf').keys()
+        self.assertIn(self.form, missing)
+        self.assertEqual(report['path_counts']['src/cf']['removed'], len(missing))
+
+        self.next = self.cache.publish(self.original, self.state)
+        self.repository.session.version.return_value = self.state['repository_version']
+        add = baseline.initialize_workspace(self.repository, {}, self.config)
+        self.assertIn(self.form, add['changed_files'])
+        report = environment_sources.refresh(sync, self.config, publish(4))
+        self.assertEqual(report['path_counts']['src/cf']['added'], len(missing))
+        self.assertIn(oid, self.assert_oracle(baseline.header(cache), src/'cf')['objects'])
+        self.assertEqual(first.blob(self.form), original)
+        self.assertNotIn(self.form, git_baseline.Source(deleted).inventory())
+        self.assertEqual(pending_trees(), [])
+        self.assertFalse((cache/'baselines').exists())
+
+    def test_existing_owner_loses_and_regains_one_command_stream(self):
+        self.start()
+        oid, = [oid for oid, row in self.data['objects'].items() if row['definition']['kind']=='Catalog']
+        key, sibling = sorted(self.state['objects'][oid]['externals'])
+        reduced = copy.deepcopy(self.state)
+        reduced['repository_version'] = str(uuid.uuid4())
+        del reduced['objects'][oid]['externals'][key]
+        image = self.original.copy()
+        del image[key]
+        image['versions'] = native.service_versions(image, reduced['objects'])
+        for content, state in ((image, reduced), (self.original, self.state)):
+            self.next = self.cache.publish(content, state)
+            self.repository.session.version.return_value = state['repository_version']
+            result = baseline.initialize_workspace(self.repository, self.params, self.config)
+            rows = self.assert_oracle(result)
+            expected = state['objects'][oid]['externals']
+            self.assertEqual(rows['objects'][oid]['entries'], [oid] + sorted(expected))
+            self.assertEqual(rows['entries'][sibling], self.data['entries'][sibling])
+            self.assertEqual(key in rows['entries'], key in expected)
+            self.assertEqual(rows['objects'][oid]['representation'], 'exported')
 
     def test_remove_restore_and_add_from_two_indexed_generations(self):
         oid = self.structural_pair()

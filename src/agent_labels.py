@@ -7,8 +7,7 @@ from xml.etree.ElementTree import ParseError
 
 PLAN = 'history.label.plan'
 APPLY = 'history.label.apply'
-FIELDS = {'version', 'name', 'comment', 'operation'}
-ACTIONS = {PLAN: FIELDS, APPLY: FIELDS | {'approved_plan_sha256', 'execute'}}
+ACTIONS = (PLAN, APPLY)
 XML_TEXT = re.compile(r'[\x09\x0a\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]*')
 
 

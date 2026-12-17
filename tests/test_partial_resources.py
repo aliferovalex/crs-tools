@@ -111,13 +111,16 @@ class PartialResourceFamilyTests(unittest.TestCase):
         self.snapshots={key:snapshot(key,docs,image[key],{native.val(name):image[native.val(name)] for name in docs[0][11][1::2]})
             for key,docs in metadata_context.context_objects(self.ctx).items()}
 
+    def preparation_request(self,path,review_sha256):
+        return dict(cache_directory=str(self.cache.directory),compilation_directory=str(path.parent),
+            review_sha256=review_sha256,repository_id=self.state['repository_id'],repository='fixture',platform=self.state['platform'],
+            repository_version=self.state['repository_version'],repository_version_after=self.state['repository_version'],context=self.ctx,snapshots=self.snapshots)
+
     def prepare(self,*,stored=False,compiler=None,**options):
         compiled=baseline.run(dict(mode='compile_partial',cache_directory=str(self.cache.directory),baseline_id=self.basis['baseline_id'],
             executable=self.life.request['executable'],output_directory=str(self.life.case.work/('partial-resource-'+uuid.uuid4().hex)),
             **options))
-        dto=partial_preparation.prepare(dict(cache_directory=str(self.cache.directory),compilation_directory=str(Path(compiled['review_file']).parent),
-            review_sha256=compiled['review_sha256'],repository_id=self.state['repository_id'],repository='fixture',platform=self.state['platform'],
-            repository_version=self.state['repository_version'],repository_version_after=self.state['repository_version'],context=self.ctx,snapshots=self.snapshots))
+        dto=partial_preparation.prepare(self.preparation_request(Path(compiled['review_file']),compiled['review_sha256']))
         if stored:
             self.assertIn(self.oid,dto['changed_ids']);self.assertEqual(compiled['compiler'],compiler or 'ibcmd-bootstrap-stored-lifecycle')
         else:
@@ -682,7 +685,8 @@ class PartialResourceFamilyTests(unittest.TestCase):
             compiler=self.life.request['executable'],data=dict(context=self.ctx,snapshots=self.snapshots,
                 repository_id=self.state['repository_id'],repository_version=self.state['repository_version'],platform=self.state['platform']))
         result=helper.advance(dto,compiled) if compiled['kind']=='partial-structure-compilation' else helper.advance(dto,compiled,incoming=incoming)
-        self.basis=result;self.coverage=helper.case.coverage;self.ctx=helper.case.data['context'];self.snapshots=helper.case.data['snapshots']
+        self.basis=helper.case.basis
+        self.coverage=helper.case.coverage;self.ctx=helper.case.data['context'];self.snapshots=helper.case.data['snapshots']
         self.state=self.cache.load_state()[0]
         plan=baseline.run(dict(mode='plan_partial',cache_directory=str(self.cache.directory),baseline_id=result['baseline_id']))
         self.assertFalse(plan['has_changes']);return result

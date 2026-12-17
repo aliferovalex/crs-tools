@@ -44,7 +44,7 @@ class ObjectGraphLifecycleTests(unittest.TestCase):
             tree,_=xml_namespaces.parse(original);identities={node.get('uuid') for node in tree[0].iter() if node.get('uuid')}
             identities.update(child.text for node in tree[0].iter(compiled_graph.XR+'GeneratedType') for child in node)
             text=original.replace(old,name)
-            for value in identities:text=text.replace(value,str(uuid.uuid4()))
+            for value in sorted(identities):text=text.replace(value,str(uuid.uuid4()))
             tree,scopes=xml_namespaces.parse(text);node=tree[0];children=node.find(q+'ChildObjects')
             if children is None:children=E.SubElement(node,q+'ChildObjects')
             children.clear();oid=node.get('uuid');self.created[label]=oid;identity=str(uuid.uuid4());self.features[label]=identity

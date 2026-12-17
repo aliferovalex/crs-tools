@@ -263,7 +263,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         identities={node.get('uuid') for node in tree[0].iter() if node.get('uuid')}
         xr='{http://v8.1c.ru/8.3/xcf/readable}'
         for node in tree[0].iter(xr+'GeneratedType'):identities.update(child.text for child in node)
-        for value in identities:source=source.replace(value,str(uuid.uuid4()))
+        for value in sorted(identities):source=source.replace(value,str(uuid.uuid4()))
         source=source.replace(old,name);tree,scopes=xml_namespaces.parse(source);oid=tree[0].get('uuid')
         path=self.working/folder(kind)/(name+'.xml');path.parent.mkdir(parents=True,exist_ok=True);path.write_text(source,encoding='utf-8')
         text=root.read_text(encoding='utf-8-sig');node,scope=xml_namespaces.parse(text)

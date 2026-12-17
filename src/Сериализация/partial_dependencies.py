@@ -276,8 +276,17 @@ def reconcile(request,review,data,state,objects,rows,frames,changed,source,folde
         for value in metadata_references.required(text):
             kind,name,_,_=metadata_references.reference_name(value)
             if kind:named.add((metadata_identifiers.class_id(kind),name))
+    verified_types=review.get('verified_return_types',{})
+    if not isinstance(verified_types,dict) or verified_types.keys()-changed.keys():
+        raise ValueError('Unexpected return type owners')
     for oid,names in changed.items():
         load(oid)
+        if oid in verified_types:
+            hints=verified_types[oid]
+            if (targets[oid]['kind']!='ExternalDataSource' or not isinstance(hints,dict) or not hints
+                    or any(not isinstance(alias,str) for alias in hints.values())):
+                raise ValueError('Invalid verified return types')
+            aliases.update(hints.values())
         # Existing weak links provide source declarations even after removing
         # the last XML type. Unknown opaque links remain unmodified.
         for value,flag in native.metadata_relations(frames[oid].metadata[14]).items():
@@ -503,6 +512,9 @@ def reconcile(request,review,data,state,objects,rows,frames,changed,source,folde
             previous,current=scoped_types[oid]
             current_options.update(_source_types=previous.bind_index(source_index),
                                    _compiled_types=current.bind_index(target_index))
+        if oid in verified_types:
+            import external_function_types
+            external_function_types.verify_bindings(xml,oid,right[oid],verified_types[oid],target_index)
         if oid in forms:
             stream,source_index.inventory[oid]['xml'],xml=forms[oid]
             parent=targets[oid]['parent_id']

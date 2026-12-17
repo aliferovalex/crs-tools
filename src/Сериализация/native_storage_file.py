@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 import struct
+from time import sleep
 import uuid
 
 import native_metadata as s
@@ -13,8 +14,15 @@ import resource_limits as limits
 def publish_new(temporary,path):
     # Windows rename refuses an existing destination, including FAT/SMB paths.
     # POSIX rename replaces it, so use an atomic no-replace hard link there.
-    if os.name=='nt':os.rename(str(temporary),str(path))
-    else:os.link(str(temporary),str(path))
+    if os.name!='nt':
+        return os.link(str(temporary),str(path))
+    for delay in (0.02,0.05,0.1,0.2,None):
+        try:
+            return os.rename(str(temporary),str(path))
+        except PermissionError as error:
+            if delay is None or getattr(error,'winerror',None)!=32:
+                raise
+            sleep(delay)
 
 
 class FileStorage(Mapping):

@@ -7,6 +7,7 @@ import hashlib
 from io import BytesIO
 import json
 import os
+import stat
 from pathlib import Path
 import uuid
 
@@ -56,12 +57,18 @@ def atomic(path,value):
     finally:
         temp.unlink(missing_ok=True)
 
-@contextmanager
 def locked(directory):
+    return file_lock(directory/'write.lock', ValueError('Preparation journal is being written'))
+
+
+@contextmanager
+def file_lock(path, busy):
     # Keep the inode: unlinking a stale lock races with a new lock owner.
     # Kernel locks are released even when the writer is forcibly terminated.
-    path=directory/'write.lock'
     with path.open('a+b') as stream:
+        info=os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or not os.path.samestat(info,path.lstat()):
+            raise ValueError('Expected a private lock file')
         if stream.tell()==0:stream.write(b'\0');stream.flush()
         stream.seek(0)
         if os.name=='nt':
@@ -74,7 +81,7 @@ def locked(directory):
             release=lambda:fcntl.flock(stream.fileno(),fcntl.LOCK_UN)
         try:
             acquire()
-        except OSError:raise ValueError('Preparation journal is being written') from None
+        except OSError:raise busy from None
         try:yield
         finally:
             stream.seek(0);release()

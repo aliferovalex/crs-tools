@@ -19,7 +19,7 @@ class ContextRequired(ValueError):
 
 
 class SnapshotBatchLimit(ValueError):
-    """The read itself can be retried with fewer bodies."""
+    """The read itself can be retried with fewer owners."""
 
 
 class Context:
@@ -102,10 +102,7 @@ class Context:
         self.image[name]=raw
 
     def load(self,key,streams=()):
-        names=set(streams)
-        if key in self.image and names<=self.image.keys():return
-        self.fetch([key],[dict(owner_id=key,name=name) for name in sorted(names)])
-        if not names<=self.image.keys():raise ValueError('Addressed bootstrap source streams are incomplete')
+        self.load_selected({key:set(streams)})
 
     def fetch_snapshots(self,keys,streams):
         if self.fetcher is None:raise ValueError('Missing addressed bootstrap source snapshots: '+keys[0])
@@ -125,39 +122,45 @@ class Context:
                     raise ValueError('Addressed bootstrap source descriptor changed: '+oid)
         return result['snapshots']
 
-    def fetch(self,keys,streams):
-        snapshots=self.fetch_snapshots(keys,streams)
-        for key in keys:self.accept(snapshots[key],expected=key)
-
-    def body_batch(self,keys):
+    def snapshot_batch(self,keys,selection):
+        streams=[dict(owner_id=oid,name=name) for oid in keys for name in sorted(selection[oid])]
         try:
-            snapshots=self.fetch_snapshots(keys,[])
+            snapshots=self.fetch_snapshots(keys,streams)
         except SnapshotBatchLimit:
             if len(keys)==1:raise
             midpoint=len(keys)//2
             self.body_batch_limit=min(self.body_batch_limit or midpoint,midpoint)
-            yield from self.body_batch(keys[:midpoint])
-            yield from self.body_batch(keys[midpoint:])
+            yield from self.snapshot_batch(keys[:midpoint],selection)
+            yield from self.snapshot_batch(keys[midpoint:],selection)
         else:
             for key in keys:yield key,snapshots[key]
 
-    def missing_body_snapshots(self,keys):
-        missing=sorted(set(keys)-self.image.keys())
+    def missing_snapshots(self,selection):
+        # Keep each owner's complete requested set in one snapshot, including
+        # retained streams that must be proven together with newly loaded ones.
+        missing=sorted(oid for oid,names in selection.items()
+                       if oid not in self.image or not names<=self.image.keys())
         limit=limits.get('read_context_bodies')
         start=0
         while start<len(missing):
             size=min(limit,self.body_batch_limit or limit)
-            yield from self.body_batch(missing[start:start+size])
+            yield from self.snapshot_batch(missing[start:start+size],selection)
             start+=size
 
+    def load_selected(self,selection):
+        for key,encoded in self.missing_snapshots(selection):
+            self.accept(encoded,expected=key)
+            if not selection[key]<=self.image.keys():
+                raise ValueError('Addressed bootstrap source streams are incomplete')
+
     def load_bodies(self,keys):
-        for key,encoded in self.missing_body_snapshots(keys):self.accept(encoded,expected=key)
+        self.load_selected(dict.fromkeys(keys,frozenset()))
 
     def iter_bodies(self,keys):
         """Read pinned source bodies for validation without retaining snapshots."""
         keys=set(keys)
         for key in sorted(keys&self.image.keys()):yield key,self.image[key]
-        for key,encoded in self.missing_body_snapshots(keys):
+        for key,encoded in self.missing_snapshots(dict.fromkeys(keys,frozenset())):
             _,_,body,_=self.decode_snapshot(encoded,key)
             yield key,body
 
@@ -168,9 +171,7 @@ class Context:
             if name not in self.owners:raise ValueError('Unowned addressed source record: '+name)
             key=self.owners[name];grouped.setdefault(key,set())
             if name!=key:grouped[key].add(name)
-        self.load_bodies(key for key,streams in grouped.items() if not streams)
-        for key,streams in sorted(grouped.items()):
-            if streams:self.load(key,streams)
+        self.load_selected(grouped)
         return {name:self.image[name] for name in names}
 
     def sources(self):

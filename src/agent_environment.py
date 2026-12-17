@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
+from agent_config import rlm_settings
 import environment_snapshot as snapshot
 from xml_git import Git, source_reference
 
@@ -39,7 +40,8 @@ def _task_layout(document, entry, config):
         if isinstance(profile, dict):
             protected.extend(profile.get(k) for k in ('cache_directory', 'shared_native_directory'))
             if isinstance(profile.get('rlm'), dict):
-                protected.extend(profile['rlm'].get(k) for k in ('directory', 'index_directory'))
+                settings = rlm_settings(document, profile)
+                protected.extend(settings.get(k) for k in ('directory', 'index_directory'))
     for path in protected:
         if isinstance(path, (str, Path)) and path:
             other = Path(os.path.abspath(base / path))
@@ -76,6 +78,34 @@ def settings(document, config_path, environment):
         result['source_directory'] = Path(os.path.abspath(config_path.parent / value))
     _task_layout(document, entry, result)
     return result
+
+
+def bootstrap_selection(path, document, components):
+    """Validate the entire requested scope before initializing any mirror."""
+    if not isinstance(components, dict) or not components:
+        raise ValueError('Expected environments and their extension names')
+    selected = []
+    directories = set()
+    for name, extensions in components.items():
+        env = settings(document, path, name)
+        expected = document['environments'][name]['extensions']
+        if (not isinstance(extensions, list) or not all(isinstance(x, str) for x in extensions)
+                or sorted(extensions) != sorted(expected) or 'source_directory' not in env
+                or any(p not in document['repositories'] for p in env['components'].values())):
+            raise ValueError('Unexpected component selection')
+        primary = document['repositories'][env['components']['src/cf']]
+        if not isinstance(primary, dict) or primary.get('sync_environment') != name:
+            raise ValueError('Missing workspace binding')
+        if primary.get('cache_directory'):
+            directories.add((path.parent / primary['cache_directory']).resolve())
+        directories.add(env['source_directory'].resolve())
+        selected.append(env)
+    if (len({e['git_directory'].resolve() for e in selected}) != 1
+            or len({e['environment'].casefold() for e in selected}) != len(selected)
+            or len(directories) != 2 * len(selected)
+            or any(parent in directories for d in directories for parent in d.parents)):
+        raise ValueError('Expected one mirror and separate source and cache directories')
+    return selected
 
 
 def component_action(row, prior, source):

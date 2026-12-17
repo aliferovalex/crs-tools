@@ -4,7 +4,7 @@ import base64
 from pathlib import Path
 import tempfile
 
-from commit_inspection import _user
+import repository_user_rpc
 from commit_artifacts import check_packet_envelope
 import configuration_version
 import direct_packet_graph as graph
@@ -71,7 +71,7 @@ def execute(repository, packet, path, comment, *, captures=None, packet_sha256=N
             before_send=None, after_confirmation=None):
     graph.require(isinstance(comment, str), 'Нужен строковый комментарий помещения.')
     validate_input(repository, packet, path)
-    user, _ = _user(repository)
+    user, _ = repository_user_rpc.current_user(repository.session)
     sources = packet['sources']
     targets = packet['changes']
     source_ids = {graph.guid(row['id']) for row in sources}

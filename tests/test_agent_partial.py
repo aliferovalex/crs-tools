@@ -102,11 +102,13 @@ class AgentPartialTests(unittest.TestCase):
         self.params['directory']=str(self.work);self.config['platform']='8.3.27.1'
         with self.assertRaisesRegex(ValueError,'platform differs'):self.prepare()
 
-    def test_cli_dispatch_keeps_the_existing_public_action(self):
-        request=dict(schema=1,action='changes.prepare',profile='demo',params=self.params)
-        with mock.patch.object(agent_partial,'baseline',return_value=self.basis),mock.patch.object(agent_partial,'prepare',return_value=dict(baseline_kind='partial')) as prepare:
-            result=cli.backend(request,self.config)
-        self.assertEqual(result['baseline_kind'],'partial');self.assertEqual(prepare.call_args.args[:3],(self.params,self.config,self.basis))
+    def test_cli_never_implicitly_uses_a_previous_editable_directory(self):
+        params = dict(self.params, baseline_directory='original')
+        request = dict(schema=1, action='changes.prepare', profile='demo', params=params)
+        with mock.patch.object(agent_partial, 'baseline', side_effect=AssertionError('legacy folder')), \
+                mock.patch.object(cli, 'python_repository_backend', return_value={}) as prepare:
+            cli.backend(request, self.config)
+        prepare.assert_called_once_with(request, self.config)
 
     def test_whole_baseline_dispatch_does_not_add_an_xml_or_cf_audit(self):
         cache=Path(self.config['cache_directory']);folder=cache/'baselines'/('b'*32);folder.mkdir(parents=True)

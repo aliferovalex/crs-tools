@@ -14,7 +14,7 @@ sys.path[:0] = [str(ROOT/'src'), str(ROOT/'src'/'Сериализация')]
 
 import agent_cli as cli
 import agent_users as users
-from repository_user_rpc import FIND_USER
+from repository_user_rpc import FIND_USER, current_user, find_user
 from test_version_labels import OSCRIPT
 from file_exchange import NS
 from repository_connection import DEPOT_INFO, password_digest
@@ -127,6 +127,43 @@ class OneScriptUsersTests(unittest.TestCase):
                          dict(name='Переименованный', rights='65535', deleted=False, password=OLD_DIGEST))
         new, = [account for identifier, account in fixture.accounts.items() if identifier != ACCOUNT]
         self.assertEqual(new, dict(name='Новый', rights='0', deleted=False, password=password_digest('')))
+
+
+class ActorTests(unittest.TestCase):
+    def session(self, xml):
+        class Session:
+            username = 'test'
+
+            def receive(self, method, write, build):
+                params = ET.Element('params')
+                build(params)
+                self.request = method, params.find('crs:name').get('value')
+                payload = f'<call_return xmlns="{NS}">{xml}</call_return>'.encode()
+                for offset in range(0, len(payload), 13):
+                    write(payload[offset:offset+13])
+
+        return Session()
+
+    def test_identity_accepts_minimal_record_and_preserves_zero_rights(self):
+        session = self.session(f'<user><info><id value="{ACCOUNT}"/><rights value="0"/></info>'
+                               '<removed value="0"/></user>')
+        self.assertEqual(current_user(session), (ACCOUNT, 0))
+        self.assertEqual(session.request, (FIND_USER, 'test'))
+        with self.assertRaisesRegex(ValueError, 'Incomplete'):
+            find_user(session, 'test')
+
+    def test_invalid_identity_is_rejected_before_authorization(self):
+        actor = (f'<user><info><id value="{ACCOUNT}"/><rights value="1"/></info>'
+                 '<removed value="false"/></user>')
+        for xml in ('', actor*2, actor.replace('</info>', '</info><info/>'),
+                    actor.replace(ACCOUNT, '00000000-0000-0000-0000-000000000000'),
+                    actor.replace('false', 'true'), actor.replace('false', '1'), actor.replace('false', 'bad'),
+                    actor.replace('</info>', '<rights value="1"/></info>'), actor.replace('rights', 'other'),
+                    actor.replace('value="1"', 'value="-1"'), actor.replace('value="1"', 'value="4294967296"'),
+                    actor.replace('</info>', '').replace('</user>', '</info></user>'),
+                    actor + '<exception>failure</exception>'):
+            with self.subTest(xml=xml), self.assertRaises(ValueError):
+                current_user(self.session(xml))
 
 
 class AgentUsersTests(unittest.TestCase):

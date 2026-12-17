@@ -14,6 +14,7 @@ import extension_properties
 import native_configuration_reader
 import native_metadata
 import partial_baseline
+from workspace_timing import stage as timed
 
 
 def verify_extension(source, image, saved):
@@ -182,6 +183,10 @@ def module_delta(repository, row, config, folder, cache, header):
         if not updates or updates.keys() & replacements.keys():
             return None
         replacements.update(updates)
+    return module_tree(old, row, files, replacements, size)
+
+
+def module_tree(old, row, files, replacements, size):
     for name, raw in replacements.items():
         files[name] = dict(bytes=len(raw), sha256=sha256(raw).hexdigest())
     meta = dict(old, number=row['number'], repository_version=row['repository_version'],
@@ -218,8 +223,9 @@ def export_component(repository, row, config, folder):
                 raise ValueError('Refresh the active full CF baseline before synchronizing')
             if header.get('workspace_layout') == 'git':
                 working = None
-            elif config.get('shared_sources'):
-                working = Path(header['working_directory'])
+            elif config.get('shared_sources') or Path(header['working_directory']).resolve() != (
+                    cache.directory / 'workspaces' / ('sync-' + header['repository_version'])).resolve():
+                raise ValueError('Migrate the editable workspace with workspace.init or use a separate cache')
             else:
                 delta = module_delta(repository, row, config, folder, cache, header)
                 if delta is not None:
@@ -230,9 +236,17 @@ def export_component(repository, row, config, folder):
         result = repository_baseline.initialize_workspace(repository, params, config)
         return snapshot.partial_component(cache.directory / 'baselines' / result['baseline_id'], **args), {}
 
+    if row.get('prior'):
+        import extension_module_delta
+        with timed('delta.' + row['path']):
+            result = extension_module_delta.refresh(repository, row, config, folder)
+        if result is not None:
+            return module_tree(row['prior'], row, *result)
     source = folder / 'source.cfe'
     xml = folder / 'xml'
-    binding = extension_refresh.refresh(repository, None, source, expected=row)
-    proof = designer_export(source, xml, binding['platform'], config['designer'], config['compiler_timeout_seconds'])
+    with timed('native.' + row['path']):
+        binding = extension_refresh.refresh(repository, None, source, expected=row)
+    with timed('designer.' + row['path']):
+        proof = designer_export(source, xml, binding['platform'], config['designer'], config['compiler_timeout_seconds'])
     return snapshot.component(**args, extension=row['path'].split('/')[-1], binding=binding,
                               directory=xml, files=partial_baseline.scan(xml, file_backed=True), coverage='complete'), proof

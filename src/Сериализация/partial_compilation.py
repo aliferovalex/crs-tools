@@ -315,7 +315,7 @@ def sources(data,frozen,working,wanted,*,snapshot=None,aliases=None,originals=No
     return snapshot,arguments,expected,sorted(changed),edits
 
 
-def verify_export(report,directory,output,entries,data,selected,expected,routed,*,platform,cleared=None,selected_records=(),root_routes=None,help_routes=None,retained_records=()):
+def verify_export(report,directory,output,entries,data,selected,expected,routed,*,platform,cleared=None,selected_records=(),root_routes=None,help_routes=None,retained_records=(),verified_types=None):
     if (report.get('schema_version')!=1 or report.get('command')!='export'
             or Path(report.get('input','')).resolve()!=output.resolve()
             or Path(report.get('output_dir','')).resolve()!=directory.resolve()):
@@ -405,14 +405,30 @@ def verify_export(report,directory,output,entries,data,selected,expected,routed,
             equal=calculation_register_search.matches_export(name,target,raw,native_registers[oid],platform,oid,title)
         else:
             equal=xml_compare.file_equal(name,target,raw)
+        if not equal and name.endswith('/Ext/Form.xml') and b'TypeId' in raw and b'ExternalDataSource' in target:
+            # A fragment can contain registered native providers with no exported XML.
+            import external_form_types
+
+            stream, = [key for key,row in found.items() if key.endswith('.0') and name in row['outputs']]
+            root=data['root_id']
+            providers=partial_cf.xml_providers(data,[target])
+            image=cf_records.read_records(output,{'root',root,stream} | (providers & entries.keys()))
+            cf_records.require_root(image['root'],root)
+            restored=external_form_types.recover_addressed(raw,image[stream],image,root,platform)
+            equal=xml_compare.file_equal(name,target,restored)
         if not equal and name in functions:
             import external_function_types
 
             oid=functions[name]
             aliases=report.get('crs_external_function_types',{})
+            resolved={}
+            def lookup(keys):
+                resolved.update({key:aliases[key] for key in keys&aliases.keys()})
+                return resolved
             equal=external_function_types.matches_legacy(name,target,raw,oid,
-                lambda:cf_records.read_records(output,{oid})[oid],
-                lambda keys:{key:aliases[key] for key in keys&aliases.keys()})
+                lambda:cf_records.read_records(output,{oid})[oid],lookup)
+            if equal and resolved and verified_types is not None:
+                verified_types[oid]=resolved
         if not equal:
             raise ValueError('Compiled partial owner differs from whole target file: '+name)
     return omitted
@@ -1051,7 +1067,10 @@ def compile_xml(request,*,plan_only=False):
                     partial_cf.verify_versions(old_versions,new_versions,arguments.keys())
                     exported=attempt_dir/'exported'
                     report=compiler_export(compiler,output,exported,basis['platform'])
-                    omitted=verify_export(report,exported,output,after,data,set(wanted),expected,set(arguments),platform=basis['platform'])
+                    verified_types={}
+                    omitted=verify_export(report,exported,output,after,data,set(wanted),expected,set(arguments),
+                                          platform=basis['platform'],verified_types=verified_types)
+                    if verified_types:result['verified_return_types']=verified_types
                 except ValueError as error:
                     mismatch='Compiled partial owner differs from whole target file: '
                     reason=str(error)

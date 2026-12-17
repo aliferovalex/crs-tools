@@ -159,8 +159,7 @@ def reassembled_versions(before,image):
         if name not in versions:
             raise ExportMismatch('Missing version for reassembled CF record: ' + (name or '<header>'))
         result[name] = versions[name]
-    return s.text_bytes([[s.atom(1), s.atom(len(result))] + [
-        atom for name, version in result.items() for atom in (s.atom(name, True), s.atom(version))]])
+    return repository_cache.version_bytes(result)
 
 
 def updated_record_versions(before, compiled, names, *, compiled_names=None):
@@ -175,9 +174,7 @@ def updated_record_versions(before, compiled, names, *, compiled_names=None):
         if compiled_name not in compiled_versions:
             raise ValueError('Compiler omitted a changed record version: ' + name)
         versions[name] = compiled_versions[compiled_name]
-    return s.text_bytes([[s.atom(1), s.atom(len(versions))] + [
-        atom for name, value in sorted(versions.items()) for atom in (s.atom(name, True), s.atom(value))
-    ]])
+    return repository_cache.version_bytes(versions)
 
 
 def normalize_configuration_assets(source,candidate,platform):
@@ -338,6 +335,29 @@ def changed_form_paths(plan, target, bindings):
             and changed[row['owner_id']] & {row['path'],row['path'].removesuffix('.xml')+'/Module.bsl'}}
 
 
+def _module_only_forms(paths, changed, files):
+    return {key: (module, files.get(module, b'')) for key, path in paths.items()
+            if path not in changed and (module := path.removesuffix('.xml') + '/Module.bsl') in changed}
+
+
+def _staged_forms(paths, edits, changed, files):
+    """Select remaining form inputs after an optional metadata overlay."""
+    modules = _module_only_forms(paths, changed, files)
+    covered = {path for path, _ in modules.values()}
+    layouts = {}
+    companions = {}
+    for key, (option, path) in edits.items():
+        if option != '--form-xml':
+            continue
+        module = path.removesuffix('.xml') + '/Module.bsl'
+        covered.update((path, module))
+        layouts[key] = dict(owner_id=key.partition('.')[0],
+                            paths=tuple(name for name in (path, module) if name in files))
+        if module in changed:
+            companions[key] = (module, files.get(module, b''))
+    return modules, layouts, companions, covered
+
+
 def changed_module_paths(plan, source, target, bindings):
     """Bind edited standalone BSL paths to the same native stream owner."""
     files = {name for row in plan['operations'] for name in row.get('changed_files', ())
@@ -415,8 +435,7 @@ def compile_collection_removals(output, before, platform, objects, source, targe
                 raise ValueError('Missing native record for stored removal: '+name)
             image.discard(name)
             del versions[name]
-    image['versions']=s.text_bytes([[s.atom(1),s.atom(len(versions))]+[
-        atom for name,value in sorted(versions.items()) for atom in (s.atom(name,True),s.atom(value))]])
+    image['versions'] = repository_cache.version_bytes(versions)
     cf_records.write_cf(output,image,file_backed=True)
 
 
@@ -1791,30 +1810,14 @@ class Compiler:
             managed_form_paths={key:path for key,path in managed_form_paths.items()
                                 if key not in retained_forms and key not in projected_forms and not topology}
             layouts={key:('--form-xml',path) for key,path in managed_form_paths.items() if path in changed_paths}
-            self.module_only_forms={key:(module,target_files.get(module,b'')) for key,path in managed_form_paths.items()
-                                    if key not in layouts and (module:=path.removesuffix('.xml')+'/Module.bsl') in changed_paths}
+            self.module_only_forms = _module_only_forms(managed_form_paths, changed_paths, target_files)
             structural = bool(new or compiler_removed)
 
             def compile_staged(compiler, staged, base, image, records, form_paths, destination,
                                edits, changed, structure, verify_result, fallback=None, *, files=compiler_target_files):
                 applied={name:key for key,(_,name) in edits.items()}
-                form_modules={}
-                form_sources={}
-                form_files=set()
-                module_updates={}
-                for key,path in managed_form_paths.items():
-                    module=path.removesuffix('.xml')+'/Module.bsl'
-                    if module in changed and path not in changed:
-                        form_files.add(module)
-                        module_updates[key]=(module,target_files.get(module,b''))
-                for key,(option,path) in edits.items():
-                    if option=='--form-xml':
-                        module=path.removesuffix('.xml')+'/Module.bsl'
-                        form_files.update((path,module))
-                        form_sources[key]=dict(owner_id=key.partition('.')[0],
-                                               paths=tuple(name for name in (path,module) if name in target_files))
-                        if module in changed:
-                            form_modules[key]=(module,target_files.get(module,b''))
+                module_updates, form_sources, form_modules, form_files = _staged_forms(
+                    managed_form_paths, edits, changed, target_files)
                 remaining=bool(structure or changed-applied.keys())
 
                 if fallback is None and not structure and (form_sources or module_updates) and changed<=form_files:

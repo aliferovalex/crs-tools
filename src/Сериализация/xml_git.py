@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import uuid
@@ -16,6 +17,33 @@ import compiled_graph
 from export_snapshot import version_map,expected_versions,verify_complete_versions,write_files
 
 DEFAULT_SOURCE_BRANCH='codex/crs-repository'
+
+
+MIN_TASK_GIT = (2, 46)
+TASK_GIT_VERSION = '.'.join(map(str, MIN_TASK_GIT))
+
+
+def git_version():
+    git = shutil.which('git')
+    if not git:
+        return None
+    try:
+        result = subprocess.run([git, '--version'], capture_output=True, timeout=15)
+        match = re.match(rb'git version (\d+\.\d+(?:\.\d+)?)',result.stdout)
+        if not result.returncode and match:
+            return match[1].decode()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def supports_task_creation(version):
+    return bool(version) and tuple(map(int, version.split('.')[:2])) >= MIN_TASK_GIT
+
+
+def require_task_git():
+    if not supports_task_creation(git_version()):
+        raise ValueError(f'Git {TASK_GIT_VERSION} or newer is required for task creation')
 
 
 def source_reference(branch=DEFAULT_SOURCE_BRANCH):
@@ -41,10 +69,16 @@ def _checked_reference(reference):
     return reference
 
 
-
-
-
-
+def _read_batch(pipe, entries, consume):
+    for name, oid in entries:
+        header = pipe.readline(128).split()
+        if len(header) != 3 or header[:2] != [oid, b'blob'] or not header[2].isdigit():
+            raise ValueError('Invalid Git blob response')
+        consume(name, pipe, int(header[2]))
+        if pipe.read(1) != b'\n':
+            raise ValueError('Invalid Git blob boundary')
+    if pipe.read(1):
+        raise ValueError('Trailing Git blob data')
 
 
 def retain_unchanged(before,after,*,prefer_incoming=()):
@@ -138,21 +172,67 @@ class Git:
             self.execute('update-index','-z','--index-info',input=records,index=index)
             return self.execute('write-tree',index=index).stdout.decode().strip()
 
+    def entries(self, tree, paths=None):
+        """List regular blobs, bounding literal path arguments on Windows."""
+        result = {}
+
+        def collect(names):
+            raw = self.execute('--literal-pathspecs', 'ls-tree', '-r', '-z', tree, '--', *names).stdout
+            for record in raw.split(b'\0'):
+                if not record:
+                    continue
+                header, path = record.split(b'\t', 1)
+                mode, kind, oid = header.split()
+                if mode != b'100644' or kind != b'blob':
+                    raise ValueError('Unsupported Git XML tree entry')
+                result[path.decode()] = oid
+
+        if paths is None:
+            collect([])
+        else:
+            group, size = [], 0
+            for name in sorted(paths):
+                cost = len(name.encode()) + 3
+                if group and size + cost > 24000:
+                    collect(group)
+                    group, size = [], 0
+                group.append(name)
+                size += cost
+            if group:
+                collect(group)
+        return result
+
     def files(self,commit):
-        listing=self.execute('ls-tree','-rz','-r',commit).stdout
-        entries=[]
-        for record in listing.split(b'\0'):
-            if not record:continue
-            info,path=record.split(b'\t',1);mode,kind,oid=info.split()
-            if mode!=b'100644' or kind!=b'blob':raise ValueError('Unsupported Git XML tree entry')
-            entries.append((path.decode('utf-8'),oid))
-        raw=self.execute('cat-file','--batch',input=b''.join(oid+b'\n' for _,oid in entries)).stdout
-        result={};pos=0
-        for name,oid in entries:
-            end=raw.index(b'\n',pos);fields=raw[pos:end].split();size=int(fields[2]);pos=end+1
-            if fields[:2]!=[oid,b'blob']:raise ValueError('Invalid Git blob response')
-            result[name]=raw[pos:pos+size];pos+=size+1
-        if pos!=len(raw):raise ValueError('Trailing Git blob data')
+        return self.blobs(self.entries(commit).items())
+
+    def read_blobs(self, entries, consume):
+        """Stream selected blobs in order. Only the list of IDs goes to disk."""
+        if not entries:
+            return
+        command, env = self.command('cat-file', '--batch')
+        with tempfile.TemporaryFile() as batch:
+            for _, oid in entries:
+                if not re.fullmatch(rb'[0-9a-f]{40}', oid):
+                    raise ValueError('Invalid Git blob ID')
+                batch.write(oid + b'\n')
+            batch.seek(0)
+            with subprocess.Popen(command, env=env, stdin=batch, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL) as proc:
+                with proc.stdout as pipe:
+                    _read_batch(pipe, entries, consume)
+                if proc.wait():
+                    raise ValueError('Git could not read all requested blobs')
+
+    def blobs(self, entries):
+        result = {}
+
+        def retain(name, pipe, size):
+            data = pipe.read(size)
+            if len(data) != size:
+                raise ValueError('Truncated Git blob')
+            result[name] = data
+
+        self.read_blobs(entries, retain)
         return result
 
     def commit(self,files,message,parents=()):

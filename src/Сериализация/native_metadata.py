@@ -203,14 +203,32 @@ def read_record(data, pos, *, budget=None):
 
 def storage(records, manifest):
     """SHA1-indexed native storage, with index and whole-stream checksums."""
-    count = len({hashlib.sha1(p).digest() for p in records + [manifest]})
+    return _storage({hashlib.sha1(raw).digest(): raw for raw in records}, manifest)
+
+
+def snapshot_storage(oid, metadata, body, streams):
+    """Build a single-object snapshot without recompressing verified records."""
+    records = {}
+    def token(raw):
+        digest = hashlib.sha1(raw).digest()
+        records[digest] = raw
+        return atom(digest.hex(), True)
+    row = [atom(0), atom(1), atom(oid), token(metadata), token(body), atom(len(streams))]
+    for name, raw in streams.items():
+        row.extend((atom(name, True), token(raw)))
+    return _storage(records, text_bytes([row]))
+
+
+def _storage(records, manifest):
+    manifest_hash = hashlib.sha1(manifest).digest()
+    records[manifest_hash] = manifest
+    count = len(records)
     data = bytearray(struct.pack('<III', 0x11223344, 2, count))
     offsets = {}
-    for payload in records + [manifest]:
-        digest = hashlib.sha1(payload).digest()
-        if digest not in offsets:
-            offsets[digest] = len(data)
-            data += record(payload)
+    for digest, payload in records.items():
+        offsets[digest] = len(data)
+        data += struct.pack('<Q', len(payload))
+        data += payload
     index = bytes.fromhex('11223344') + struct.pack('<II', 2, count)
     for digest, offset in sorted(offsets.items()):
         index += digest + struct.pack("<Q", offset)
@@ -218,7 +236,7 @@ def storage(records, manifest):
     index += hashlib.sha1(index).digest()
     data += record(index)
     data += struct.pack("<Q", len(index) + 8 + 64)
-    data += hashlib.sha1(manifest).digest() + EOF_MARKER
+    data += manifest_hash + EOF_MARKER
     data += hashlib.sha1(data).digest()
     return bytes(data)
 

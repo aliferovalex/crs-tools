@@ -349,7 +349,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.case.image=image;self.case.data.update(context=context(objects),repository_version=state['repository_version'])
         self.case.data['snapshots']={oid:snapshot(oid,docs,image[oid],{native.val(key):image[native.val(key)] for key in docs[0][11][1::2]}) for oid,docs in objects.items()}
         result=repository_baseline.run(dict(update,mode='advance',generation=published['generation'],packet=dto['data']))
-        self.case.basis=result;self.case.coverage=partial_baseline.verify(Path(result['manifest_file']).parent,result,all_files=True)
+        self.case.basis,self.case.coverage=repository_baseline.read_with_coverage(self.case.cache.directory,verify_all_files=True)
+        self.assertEqual(self.case.basis['baseline_id'],result['baseline_id'])
         self.fixture.root=self.case.working/'Configuration.xml'
         return result
 

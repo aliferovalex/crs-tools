@@ -4,8 +4,7 @@ import re
 from tempfile import TemporaryDirectory
 
 import cf_records
-import metadata_type_references
-import metadata_type_sets
+import metadata_structure
 import xml_metadata_references
 import repository_cache as cache
 import resource_limits as limits
@@ -72,16 +71,37 @@ def fragment_image(read, versions, bodies, keys):
 
 
 def xml_providers(data, documents):
-    wanted = set()
+    """Select declaration paths, including the parents of generated types."""
+    paths = set()
     for raw in documents:
         refs, types = xml_metadata_references.read(raw.decode('utf-8-sig'))
-        wanted.update(metadata_type_references.reference_name(t) for t in types
-                      if t not in metadata_type_sets.profile())
-        wanted.update(tuple(value.split('.')[:2]) for value,_ in refs)
-    if not wanted:
+        for path in xml_metadata_references.type_provider_paths(types):
+            paths.add(tuple((metadata_structure.xml_name(kind), name) for kind, name in path))
+        paths.update((tuple(value.split('.')[:2]),) for value,_ in refs if '.' in value)
+    if not paths:
         return set()
-    return {oid for oid,obj in data['objects'].items() if obj['parent_id']==data['root_id']
-            and (d:=obj['definition']) and (d['kind'],d['name']) in wanted}
+
+    wanted = {part for path in paths for part in path}
+    candidates = {}
+    for oid,obj in data['objects'].items():
+        definition = obj['definition']
+        if definition:
+            part = definition['kind'], definition['name']
+            if part in wanted:
+                candidates.setdefault((obj['parent_id'],part),[]).append(oid)
+    providers = set()
+    for path in paths:
+        parent = data['root_id']
+        for part in path:
+            matches = candidates.get((parent,part))
+            if not matches:
+                break
+            if len(matches) != 1:
+                raise ProjectionError('Ambiguous XML type provider path')
+            parent, = matches
+        else:
+            providers.add(parent)
+    return with_parents(data,providers) - {data['root_id']}
 
 
 def eligible(data, owners, arguments):

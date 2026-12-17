@@ -40,7 +40,7 @@ class PartialStoredCompilationTests(unittest.TestCase):
             if node.get('uuid'):identities.add(node.get('uuid'))
             if node.tag=='{http://v8.1c.ru/8.3/xcf/readable}GeneratedType':
                 identities.update(child.text for child in node)
-        for value in identities:text=text.replace(value,str(uuid.uuid4()))
+        for value in sorted(identities):text=text.replace(value,str(uuid.uuid4()))
         text=text.replace(old,name);root,scopes=xml_namespaces.parse(text);owner=root[0]
         stored={row['xml_name'] for row in metadata_structure.profile(kind)['collections'] if row['storage']=='stored_name'}
         children=owner.find(q+'ChildObjects')

@@ -219,18 +219,22 @@ def inventory(directory, *, file_backed=False, files=None):
         visiting.remove(owner['id'])
     walk(root)
     if visited!=set(objects):raise ValueError('Orphan metadata file outside the exported child tree')
+    companions = (name for name in files if name not in by_path and name not in ('ConfigDumpInfo.xml',ROOT_RESOURCE_PLAN))
+    bind_companions(objects, companions, root=root)
+    return base,files,objects,root
+
+
+def bind_companions(objects, companions, *, root=None):
     # The closest metadata definition owns each companion directory. Root streams
     # are exported under Ext/, rather than under a Configuration/ directory.
     owners={record['path'][:-4]:record for record in objects.values()}
-    for name in files:
-        if name in by_path or name in ('ConfigDumpInfo.xml',ROOT_RESOURCE_PLAN):continue
+    for name in companions:
         directory=name.rpartition('/')[0]
         while directory and directory not in owners:
             directory=directory.rpartition('/')[0]
         owner=owners.get(directory,root if name.startswith('Ext/') else None)
         if owner is None:raise ValueError('Unowned export file: '+name)
         owner['files'].append(name)
-    return base,files,objects,root
 
 
 def source_versions(objects):

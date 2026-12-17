@@ -16,7 +16,7 @@ from unittest import mock
 from xml.etree import ElementTree as E
 from test_version_labels import ROOT, OSCRIPT, Q, END
 from test_object_changes_api import objects
-from test_repository_cache import docs, snapshot, CHILD, ROOT as OWNER, OLD, NEW
+from test_repository_cache import docs, joined_snapshots, snapshot, CHILD, ROOT as OWNER, OLD, NEW
 import native_metadata as s
 sys.path.insert(0, str(ROOT/'src'))
 import agent_cli as cli
@@ -270,7 +270,7 @@ class PythonPreparationSourceTests(unittest.TestCase):
             for key in ('original','local'):
                 row.find(Q+key).set('value',uuid.UUID(OLD).bytes_le.hex()+'00000000')
 
-        for mode in ('success','before','after'):
+        for mode in ('success','before','after','incomplete','different_body'):
             with self.subTest(mode=mode):
                 self.run_addressed_batch(mode,repository_id,descriptions,objects_xml,name)
 
@@ -311,16 +311,20 @@ class PythonPreparationSourceTests(unittest.TestCase):
                     elif method=='DevDepot_updateObjects':
                         params=call.find(Q+'params')
                         test.assertEqual(params.find(Q+'clientVerID').get('value'),NEW)
-                        row=params.find(Q+'changes/'+Q+'value')
-                        oid=row.find(Q+'first').get('value')
-                        externals=row.find(Q+'second/'+Q+'externals')
-                        requested={entry.find(Q+'first').get('value') for entry in externals}
-                        if requested:
-                            test.assertEqual((oid,requested),(CHILD,{stream}))
-                            test.assertEqual(externals.find('.//'+Q+'verID').get('value'),uuid.UUID(OLD).bytes_le.hex()+'00000000')
-                        reads.append((oid,requested))
-                        payloads={key:b'historical module' for key in requested}
-                        E.SubElement(E.SubElement(response,Q+'snapshots'),Q+'data').text=snapshot(oid,descriptions[oid],b'body',payloads)
+                        values=[]
+                        for row in params.find(Q+'changes'):
+                            oid=row.find(Q+'first').get('value')
+                            externals=row.find(Q+'second/'+Q+'externals')
+                            requested={entry.find(Q+'first').get('value') for entry in externals}
+                            if requested:
+                                test.assertEqual((oid,requested),(CHILD,{stream}))
+                                test.assertEqual(externals.find('.//'+Q+'verID').get('value'),uuid.UUID(OLD).bytes_le.hex()+'00000000')
+                            reads.append((oid,requested))
+                            payloads={key:b'historical module' for key in requested}
+                            body=b'bad' if mode=='different_body' and requested else b'body'
+                            values.append(snapshot(oid,descriptions[oid],body,payloads))
+                        if mode=='incomplete':values=values[:1]
+                        E.SubElement(E.SubElement(response,Q+'snapshots'),Q+'data').text=joined_snapshots(values)
                     else:raise AssertionError('Unexpected RPC '+method)
                     body=b'\xef\xbb\xbf'+E.tostring(response)
                     self.request.sendall(('HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n'%len(body)).encode()+body+END)
@@ -336,7 +340,7 @@ class PythonPreparationSourceTests(unittest.TestCase):
                          streams=[dict(owner_id=CHILD,name=stream)],include_context=False,expected_repository_version=NEW))
             try:
                 with mock.patch.dict(os.environ,CRS_HISTORICAL_BATCH_SYNTHETIC='synthetic'):
-                    if mode=='success':
+                    if mode in ('success','incomplete'):
                         result=cli.backend(request,config)
                         self.assertEqual(result['repository_version'],NEW)
                         self.assertEqual(result['repository_version_after'],NEW)
@@ -355,11 +359,10 @@ class PythonPreparationSourceTests(unittest.TestCase):
         if mode=='before':
             self.assertEqual(calls,['DevDepot_depotInfo','DevDepot_latestVerID'])
         else:
-            self.assertEqual(calls.count('DevDepot_latestVerID'),2)
+            self.assertEqual(calls.count('DevDepot_latestVerID'),1 if mode=='different_body' else 2)
             self.assertEqual(calls.count('DevDepot_devObjectsStatistic'),2)
             self.assertEqual(calls.count('DevDepot_versionObjects'),1)
-            self.assertEqual(len(reads),3)
+            self.assertEqual(len(reads),5 if mode=='incomplete' else 3)
             self.assertEqual({oid for oid,streams in reads if not streams},descriptions.keys())
             self.assertEqual([row for row in reads if row[1]],[(CHILD,{stream})])
-            begin=calls.index('DevDepot_updateObjects')
-            self.assertEqual(calls[begin:begin+3],['DevDepot_updateObjects']*3)
+            self.assertEqual(calls.count('DevDepot_updateObjects'),4 if mode=='incomplete' else 2)

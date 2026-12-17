@@ -3,7 +3,7 @@
 from tempfile import TemporaryDirectory
 from uuid import UUID
 
-from commit_inspection import _user
+import repository_user_rpc
 from direct_packet_graph import description
 from platform_profiles import version_parts
 from repository_commit_rpc import revise
@@ -20,7 +20,7 @@ def change_lock(repository, descriptor, *, capture):
     descriptor = description(descriptor, operation='capture' if capture else 'release')
     oid = str(UUID(descriptor['id']))
     descriptor = dict(descriptor, id=oid)
-    user = _user(repository)[0] if capture else None
+    user = repository_user_rpc.current_user(repository.session)[0] if capture else None
     state = repository.capture_state(oid)
     if state is None:
         raise ValueError('Объект не найден в хранилище.')
@@ -31,7 +31,7 @@ def change_lock(repository, descriptor, *, capture):
     if not capture:
         if not state['captured']:
             return True
-        user = _user(repository)[0]
+        user = repository_user_rpc.current_user(repository.session)[0]
         if not owns_capture(state, user):
             raise ValueError('Нельзя отменить захват объекта другим пользователем.')
         if version_parts(repository.session.platform)[:3] <= (8, 5, 1):

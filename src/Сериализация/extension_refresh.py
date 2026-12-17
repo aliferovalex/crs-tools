@@ -29,6 +29,13 @@ def inventory(repository,version):
 
 
 def inventory_rows(rows):
+    descriptors,streams,roots=descriptor_rows(rows)
+    if len(roots)!=1 or descriptors[roots[0]]['class_id']!=metadata_identifiers.class_id('Configuration'):
+        raise ValueError('CFE refresh requires one configuration root')
+    return descriptors,streams,roots[0]
+
+
+def descriptor_rows(rows):
     descriptors={}
     streams={}
     roots=[]
@@ -45,11 +52,9 @@ def inventory_rows(rows):
         streams.update({name:(oid,token) for name,token in external.items()})
         if row['parent_id']==native.ZERO:
             roots.append(oid)
-    if len(roots)!=1 or descriptors[roots[0]]['class_id']!=metadata_identifiers.class_id('Configuration'):
-        raise ValueError('CFE refresh requires one configuration root')
     if descriptors.keys() & streams.keys():
         raise ValueError('CFE refresh found a stream and body with the same key')
-    return descriptors,streams,roots[0]
+    return descriptors,streams,roots
 
 
 def candidate_streams(owners,image,source_records,archive):
@@ -116,14 +121,14 @@ def inflate_member(record,name):
     return native.inflate(record.load(name))
 
 
-def manifest(source,image,root_body,platform,checksums,*,root=None):
+def manifest(source,image,root_body,platform,checksums,*,root=None,compiler_scope=False):
     if image is not None:
         root=image.manifest.root_id
     documents=extension_image.validate_root(root_body,root)
     storage_format=extension_image.root_storage_format(documents,root,platform,designer_export=image is None)
     current=extension_image.collection_features(documents)
     if image is None:
-        raw=extension_image.initial_manifest(root,storage_format,checksums)
+        raw=extension_image.initial_manifest(root,storage_format,checksums,compiler_scope=compiler_scope)
         features=tuple(sorted(current))
         return extension_image.manifest_with_features(raw,storage_format,features),features
     if storage_format!=image.manifest.storage_format:
@@ -153,24 +158,35 @@ def refresh(repository,source,output,*,source_archive=None,expected=None):
     if expected and any(binding[k]!=expected[k] for k in ('repository_id','repository_version')):
         raise ValueError('Extension changed after synchronization preview')
     version=binding['repository_version']
-    complete=None
     if image is None:
-        # Without a template every member is needed. A single pinned version
-        # avoids a full context graph and hundreds of small snapshot requests.
-        complete=external_data.version_index(FileStorage(repository.version_storage(version)))
-        descriptors,owners,root=inventory_rows((oid,docs) for oid,docs,_,_ in
-            external_data.iter_native(complete,stream_filter=lambda *_:False))
-    else:
-        descriptors,owners,root=inventory(repository,version)
-    if image is not None and image.manifest.root_id!=root:
+        return from_archive(repository,output,binding,repository.version_storage(version))
+    rows=inventory(repository,version)
+    if image.manifest.root_id!=rows[2]:
         raise ValueError('CFE refresh template belongs to another configuration root')
+    return _assemble(repository,output,binding,rows,source=source,image=image,archive=archive)
+
+
+def from_archive(repository,output,binding,storage,*,expected_root=None,compiler_scope=False):
+    # The same pinned archive supplies every member and the commit proof.
+    complete=external_data.version_index(FileStorage(storage))
+    rows=inventory_rows((oid,docs) for oid,docs,_,_ in
+        external_data.iter_native(complete,stream_filter=lambda *_:False))
+    if expected_root is not None and rows[2]!=expected_root:
+        raise ValueError('CFE archive belongs to another configuration root')
+    return _assemble(repository,output,binding,rows,complete=complete,compiler_scope=compiler_scope)
+
+
+def _assemble(repository,output,binding,rows,*,source=None,image=None,archive=None,complete=None,compiler_scope=False):
+    descriptors,owners,root=rows
+    version=binding['repository_version']
     with (extension_image.open_records(source,image) if image else nullcontext()) as source_records, \
             TemporaryDirectory(prefix='cfe-refresh-',dir=output.parent) as folder:
         work=Path(folder)
         reused=dict(candidate_streams(owners,image,source_records,archive)) if image else {}
         records,downloaded=target_records(repository,descriptors,owners,reused,version,work,complete=complete)
         packed,decoded,checksums=prepare_members({**records,**reused},owners)
-        raw,features=manifest(source,image,decoded[root].load(root),binding['platform'],checksums,root=root)
+        raw,features=manifest(source,image,decoded[root].load(root),binding['platform'],checksums,
+                              root=root,compiler_scope=compiler_scope)
         decoded[extension_image.MANIFEST]=raw
         candidate=work/'baseline.cfe'
         cf_records.write_container_image(candidate,decoded,{extension_image.MANIFEST},

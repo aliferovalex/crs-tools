@@ -14,6 +14,7 @@ from file_exchange import RepositoryHTTPError
 from platform_profiles import version_parts
 from repository_locks import owns_capture
 import repository_commit_rpc as rpc
+import repository_user_rpc
 
 
 LOCK_FIELDS = ('captured', 'user_id', 'date_token')
@@ -254,7 +255,7 @@ class Execution:
         if self.captures.keys()-(self.sources.keys()|set(self.packet['new_ids'])):
             raise ValueError('Capture journal includes an object outside the approved plan')
         self.order=[oid for oid in snapshot['order'] if self.captures[oid]['new']]
-        user,rights=commit_inspection._user(self.repo)
+        user,rights=repository_user_rpc.current_user(self.repo.session)
         if user!=self.user_id or rights==0 or self.repo.repository_id()!=self.plan['target']['repository_id']:
             raise ValueError('Capture cleanup repository, user or rights changed')
         version,observed,current=self._confirmed()

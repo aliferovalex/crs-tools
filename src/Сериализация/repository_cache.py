@@ -453,13 +453,19 @@ class Cache:
         if packed.keys()!=entries.keys():raise ValueError('Published CF entry inventory changed')
         state=dict(state,schema=1,generation=generation,cf_sha256=published_digest(path),entries=entries,packed_entries=packed)
         descriptors = descriptor_fields(headers) if headers is not None else None
+        self.publish_index(state, descriptors=descriptors, previous=previous, removed=removed)
+        return dict(base_cf=str(path),generation=generation,repository_version=state['repository_version'],repository_id=state['repository_id'],root_id=state['root_id'])
+
+    def publish_index(self, state, *, descriptors=None, previous=None, removed=()):
+        """Publish the authenticated generation pointer only after the index transaction."""
+        generation = state['generation']
+        folder = self.directory/'generations'/generation
         raw=workspace_index.store(folder/workspace_index.NATIVE,state,descriptors=descriptors,
                                   previous=previous,removed=removed)
         pointer=dict(generation=generation,state_sha256=digest(raw))
         temporary=self.directory/('current-'+generation+'.tmp')
         temporary.write_text(json.dumps(pointer),encoding='utf-8')
         os.replace(str(temporary),str(self.directory/'current.json'))
-        return dict(base_cf=str(path),generation=generation,repository_version=state['repository_version'],repository_id=state['repository_id'],root_id=state['root_id'])
 
     def publish_delta(self,source,state,entries,updates,removed,source_sha256,*,file_backed=False,
                       packed_streams=None,verify=None,headers=None):

@@ -1,7 +1,7 @@
 """Согласованное чтение статистики, описаний и нативных снимков CRS."""
 import base64
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -100,6 +100,22 @@ def encoded_snapshot(index):
 
 class SnapshotBatchTooLarge(ValueError):
     pass
+
+
+def _source_snapshot(index, oid, remaining):
+    payloads = index.payloads
+    single = len(index.entries) == 1
+    _, (_, meta, body, streams) = index.entries[oid]
+    # Check before loading large packed records. A split snapshot also needs a
+    # fresh manifest and index, so enforce its exact size before base64 encoding.
+    minimum = (payloads.path.stat().st_size if single else
+               sum(payloads.entries[key][1] for key in {meta, body, *streams.values()}))
+    if minimum <= remaining:
+        raw = (payloads.path.read_bytes() if single else
+               native.snapshot_storage(oid, payloads[meta], payloads[body], dict(index.stream_records(oid))))
+        if len(raw) <= remaining:
+            return raw
+    raise SnapshotBatchTooLarge('Preparation snapshot batch exceeds storage_bytes')
 
 
 class IncompleteSnapshotBatch(ValueError):
@@ -398,6 +414,21 @@ class RepositoryObjects:
         self.download_version(version, path)
         return path
 
+    @staticmethod
+    def _source_groups(selected, descriptions, streams):
+        # A parent header may enumerate just its children in this RPC.
+        # Compilation needs the same projection as an individual snapshot.
+        group, parents = {}, set()
+        for oid in selected:
+            parent = descriptions[oid]['parent_id']
+            if parent in group or oid in parents:
+                yield group
+                group, parents = {}, set()
+            group[oid] = streams[oid]
+            parents.add(parent)
+        if group:
+            yield group
+
     def sources(self, params):
         from metadata_context import guid
         version = self.session.version()
@@ -426,12 +457,14 @@ class RepositoryObjects:
             descriptions = self.descriptions(object_ids)
         snapshots = {}
         total_bytes = 0
-        for oid in selected:
-            index = self.read_snapshot(descriptions[oid], version, with_streams=False, stream_names=streams[oid])
-            total_bytes += index.payloads.path.stat().st_size
-            if total_bytes > limits.get('storage_bytes'):
-                raise SnapshotBatchTooLarge('Preparation snapshot batch exceeds storage_bytes')
-            snapshots[oid] = encoded_snapshot(index)
+        groups = self._source_groups(selected, descriptions, streams)
+        for group in groups:
+            with closing(self.readback_snapshots(descriptions, version, group)) as batch:
+                for oid, index, _ in batch:
+                    raw = _source_snapshot(index, oid, limits.get('storage_bytes') - total_bytes)
+                    total_bytes += len(raw)
+                    snapshots[oid] = base64.b64encode(raw).decode('ascii')
+                    del raw
         result = dict(repository_id=self.repository_id(), repository=self.session.alias, platform=self.session.platform,
                       repository_version=version, repository_version_after=version, snapshots=snapshots,
                       descriptions=descriptions)
@@ -468,6 +501,8 @@ class RepositoryObjects:
 
     def _snapshot(self, obj, version, streams, filename, *, partial):
         index = self._receive_snapshots(self.work/filename, [(obj,streams)], version)
+        if index.entries.keys() != {obj['id']}:
+            raise ValueError('Snapshot does not match the requested object')
         _, docs, body, _ = next(external_data.iter_native(index, {obj['id']}, partial_externals=partial,
                                                         stream_filter=lambda oid, name: False))
         metadata = docs[0]

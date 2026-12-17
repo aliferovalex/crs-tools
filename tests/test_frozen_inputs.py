@@ -52,7 +52,7 @@ import agent_cli
 params=dict(prepared_directory=sys.argv[2],conflict_sha256='1'*64,
             resolutions=[dict(path='Catalogs/Example.xml',choice='local',expected_local_sha256=None)])
 before=set(sys.modules)
-agent_cli.validate(dict(schema=1,action='workspace.resolve',profile='fixture',params=params))
+agent_cli.validate(dict(schema=1,action='workspace.resolve',profile='fixture',params=params), recovery=True)
 assert not {'partial_baseline','ibcmd_backend','repository_cache'} & (sys.modules.keys()-before)
 """
         subprocess.run([sys.executable, '-I', '-c', code, str(Path(frozen_inputs.__file__).parents[1]),

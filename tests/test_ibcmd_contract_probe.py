@@ -16,7 +16,7 @@ class CompilerContractProbeTests(unittest.TestCase):
         self.xml=self.root/'xml';self.xml.mkdir();self.exe=self.root/'ibcmd.exe';self.exe.write_bytes(b'compiler')
         self.cf=self.root/'native.cf'
         self.image={'root':OID.encode(),'version':b'version','versions':b'versions',OID:b'{0}'}
-        backend.write_cf(self.cf,self.image)
+        probe.cf_records.write_cf(self.cf,self.image)
         self.text=('<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><Configuration uuid="'+OID+'">'
                    '<Properties><Name>Probe</Name></Properties><ChildObjects/></Configuration></MetaDataObject>')
         (self.xml/'Configuration.xml').write_text(self.text,encoding='utf-8')
@@ -45,7 +45,7 @@ class CompilerContractProbeTests(unittest.TestCase):
         def execute(*args):
             calls.append(args[:2])
             if args[:2]==('cf','export'):self.write_export(args[3])
-            else:backend.write_cf(args[3],self.image)
+            else:probe.cf_records.write_cf(args[3],self.image)
         with mock.patch.object(probe.compiled_graph,'TypeIndex'),mock.patch.object(backend.Compiler,'execute',side_effect=execute):
             result=self.run_check()
         self.assertTrue(result['ok']);self.assertTrue(result['inputs_unchanged'])
@@ -58,7 +58,7 @@ class CompilerContractProbeTests(unittest.TestCase):
         def execute(*args):
             if args[:2]==('cf','export'):self.write_export(args[3])
             else:
-                backend.write_cf(args[3],self.image)
+                probe.cf_records.write_cf(args[3],self.image)
                 (self.xml/'Configuration.xml').write_text(self.text+'\n',encoding='utf-8')
         with mock.patch.object(probe.compiled_graph,'TypeIndex'),mock.patch.object(backend.Compiler,'execute',side_effect=execute):
             result=self.run_check()

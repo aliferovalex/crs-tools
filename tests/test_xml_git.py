@@ -135,8 +135,25 @@ class XmlGitTests(unittest.TestCase):
     def test_git_plumbing_preserves_unicode_paths_spaces_and_binary_bytes(self):
         git=xml_git.Git(self.work/'standalone.git');git.initialize()
         files={'Каталог с пробелом/Модуль.bsl':'Процедура Тест()\r\nКонецПроцедуры\r\n'.encode(),'binary.bin':bytes(range(256))}
+        files.update({'empty.xml': b'', 'copy.bin': files['binary.bin']})
         commit=git.commit(files,'test fixture')
         self.assertEqual(git.files(commit),files)
+
+    def test_blob_reader_rejects_bad_headers_missing_data_and_trailing_records(self):
+        from io import BytesIO
+        git = xml_git.Git(self.work/'standalone.git')
+        oid = b'a' * 40
+        record = oid + b' blob 2\nab\n'
+        for raw in (b'', record[1:], record.replace(b'blob', b'tree'), record.replace(b'2', b'-1'),
+                    record[:-2], record[:-1], record + record, oid + b' missing\n'):
+            with self.subTest(raw=raw), mock.patch.object(xml_git.subprocess, 'Popen') as spawn:
+                proc = spawn.return_value.__enter__.return_value
+                proc.stdout = BytesIO(raw)
+                proc.wait.return_value = 0
+                with self.assertRaises(ValueError):
+                    git.blobs([('a', oid)])
+        with self.assertRaisesRegex(ValueError, 'Invalid Git blob ID'):
+            git.blobs([('a', oid + b'\nHEAD')])
 
     def test_foreign_git_history_cannot_be_reused(self):
         self.reconcile();self.state['repository_id']=str(uuid.uuid4())

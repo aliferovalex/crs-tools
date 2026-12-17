@@ -377,7 +377,8 @@ class OptionalPartialFormModuleTests(unittest.TestCase):
         image['versions']=repository_cache.service_versions(image,state['objects'])
         published=self.case.cache.publish(image,state)
         result=baseline.run(dict(update,mode='advance',generation=published['generation'],packet=dto['data']))
-        self.case.basis=result;self.case.coverage=partial.verify(Path(result['manifest_file']).parent,result,all_files=True)
+        self.case.basis,self.case.coverage=baseline.read_with_coverage(self.case.cache.directory,verify_all_files=True)
+        self.assertEqual(self.case.basis['baseline_id'],result['baseline_id'])
         objects=metadata_context.context_objects(self.case.data['context'])
         touched={self.oid}|({state['root_id']} if incoming else set())
         for oid in touched:

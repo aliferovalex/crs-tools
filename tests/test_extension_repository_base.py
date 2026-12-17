@@ -271,6 +271,19 @@ class ExtensionRefreshTests(unittest.TestCase):
             repo.version_storage.assert_called_once_with(NEW)
             self.assertFalse(requests)
             self.assertIsNone(fresh_image.manifest.descriptor)
+            binding=dict(repository_id=REPO,repository_version=NEW,platform=platform)
+            compiler=Path(folder)/'compile.cfe'
+            with self.assertRaisesRegex(ValueError,'another configuration root'):
+                extension_refresh.from_archive(repo,compiler,binding,cache,expected_root=NEW,compiler_scope=True)
+            self.assertFalse(compiler.exists())
+            extension_refresh.from_archive(repo,compiler,binding,cache,
+                expected_root=original.manifest.root_id,compiler_scope=True)
+            compiler_image=extension_image.read(compiler)
+            with compiler.open('rb') as handle:
+                raw=extension_image.decoded(extension_image.container_at(handle).files[extension_image.MANIFEST])
+            self.assertIn(('{2,'+original.manifest.root_id+',}').encode(),raw)
+            self.assertEqual(compiler_image.records,original.records)
+            repo.version_storage.assert_called_once_with(NEW)
             self.assertEqual(fresh_image.records,original.records)
             import environment_export
             proof=environment_export.verify_extension(fresh,fresh_image,source)

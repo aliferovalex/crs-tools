@@ -3,7 +3,6 @@ from contextlib import closing
 from datetime import datetime
 from http.client import HTTPException
 from pathlib import Path
-from uuid import UUID
 from xml.etree.ElementTree import ParseError
 from zlib import error as DeflateError
 
@@ -15,7 +14,8 @@ from metadata_identifiers import class_id
 import native_metadata as native
 import repository_metadata
 from repository_history import History, HistoryStateError, VERSION_LIST, version_filter, version_identities
-from repository_objects import MissingSnapshotStream, Q, _value
+from repository_objects import MissingSnapshotStream, Q
+import repository_user_rpc
 
 
 SOURCE_FIELDS = ('original', 'local', 'version', 'own_version', 'class_id', 'parent_id', 'owner_id', 'name', 'pos')
@@ -159,22 +159,6 @@ def _attribute(node, name):
     return value.attrib['value']
 
 
-def _user(repository):
-    response = repository.xml_reply('UserManager_depotUserByName',
-        lambda params: _value(params, 'name', repository.session.username))
-    user = response.find(f'{Q}user')
-    if user is None or _attribute(user, 'removed').lower() == 'true':
-        raise ValueError('Unknown commit user')
-    info = user.find(Q + 'info')
-    if info is None:
-        raise ValueError('Missing commit user info')
-    user_id = str(UUID(_attribute(info, 'id')))
-    rights = int(_attribute(info, 'rights'))
-    if user_id == native.ZERO or rights < 0:
-        raise ValueError('Invalid commit user identity or rights')
-    return user_id, rights
-
-
 def _configuration_version(repository, data, descriptions, version, directory):
     packet = data['packet']
     resolved = packet.get('version_code_resolved', False)
@@ -304,7 +288,7 @@ def inspect(open_repository, params, config, work_directory, *, approved_plan=No
     repository_id = repository.repository_id()
     if repository_id != data['binding']['repository_id']:
         raise ValueError('Repository identity changed')
-    user_id, rights = _user(repository)
+    user_id, rights = repository_user_rpc.current_user(repository.session)
     sources = {row['id']: row for row in data['sources']}
     selected = set(sources) if strict else set(packet['changed_ids'] + packet['new_ids'])
     additional = packet['new_ids'] if strict else packet['removed_ids']

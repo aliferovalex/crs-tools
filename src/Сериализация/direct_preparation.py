@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from uuid import UUID
 from zlib import error as DeflateError
 
-from commit_inspection import _user
+import repository_user_rpc
 import direct_commit
 import direct_packet_graph as graph
 import direct_workspace
@@ -173,7 +173,7 @@ def cancel(repository, snapshot, user, save):
 
 
 def perform(repository, data):
-    user, _ = _user(repository)
+    user, _ = repository_user_rpc.current_user(repository.session)
     if user != str(UUID(data['user_id'])):
         raise ValueError('Текущий пользователь не совпадает с владельцем подготовки.')
     with preparation(repository, data, user) as (snapshot, save, record):

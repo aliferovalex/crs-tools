@@ -62,6 +62,8 @@ def _plan(cache, pointer):
     if _folders(cache) - known:
         raise ValueError('unknown_snapshot')
     keep = {pointer['baseline_id']} | {item['baseline_id'] for item in pointer.get('pending_cf', [])}
+    protected, _ = baseline.retained_inputs(cache.directory, baseline.header(cache.directory))
+    keep.update(protected)
     for key in reversed(graph):
         if key in keep:
             keep.update(graph[key])

@@ -32,18 +32,6 @@ def _descriptions(repository, directory, state, ids):
     return result, missing
 
 
-def _snapshot(oid, metadata, body, streams):
-    """Reassemble one native snapshot from verified packed records."""
-    atom = native.atom
-    def token(raw):
-        return atom(hashlib.sha1(raw).hexdigest(), True)
-    row = [atom(0), atom(1), atom(oid), token(metadata), token(body), atom(len(streams))]
-    for key, raw in streams.items():
-        row.extend((atom(key, True), token(raw)))
-    records = [metadata, body, *streams.values()]
-    return native.storage(records, native.text_bytes([row]))
-
-
 def _check_head(repository, state, ids):
     try:
         repository.check_version(state['repository_version'])
@@ -107,7 +95,7 @@ def _sources(repository, directory, state, ids, keys, shared):
                     raise ValueError('Addressed record checksum mismatch: '+oid)
     _check_head(repository, state, ids)
     records.update(fresh)
-    snapshots = {oid:_snapshot(oid, records[metadata[oid]], records[oid],
+    snapshots = {oid:native.snapshot_storage(oid, records[metadata[oid]], records[oid],
                                {name:records[name] for name in owners[oid]}) for oid in ids}
     indexes = {oid:external_data.VersionIndex(value) for oid,value in snapshots.items()}
     headers, packed, raw = _verified_records(state, indexes, descriptions, keys)

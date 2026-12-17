@@ -51,6 +51,24 @@ class AgentCLITests(unittest.TestCase):
             with self.assertRaises(HistoryStateError):
                 agent_sync.read_head(session, 'unused', prior)
 
+    def test_automatic_cfe_requires_internal_workspace_context(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            main = root/'main.cf'
+            main.touch()
+            data = dict(directory=str(root/'xml'), output_directory=str(root/'out'))
+            (root/'xml').mkdir()
+            def request(**extra):
+                return self.request('changes.prepare', **data, **extra)
+            for params in ({}, dict(main_cf=str(main)), dict(workspace_extension=True)):
+                with self.subTest(params=params), self.assertRaises(cli.CLIError):
+                    cli.validate(request(**params))
+            cli.validate(request(main_cf=str(main)), workspace_extension=True)
+            cli.validate(self.request('workspace.prepare', task='test', expected_diff_sha256='1'*64,
+                                      output_directory=data['output_directory'], main_cf=str(main)))
+            with self.assertRaises(cli.CLIError):
+                cli.validate(request(object_id=OID, expected_version=1), workspace_extension=True)
+
     def test_workspace_refresh_requires_a_new_cfe_output(self):
         with tempfile.TemporaryDirectory() as temporary:
             folder=Path(temporary)
@@ -140,7 +158,7 @@ class AgentCLITests(unittest.TestCase):
                     request = cli.validate(self.request('objects.search', kind=name))
                     self.assertEqual(request['params']['class_id'], class_id)
 
-    def test_addressed_snapshot_budget_errors_allow_only_multi_body_splits(self):
+    def test_addressed_snapshot_budget_errors_split_by_owner_only(self):
         sys.path.insert(0,str(cli.SERIALIZATION))
         import agent_object,object_bootstrap
 
@@ -151,10 +169,12 @@ class AgentCLITests(unittest.TestCase):
                     expected=cli.CLIError if mode=='syntax' else object_bootstrap.SnapshotBatchLimit
                     with self.assertRaises(expected):
                         read(dict(snapshot_ids=ids,streams=[],include_context=False))
-                    for singleton,streams in ((ids[:1],[]),(ids,[dict(owner_id=ids[0],name=ids[0]+'.0')])):
-                        with self.assertRaises(cli.CLIError) as caught:
-                            read(dict(snapshot_ids=singleton,streams=streams,include_context=False))
-                        self.assertEqual(caught.exception.code,code)
+                    streams=[dict(owner_id=ids[0],name=ids[0]+'.0')]
+                    for selection,requested in ((ids[:1],[]),(ids[:1],streams),(ids,streams)):
+                        split=mode=='size' and len(selection)>1
+                        with self.assertRaises(object_bootstrap.SnapshotBatchLimit if split else cli.CLIError) as caught:
+                            read(dict(snapshot_ids=selection,streams=requested,include_context=False))
+                        if not split:self.assertEqual(caught.exception.code,code)
                     return {}
 
                 request=self.request('changes.prepare',object_id=OID)
@@ -198,16 +218,16 @@ class AgentCLITests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             request=self.request('workspace.resolve',prepared_directory=temporary,conflict_sha256='a'*64,
                 resolutions=[dict(path='Configuration.xml',choice='file',expected_local_sha256='b'*64,source_file='merged.xml',source_sha256='c'*64)])
-            result=cli.validate(copy.deepcopy(request));self.assertTrue(Path(result['params']['resolutions'][0]['source_file']).is_absolute())
+            result=cli.validate(copy.deepcopy(request),recovery=True);self.assertTrue(Path(result['params']['resolutions'][0]['source_file']).is_absolute())
             for key,value in [('path','../escape.xml'),('choice','other'),('expected_local_sha256','bad'),('source_sha256','bad')]:
                 wrong=copy.deepcopy(request);wrong['params']['resolutions'][0][key]=value
-                with self.subTest(key=key),self.assertRaises(cli.CLIError):cli.validate(wrong)
+                with self.subTest(key=key),self.assertRaises(cli.CLIError):cli.validate(wrong,recovery=True)
             wrong=copy.deepcopy(request);wrong['params']['resolutions']*=2
-            with self.assertRaisesRegex(cli.CLIError,'Duplicate'):cli.validate(wrong)
+            with self.assertRaisesRegex(cli.CLIError,'Duplicate'):cli.validate(wrong,recovery=True)
 
     def test_local_recovery_dispatch_does_not_require_transport(self):
         with tempfile.TemporaryDirectory() as temporary:
-            request=cli.validate(self.request('workspace.conflicts',prepared_directory=temporary))
+            request=cli.validate(self.request('workspace.conflicts',prepared_directory=temporary),recovery=True)
             sys.path.insert(0,str(cli.SERIALIZATION));import agent_workspace
             with mock.patch.object(agent_workspace,'run',return_value=dict(repository_writes=False)) as run,\
                  mock.patch.object(subprocess,'run',side_effect=AssertionError('No child process/transport')):
@@ -224,22 +244,81 @@ class AgentCLITests(unittest.TestCase):
             value=cli.validate(self.request('changes.commit',execute=True,**params))
             self.assertEqual(value['params']['approved_plan_sha256'],'a'*64)
 
-    def test_partial_workspace_contract_and_materialize_are_local(self):
-        request=self.request('workspace.init',directory='partial',allow_partial=True)
-        self.assertTrue(cli.validate(request)['params']['allow_partial'])
-        with self.assertRaisesRegex(cli.CLIError,'boolean'):
-            cli.validate(self.request('workspace.init',directory='partial',allow_partial='true'))
-        request=cli.validate(self.request('workspace.materialize',baseline_id='a'*32,object_ids=[OID],root_collection_plan=True))
-        import partial_baseline
-        with mock.patch.object(partial_baseline,'materialize',return_value=dict(captured=False,committed=False)) as materialize,\
-             mock.patch.object(subprocess,'run',side_effect=AssertionError('No OneScript/transport/compiler')):
-            self.assertFalse(cli.backend(request,dict(cache_directory='cache'))['committed'])
-        self.assertEqual(materialize.call_args.args[0]['object_ids'],[OID])
-        self.assertIs(materialize.call_args.args[0]['root_collection_plan'],True)
-        for params in (dict(baseline_id='x',object_ids=[OID]),dict(baseline_id='a'*32,object_ids=[]),
-                       dict(baseline_id='a'*32,object_ids=[OID],root_collection_plan='true'),
-                       dict(baseline_id='a'*32,object_ids=[OID,OID])):
-            with self.assertRaises(cli.CLIError):cli.validate(self.request('workspace.materialize',**params))
+    def test_git_is_scoped_to_workspace_not_native_or_one_off_operations(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.dict(os.environ, {'PATH':temporary,'FIXTURE_PASS':''}):
+            self.assertIsNone(shutil.which('git'))
+            profile = dict(url='tcp://localhost/repo', platform='8.5.1.1529', username='reader',
+                           password_env='FIXTURE_PASS', sync_environment='absent')
+            cfg = dict(schema=1, repositories=dict(lab=profile))
+            def configure(action, **params):
+                return cli.configuration('test.json', 'lab', action, params, document=cfg)
+            with mock.patch('ibcmd_runtime.require'):
+                for action in ('connect', 'users.list', 'objects.search', 'modules.read', 'modules.prepare',
+                               'changes.prepare','changes.plan','changes.commit','changes.cleanup','changes.status'):
+                    self.assertNotIn('environment_sync', configure(action))
+                configure('objects.read', format='xml')
+                configure('changes.prepare', object_id=OID)
+                configure('changes.prepare', base_cfe='source.cfe')
+                profile['cache_directory'] = temporary
+                configure('workspace.refresh')
+                for action in ('workspace.init', 'workspace.sync', 'workspace.status', *cli.TASK_ACTIONS):
+                    with self.assertRaisesRegex(cli.CLIError, 'Git is required'):
+                        configure(action)
+
+    def test_no_git_uses_addressed_reader_for_profile_with_git_index(self):
+        import agent_object
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.dict(os.environ, {'PATH':temporary}):
+            config = dict(cache_directory=temporary,shared_native_directory=temporary)
+            req = self.request('changes.prepare',object_id=OID,expected_version=3)
+            with mock.patch('agent_partial.baseline',return_value=dict(workspace_layout='git',git_xml={'commit':'a'*40})), \
+                    mock.patch.object(agent_object,'prepare',return_value={'addressed':True}) as prepare, \
+                    mock.patch.object(cli,'python_repository_backend',side_effect=AssertionError('Git path')):
+                self.assertEqual(cli.backend(req,config),{'addressed':True})
+                prepare.assert_called_once()
+
+    def test_full_export_does_not_promote_a_user_directory(self):
+        import agent_preparation as preparation
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline = root / 'original'
+            baseline.mkdir()
+            params = dict(baseline_directory=str(baseline),directory='edited',output_directory=folder)
+            repo = mock.Mock(work=root)
+            repo.session.alias = 'fixture'
+            config = dict(cache_directory='do-not-open', ibcmd='test')
+            state = dict(generation='g', base_cf='test.cf')
+            request = dict(repository_version=3,repository_id=OID)
+            plan = dict(operations=[{}], target_fingerprint='t',baseline_fingerprint='b')
+            with mock.patch.object(preparation.repository_cache,'refresh',return_value=(None,state,request)) as refresh, \
+                    mock.patch.object(preparation.configuration_export,'plan',return_value=plan), \
+                    mock.patch.object(preparation.configuration_commit,'serialize',return_value=dict(source_descriptions=[])) as serialize, \
+                    mock.patch.object(preparation,'publish_packet',return_value='local'):
+                with self.assertRaisesRegex(ValueError, 'ConfigDumpInfo'):
+                    preparation.prepare_complete(repo, params, config)
+                refresh.assert_not_called()
+                (baseline/'ConfigDumpInfo.xml').touch()
+                result = preparation.prepare_complete(repo, params, config)
+                self.assertTrue(result['has_changes'])
+                refresh.assert_called_once_with(repo,root/'verified-base')
+                self.assertNotIn('baseline_update', serialize.call_args.args[0])
+                repo.check_version.assert_called_once_with(3)
+
+    def test_git_only_workspace_catalog_and_isolated_recovery(self):
+        import agent_mcp
+        tools = agent_mcp.tool_definitions()
+        self.assertNotIn('directory', tools['crs_workspace_init']['inputSchema']['properties'])
+        self.assertTrue(cli.validate(self.request('workspace.init', allow_partial=True))['params']['allow_partial'])
+        for params in (dict(directory='partial'), dict(allow_partial='true')):
+            with self.assertRaises(cli.CLIError):
+                cli.validate(self.request('workspace.init', **params))
+        for action in ('workspace.materialize', 'workspace.conflicts', 'workspace.resolve'):
+            self.assertNotIn('crs_' + action.replace('.', '_'), tools)
+            with self.assertRaisesRegex(cli.CLIError, 'Unknown action'):
+                cli.validate(self.request(action))
+        for action in ('connect','changes.commit','workspace.init','workspace.materialize'):
+            with self.assertRaisesRegex(cli.CLIError, 'Unknown action'):
+                cli.validate(self.request(action), recovery=True)
 
     def test_source_selection_is_internal(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -258,7 +337,14 @@ class AgentCLITests(unittest.TestCase):
             working=root/'xml';working.mkdir()
             donor=root/'compiled.cf';donor.touch()
             options=dict(directory=str(working),output_directory=str(root/'review'),form_cf=str(donor))
-            parsed=cli.validate(self.request('changes.prepare',**options))
+            original = root/'original'
+            original.mkdir()
+            with self.assertRaisesRegex(cli.CLIError, 'baseline_directory'):
+                cli.validate(self.request('changes.prepare',**options))
+            with self.assertRaisesRegex(cli.CLIError, 'ConfigDumpInfo'):
+                cli.validate(self.request('changes.prepare', **options,baseline_directory=str(original)))
+            (original/'ConfigDumpInfo.xml').touch()
+            parsed=cli.validate(self.request('changes.prepare',**options,baseline_directory=str(original)))
             self.assertEqual(parsed['params']['form_cf'],str(donor.resolve()))
             addressed=cli.validate(self.request('changes.prepare',**options,object_id=OID,expected_version=1))
             self.assertEqual(addressed['params']['form_cf'],str(donor.resolve()))
@@ -268,17 +354,17 @@ class AgentCLITests(unittest.TestCase):
             resource=dict(directory=str(working),output_directory=str(root/'review'),resource_cf=str(donor))
             parsed=cli.validate(self.request('changes.prepare',**resource,object_id=OID,expected_version=1))
             self.assertEqual(parsed['params']['resource_cf'],str(donor.resolve()))
-            parsed=cli.validate(self.request('changes.prepare',**resource))
+            parsed=cli.validate(self.request('changes.prepare',**resource,baseline_directory=str(original)))
             self.assertEqual(parsed['params']['resource_cf'],str(donor.resolve()))
 
-    def test_materialize_can_use_a_named_profile_offline_without_password_or_oscript(self):
+    def test_recovery_can_use_a_named_profile_offline_without_password_or_oscript(self):
         with tempfile.TemporaryDirectory() as temporary:
             path=Path(temporary)/'config.json'
             profile=dict(url='tcp://localhost/repo',platform='8.5.1.1529',username='reader',
                          password_env='CRS_OFFLINE_UNSET',cache_directory='cache')
             path.write_text(json.dumps(dict(schema=1,repositories=dict(lab=profile),runtime=dict(oscript='missing.exe'))))
             with mock.patch.dict(os.environ,{},clear=True):
-                for action in ('workspace.materialize','workspace.conflicts','workspace.resolve'):
+                for action in cli.RECOVERY_ACTIONS:
                     result=cli.configuration(path,'lab',action,{})
                     self.assertEqual(result['cache_directory'],str(Path(temporary)/'cache'))
                 with self.assertRaisesRegex(cli.CLIError,'password'):cli.configuration(path,'lab','connect',{})

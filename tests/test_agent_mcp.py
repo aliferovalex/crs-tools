@@ -88,6 +88,32 @@ def start(server):
 
 
 class MCPTests(unittest.TestCase):
+    def test_cli_and_mcp_share_operations_and_reject_unknown_parameters(self):
+        user_writes = {'users.apply', 'users.copy.apply'}
+        config_writes = {'changes.commit', 'changes.cleanup', 'history.label.apply'}
+        self.assertEqual(mcp.WRITE_ACTIONS, user_writes | config_writes)
+        for users in (False, True):
+            for config in (False, True):
+                tools = mcp.tool_definitions(users, config)
+                expected = set(agent_cli.ACTIONS)
+                if not users:
+                    expected -= user_writes
+                if not config:
+                    expected -= config_writes
+                self.assertEqual({mcp.TOOL_ACTIONS[name] for name in tools}, expected)
+                for name, tool in tools.items():
+                    action = mcp.TOOL_ACTIONS[name]
+                    schema = tool['inputSchema']
+                    self.assertFalse(schema['additionalProperties'])
+                    self.assertEqual(set(schema['properties']), agent_cli.ACTIONS[action] | {'profile'})
+                    self.assertIn('profile', schema['required'])
+        for action in agent_cli.ACTIONS:
+            with self.subTest(action=action), self.assertRaisesRegex(agent_cli.CLIError, 'Unknown params fields'):
+                agent_cli.validate(dict(schema=1, profile='lab', action=action, params={'unexpected': 1}))
+        tools['crs_connect']['inputSchema']['properties']['extra'] = {}
+        self.assertNotIn('extra', agent_cli.ACTIONS['connect'])
+        self.assertNotIn('extra', mcp.tool_definitions()['crs_connect']['inputSchema']['properties'])
+
     def server(self, runner=None, writes=False, configuration_writes=False):
         output = io.BytesIO()
         server = mcp.Server(runner or (lambda r: dict(schema=1, ok=True, action=r['action'], result=r['params'])), output, writes,configuration_writes)
@@ -100,6 +126,7 @@ class MCPTests(unittest.TestCase):
     def test_catalog_matches_cli_and_disables_writes_by_default(self):
         status = mcp.tool_definitions()['crs_workspace_status']
         self.assertTrue(status['annotations']['readOnlyHint'])
+        self.assertEqual(status['inputSchema']['properties']['preview_cleanup'], dict(type='boolean', default=False))
         self.assertEqual(status['inputSchema']['properties']['check_remote'], dict(type='boolean', default=False))
         self.assertEqual(set(status['inputSchema']['required']), {'profile'})
         self.assertEqual(set(status['inputSchema']['properties']), agent_cli.ACTIONS['workspace.status'] | {'profile'})
@@ -107,7 +134,7 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(set(init['inputSchema']['required']), {'profile'})
         request = agent_cli.validate(dict(schema=1, action='workspace.init', profile='demo', params={}))
         self.assertNotIn('directory', request['params'])
-        with self.assertRaisesRegex(agent_cli.CLIError, 'directory is required'):
+        with self.assertRaisesRegex(agent_cli.CLIError, 'sync_environment'):
             agent_cli.run_configured(request, dict(limits={}))
         self.assertEqual(set(mcp.tool_definitions(True,True)),
                          {'crs_' + action.replace('.', '_') for action in agent_cli.ACTIONS})

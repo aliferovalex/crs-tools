@@ -1,4 +1,6 @@
 """Create isolated task checkouts of verified local environment commits."""
+from contextlib import nullcontext
+from hashlib import sha256
 from pathlib import Path, PureWindowsPath
 import os
 import re
@@ -9,7 +11,7 @@ import agent_task_merge as merge
 import agent_environment
 import environment_snapshot as snapshot
 from partial_snapshot import _is_link, _join
-from xml_git import source_reference
+from xml_git import require_task_git, source_reference
 
 
 class WorktreeError(ValueError):
@@ -30,6 +32,26 @@ def task_name(task):
             or '..' in task or task.endswith('.') or task.endswith('.lock') or PureWindowsPath(task).is_reserved()):
         raise WorktreeError('Expected a task name without path separators or reserved names')
     return task
+
+
+def guard(config, action, params):
+    """Cover the gaps between Git commands, including the last check before close."""
+    if action in ('workspace.status', 'workspace.diff') or params.get('dry_run', False):
+        return nullcontext()
+    import preparation_journal
+    name = task_name(params['task'])
+    mirror = Path(config['git_directory']).resolve(strict=True)
+    if not (mirror / 'HEAD').is_file() or not (mirror / 'objects').is_dir():
+        raise WorktreeError('Expected an initialized Git mirror')
+    # The common start ref is keyed by task even across checkout roots and prefixes.
+    locks = mirror / 'crs-task-locks'
+    locks.mkdir(exist_ok=True)
+    if _is_link(locks.lstat()) or locks.resolve(strict=True) != locks:
+        raise WorktreeError('Unsafe task lock directory')
+    path = locks / (sha256(name.casefold().encode()).hexdigest() + '.lock')
+    if os.path.lexists(path) and _is_link(path.lstat()):
+        raise WorktreeError('Unsafe task lock file')
+    return preparation_journal.file_lock(path, WorktreeError('Task is busy in another CRS operation: ' + name))
 
 
 def _legacy_checkout(directory, name):
@@ -130,15 +152,7 @@ def selection(git, commit, paths, components):
         while parent != root:
             candidates.add(parent + '.xml')
             parent = parent.rpartition('/')[0]
-    raw = git.execute('--literal-pathspecs', 'ls-tree', '-r', '-z', commit, '--', *sorted(candidates)).stdout
-    names = set()
-    for entry in raw.decode().split('\0'):
-        if not entry:
-            continue
-        header, name = entry.split('\t', 1)
-        if not header.startswith('100644 blob '):
-            raise WorktreeError('Expected ordinary files in task selection')
-        names.add(snapshot.checked_path(name))
+    names = {snapshot.checked_path(name) for name in git.entries(commit, candidates)}
     if not required <= names:
         raise WorktreeError('Missing snapshot manifest or component root')
     for path in paths:
@@ -149,7 +163,10 @@ def selection(git, commit, paths, components):
     return sorted(names)
 
 
-def checkout(git, directory, branch, commit, names):
+_STATUS = ('status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignored=matching')
+
+
+def checkout(git, directory, ref, start, commit, names):
     # Disable hooks for the local snapshot. Populate only after sparse patterns exist.
     def run(*args, **kwargs):
         return git.execute('-c', 'core.hooksPath=/dev/null',
@@ -158,7 +175,11 @@ def checkout(git, directory, branch, commit, names):
     def local(*args, **kwargs):
         return run(*args, worktree=directory, **kwargs)
 
-    directory.mkdir(parents=True, exist_ok=False)
+    try:
+        directory.mkdir(parents=True, exist_ok=False)
+    except FileExistsError as exc:
+        raise WorktreeError('Task entry already exists') from exc
+    created = directory.lstat()
     linked = False
     try:
         run('worktree', 'add', '--detach', '--no-checkout', directory, commit)
@@ -166,16 +187,24 @@ def checkout(git, directory, branch, commit, names):
         local('sparse-checkout', 'set', '--no-cone', '--stdin', input=_patterns(names))
         local('read-tree', '-mu', 'HEAD')
         visible = {p[2:] for p in local('ls-files', '-t', '-z').decode().split('\0') if p.startswith('H ')}
-        if visible != set(names) or local('status', '--porcelain', '-z'):
+        if visible != set(names) or local(*_STATUS) or _independent(directory) != visible:
             raise WorktreeError('Checkout differs from the selected snapshot files')
-        _independent(directory)
-        if git.head() != commit:
-            raise WorktreeError('Environment branch advanced during task creation')
-        local('switch', '--no-track', '-c', branch, commit)
+        # Publish only if the selected environment and detached HEAD still match.
+        transaction = (f'verify {git.source_ref} {commit}\n'
+                       f'create {ref} {commit}\n'
+                       f'create {start} {commit}\n'
+                       f'symref-update HEAD {ref} oid {commit}\n')
+        local('update-ref', '--no-deref', '--stdin', input=transaction.encode())
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         # Never force-remove a checkout. A concurrent local edit must survive.
         try:
+            if not os.path.samestat(created, directory.lstat()) or directory.resolve() != directory:
+                raise WorktreeError('Changed checkout directory')
             if linked:
+                if (local('symbolic-ref', '-q', 'HEAD', allowed=(0, 1)).strip()
+                        or local('rev-parse', '--verify', 'HEAD').decode().strip() != commit
+                        or local(*_STATUS)):
+                    raise WorktreeError('Checkout is attached or contains changes')
                 run('worktree', 'remove', directory)
             else:
                 directory.rmdir()
@@ -183,11 +212,15 @@ def checkout(git, directory, branch, commit, names):
             raise WorktreeError('Check the unfinished task directory: ' + str(directory)) from exc
         if isinstance(exc, WorktreeError):
             raise
-        raise WorktreeError('Git could not create the sparse task checkout') from exc
+        raise WorktreeError('Git could not create the sparse task checkout. Check workspace.status for a new snapshot or existing task') from exc
 
 
 def create(config, params):
     name = validate(params)
+    try:
+        require_task_git()
+    except ValueError as exc:
+        raise WorktreeError(str(exc)) from exc
     branch = config['task_branch_prefix'] + name
     ref = source_reference(branch)
     git, head, previous = agent_environment.local_snapshot(config)
@@ -203,8 +236,7 @@ def create(config, params):
         raise WorktreeError('Task branch or checkout already exists or is unsafe')
     components = selected_components(config, previous, params['paths'])
     names = selection(git, head, params['paths'], components)
-    checkout(git, directory, branch, head, names)
-    git.execute('update-ref', '--no-deref', start, head, '0'*40)
+    checkout(git, directory, ref, start, head, names)
     return dict(environment=config['environment'], base_branch=git.source_branch, base_commit=head,
                 entry=str(directory), start_commit=head,
                 branch=branch, directory=str(directory), components=components, files=names, file_count=len(names))
@@ -246,21 +278,24 @@ def registered_tasks(git, config):
 
 
 class Task:
-    def __init__(self, git, task, config):
+    def __init__(self, git, task, config, registrations=None):
         self.name = task_name(task)
         self.git = git
-        registered = [(path, branch) for name, path, _, branch in registered_tasks(git, config) if name == task]
+        if registrations is None:
+            registrations = registered_tasks(git, config)
+        registered = [(path, commit, branch) for name, path, commit, branch in registrations if name == task]
         if len(registered) != 1:
             raise WorktreeError('Task checkout not found or switched branches. Use workspace.create first')
-        self.directory, self.branch = registered[0]
+        self.directory, self.registered_head, self.branch = registered[0]
         if self.directory.resolve() != self.directory or not (self.directory / '.git').is_file():
             raise WorktreeError('Unsafe or missing task checkout')
         self.entry = _entry(config, task, self.directory)
         self.materialized = _independent(self.directory)
-        common = self.run('rev-parse', '--path-format=absolute', '--git-common-dir').decode().strip()
+        common, local = self.run('rev-parse', '--path-format=absolute', '--git-common-dir',
+                                 '--absolute-git-dir').decode().splitlines()
         if Path(common).resolve() != git.directory:
             raise WorktreeError('Task belongs to another Git repository')
-        self.git_dir = Path(self.run('rev-parse', '--absolute-git-dir').decode().strip())
+        self.git_dir = Path(local)
         if (self.git_dir.parent != git.directory / 'worktrees' or self.git_dir.resolve() != self.git_dir
                 or Path((self.git_dir / 'gitdir').read_text(encoding='utf-8').strip()) != self.directory / '.git'):
             raise WorktreeError('Invalid Git worktree registration')
@@ -288,16 +323,22 @@ class Task:
         if any((self.git_dir / marker).exists() for marker in (
                 'MERGE_HEAD', 'REVERT_HEAD', 'CHERRY_PICK_HEAD', 'rebase-apply', 'rebase-merge', 'sequencer')):
             raise WorktreeError('Finish the existing Git operation first')
-        ref = self.run('symbolic-ref', 'HEAD').decode().strip()
-        if ref != source_reference(self.branch):
+        # The format flag applies to the second HEAD only. Detached HEAD
+        # reports the literal HEAD instead of a branch, even at the same commit.
+        lines = self.run('rev-parse', 'HEAD', '--symbolic-full-name', 'HEAD').decode().splitlines()
+        if len(lines) != 2 or not re.fullmatch('[a-f0-9]{40}', lines[0]):
+            raise WorktreeError('Invalid Git task HEAD')
+        if lines[1] != source_reference(self.branch):
             raise WorktreeError('Task checkout has switched branches')
-        return self.run('rev-parse', 'HEAD').decode().strip()
+        return lines[0]
 
     def changes(self, left, right):
+        if left == right:
+            return set()
         return _paths(self.run('diff', '--name-only', '--no-renames', '-z', left, right, '--'))
 
     def dirty(self):
-        status = self.run('status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignored=matching')
+        status = self.run(*_STATUS)
         rows = status.decode().split('\0')[:-1]
         if any('U' in row[:2] or row[:2] in ('AA', 'DD') for row in rows):
             raise WorktreeError('Resolve the existing Git conflicts first')
@@ -330,27 +371,47 @@ class Task:
         return revision
 
 
-def task_state(config, params, git, initial, previous):
-    """Check branch identity and local edits without planning a merge."""
-    if not initial or 'tree' not in previous['src/cf']:
-        raise WorktreeError('Publish an environment snapshot with workspace.sync first')
-    task = Task(git, params['task'], config)
-    head = task.head()
-    if params.get('expected_commit', initial) != initial or params.get('expected_task_commit', head) != head:
-        raise WorktreeError('Environment or task branch differs from the expected commit')
-    base = task.run('merge-base', head, initial).decode().strip()
-    if task.start and task.start != base:
-        task.run('merge-base', '--is-ancestor', task.start, base)
-    origin = previous if base == initial else snapshot.read_snapshot(git, base, config['environment'])
-    if 'tree' not in origin['src/cf']:
-        raise WorktreeError('Task requires a published environment base')
-    committed = task.changes(base, head)
-    if snapshot.MANIFEST in committed:
-        raise WorktreeError('The task changed the environment manifest')
-    dirty = task.dirty()
-    if snapshot.MANIFEST in dirty:
-        raise WorktreeError('The task manifest has local edits')
-    return task, head, base, origin, committed, dirty
+class TaskReader:
+    """Share only a registration snapshot and immutable revisions within one inspection."""
+    def __init__(self, config, git, initial, previous):
+        if not initial or 'tree' not in previous['src/cf']:
+            raise WorktreeError('Publish an environment snapshot with workspace.sync first')
+        self.config = config
+        self.git = git
+        self.initial = initial
+        self.registrations = list(registered_tasks(git, config))
+        self.bases = {initial: initial}
+        self.origins = {initial: previous}
+
+    def base(self, commit):
+        if commit not in self.bases:
+            result = self.git.execute('merge-base', commit, self.initial, allowed=(0, 1))
+            self.bases[commit] = result.stdout.decode().strip() if not result.returncode else None
+        return self.bases[commit]
+
+    def read(self, params):
+        task = Task(self.git, params['task'], self.config, self.registrations)
+        head = task.head()
+        if (head != task.registered_head or params.get('expected_commit', self.initial) != self.initial
+                or params.get('expected_task_commit', head) != head):
+            raise WorktreeError('Environment or task branch differs from the expected commit')
+        base = self.base(head)
+        if not base:
+            raise WorktreeError('Task has no common history with this environment')
+        if task.start and task.start != base:
+            task.run('merge-base', '--is-ancestor', task.start, base)
+        if base not in self.origins:
+            self.origins[base] = snapshot.read_snapshot(self.git, base, self.config['environment'])
+        origin = self.origins[base]
+        if 'tree' not in origin['src/cf']:
+            raise WorktreeError('Task requires a published environment base')
+        committed = task.changes(base, head)
+        if snapshot.MANIFEST in committed:
+            raise WorktreeError('The task changed the environment manifest')
+        dirty = task.dirty()
+        if snapshot.MANIFEST in dirty:
+            raise WorktreeError('The task manifest has local edits')
+        return task, head, base, origin, committed, dirty
 
 
 def check_origin(origin, current):
@@ -362,7 +423,7 @@ def check_origin(origin, current):
 
 def _local_task(config, params):
     git, initial, current = agent_environment.local_snapshot(config)
-    task, head, base, origin, _, dirty = task_state(config, params, git, initial, current)
+    task, head, base, origin, _, dirty = TaskReader(config, git, initial, current).read(params)
     check_origin(origin, current)
     if git.head() != initial or task.head() != head:
         raise WorktreeError('Branch advanced during task inspection')
@@ -428,7 +489,7 @@ def close(config, params):
 def inspect_task(config, params, sync):
     dry_run = params.get('dry_run', True)
     git, initial, previous = agent_environment.local_snapshot(config)
-    task, head, base, origin, committed, dirty = task_state(config, params, git, initial, previous)
+    task, head, base, origin, committed, dirty = TaskReader(config, git, initial, previous).read(params)
 
     plan = sync(dry_run=dry_run, expected_commit=initial) if params.get('sync', True) else None
     target = plan['commit'] if plan else initial

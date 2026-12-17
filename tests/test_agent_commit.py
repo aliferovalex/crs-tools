@@ -26,6 +26,7 @@ from agent_preparation import publish_packet
 import commit_artifacts as api
 import commit_execution
 import commit_graph_check
+import repository_user_rpc
 import commit_inspection
 import commit_journal
 import compiled_metadata
@@ -478,7 +479,7 @@ class ArtifactTests(unittest.TestCase):
                 config, lambda _, params: commit_inspection.inspect(
                     lambda: repository, params, config, self.folder))
 
-        with mock.patch.object(commit_inspection, '_user', return_value=(USER,1)):
+        with mock.patch.object(repository_user_rpc, 'current_user', return_value=(USER,1)):
             selected = {name:raw} if legacy_hash else {}
             snapshots(metadata, selected)
             approved = plan()
@@ -636,7 +637,7 @@ class ArtifactTests(unittest.TestCase):
             token=uuid.UUID(s.val(metadata[11][slot])).bytes_le+bytes(4)
             metadata[11][slot]=s.atom(base64.b64encode(token).decode())
         native=base64.b64decode(snapshot(CHILD,native_docs,self.native['fixture_body']))
-        with mock.patch.object(commit_inspection,'_user',return_value=(USER,1)):
+        with mock.patch.object(repository_user_rpc, 'current_user',return_value=(USER,1)):
             repository.readback_snapshots.return_value=(row for row in [(CHILD,legacy,None)])
             self.assertTrue(commit_inspection.inspect(lambda: repository,params,self.config,self.folder)['ready'])
             repository.readback_snapshots.return_value=(row for row in [(CHILD,native,None)])
@@ -776,7 +777,7 @@ class ArtifactTests(unittest.TestCase):
                (self.source,state,1,NEW,['repository_version_or_permissions'])]
         for description,capture,rights,current,conflicts in cases:
             with self.subTest(conflicts=conflicts,rights=rights,current=current), mock.patch.object(
-                    commit_inspection,'_user',return_value=(USER,rights)):
+                    repository_user_rpc, 'current_user',return_value=(USER,rights)):
                 repository.session.version.return_value=current
                 repository.described_state.return_value=({CHILD:description},{CHILD:capture})
                 probe=commit_inspection.inspect(lambda: repository,params,self.config,self.folder)
@@ -825,7 +826,7 @@ class ArtifactTests(unittest.TestCase):
         request=dict(schema=1,action='changes.plan',profile='test',params=dict(
             prepared_directory=str(self.prepared),comment='Registered extension module'))
         with mock.patch.object(cli,'backend',side_effect=backend), mock.patch.object(
-                commit_inspection,'_user',return_value=(USER,1)):
+                repository_user_rpc, 'current_user',return_value=(USER,1)):
             repository.read_snapshot.return_value=root_snapshot(OTHER)
             with self.assertRaisesRegex(ValueError,'Configuration root UUID mismatch'):
                 cli.agent_commit(request,config)

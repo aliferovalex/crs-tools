@@ -177,7 +177,7 @@ class IncomingStructureTests(unittest.TestCase):
         oid=self.case.ids['Catalog']
         partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[oid]))
         name=self.case.coverage['objects'][oid]['definition']['path'];path=self.case.working/name
-        raw=path.read_bytes();edited,count=re.subn(b'<Comment(?:\\s*/>|>.*?</Comment>)',b'<Comment>own submitted change</Comment>',raw,count=1,flags=re.S)
+        raw=path.read_bytes();edited,count=re.subn(rb'<Comment(?:\s*/>|>.*?</Comment>)',b'<Comment>own submitted change</Comment>',raw,count=1,flags=re.S)
         self.assertEqual(count,1);path.write_bytes(edited)
         dto,compiled=self.model.prepare();self.model.verify_packet(dto,compiled)
         self.update=receipts.register(dict(cache_directory=str(self.case.cache.directory),compilation_directory=str(Path(compiled['review_file']).parent),
@@ -330,7 +330,7 @@ class IncomingStructureTests(unittest.TestCase):
                      executable=self.case.compiler,baseline_directory=str(base),directory=str(local),source_branch='storage/incoming')
         first=xml_git.reconcile(request);self.assertTrue(first['merged'],first)
         document=next((local/'Documents').glob('*.xml'))
-        xml,count=re.subn(b'<Comment(?:\s*/>|>.*?</Comment>)',b'<Comment>Local independent change</Comment>',
+        xml,count=re.subn(rb'<Comment(?:\s*/>|>.*?</Comment>)',b'<Comment>Local independent change</Comment>',
                          document.read_bytes(),count=1,flags=re.S)
         self.assertEqual(count,1);document.write_bytes(xml)
         edited=export.inventory(local)[1];self.assertIn(b'Local independent change',edited[document.relative_to(local).as_posix()])
@@ -368,7 +368,7 @@ class IncomingStructureTests(unittest.TestCase):
             self.assertEqual(exchange.settings((Path(directory)/name).read_bytes())[-1][1],'733')
 
         catalog=self.case.materialize('Catalog')
-        body,count=re.subn(b'<Comment(?:\s*/>|>.*?</Comment>)',b'<Comment>Next repository change</Comment>',
+        body,count=re.subn(rb'<Comment(?:\s*/>|>.*?</Comment>)',b'<Comment>Next repository change</Comment>',
                           catalog.read_bytes(),count=1,flags=re.S)
         self.assertEqual(count,1);catalog.write_bytes(body)
         self.model.advance(*self.model.prepare())
@@ -1278,7 +1278,7 @@ class IncomingStructureTests(unittest.TestCase):
         self.own_submission()
         def conflicting():
             path=self.case.working/self.own_file[0]
-            raw=path.read_bytes();edited,count=re.subn(b'<Comment(?:\\s*/>|>.*?</Comment>)',b'<Comment>conflicting other submission</Comment>',raw,count=1,flags=re.S)
+            raw=path.read_bytes();edited,count=re.subn(rb'<Comment(?:\s*/>|>.*?</Comment>)',b'<Comment>conflicting other submission</Comment>',raw,count=1,flags=re.S)
             self.assertEqual(count,1);path.write_bytes(edited)
         self.concurrent(conflicting);pointer=(self.case.cache.directory/'baseline.json').read_bytes()
         with self.assertRaisesRegex(ValueError,'native contents'):self.promote()

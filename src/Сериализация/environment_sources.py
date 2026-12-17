@@ -1,7 +1,10 @@
 """Publish the read-only CF and CFE analysis view of one local Git snapshot."""
 import json
+import os
 from pathlib import Path
+import tempfile
 import git_baseline
+from workspace_timing import stage as timed
 
 import environment_snapshot as snapshot
 from frozen_inputs import frozen_bytes
@@ -44,10 +47,10 @@ def delta_stage(old, source):
 
 def validate(config, main):
     root = config['source_directory']
-    if (not root.name or root.resolve() != root or not main.get('rlm')
-            or Path(main['rlm']['directory']) != root / 'cf'):
+    settings = main.get('rlm')
+    if not root.name or root.resolve() != root or (settings and Path(settings['directory']) != root / 'cf'):
         raise ValueError('Expected a physical source directory and RLM at its cf child')
-    for other in (config['git_directory'], main['cache_directory'], main['rlm']['index_directory']):
+    for other in [config['git_directory'], main['cache_directory']] + ([settings['index_directory']] if settings else []):
         other = Path(other).resolve()
         if root == other or root in other.parents or other in root.parents:
             raise ValueError('Sources must be separate from Git, cache and index')
@@ -91,6 +94,67 @@ def _extension(git, root, row):
     return changed, paths
 
 
+def _checkout(git, directory, environment, previous, commit):
+    """Validate a managed detached checkout, including the two retry boundaries."""
+    link = directory/'.git'
+    if not link.exists() and not link.is_symlink():
+        return None
+    if link.resolve() != link or not link.is_file() or not previous or previous['environment'] != environment:
+        raise ValueError('Unexpected environment worktree')
+    def run(*args, allowed=(0,)):
+        return git.execute('-c','core.hooksPath=/dev/null',*args,worktree=directory,allowed=allowed)
+    def value(*args):
+        return run(*args).stdout.decode().strip()
+    common = value('rev-parse','--path-format=absolute','--git-common-dir')
+    if (Path(common).resolve() != git.directory or Path(value('rev-parse','--show-toplevel')).resolve() != directory
+            or value('config','--worktree','--get','crs.environment') != environment
+            or not run('symbolic-ref','-q','HEAD',allowed=(0,1)).returncode):
+        raise ValueError('Unexpected environment worktree or branch')
+    head = value('rev-parse','--verify','HEAD')
+    base = previous.get('worktree_base', previous['commit'])
+    allowed = {base}
+    if previous['status'] == 'pending':
+        if previous['commit'] != commit:
+            raise ValueError('Finish pending worktree synchronization first')
+        allowed.add(commit)
+    if head not in allowed:
+        raise ValueError('Environment worktree HEAD changed')
+    def matches(revision):
+        return not run('diff-index','--quiet','--cached',revision,'--',allowed=(0,1)).returncode
+    if not matches(head) and not (commit in allowed and matches(commit)):
+        raise ValueError('Environment worktree has staged edits')
+    manifest = directory/snapshot.MANIFEST
+    if (manifest.resolve() != manifest or not manifest.is_file()
+            or manifest.read_bytes() not in [git.execute('show',rev+':'+snapshot.MANIFEST).stdout for rev in allowed]):
+        raise ValueError('Environment worktree manifest was edited')
+    return head
+
+
+def _advance_checkout(git, directory, pending, commit):
+    head = _checkout(git, directory, pending['environment'], pending, commit)
+    if head is None:
+        raise ValueError('Environment worktree disappeared during refresh')
+    manifest = directory/snapshot.MANIFEST
+    raw = git.execute('show',commit+':'+snapshot.MANIFEST).stdout
+    if manifest.read_bytes() != raw:
+        with tempfile.NamedTemporaryFile(dir=directory,delete=False) as temp:
+            temp.write(raw)
+        try:
+            os.replace(temp.name, manifest)
+        finally:
+            Path(temp.name).unlink(missing_ok=True)
+    if head != commit:
+        # Preserve the stat cache for unchanged files. Never check out or reset src.
+        git.execute('read-tree','-i','-m',head,commit,worktree=directory)
+        git.execute('-c','core.hooksPath=/dev/null','update-ref','--no-deref','HEAD',commit,head,worktree=directory)
+    _checkout(git, directory, pending['environment'], dict(pending,status='ready',worktree_base=commit), commit)
+
+
+def extension_trees(root, rows):
+    return {str(root / 'cfe' / path.split('/')[-1]): row['tree']
+            for path, row in rows.items() if path != 'src/cf'}
+
+
 def refresh(config, main, result):
     """Retry local projection even on a Git no-op. Never publish a mixed ready marker."""
     from xml_git import Git
@@ -116,20 +180,31 @@ def refresh(config, main, result):
                      components={k: v['tree'] for k, v in rows.items()})
         ready = dict(state, status='ready')
         previous = json.loads(marker.read_bytes()) if marker.is_file() else None
-        view._save(marker, dict(state, status='pending'))
+        pending = dict(state, status='pending')
+        checkout = _checkout(git, root.parent, config['environment'], previous, commit)
+        if checkout:
+            pending['worktree_base'] = checkout
+        view._save(marker, pending)
         inventory = _check_inventory(cache, current, cf) if previous != ready else None
         cfe = root / 'cfe'
         if cfe.resolve() != cfe:
             raise ValueError('Unsafe extension root')
         cfe.mkdir(exist_ok=True)
-        changed = {path: _extension(git, root, row) for path, row in rows.items() if path != 'src/cf'}
-        rlm = view.refresh(main, dict(current, analysis_inventory=inventory, analysis_binding=dict(
-            commit=commit, tree=cf['tree'], index_sha256=cf['index_sha256'])))
-        result['rlm'] = rlm
+        with timed('sources.cfe'):
+            changed = {path: _extension(git, root, row) for path, row in rows.items() if path != 'src/cf'}
+        extensions = extension_trees(root, rows)
+        binding = dict(commit=commit, tree=cf['tree'], index_sha256=cf['index_sha256'])
+        with timed('rlm'):
+            rlm = view.refresh(main, dict(current, analysis_inventory=inventory,
+                                          analysis_extensions=extensions, analysis_binding=binding, source_directory=root))
+        if main.get('rlm'):
+            result['rlm'] = rlm
         if rlm['status'] != 'ready':
-            raise ValueError('RLM refresh failed: ' + rlm['error'])
+            raise ValueError('Source refresh failed: ' + rlm['error'])
         if git.head() != commit or repository_baseline.header(cache)['baseline_id'] != identifier:
             raise ValueError('Source revision changed during refresh')
+        if checkout and checkout != commit:
+            _advance_checkout(git, root.parent, pending, commit)
         git_baseline.pin(cache, current, git, config['environment'], commit, cf)
         view._save(marker, ready)
         path_counts = {path: counts for path, (_, counts) in changed.items()}

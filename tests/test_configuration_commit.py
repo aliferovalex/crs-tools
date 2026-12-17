@@ -1572,6 +1572,9 @@ class CompleteStandaloneTests(unittest.TestCase):
 
         methods = ('DevDepot_depotInfo', 'DevDepot_latestVerID', 'DevDepot_updateInfo')
         packets = []
+        pointer = self.cache.directory / 'baseline.json'
+        original = Path(self.basis['baseline_directory']) / self.catalog_path.relative_to(self.working)
+        original_bytes, pointer_bytes = original.read_bytes(), pointer.read_bytes()
         for mode, cf in [('cache', self.cache.directory), ('explicit', source_cf), ('group', self.cache.directory)]:
             variants = methods + ('UserManager_depotUserByName', 'DevDepot_devObjectsStatistic',
                                   'DevDepot_reviseDevObjects', 'DevDepot_versionObjects') if mode == 'group' else methods
@@ -1584,6 +1587,9 @@ class CompleteStandaloneTests(unittest.TestCase):
                     env=dict(os.environ, CRS_IO_PYTHON=sys.executable), cwd=ROOT, capture_output=True, timeout=90)
                 self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode('utf-8', errors='replace'))
                 self.assertEqual(sum(call.get('name') == 'DevDepot_updateInfo' for _, call, _ in calls), 1)
+                self.assertEqual(pointer.read_bytes(), pointer_bytes)
+                self.assertEqual(original.read_bytes(), original_bytes)
+                self.assertEqual(self.catalog_path.read_text(encoding='utf-8'), changed)
                 records = packet_objects(dict(data=base64.b64encode(output.read_bytes()).decode('ascii')))
                 self.assertEqual(set(records), {self.catalog})
                 docs, body, streams = records[self.catalog]

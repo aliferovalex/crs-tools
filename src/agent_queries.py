@@ -5,8 +5,6 @@ import re
 from uuid import UUID
 
 
-PAGE_FIELDS = {'offset', 'limit'}
-OWNER_FIELDS = {'user_id', 'user_name', 'include_user_names'}
 VERSION_BOUNDS = {'from_version', 'to_version'}
 COMPARE_VERSIONS = {'before_version', 'after_version'}
 VERSION_COMPARISON = 'history.compare'
@@ -16,20 +14,11 @@ MAINTENANCE_PREVIEW = 'history.maintenance_preview'
 RELEASE_PREVIEW = 'locks.release_preview'
 MAINTENANCE_OPERATIONS = ('rollback', 'truncate', 'merge')
 DATE_PATTERN = r'[0-9]{4}-[0-9]{2}-[0-9]{2}'
-QUERY_ACTIONS = {
-    'history.versions': PAGE_FIELDS | VERSION_BOUNDS | {'user', 'date_from', 'date_to', 'label',
-                                                         'config_version', 'object_id'},
-    'history.labels': PAGE_FIELDS | {'version', 'label'},
-    'history.object': PAGE_FIELDS | VERSION_BOUNDS | {'object_id'},
-    VERSION_COMPARISON: PAGE_FIELDS | COMPARE_VERSIONS | {'content'},
-    OBJECT_COMPARISON: COMPARE_VERSIONS | {'object_id', 'format'},
-    'history.export_cf': {'version', 'output_file', 'expected_version_id'},
-    MAINTENANCE_PREVIEW: PAGE_FIELDS | VERSION_BOUNDS | {'operation', 'version'},
-    'locks.list': PAGE_FIELDS | OWNER_FIELDS | {'object_id'},
-    RELEASE_PREVIEW: {'object_id'},
-    'sessions.list': PAGE_FIELDS | OWNER_FIELDS | {'include_offline'},
-    'objects.root_collections': set(),
-}
+QUERY_ACTIONS = (
+    'history.versions', 'history.labels', 'history.object', VERSION_COMPARISON, OBJECT_COMPARISON,
+    'history.export_cf', MAINTENANCE_PREVIEW, 'locks.list', RELEASE_PREVIEW, 'sessions.list',
+    'objects.root_collections',
+)
 
 
 class PreviewError(ValueError):
@@ -38,7 +27,7 @@ class PreviewError(ValueError):
         self.code = code
 
 
-def validate(action, params, *, fail, string, guid):
+def validate(action, params, *, allowed, fail, string, guid):
     if action == 'history.export_cf':
         string(params.get('output_file'), 'output_file')
         if 'version' not in params:
@@ -47,7 +36,7 @@ def validate(action, params, *, fail, string, guid):
             params['expected_version_id'] = guid(params['expected_version_id'], 'expected_version_id')
     if action == VERSION_COMPARISON and 'content' in params and params['content'] not in COMPARISON_FORMATS:
         fail('content must be xml or native')
-    if 'limit' in QUERY_ACTIONS[action]:
+    if 'limit' in allowed:
         default_limit = 10 if action == VERSION_COMPARISON and 'content' in params else 100
         for key, default, low, high in [('offset', 0, 0, 10_000_000), ('limit', default_limit, 1, 1000)]:
             value = params.setdefault(key, default)

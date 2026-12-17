@@ -64,6 +64,209 @@ class EnvironmentTests(unittest.TestCase):
         document = dict(schema=1, environments=dict(test=entry), repositories=profiles)
         return agent_environment.settings(document, config, 'test')
 
+    def test_frozen_selection_reads_one_batch_before_projection(self):
+        import agent_indexed
+        import git_baseline
+        import rlm_workspace
+        files = {'A[1].xml': b'old', 'A1.xml': b'other', 'Имя с пробелом/Модуль.bsl': b'original'}
+        tree = self.git.tree(files)
+        source = git_baseline.Tree(self.git, tree)
+        del files['A1.xml']
+        self.publish(self.main, self.extra, expected=None)
+        rows = {k:dict(bytes=len(v), sha256=sha256(v).hexdigest()) for k,v in files.items()}
+        projected = self.work/'project'
+        with patch.object(self.git, 'command', wraps=self.git.command) as calls:
+            agent_indexed._project_files(source, projected, rows)
+        self.assertEqual([call.args[0] for call in calls.call_args_list], ['--literal-pathspecs', 'cat-file'])
+        self.assertEqual({p.relative_to(projected).as_posix():p.read_bytes()
+                          for p in projected.rglob('*') if p.is_file()}, files)
+        with self.assertRaisesRegex(ValueError, 'selection'):
+            source.read_files(dict(rows, missing=rows['A[1].xml']), self.fail)
+        for field, value in [('bytes', 22), ('sha256', '0'*64)]:
+            wrong = dict(rows)
+            wrong['A[1].xml'] = dict(rows['A[1].xml'], **{field:value})
+            state = self.work/'state.json'
+            target = self.work/'target'
+            new = dict(files={k:v['sha256'] for k,v in wrong.items()})
+            with self.assertRaisesRegex(ValueError, 'Frozen source file'):
+                rlm_workspace.project(source, target, wrong, {}, state, new, dict(status='ready', files={}))
+            self.assertFalse(target.exists() or state.exists())
+
+    def test_long_literal_selection_preserves_all_paths(self):
+        paths = ['Long/' + str(i) + 'Я'*64 + '.xml' for i in range(220)]
+        tree = self.git.tree({paths[0]:b'a', paths[-1]:b'b', 'outside.xml':b'c'})
+        with patch.object(self.git, 'command', wraps=self.git.command) as calls:
+            entries = self.git.entries(tree, paths)
+        self.assertGreater(len(calls.call_args_list), 1)
+        self.assertEqual(self.git.blobs(entries.items()), {paths[0]:b'a',paths[-1]:b'b'})
+        self.assertFalse(self.git.entries(tree, []))
+
+    def test_environment_checkout_preserves_edits_and_retries_index_transition(self):
+        start = self.publish(self.main, self.extra, expected=None)
+        end = self.publish(self.main, self.make('extra', 3, 'Расширение'), expected=start)
+        root = self.work/'managed'
+        self.git.execute('worktree','add','--detach',root,start)
+        def run(*args):
+            return self.git.execute(*args,worktree=root).stdout.strip()
+        run('config','extensions.worktreeConfig','true')
+        run('config','--worktree','core.bare','false')
+        run('config','--worktree','crs.environment','test')
+        before = dict(environment='test',commit=start,status='ready')
+        pending = dict(before,commit=end,status='pending',worktree_base=start)
+        def check():
+            return environment_sources._checkout(self.git,root,'test',before,end)
+        self.assertEqual(check(),start)
+        path = root/snapshot.MANIFEST
+        raw = path.read_bytes()
+        path.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError,'edited'):
+            check()
+        run('add',snapshot.MANIFEST)
+        with self.assertRaisesRegex(ValueError,'staged'):
+            check()
+        path.write_bytes(raw)
+        run('add',snapshot.MANIFEST)
+        run('switch','-c','codex/isolated')
+        with self.assertRaisesRegex(ValueError,'branch'):
+            check()
+        run('switch','--detach',start)
+        # Simulate file projection followed by a crash after the index update.
+        run('restore','--source='+end,'--worktree','--','src')
+        run('read-tree','-i','-m',start,end)
+        for _ in range(2):
+            environment_sources._advance_checkout(self.git,root,pending,end)
+            self.assertEqual(run('rev-parse','HEAD').decode(),end)
+            self.assertEqual(run('status','--porcelain'),b'')
+        self.assertEqual(self.git.head(),end)
+
+    def test_bootstrap_publishes_without_rlm_and_reuses_clean_probe(self):
+        import agent_bootstrap as launch
+        import xml_namespaces
+        config = self.registry(self.main, self.extra)
+        document = config['document']
+        entry = document['environments']['test']
+        entry.update(source_directory='test/src', git_directory='first.git')
+        for row in document['repositories'].values():
+            row.update(username='test', password_env='TEST_ENV_SECRET')
+        document['repositories']['primary'].update(cache_directory='test/cache', sync_environment='test')
+        document['runtime'] = dict(designer=__file__)
+        path = config['config_path']
+        path.write_text(json.dumps(document))
+        with self.assertRaises(ValueError):
+            launch.bootstrap(path, {'test': []})
+        self.assertFalse((self.work/'first.git').exists())
+        key, folder, files = self.main
+        oid = str(uuid.uuid4())
+        language = 'Languages/English.xml'
+        data = (f'<MetaDataObject xmlns="{xml_namespaces.MD}"><Language uuid="{oid}">'
+                '<Properties><Name>English</Name></Properties></Language></MetaDataObject>').encode()
+        (folder/language).parent.mkdir()
+        (folder/language).write_bytes(data)
+        files[language] = dict(bytes=len(data), sha256=sha256(data).hexdigest())
+        key.update(files=len(files), index_sha256=snapshot.index_hash(files))
+        current = dict(key, baseline_id='a'*32, cache_generation='b'*32, working_directory=None)
+        cache = self.work/'test/cache'
+        calls = []
+        sources = {'primary': self.main, 'extra': self.extra}
+
+        def backend(request, settings):
+            action = request['action']
+            calls.append(action)
+            if action == 'workspace.init':
+                (cache/'baselines'/current['baseline_id']).mkdir(parents=True)
+                shutil.copytree(folder, cache/'baselines'/current['baseline_id']/'xml')
+                (cache/'baseline.json').write_bytes(b'{}')
+                return dict(current)
+            if action == 'objects.read':
+                self.assertEqual(request['params'], dict(object_id=oid, format='native'))
+                return dict(description=dict(id=oid, deleted=False), native=dict(data=True),
+                            repository_version=key['repository_version'])
+            self.assertEqual(action, 'workspace.sync')
+            source = sources[request['profile']]
+            if 'target' in request['params']:
+                calls.append('export')
+                return source, {}
+            return self.heads(source)[request['profile']]
+
+        def run():
+            return launch.bootstrap(path, {'test': list(entry['extensions'])})['environments'][0]
+
+        git = Git(self.work/'first.git', 'storage/test')
+        with patch.dict(os.environ, TEST_ENV_SECRET=''), patch.object(cli, 'python_repository_backend', backend), \
+                patch('repository_baseline.header', return_value=current), \
+                patch('agent_workspace_status._cache', return_value=dict(status='ready', generation='b'*32)), \
+                patch('rlm_workspace._inventory', return_value=(files, {})), \
+                patch('rlm_workspace._run', side_effect=AssertionError('unexpected RLM')):
+            # A different environment cannot connect. The next one must still finish.
+            document['repositories']['other'] = dict(document['repositories']['primary'],
+                sync_environment='other', cache_directory='other/cache', password_env='MISSING_BOOTSTRAP_ENV')
+            document['environments']['other'] = dict(entry, configuration='other',
+                extensions={}, source_directory='other/src')
+            path.write_text(json.dumps(document))
+            os.environ.pop('MISSING_BOOTSTRAP_ENV', None)
+            batch = launch.bootstrap(path, {'other': [], 'test': list(entry['extensions'])})
+            self.assertFalse(batch['ok'])
+            failed, first = batch['environments']
+            self.assertEqual(failed['stage'], 'settings')
+            self.assertTrue(first['ready'], first)
+            self.assertEqual((first['operation'], first['probe'], first['rlm']),
+                             ('workspace.init', 'closed', 'not_configured'))
+            self.assertEqual((self.work/'test/src/cf'/language).read_bytes(), data)
+            self.assertTrue((self.work/'test/src/cfe/Расширение/Configuration.xml').is_file())
+            self.assertFalse((self.work/'tasks'/first['task']).exists())
+            keep = self.work/'tasks/my-task'
+            keep.mkdir()
+            (keep/'edit').write_bytes(b'local')
+            refs = git.execute('show-ref').stdout
+            with patch.object(launch, 'check_object', side_effect=ValueError('stale version')):
+                self.assertEqual(run()['stage'], 'read')
+            self.assertEqual(git.execute('show-ref').stdout, refs)
+            second = run()
+            self.assertTrue(second['ready'], second)
+            self.assertEqual((second['operation'], second['probe']), ('reuse','reuse'))
+            self.assertEqual(git.execute('show-ref').stdout, refs)
+            self.assertEqual((keep/'edit').read_bytes(), b'local')
+            current['working_directory'] = str(keep)
+            old = run()
+            self.assertFalse(old['ready'], old)
+            self.assertEqual((old['stage'], old['next_action']), ('migration', 'workspace.init'))
+            env = agent_environment.settings(document, path, 'test')
+            with patch.object(agent_sync, 'finish_workspace') as cleanup:
+                with self.assertRaisesRegex(cli.CLIError, 'workspace.init') as blocked:
+                    launch.invoke(env, 'workspace.sync', dry_run=False, expected_commit=first['commit'])
+                self.assertEqual(blocked.exception.code, 'workspace_conflict')
+                cleanup.assert_not_called()
+            self.assertEqual(git.execute('show-ref').stdout, refs)
+            self.assertEqual((keep/'edit').read_bytes(), b'local')
+            current['working_directory'] = None
+            self.assertEqual(calls.count('workspace.init'), 1)
+            self.assertEqual(calls.count('export'), 2)
+            self.assertEqual(calls.count('objects.read'), 2)
+            document['repositories']['primary']['rlm'] = dict(
+                directory='test/src/cf', executable='indexer', index_directory='index')
+            path.write_text(json.dumps(document))
+            status = launch.invoke(agent_environment.settings(document,path,'test'), 'workspace.status')
+            self.assertFalse(status['local_ready'])
+            self.assertNotEqual(status['rlm']['status'], 'ready')
+
+    def test_init_times_are_exclusive_and_local_even_after_a_failure(self):
+        import workspace_timing as timing
+
+        def run():
+            with timing.stage('parent'):
+                with timing.stage('child'):
+                    pass
+            return {'commit':'pinned'}
+
+        with patch.object(timing, 'perf_counter_ns',
+                          side_effect=[v*10**9 for v in [0,1,2,4,5,8]]):
+            result = timing.profile(run)
+        self.assertEqual(result['timings'], dict(total_seconds=8, stages_seconds=dict(parent=2, child=2, other=4)))
+        with self.assertRaises(ValueError):
+            timing.profile(int,'fail')
+        self.assertEqual(set(timing.profile(dict)['timings']['stages_seconds']), {'other'})
+        self.assertEqual(run(), dict(commit='pinned'))
+
     def test_auto_sync_pins_main_and_refreshes_extension_even_on_reuse(self):
         source = self.work/'src'
         config = self.registry(self.main, self.extra)
@@ -95,7 +298,7 @@ class EnvironmentTests(unittest.TestCase):
                 patch('cf_retention.finish', return_value=dict(status='unchanged')) as cleanup, \
                 patch('xml_retention.finish', return_value=dict(status='unchanged')) as xml_cleanup, \
                 patch('rlm_workspace._inventory', return_value=(self.main[2], {})), \
-                patch('rlm_workspace.refresh', return_value=dict(status='ready')):
+                patch('rlm_workspace.refresh', return_value=dict(status='ready')) as indexer:
             settings = cli.configuration(config['config_path'], 'primary', 'workspace.init', {}, document=document)
             env = settings['environment_sync']
             preview = cli.run_configured(dict(action='workspace.sync', profile='test', params={}), env)
@@ -103,8 +306,20 @@ class EnvironmentTests(unittest.TestCase):
             self.assertFalse(source.exists())
             cleanup.assert_not_called()
             xml_cleanup.assert_not_called()
-            first = run()['sync']
+            initialized = run()
+            first = initialized['sync']
+            times = initialized['timings']
+            stages = times['stages_seconds']
+            self.assertTrue({'preview', 'baseline', 'git.publish', 'heads.recheck', 'sources',
+                             'sources.cfe', 'rlm', 'cleanup'} <= stages.keys(), stages)
+            self.assertAlmostEqual(sum(stages.values()), times['total_seconds'], places=4)
+            self.assertTrue(all(value >= 0 for value in stages.values()))
             self.assertEqual(first['status'], 'ready', first)
+            extension = str(source/'cfe'/'Расширение')
+            trees = indexer.call_args.args[1]['analysis_extensions']
+            self.assertEqual(set(trees), {extension})
+            self.assertEqual(trees[extension], self.git.execute('rev-parse', first['commit'] +
+                             ':src/cfe/Расширение').stdout.decode().strip())
             cleanup.assert_called_once_with(settings, current['baseline_id'])
             xml_cleanup.assert_called_once_with(settings, current['baseline_id'])
             cleanup.reset_mock()
@@ -115,7 +330,9 @@ class EnvironmentTests(unittest.TestCase):
             self.assertEqual(first['sources']['extension_files_changed'], 2)
             target = source/'cfe'/'Расширение'/'CommonModules/Имя модуля/Ext/Module.bsl'
             self.assertEqual(target.read_bytes(), b'// 2\r\n')
-            self.assertEqual(run()['sync']['sources']['extension_files_changed'], 0)
+            repeated = run()
+            self.assertFalse(any(key.startswith('export.') for key in repeated['timings']['stages_seconds']))
+            self.assertEqual(repeated['sync']['sources']['extension_files_changed'], 0)
             self.assertEqual(first['commit'], self.git.head())
             sources['extra'] = self.make('extra', 3, 'Расширение')
             target.write_bytes(b'local edit')
@@ -132,6 +349,7 @@ class EnvironmentTests(unittest.TestCase):
             retry = run()['sync']
             self.assertFalse(retry['changed'])
             self.assertEqual(retry['status'], 'ready')
+            self.assertNotEqual(trees, indexer.call_args.args[1]['analysis_extensions'])
             self.assertEqual(retry['sources']['path_counts']['src/cfe/Расширение'],
                              dict(added=0, modified=1, removed=0))
             self.assertEqual(target.read_bytes(), b'// 3\r\n')
@@ -148,6 +366,7 @@ class EnvironmentTests(unittest.TestCase):
         for row in document['repositories'].values():
             row.update(username='test', password_env='TEST_ENV_SECRET')
         document['repositories']['primary'].update(cache_directory='cache', sync_environment='test',
+            shared_native_directory=str(self.work/'shared'),
             auto_remove_previous_cf=True, rlm=dict(directory='src/cf', executable='indexer', index_directory='index'))
         document['runtime'] = dict(designer=__file__)
         self.publish(self.main, expected=None)
@@ -172,6 +391,7 @@ class EnvironmentTests(unittest.TestCase):
 
         with patch.dict(os.environ, TEST_ENV_SECRET=''), patch.object(cli, 'python_repository_backend', backend), \
                 patch('repository_baseline.header', return_value=current), \
+                patch('generation_retention.finish',return_value=dict(status='unchanged')) as generations, \
                 patch('rlm_workspace._inventory', return_value=(self.main[2], {})), \
                 patch('rlm_workspace.refresh', side_effect=[dict(status='failed', error='index failed'),
                        dict(status='ready'), dict(status='ready')]), patch('cf_retention.finish') as cleanup:
@@ -188,9 +408,13 @@ class EnvironmentTests(unittest.TestCase):
             self.assertEqual(failed['failed_stage'], 'rlm')
             self.assertFalse(failed['ready'])
             self.assertEqual(failed['cf_cleanup']['status'], 'deferred')
+            self.assertEqual(failed['generation_cleanup']['status'], 'deferred')
+            generations.assert_not_called()
             cleanup.assert_not_called()
             calls.clear()
-            retry = cli.run_configured(dict(action='workspace.init', profile='primary', params={}), main)['sync']
+            result = cli.run_configured(dict(action='workspace.init', profile='primary', params={}), main)
+            self.assertEqual(result['generation_cleanup']['status'], 'unchanged')
+            retry = result['sync']
             self.assertEqual(calls, ['probe:primary', 'probe:extra', 'baseline'])
             self.assertTrue(retry['ready'])
             self.assertEqual(retry['commit'], failed['commit'])
@@ -201,6 +425,8 @@ class EnvironmentTests(unittest.TestCase):
             self.assertEqual(direct['sources'], retry['sources'])
             self.assertEqual(direct['commit'], retry['commit'])
             self.assertEqual(cleanup.call_count, 2)
+            self.assertEqual(generations.call_count, 2)
+            self.assertEqual(direct['generation_cleanup'], result['generation_cleanup'])
             self.assertEqual(json.loads((self.work/'src/.crs-sources.json').read_bytes())['status'], 'ready')
 
     def test_init_and_direct_sync_publish_identical_trees_from_same_inputs(self):
@@ -275,6 +501,11 @@ class EnvironmentTests(unittest.TestCase):
         prior = dict(target, cache_generation=generation, kind='partial', working_directory=None)
         initialize = Mock(return_value='updated')
         with patch('repository_baseline.header', return_value=prior):
+            prior['working_directory'] = str(self.work/'editable')
+            for action in ('reuse', 'export'):
+                with self.assertRaisesRegex(ValueError, 'workspace.init'):
+                    agent_sync._sync_baseline(main, dict(target, action=action), initialize)
+            prior['working_directory'] = None
             self.assertIs(agent_sync._sync_baseline(main, target, initialize), prior)
             initialize.assert_not_called()
             prior['repository_version'] = str(uuid.uuid4())
@@ -457,6 +688,108 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(retry.call_count, 2)
         self.assertEqual(result['resumed_components'], [])
         self.assertTrue(result['changed'])
+
+    def test_extension_delta_proves_both_snapshots_and_reuses_published_git_tree(self):
+        import base64
+        from hashlib import sha1
+        import configuration_export as export
+        import environment_export
+        import extension_module_delta as delta
+        import metadata_identifiers
+        import native_metadata as native
+        import partial_baseline
+        from test_repository_cache import docs, CHILD
+        from test_module_commit import native_module
+
+        oid = CHILD
+        key = oid + '.0'
+        name = 'CommonModules/Example/Ext/Module.bsl'
+        def fixture(number, text):
+            row, folder, _ = self.make('delta', number, 'Расширение', keep=False)
+            raw = {oid: native.compress(b'{1,0}'), key: native.compress(native_module(text))}
+            sha = {k: sha1(v).hexdigest() for k, v in raw.items()}
+            values = {
+                name: text.encode('utf-8-sig'),
+                'CommonModules/Example.xml': (
+                    f'<MetaDataObject xmlns="{export.Q[1:-1]}"><CommonModule uuid="{oid}"/></MetaDataObject>').encode(),
+                delta.DUMP: (f'<ConfigDumpInfo xmlns="{export.D[1:-1]}" format="Hierarchical">\r\n'
+                             f'<Metadata name="CommonModule.Example" id="{oid}" configVersion="{sha[oid]}"/>'
+                             f'<Metadata name="CommonModule.Example.Module" id="{key}" configVersion="{sha[key]}"/>'
+                             '</ConfigDumpInfo>').encode('utf-8-sig')}
+            for path, data in values.items():
+                target = folder / path
+                target.parent.mkdir(exist_ok=True, parents=True)
+                target.write_bytes(data)
+            files = partial_baseline.scan(folder)
+            row.update(files=len(files), index_sha256=snapshot.index_hash(files))
+            body = docs(oid, row['root_id'], streams={key: 'unused'})
+            head = body[0]
+            head[0] = native.atom(6)
+            head[2] = native.atom(metadata_identifiers.class_id('CommonModule'))
+            head[5] = native.atom(number)
+            head[9] = native.atom('Example', True)
+            def token(k):
+                return native.atom(base64.b64encode(bytes.fromhex(sha[k])).decode())
+            head[7:9] = [token(oid), token(oid)]
+            head[11][2] = token(key)
+            return (row, folder, files), body, raw
+
+        previous, initial, before = fixture(2, '// first\r\n')
+        current, changed, after = fixture(3, '// second\r\n')
+        head = self.publish(self.main, previous, expected=None)
+        config = self.registry(self.main, current)
+        heads = self.heads(self.main, current)
+        target = current[0]
+        prior = snapshot.read_snapshot(self.git, head, 'test')[target['path']]
+        settings = dict(config['document']['repositories']['delta'], git_directory=config['git_directory'])
+        repo = Mock()
+        repo.session.platform = target['platform']
+        repo.session.version.return_value = target['repository_version']
+        repo.repository_id.return_value = target['repository_id']
+        repo.context_delta.return_value = ({oid: changed}, [], 123)
+        old = delta.extension_refresh.descriptor_rows([(oid, initial)])[0]
+        history = Mock()
+        history.supports_object_filter.return_value = False
+        history.descriptions_at.return_value = old
+
+        def records(repository, rows, owners, skipped, version, folder):
+            self.assertEqual(skipped, {})
+            self.assertEqual(version, target['repository_version'])
+            data = before if rows[oid]['version'] == 2 else after
+            return {k: lambda v=v: v for k, v in data.items()}, {key}
+
+        def produce(row, temp):
+            return environment_export.export_component(repo, row, settings, temp)
+
+        with patch.object(delta, 'History', return_value=history), patch.object(
+                delta.extension_refresh, 'target_records', side_effect=records), patch.object(
+                environment_export, 'designer_export', side_effect=AssertionError):
+            result = agent_sync.synchronize(config, dict(dry_run=False), lambda n, _: heads[n], produce, cli.CLIError)
+            proof = result['components'][1]['verification']
+            self.assertEqual(proof, dict(mode='module_delta', changed_files=2, delta_metadata_bytes=123))
+            published = snapshot.read_snapshot(self.git, result['commit'], 'test')[target['path']]
+            expected = snapshot.import_tree(self.git, current[1], current[2])
+            self.assertEqual(self.git.files(published['tree']), self.git.files(expected))
+            self.assertEqual(published, dict(target, tree=expected))
+            again = agent_sync.synchronize(config, dict(dry_run=False), lambda n, _: heads[n], Mock(side_effect=AssertionError), cli.CLIError)
+            self.assertEqual(again['commit'], result['commit'])
+            repo.version_storage.assert_not_called()
+            repo.context_delta.assert_called_once_with(prior['repository_version'], target['repository_version'], 3)
+            row = dict(target, prior=prior)
+            for data, member in ((before, key), (after, key), (before, oid), (after, oid)):
+                with self.subTest(version=data is before, member=member), patch.dict(data, {member:native.compress(b'other')}):
+                    self.assertIsNone(delta.refresh(repo, row, settings, self.work))
+            with patch.dict(old[oid], pos=1):
+                self.assertIsNone(delta.refresh(repo, row, settings, self.work))
+            repo.check_version.side_effect = ValueError('head changed')
+            with self.assertRaisesRegex(ValueError, 'head changed'):
+                delta.refresh(repo, row, settings, self.work)
+            repo.check_version.side_effect = None
+            repo.context_delta.return_value = ({oid: changed}, [oid], 123)
+            with patch.object(delta.extension_refresh, 'refresh', side_effect=ValueError('full export')) as full:
+                with self.assertRaisesRegex(ValueError, 'full export'):
+                    produce(row, self.work)
+                full.assert_called_once()
 
     def test_resume_module_delta_and_recheck_after_last_export(self):
         head = self.publish(self.main, expected=None)
@@ -659,7 +992,9 @@ class EnvironmentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'deletion'):
             self.publish(partial, expected=head)
         self.assertEqual(self.git.head(), head)
-        self.publish(partial, expected=head, confirmed_deletions=['src/cf/CommonModules/Имя модуля/Ext/Module.bsl'])
+        with self.assertRaisesRegex(ValueError, 'deletion'):
+            self.publish(partial, expected=head, removal_sha256='0'*64)
+        self.assertEqual(self.git.head(), head)
 
     def test_invalid_component_set_and_bad_digest(self):
         head = self.publish(self.main, self.extra, expected=None)
@@ -702,6 +1037,110 @@ class EnvironmentTests(unittest.TestCase):
         self.assertNotEqual(head, new)
         self.assertEqual(path.read_bytes(), b'local edits')
         self.assertEqual(before, index.read_bytes())
+
+    def test_bootstrap_recovers_closed_probe_and_never_touches_an_existing_checkout(self):
+        import agent_bootstrap as launch
+        head = self.publish(self.main, self.extra, expected=None)
+        config = self.registry(self.main, self.extra)
+        report = {}
+        with patch.object(cli, 'python_repository_backend', side_effect=AssertionError('unexpected RPC')):
+            self.assertEqual(launch.check_task(config, self.git, head, report), 'closed')
+        name = report['task']
+        receipt = 'refs/crs/bootstrap/' + name.removeprefix('crs-check-')
+        branch = 'refs/heads/' + config['task_branch_prefix'] + name
+        before = self.git.execute('show-ref').stdout
+        self.assertNotIn(receipt.encode(), before)
+        new = self.publish(self.main, self.make('extra', 3, 'Расширение'), expected=head)
+        def repeat():
+            with patch.object(launch, 'invoke', side_effect=AssertionError('unexpected task operation')):
+                return launch.check_task(config, self.git, new, {})
+        self.assertEqual(repeat(), 'reuse')
+        self.git.execute('update-ref', receipt, head)
+        self.assertEqual(repeat(), 'reuse')
+        entry = config['tasks_directory']/name
+        entry.mkdir()
+        (entry/'local').write_bytes(b'local')
+        with self.assertRaises(ValueError):
+            repeat()
+        self.assertEqual((entry/'local').read_bytes(), b'local')
+        self.git.execute('update-ref', receipt, new)
+        with self.assertRaisesRegex(ValueError, 'origin changed'):
+            repeat()
+        self.git.execute('update-ref', receipt, head)
+        self.git.execute('update-ref', branch, new)
+        with self.assertRaisesRegex(ValueError, 'origin changed'):
+            repeat()
+
+    def test_creation_competes_for_one_start_across_directories(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier, Event
+        head = self.publish(self.main, self.extra, expected=None)
+        first = self.registry(self.main, self.extra)
+        other = dict(first, task_branch_prefix='team/', tasks_directory=self.work/'other')
+        params = dict(task='race', paths=['src/cf/Configuration.xml'])
+        execute = Git.execute
+        ready, barrier = Event(), Barrier(2, timeout=30)
+
+        def intercept(git, *args, **kwargs):
+            if 'update-ref' in args and '--stdin' in args:
+                ready.set()
+                barrier.wait()
+            return execute(git, *args, **kwargs)
+
+        def attempt(config):
+            try:
+                return agent_worktree.create(config, params)
+            except agent_worktree.WorktreeError:
+                return None
+
+        with patch.object(Git, 'execute', intercept), ThreadPoolExecutor(2) as pool:
+            left = pool.submit(attempt, first)
+            self.assertTrue(ready.wait(30))
+            right = pool.submit(attempt, other)
+            results = [left.result(), right.result()]
+        self.assertEqual(results.count(None), 1)
+        winner = next(result for result in results if result)
+        config, loser = (first, other) if results[0] else (other, first)
+        task = agent_worktree.Task(self.git, 'race', config)
+        self.assertEqual((task.start, task.head(), task.branch), (head, head, winner['branch']))
+        self.assertFalse((loser['tasks_directory']/'race').exists())
+        refs = self.git.execute('show-ref').stdout.decode().splitlines()
+        self.assertEqual({line.split()[1] for line in refs}, {self.git.source_ref,
+                         'refs/heads/' + task.branch, 'refs/crs/tasks/race/start'})
+
+    def test_creation_preserves_uncertain_and_dirty_checkouts(self):
+        head = self.publish(self.main, self.extra, expected=None)
+        newer = self.publish(self.make('primary', 10), self.extra, expected=head)
+        self.git.execute('update-ref', self.git.source_ref, head, newer)
+        config = self.registry(self.main, self.extra)
+        execute = Git.execute
+        (self.git.directory/'info').mkdir(exist_ok=True)
+        (self.git.directory/'info/exclude').write_text('private.txt\n')
+
+        def intercept(git, *args, **kwargs):
+            if 'update-ref' in args and '--stdin' in args:
+                directory = kwargs['worktree']
+                if directory.name == 'late':
+                    execute(git, 'update-ref', git.source_ref, newer, head)
+                elif directory.name == 'private':
+                    (directory/'private.txt').write_text('retain')
+                    raise ValueError('Interrupted')
+                else:
+                    execute(git, *args, **kwargs)
+                    raise ValueError('Lost response')
+            return execute(git, *args, **kwargs)
+
+        with patch.object(Git, 'execute', intercept):
+            for name in ('published', 'private', 'late'):
+                message = 'could not create' if name == 'late' else 'unfinished task directory'
+                with self.assertRaisesRegex(agent_worktree.WorktreeError, message):
+                    agent_worktree.create(config, dict(task=name, paths=['src/cf/Configuration.xml']))
+        task = agent_worktree.Task(self.git, 'published', config)
+        self.assertEqual((task.start, task.head()), (head, head))
+        self.assertEqual((self.work/'tasks/private/private.txt').read_text(), 'retain')
+        self.assertFalse((self.work/'tasks/late').exists())
+        self.assertEqual(self.git.head(), newer)
+        self.assertNotRegex(self.git.execute('show-ref').stdout.decode(), 'late|private')
 
     def test_create_sparse_task_from_local_environment(self):
         head = self.publish(self.main, self.extra, expected=None)
@@ -795,6 +1234,143 @@ class EnvironmentTests(unittest.TestCase):
                                     params=dict(task=self.task['task'], **params)))
         with patch.object(cli, 'python_repository_backend', side_effect=AssertionError('unexpected RPC')):
             return cli.backend(request, self.config)
+
+    def test_status_shares_one_inventory_and_base_but_rechecks_each_task(self):
+        self.task_checkout()
+        agent_worktree.create(self.config, dict(task='Update-2', paths=[self.path]))
+        (self.directory/self.path).write_bytes(b'local edit')
+        self.publish(self.make('primary', 10), self.extra, expected=self.head)
+        execute = Git.execute
+        commands = []
+
+        def capture(git, *args, **kwargs):
+            commands.append(args)
+            return execute(git, *args, **kwargs)
+
+        with patch.object(Git, 'execute', capture):
+            tasks = self.environment_status(self.config)['tasks']
+        self.assertEqual([tasks[name]['dirty_files'] for name in sorted(tasks)], [1, 0])
+        self.assertEqual({row['status'] for row in tasks.values()}, {'behind'})
+        self.assertEqual(sum(cmd[:2] == ('worktree', 'list') for cmd in commands), 1)
+        self.assertEqual(sum('merge-base' in cmd for cmd in commands), 1)
+        self.assertEqual(commands.count(('show', self.head + ':' + snapshot.MANIFEST)), 1)
+        self.assertFalse(any('diff' in cmd for cmd in commands))
+
+        registered = agent_worktree.registered_tasks
+        def advance(git, config):
+            records = list(registered(git, config))
+            self.local('commit', '--allow-empty', '-m', 'moved concurrently')
+            return records
+
+        with patch.object(agent_worktree, 'registered_tasks', advance):
+            tasks = self.environment_status(self.config)['tasks']
+        self.assertEqual(tasks['Update-1']['status'], 'invalid')
+        self.assertEqual(tasks['Update-2']['status'], 'behind')
+        latest = self.environment_status(self.config)['tasks']['Update-1']
+        self.assertEqual(latest['status'], 'behind')
+        self.assertNotEqual(latest['task_commit'], self.head)
+
+    def test_task_head_reads_current_branch_and_commit_in_one_call(self):
+        self.task_checkout()
+        task = agent_worktree.Task(self.git, self.task['task'], self.config)
+        with patch.object(task, 'run', wraps=task.run) as run:
+            self.assertEqual(task.head(), self.head)
+            run.assert_called_once_with('rev-parse', 'HEAD', '--symbolic-full-name', 'HEAD')
+        for raw in (b'', (self.head+'\n').encode(), b'HEAD\nrefs/heads/codex/Update-1\n',
+                    (self.head+'\nrefs/heads/'+task.branch+'\nextra\n').encode()):
+            with patch.object(task, 'run', return_value=raw), self.assertRaises(agent_worktree.WorktreeError):
+                task.head()
+        self.local('switch', '-c', 'codex/Another')
+        with self.assertRaisesRegex(agent_worktree.WorktreeError, 'switched'):
+            task.head()
+        self.local('switch', '--detach', self.head)
+        with self.assertRaisesRegex(agent_worktree.WorktreeError, 'switched'):
+            task.head()
+
+    def test_close_excludes_late_update_of_the_same_task(self):
+        self.task_checkout()
+        self.publish(self.make('primary',10), self.extra, expected=self.head)
+        preview = self.lifecycle('close')
+        self.assertTrue(preview['ready'])
+        self.assertFalse((self.git.directory/'crs-task-locks').exists())
+        execute = Git.execute
+        attempts = []
+        def compete(git, *args, **kwargs):
+            if 'worktree' in args and 'remove' in args:
+                with self.assertRaisesRegex(cli.CLIError, 'Task is busy') as error:
+                    self.update_task(dry_run=False)
+                attempts.append(error.exception.code)
+            return execute(git, *args, **kwargs)
+        with patch.object(Git, 'execute', compete):
+            result = self.lifecycle('close', dry_run=False, expected_task_commit=preview['task_commit'])
+        self.assertTrue(result['closed'])
+        self.assertEqual(attempts, ['workspace_conflict'])
+        for ref in (result['branch'], 'refs/crs/tasks/Update-1/start'):
+            self.assertEqual(self.git.execute('rev-parse',ref).stdout.decode().strip(), self.head)
+
+    def test_task_lock_cannot_modify_a_linked_file_or_directory(self):
+        config = dict(git_directory=self.git.directory)
+        params = dict(task='Only')
+        with agent_worktree.guard(config, 'workspace.edit', params):
+            pass
+        folder = self.git.directory/'crs-task-locks'
+        lock, = folder.iterdir()
+        lock.unlink()
+        outside = self.work/'outside'
+        outside.mkdir()
+        foreign = outside/'keep'
+        foreign.touch()
+        os.link(foreign,lock)
+        with self.assertRaisesRegex(ValueError,'private lock file'):
+            with agent_worktree.guard(config, 'workspace.edit', params):
+                self.fail('Accepted a shared lock file')
+        self.assertEqual(foreign.read_bytes(),b'')
+        lock.unlink()
+        folder.rmdir()
+        agent_worktree._join(outside,folder)
+        try:
+            with self.assertRaisesRegex(ValueError,'lock directory'):
+                with agent_worktree.guard(config, 'workspace.edit', params):
+                    self.fail('Accepted a redirected lock directory')
+            self.assertEqual(list(outside.iterdir()),[foreign])
+        finally:
+            folder.unlink() if folder.is_symlink() else folder.rmdir()
+
+    def test_preparation_excludes_other_writers_until_process_exit(self):
+        import subprocess
+        self.task_checkout(['src/cf/Configuration.xml'])
+        source = Path(cli.__file__).parent
+        program = """import sys
+sys.path[:0] = sys.argv[1:3]
+import agent_worktree
+with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', dict(task=sys.argv[4])):
+    print('ready',flush=True)
+    sys.stdin.read()
+"""
+        with subprocess.Popen([sys.executable,'-I','-B','-c',program,str(source),str(cli.SERIALIZATION),
+                               str(self.git.directory),self.task['task']], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as holder:
+            try:
+                self.assertEqual(holder.stdout.readline().strip(), b'ready')
+                self.assertTrue(self.lifecycle('close')['ready'])
+                self.assertTrue(self.update_task()['ready'])
+                self.task_diff()
+                for action, params in (
+                        ('edit',dict(paths=[self.path])),
+                        ('prepare',dict(expected_diff_sha256='0'*64,output_directory=str(self.work/'out'))),
+                        ('create',dict(paths=[self.path])),
+                        ('close',dict(expected_task_commit=self.head,dry_run=False))):
+                    with self.assertRaisesRegex(cli.CLIError,'Task is busy'):
+                        self.lifecycle(action,**params)
+                other=cli.validate(dict(schema=1,action='workspace.create',profile='test',
+                                        params=dict(task='Other',paths=[self.path])))
+                self.assertEqual(cli.backend(other,self.config)['branch'],'codex/Other')
+                self.assertFalse((self.directory/self.path).exists())
+                self.assertFalse((self.work/'out').exists())
+            finally:
+                holder.kill()
+                holder.wait(timeout=10)
+        self.assertEqual(self.lifecycle('edit',paths=[self.path])['added_files'],[self.path])
 
     def test_task_edit_start_status_and_close(self):
         self.task_checkout(['src/cf/Configuration.xml'])
@@ -989,7 +1565,7 @@ class EnvironmentTests(unittest.TestCase):
         source = self.work / 'src'
         config['source_directory'] = source
         config['document']['repositories']['primary'].update(cache_directory='cache',
-            rlm=dict(directory='src/cf', executable='indexer', index_directory='index'))
+            rlm=dict(directory='src/cf', executable='indexer'))
         self.assertFalse(self.environment_status(config)['local_ready'])
         self.assertFalse(source.exists())
         self.assertFalse((self.work / 'cache').exists())
@@ -1002,7 +1578,8 @@ class EnvironmentTests(unittest.TestCase):
         (cache / 'current.json').write_text(json.dumps(dict(generation=generation, state_sha256='0'*64)))
         main = self.main[0]
         binding = {k: main[k] for k in ('repository_id','repository_version','root_id','platform')}
-        info = dict(binding, schema=1, baseline_id=baseline, kind='partial', cache_generation=generation)
+        info = dict(binding, schema=1, baseline_id=baseline, kind='partial', cache_generation=generation,
+                    working_directory=str(self.work/'legacy'))
         folder = cache / 'baselines' / baseline
         folder.mkdir(parents=True)
         raw = json.dumps(info).encode()
@@ -1021,8 +1598,8 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(pending['sources']['status'], 'pending')
         self.assertEqual(pending['next_action'], 'workspace.sync')
         marker.write_text(json.dumps(dict(view, status='ready')))
-        index = self.work / 'index' / 'rlm.db'
-        index.parent.mkdir()
+        index = self.work / 'shared/rlm/index' / 'rlm.db'
+        index.parent.mkdir(parents=True)
         index.touch()
         profile = dict(index_directory=str(index.parent), executable=str(self.work/'indexer'), compact=False)
         side = source / '.cf.crs.json'
@@ -1032,6 +1609,10 @@ class EnvironmentTests(unittest.TestCase):
             self.assertEqual(self.environment_status(config)['rlm']['status'], 'stale')
             state.update(commit=head, tree=rows['src/cf']['tree'], index_sha256=rows['src/cf']['index_sha256'])
         side.write_text(json.dumps(state))
+        self.assertEqual(self.environment_status(config)['rlm']['status'], 'stale')
+        state['extension_trees'] = {str(self.work / path): row['tree']
+                                    for path, row in rows.items() if path != 'src/cf'}
+        side.write_text(json.dumps(state))
         read = Path.read_bytes
         def guarded(path):
             self.assertNotIn(path.name, ('base.cf', 'repository-state.json', 'rlm.db'))
@@ -1040,6 +1621,17 @@ class EnvironmentTests(unittest.TestCase):
             result = self.environment_status(config)
         self.assertTrue(result['local_ready'], result)
         self.assertEqual(result['rlm']['methods'], 2)
+        pointer = cache / 'baseline.json'
+        switched = pointer.read_bytes()
+        (folder/'xml').mkdir()
+        pointer.write_text(json.dumps(dict(baseline_id=baseline, manifest_sha256=sha256(raw).hexdigest())))
+        old = self.environment_status(config, preview_cleanup=True)
+        self.assertFalse(old['local_ready'])
+        self.assertEqual(old['xml']['status'], 'migration_required')
+        self.assertEqual(old['next_action'], 'workspace.init')
+        self.assertNotIn(str(self.work/'legacy'), json.dumps(old))
+        pointer.write_bytes(switched)
+        self.assertTrue(self.environment_status(config)['local_ready'])
         index.unlink()
         self.assertEqual(self.environment_status(config)['rlm']['status'], 'missing')
         (folder / 'manifest.json').write_bytes(b'{}')
@@ -1388,6 +1980,41 @@ class EnvironmentTests(unittest.TestCase):
         extra = self.modules_at('extra', 3, self.remote, 'Расширение') if both else self.extra
         return self.publish(self.modules_at('primary', 10, self.remote), extra, expected=self.head)
 
+    def test_two_tasks_update_independently_on_shared_environment(self):
+        from concurrent.futures import ThreadPoolExecutor
+        path = self.line_checkout()
+        second = agent_worktree.create(self.config, dict(task='Update-2', paths=[self.path]))
+        alternate = Path(second['directory']) / self.path
+        self.assertFalse(path.samefile(alternate))
+        path.write_bytes(self.initial.replace(b'Four', b'Local'))
+        conflict = self.initial.replace(b'Two', b'Conflicting')
+        alternate.write_bytes(conflict)
+        target = self.line_publish(both=True)
+
+        def apply(name):
+            request = cli.validate(dict(schema=1, action='workspace.update', profile='test',
+                                        params=dict(task=name, sync=False, dry_run=False)))
+            return cli.backend(request, self.config)
+
+        with patch.object(cli, 'python_repository_backend', side_effect=AssertionError('unexpected RPC')), \
+                ThreadPoolExecutor(max_workers=2) as pool:
+            clean, blocked = pool.map(apply, ['Update-1', 'Update-2'])
+        self.assertTrue(clean['ready'])
+        self.assertEqual(clean['task_commit'], target)
+        self.assertEqual(path.read_bytes(), self.remote.replace(b'Four', b'Local'))
+        self.assertEqual(blocked['conflicts'], [self.path])
+        self.assertEqual(blocked['task_commit'], self.head)
+        self.assertEqual(alternate.read_bytes(), conflict)
+        self.assertEqual(clean['start_commit'], blocked['start_commit'])
+        self.assertEqual(self.git.head(), target)
+        self.assertFalse(self.lifecycle('close', dry_run=False, expected_task_commit=target)['closed'])
+        self.local('add', self.path)
+        self.local('commit', '-m', 'save independent task')
+        saved = self.local('rev-parse', 'HEAD').decode()
+        self.assertTrue(self.lifecycle('close', dry_run=False, expected_task_commit=saved)['closed'])
+        self.assertEqual(self.git.execute('show', saved + ':' + self.path).stdout, self.remote.replace(b'Four', b'Local'))
+        self.assertEqual(alternate.read_bytes(), conflict)
+
     def test_update_lines_dirty_fast_forward_preserves_staging(self):
         path = self.line_checkout()
         path.write_bytes(self.initial.replace(b'Three', b'Staged'))
@@ -1636,6 +2263,30 @@ class EnvironmentTests(unittest.TestCase):
             layers['sources']['status'] = 'pending'
             self.assertFalse(_analysis({},status,{},edits,False)['usable'])
 
+    def test_task_diff_reads_only_changed_originals_in_one_batch(self):
+        self.task_checkout()
+        commands = []
+        command = Git.command
+
+        def capture(git, *args, **kwargs):
+            if 'cat-file' in args:
+                commands.append(args[args.index('cat-file'):])
+            return command(git, *args, **kwargs)
+
+        with patch.object(Git, 'command', capture):
+            (self.directory/'src/cf/Added.xml').write_bytes(b'<Added/>')
+            self.assertEqual(len(self.task_diff()['files']), 1)
+            self.assertFalse(commands)
+            (self.directory/self.path).write_bytes(b'changed')
+            (self.directory/self.other).unlink()
+            result = self.task_diff()
+        self.assertEqual(commands, [('cat-file', '--batch')])
+        rows = {r['path']: r for r in result['files']}
+        self.assertEqual(rows[self.path]['before_sha256'], sha256(b'// 9\r\n').hexdigest())
+        self.assertEqual(rows[self.other]['before_sha256'], sha256(b'// 2\r\n').hexdigest())
+        self.assertIsNone(rows[self.other]['after_sha256'])
+        self.assertIsNone(rows['src/cf/Added.xml']['before_sha256'])
+
     def test_task_diff_tracks_effective_files_and_separates_incoming(self):
         self.task_checkout()
         self.assertFalse(self.task_diff()['changed'])
@@ -1737,9 +2388,326 @@ class EnvironmentTests(unittest.TestCase):
             edits['Configuration.xml'] = (b'old', b'new')
             self.assertEqual(agent_task_changes._anchor(None,{},row,edits),row['root_id'])
 
+    @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Set CRS_IBCMD_TEST_EXE')
+    def test_task_removes_form_from_retained_parent(self):
+        self.check_cf_membership(root=False)
+
+    @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Set CRS_IBCMD_TEST_EXE')
+    def test_task_removes_root_catalog(self):
+        self.check_cf_membership(root=True)
+
+    @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Set CRS_IBCMD_TEST_EXE')
+    def test_task_renames_form_with_stable_identity(self):
+        self.check_cf_membership(root=False, rename=True)
+
+    @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Set CRS_IBCMD_TEST_EXE')
+    def test_task_renames_catalog_with_stable_identity(self):
+        self.check_cf_membership(root=True, rename=True)
+
+    @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Set CRS_IBCMD_TEST_EXE')
+    def test_owner_rename_carries_form_paths(self):
+        self.check_cf_membership(root=True, rename=True, nested=True)
+
+    def check_cf_membership(self, *, root, registration_only=False, rename=False, nested=False):
+        from functools import partial
+        import agent_object
+        import commit_artifacts
+        import packet_builder
+        import test_object_lifecycle
+
+        case = test_object_lifecycle.ObjectLifecycleTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        removed, child = case.add_catalog() if root else case.add_form()
+        if nested:
+            form_id, form = case.add_form(owner=child)
+        case.promote_locally(case.prepare())
+        owner = 'Configuration.xml' if root else case.model.name
+        source = case.case.sources
+        row, folder, files = self.main
+        row.update(endpoint='tcp://localhost:1542/'+source['repository'],
+                   platform=case.request['platform'], repository_id=source['repository_id'],
+                   repository_version=source['repository_version'])
+        if root:
+            row['root_id'] = case.oid
+        paths = []
+        for path in case.working.rglob('*'):
+            if path.is_file():
+                name = path.relative_to(case.working).as_posix()
+                data = path.read_bytes()
+                (folder/name).parent.mkdir(exist_ok=True, parents=True)
+                (folder/name).write_bytes(data)
+                files[name] = dict(bytes=len(data), sha256=sha256(data).hexdigest())
+                paths.append(name)
+        row.update(index_sha256=snapshot.index_hash(files), files=len(files))
+        self.task_checkout(['src/cf/'+name for name in paths])
+        moved = {}
+        if rename:
+            old, new = child.stem, 'Renamed' + child.stem
+            for name in paths:
+                path = case.working/name
+                target = name.replace('/'+old, '/'+new, 1)
+                raw = path.read_bytes()
+                if target != name:
+                    moved[name] = target
+                    path.unlink()
+                dest = case.working/target
+                dest.parent.mkdir(parents=True,exist_ok=True)
+                dest.write_bytes(raw.replace(old.encode(),new.encode()) if name.endswith('.xml') else raw)
+        elif root:
+            path = case.working/owner
+            text = path.read_text(encoding='utf-8-sig')
+            import xml_namespaces
+            tree, scopes = xml_namespaces.parse(text)
+            children = tree[0].find(case.model.inline.q+'ChildObjects')
+            children.remove(next(node for node in children if node.text=='AddressedCatalog'))
+            path.write_text(xml_namespaces.render(tree,text,scopes), encoding='utf-8')
+            child.unlink()
+        else:
+            case.remove_form(child)
+        checkout = self.directory/'src/cf'
+        (checkout/owner).write_bytes((case.working/owner).read_bytes())
+        for name in paths:
+            if name != owner and not registration_only:
+                (checkout/name).unlink()
+        for name in moved.values():
+            (checkout/name).parent.mkdir(parents=True, exist_ok=True)
+            (checkout/name).write_bytes((case.working/name).read_bytes())
+        digest = self.task_diff()['diff_sha256']
+        check = {k:source[k] for k in ('description','repository_id','repository_version')}
+        def read(params):
+            return case.model.fetch(params['snapshot_ids'],params['streams'])
+        def backend(request, config):
+            action = request['action']
+            if action == 'partial.sources':
+                return read(request['params'])
+            self.assertIn(action, ('objects.check','objects.describe'))
+            self.assertEqual(request['params']['object_id'],case.oid)
+            return check
+
+        exe = case.request['executable']
+        doc = self.config['document']
+        doc['runtime'] = dict(ibcmd=exe)
+        doc['repositories']['primary'].update(username='reader', password_env='CRS_FAKE_PASSWORD')
+        preview = self.preview(self.main, self.extra)
+        output = self.work/'out'
+        request = cli.validate(dict(schema=1,action='workspace.prepare',profile='test',params=dict(
+            task=self.task['task'],expected_diff_sha256=digest,output_directory=str(output))))
+        direct = self.work/'direct'
+        direct.mkdir()
+        fixed = partial(packet_builder.content_version,identifier=uuid.uuid4())
+        with patch.object(packet_builder,'content_version',fixed):
+            reference = agent_object.prepare(dict(directory=str(case.working),object_id=case.oid,
+                expected_version=case.request['expected_version'],output_directory=str(direct)),
+                dict(ibcmd=exe,url=row['endpoint'],platform=row['platform']), read, lambda _:check)
+            if rename:
+                self.assertEqual(reference['plan']['renamed_paths'], moved)
+            def indexed(*args):
+                if not registration_only:
+                    raise AssertionError('unexpected indexed route')
+                return False
+            with patch.dict(os.environ, CRS_FAKE_PASSWORD=''), patch.object(cli,'update_environment',return_value=preview), \
+                    patch.object(cli,'python_repository_backend',side_effect=backend), \
+                    patch('agent_indexed.available',side_effect=indexed):
+                if registration_only:
+                    with self.assertRaisesRegex(cli.CLIError, 'reviewed UUIDs'):
+                        cli.backend(request,self.config)
+                    self.assertFalse(output.exists())
+                    return
+                result = cli.backend(request,self.config)
+        self.assertFalse(result['captured'] or result['committed'])
+        packet = commit_artifacts.artifact(output,result['prepared_sha256'])['packet']
+        if rename:
+            self.assertFalse(packet['removed_ids'] or packet['new_ids'])
+            self.assertIn(removed,packet['changed_ids'])
+            self.assertEqual(result['plan']['renamed_paths'], moved)
+            if nested:
+                self.assertIn(form.relative_to(case.working).as_posix(), moved)
+                self.assertFalse(any(row['object_id']==form_id and row['action']==1 for row in packet['externals']))
+        else:
+            self.assertEqual(packet['removed_ids'],[removed])
+            self.assertEqual(packet['changed_ids'],[case.oid])
+        self.assertEqual((direct/'packet.bin').read_bytes(),(output/'packet.bin').read_bytes())
+
+    def test_cf_removals_require_complete_review_and_matching_packet(self):
+        import agent_task_changes as changes
+        import export_xml
+        from types import SimpleNamespace
+        root, owner, child = (str(uuid.uuid4()) for _ in range(3))
+        def xml(kind, oid, name, children=''):
+            return (f'<MetaDataObject xmlns="{export_xml.Q[1:-1]}"><{kind} uuid="{oid}">'
+                    f'<Properties><Name>{name}</Name></Properties><ChildObjects>{children}</ChildObjects>'
+                    f'</{kind}></MetaDataObject>').encode()
+        cf, catalog = 'Configuration.xml','Catalogs/A.xml'
+        form = 'Catalogs/A/Forms/B.xml'
+        layout = 'Catalogs/A/Forms/B/Ext/Form.xml'
+        original = {cf:xml('Configuration',root,'Demo','<Catalog>A</Catalog>'),
+                    catalog:xml('Catalog',owner,'A','<Form>B</Form>'), form:xml('Form',child,'B'), layout:b'<Form/>'}
+        tree = self.git.tree(original)
+        row = dict(kind="cf",tree=tree,repository_id=str(uuid.uuid4()),repository_version=str(uuid.uuid4()),platform='8.5.1.1529')
+        task = SimpleNamespace(git=self.git)
+        edits = {name:(data,None) for name,data in original.items()}
+        edits[cf] = original[cf],xml('Configuration',root,'Demo')
+        def check(values):
+            return changes._retired_paths(task,row,values,{k for k,(_,v) in values.items() if v is None})
+        expected = check(edits)
+        self.assertEqual(set(expected), {owner,child})
+        self.assertCountEqual(expected[child]['files'], [form,layout])
+        for missing in (cf,catalog,form,layout):
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                check({k:v for k,v in edits.items() if k != missing})
+        for altered in ({cf:(original[cf],original[cf])},
+                        {cf:(original[cf],xml('Configuration',owner,'Demo'))},
+                        {form:(xml('Form',child,'Other'),None)},
+                        {'Ext/Other.bin':(b'x',None)}):
+            with self.subTest(paths=list(altered)),self.assertRaises(ValueError):
+                check({**edits,**altered})
+        with self.assertRaisesRegex(ValueError,'Missing prepared'):
+            changes._verify_packet(None,dict(has_changes=False),row,expected)
+        for ids in ([owner], [owner,child,root]):
+            proof = dict(binding=row,packet=dict(removed_ids=ids,repository_version=row['repository_version']))
+            with patch('commit_artifacts.artifact', return_value=proof), self.assertRaisesRegex(ValueError,'reviewed UUIDs'):
+                changes._verify_packet(None,dict(has_changes=True,prepared_sha256='0'*64),row,expected)
+
+        # Moving an owner changes descendant paths even when the form's native
+        # service path is inherited and has no separate body in the packet.
+        paths = {p:p.replace('/A','/Next',1) for p in (catalog,form,layout)}
+        moved = dict(edits)
+        moved[cf] = original[cf], xml('Configuration',root,'Demo','<Catalog>Next</Catalog>')
+        moved[paths[catalog]] = None,xml('Catalog',owner,'Next','<Form>B</Form>')
+        moved[paths[form]] = None,original[form]
+        moved[paths[layout]] = None,original[layout]
+        def verify_move(files, mapping=paths, **overrides):
+            packet = dict(new_ids=[],removed_ids=[],descriptions=[dict(id=owner,name='Next')],
+                          repository_version=row['repository_version'])
+            packet.update(overrides)
+            result = dict(has_changes=True,prepared_sha256='0'*64,plan=dict(renamed_paths=mapping))
+            with patch('commit_artifacts.artifact', return_value=dict(binding=row,packet=packet)):
+                changes._verify_packet(None,result,row,check(files),edits=files)
+        verify_move(moved)
+        for missing in (catalog,form,layout):
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                verify_move({k:v for k,v in moved.items() if k != paths[missing]})
+            with self.subTest(unconfirmed=missing), self.assertRaises(ValueError):
+                verify_move(moved, {k:v for k,v in paths.items() if k != missing})
+        for altered in (dict(removed_ids=[child]), dict(new_ids=[owner]), dict(descriptions=[]),
+                        dict(descriptions=[dict(id=owner,name='A')])):
+            with self.subTest(altered=altered), self.assertRaises(ValueError):
+                verify_move(moved, **altered)
+        for target in (xml('Document',owner,'Next'),xml('Catalog',str(uuid.uuid4()),'Next')):
+            with self.assertRaises(ValueError):
+                verify_move({**moved,paths[catalog]:(None,target)})
+
+        replacement = str(uuid.uuid4())
+        revised = {catalog:(original[catalog],xml('Catalog',replacement,'A'))}
+        for new_ids, removed, valid in (([replacement],[owner],True), ([root],[owner],False),
+                                        ([replacement],[owner,child],False), ([],[owner],False)):
+            proof = dict(binding=row,packet=dict(removed_ids=removed,new_ids=new_ids,
+                                                repository_version=row['repository_version']))
+            with self.subTest(created=new_ids,removed=removed), patch('commit_artifacts.artifact',return_value=proof):
+                result=dict(has_changes=True,prepared_sha256='0'*64)
+                if valid:
+                    changes._verify_packet(None,result,row,edits=revised)
+                else:
+                    with self.assertRaisesRegex(ValueError,'reviewed UUIDs'):
+                        changes._verify_packet(None,result,row,edits=revised)
+
+    @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Set CRS_IBCMD_TEST_EXE')
+    def test_task_rejects_implicit_form_removal(self):
+        self.check_cf_membership(root=False,registration_only=True)
+
+    @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Set CRS_IBCMD_TEST_EXE')
+    def test_task_rejects_implicit_catalog_removal(self):
+        self.check_cf_membership(root=True,registration_only=True)
+
+    @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Set CRS_IBCMD_TEST_EXE')
+    def test_removed_bsl_matches_explicit_stream_plan(self):
+        from functools import partial
+        import base64
+        import commit_artifacts
+        import native_metadata
+        import packet_builder
+        import repository_metadata
+        from partial_resource_files import ROOT_RESOURCE_PLAN
+        import test_agent_mcp as protocol
+        from test_object_lifecycle import ObjectLifecycleTests
+        from test_partial_structure_preparation import packet_objects
+        from test_repository_xml_view import ReadRepository
+
+        case=ObjectLifecycleTests()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        owner,key,path=case.metadata_module_group(root_edit=False,owner_edit=False,with_common=True)
+        other='CommonModules/AddressedBatch/Ext/Module.bsl'
+        version=repository_metadata.cached_stream_versions(case.case.objects[owner][0])[key]
+        repo=ReadRepository(case.case.objects,case.model.image)
+        methods=('DevDepot_depotInfo','DevDepot_latestVerID','DevDepot_devObjectsStatistic',
+                 'DevDepot_versionObjects','DevDepot_updateInfo','DevDepot_updateObjects')
+        with protocol.repository_socket('tcp',dict.fromkeys(methods,repo.reply)) as (url,calls), \
+                patch.dict(os.environ,CRS_FAKE_PASSWORD=''):
+            row,folder,files=self.main
+            for name in (case.model.name,path,other,'CommonModules/AddressedBatch.xml'):
+                raw=(case.root_view.frozen/name).read_bytes()
+                (folder/name).parent.mkdir(parents=True,exist_ok=True)
+                (folder/name).write_bytes(raw)
+                files[name]=dict(bytes=len(raw),sha256=sha256(raw).hexdigest())
+            row.update(endpoint=url,root_id=case.oid,platform=case.request['platform'],
+                       repository_id=repo.repository_id,repository_version=repo.version,
+                       index_sha256=snapshot.index_hash(files),files=len(files))
+            self.task_checkout(['src/cf/'+path,'src/cf/'+other])
+            doc=self.config['document']
+            doc['repositories']['primary'].update(username='reader',password_env='CRS_FAKE_PASSWORD')
+            doc['runtime']=dict(ibcmd=case.request['executable'])
+            working=self.directory/'src/cf'
+            (working/path).unlink()
+            (working/other).write_bytes((case.working/other).read_bytes())
+            direct=self.work/'direct'
+            (direct/other).parent.mkdir(parents=True)
+            (direct/other).write_bytes((working/other).read_bytes())
+            (direct/ROOT_RESOURCE_PLAN).write_text(json.dumps(dict(schema=1,remove={path:version})))
+            output=self.work/'out'
+            digest=self.task_diff()['diff_sha256']
+            request=cli.validate(dict(schema=1,action='workspace.prepare',profile='test',params=dict(
+                task=self.task['task'],expected_diff_sha256=digest,output_directory=str(output))))
+            control=cli.validate(dict(schema=1,action='changes.prepare',profile='primary',params=dict(
+                object_id=owner,expected_version=int(native_metadata.val(case.case.objects[owner][0][5])),
+                directory=str(direct),output_directory=str(self.work/'control'))))
+            fixed=partial(packet_builder.content_version,identifier=uuid.uuid4())
+            with patch.object(packet_builder,'content_version',fixed), \
+                    patch.object(packet_builder,'external_version',return_value=packet_builder.external_version()), \
+                    patch.object(cli,'update_environment',return_value=self.preview(self.main,self.extra)):
+                with patch.dict(repo.image,{key:repo.image[case.common_module_id+'.0']}):
+                    with self.assertRaisesRegex(cli.CLIError,'Reviewed module differs'):
+                        cli.backend(request,self.config)
+                    self.assertFalse(output.exists())
+                result=cli.backend(request,self.config)
+                cfg=cli.configuration(self.config['config_path'],'primary','changes.prepare',control['params'],document=doc)
+                cli.run_configured(control,cfg)
+            self.assertFalse(result['captured'] or result['committed'])
+            self.assertEqual(result['plan']['module_removals'],{path:version})
+            self.assertFalse((working/ROOT_RESOURCE_PLAN).exists())
+            packet=(output/'packet.bin').read_bytes()
+            self.assertEqual(packet,(self.work/'control/packet.bin').read_bytes())
+            sent=packet_objects(dict(data=base64.b64encode(packet)))
+            self.assertNotIn(key,repository_metadata.stream_versions(sent[owner][0][0]))
+            self.assertEqual(set(sent),{owner,case.common_module_id})
+            self.assertEqual(commit_artifacts.artifact(output)['packet']['removed_ids'],[])
+
+    def test_module_removal_needs_exact_review_and_separate_stream(self):
+        import agent_task_changes as changes
+        row=dict(kind='cf')
+        form='Catalogs/Example/Forms/Item/Ext/Form/Module.bsl'
+        with self.assertRaisesRegex(ValueError,'layout stream'):
+            changes._inputs(None,{},row,{form:(b'original',None)},self.work,{},None)
+        name='CommonModules/Example/Ext/Module.bsl'
+        for actual,expected in (({},[name]),({name:'v'},[])):
+            with self.assertRaisesRegex(ValueError,'reviewed paths'):
+                changes._verify_packet(None,dict(has_changes=True,plan=dict(module_removals=actual)),
+                                       row,modules=expected)
+
     def test_task_prepare_rejects_stale_review_ambiguous_selection_and_removal(self):
         self.task_checkout()
-        (self.directory / self.path).unlink()
+        (self.directory / 'src/cf/Configuration.xml').unlink()
         digest = self.task_diff()['diff_sha256']
         (self.directory / self.other).write_bytes(b'other')
         invoke = Mock(side_effect=AssertionError('unexpected preparation'))
@@ -1752,13 +2720,124 @@ class EnvironmentTests(unittest.TestCase):
             self.task_prepare(digest, invoke, component='src/cf')
         self.assertFalse((self.work/'out').exists())
 
+    @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Set CRS_IBCMD_TEST_EXE')
+    def extension_fixture(self):
+        import subprocess
+        import configuration_export
+        import extension_commit
+        import extension_image
+        import extension_preparation
+        import external_data
+        from native_storage_file import FileStorage
+        from test_extension_repository_base import archive_for_cfe
+
+        exe = os.environ['CRS_IBCMD_TEST_EXE']
+        source = Path(__file__).with_name('fixtures') / 'cfe_adopted_catalog_modules_851.cfe'
+        row = dict(self.extra[0], platform='8.5.1.1529', root_id=extension_image.read(source).manifest.root_id)
+        xml = self.work / 'export'
+        subprocess.run([exe, 'cf', 'export', str(source), str(xml), '--platform', row['platform'], '--index'],
+                       capture_output=True, check=True)
+        files = extension_preparation.extension_files(xml)
+        _, _, objects, _ = configuration_export.inventory(xml, file_backed=True, files=files)
+        archive = self.work / 'version.bin'
+        archive_for_cfe(source, archive, names={oid:obj['name'] for oid,obj in objects.items()})
+        repo = Mock()
+        repo.session.platform = row['platform']
+        repo.session.alias = row['profile']
+        repo.session.version.return_value = row['repository_version']
+        repo.repository_id.return_value = row['repository_id']
+        repo.version_storage.return_value = archive
+        repo.descriptions.return_value = {oid:extension_commit.source_description(docs[0])
+            for oid,docs,_,_ in external_data.iter_native(external_data.version_index(FileStorage(archive)))}
+        index = {name:dict(bytes=len(data), sha256=sha256(data).hexdigest()) for name,data in files.items()}
+        self.extra = snapshot.component(profile='extra', endpoint=row['endpoint'], number=row['number'],
+            binding=row, directory=xml, files=index, extension=row['path'].split('/')[-1], coverage='complete')
+        paths = [row['path']+'/'+name for name in files if name.endswith('.bsl')]
+        self.assertGreaterEqual(len(paths), 2)
+        return source, row, paths, repo, files, xml
+
+    def test_task_prepare_rebuilds_cfe_from_one_archive(self):
+        source, row, paths, repo, files, xml = self.extension_fixture()
+        exe = os.environ['CRS_IBCMD_TEST_EXE']
+        import ibcmd_backend
+        case, module, _, invoke = self.module_fixture()
+        self.task_checkout(['src/cf/' + module])
+        self.lifecycle('edit', paths=paths, expected_task_commit=self.head)
+        (self.directory/'src/cf'/module).write_bytes(case.request['module_text'].encode())
+        for name in paths:
+            path = self.directory / name
+            path.write_bytes(path.read_bytes()+b'\r\n')
+        self.assertTrue(self.update_task(dry_run=False)['ready'])
+        review = self.task_diff()
+        self.assertEqual(review['changed_components'], ['src/cf', row['path']])
+        digest = review['diff_sha256']
+        with self.assertRaisesRegex(ValueError, 'exactly one'):
+            self.task_prepare(digest, self.fail)
+        with patch.object(ibcmd_backend.Compiler, 'execute', autospec=True, side_effect=case.overlay):
+            main = self.task_prepare(digest, invoke, component='src/cf')
+        self.assertEqual(main['task_files'], [module])
+        self.assertEqual(main['other_components'], [row['path']])
+        self.assertEqual(main['workspace_diff_sha256'], digest)
+        self.assert_local_plan(main, self.main[0])
+        doc = self.config['document']
+        doc['runtime'] = dict(ibcmd=exe)
+        doc['repositories']['extra'].update(username='reader', password_env='CRS_FAKE_PASSWORD')
+        preview = self.preview(self.main, self.extra)
+        def run(name, **options):
+            output = self.work / name
+            params = dict(task=self.task['task'], component=row['path'], output_directory=str(output),
+                          expected_diff_sha256=digest, **options)
+            request = cli.validate(dict(schema=1, action='workspace.prepare', profile='test', params=params))
+            repo.reset_mock()
+            with patch.dict(os.environ, CRS_FAKE_PASSWORD=''), patch.object(cli, 'update_environment', return_value=preview), \
+                    patch('repository_connection.RepositorySession'), patch('repository_objects.RepositoryObjects',return_value=repo):
+                result = cli.backend(request, self.config)
+            self.assertTrue(result['has_changes'])
+            self.assertEqual(result['plan']['repository_version'],row['repository_version'])
+            self.assertEqual(result['workspace_diff_sha256'], digest)
+            self.assertEqual(result['environment_commit'], main['environment_commit'])
+            self.assertEqual(result['other_components'], ['src/cf'])
+            self.assertEqual(result['task_files'], sorted(name[len(row['path'])+1:] for name in paths))
+            self.assert_local_plan(result, row)
+            repo.version_storage.assert_called_once_with(row['repository_version'])
+            repo.context_graph.assert_not_called()
+            self.assertFalse(list(output.rglob('*.cfe')))
+            return (output/'packet.bin').read_bytes()
+
+        # Only the random object-version UUID varies between preparations.
+        from functools import partial
+        import packet_builder
+        fixed = partial(packet_builder.content_version, identifier=uuid.uuid4())
+        with patch.object(packet_builder, 'content_version', fixed):
+            explicit = run('explicit',base_cfe=str(source))
+            self.assertEqual(run('automatic'), explicit)
+        # A stale Git export must fail even when the version identifiers match.
+        import agent_preparation
+        prepared = self.work/'mismatch'
+        prepared.mkdir()
+        original = dict(files)
+        name = paths[0][len(row['path'])+1:]
+        original[name] = b''
+        with self.assertRaisesRegex(ValueError, 'differs from Git baseline'):
+            agent_preparation.prepare_extension(repo, dict(directory=str(xml), output_directory=str(prepared)),
+                dict(ibcmd=exe, workspace_extension=(row, original)))
+        self.assertFalse(list(prepared.iterdir()))
+        repo.session.version.return_value = str(uuid.uuid4())
+        with self.assertRaisesRegex(cli.CLIError, 'changed after workspace.diff'):
+            run('stale')
+        repo.version_storage.assert_not_called()
+        self.assertFalse((self.work/'stale').exists())
+
     def test_task_prepare_extension_uses_complete_tree_and_rechecks_edits(self):
         root = self.extra[0]['path']
         self.task_checkout([root + '/Configuration.xml'])
         added = self.directory / root / 'Added.xml'
         added.write_bytes(b'<Added/>')
         digest = self.task_diff()['diff_sha256']
-        def invoke(profile, action, params):
+        def invoke(profile, action, params, *, workspace_extension):
+            component, original = workspace_extension
+            self.assertEqual(component['path'], root)
+            self.assertNotIn('Added.xml', original)
             self.assertEqual((profile, action), ('extra','changes.prepare'))
             source = Path(params['directory'])
             self.assertEqual((source/'Added.xml').read_bytes(), b'<Added/>')
@@ -1769,10 +2848,9 @@ class EnvironmentTests(unittest.TestCase):
             self.task_prepare(digest, invoke, base_cfe='base.cfe')
         self.assertFalse((self.work/'out').exists())
 
-    def test_task_prepare_uses_verified_module_and_publishes_plannable_artifact(self):
+    def module_fixture(self):
         import agent_preparation
         import test_module_commit as sample
-        from unittest import mock
         case = sample.ModuleCommitTests()
         case.setUp()
         self.addCleanup(case.doCleanups)
@@ -1785,9 +2863,6 @@ class EnvironmentTests(unittest.TestCase):
             files[path] = dict(bytes=len(data), sha256=sha256(data).hexdigest())
         row.update(index_sha256=snapshot.index_hash(files), files=len(files), platform=case.request['platform'],
                    repository_id=sample.REPO, repository_version=sample.OLD)
-        self.task_checkout(['src/cf/'+name])
-        (self.directory/'src/cf'/name).write_bytes(case.request['module_text'].encode())
-        digest = self.task_diff()['diff_sha256']
         repository = Mock()
         repository.session.platform = row['platform']
         repository.session.alias = case.request['repository']
@@ -1803,6 +2878,33 @@ class EnvironmentTests(unittest.TestCase):
             with patch.object(cli, 'python_repository_backend',
                     side_effect=lambda r,c: agent_preparation.prepare_module(repository,r['params'],c)):
                 return cli.run_configured(req, cfg)
+        return case, name, repository, invoke
+
+    def assert_local_plan(self, result, row):
+        import commit_artifacts
+        out = Path(result['prepared_directory'])
+        packet = commit_artifacts.artifact(out, result['prepared_sha256'])
+        self.assertEqual(packet['packet']['repository_version'], row['repository_version'])
+        probe = Mock(return_value=dict(repository_id=row['repository_id'], user_id=str(uuid.uuid4()),
+                     configuration_version='Test', captures=[], ready=True, conflicts=[]))
+        plan = commit_artifacts.make_plan(
+            dict(prepared_directory=result['prepared_directory'],comment='Local test'),
+            dict(url=row['endpoint'],platform=row['platform'],username='test',state_directory=str(self.work/'state')),
+            probe)
+        self.assertEqual(probe.call_args.args[0],'commit.inspect')
+        self.assertTrue(plan['plan']['ready'])
+        self.assertEqual(plan['plan']['packet_sha256'],packet['packet_sha256'])
+        self.assertFalse(plan['executed'] or plan['captured'] or plan['committed'])
+
+
+    def test_task_prepare_uses_verified_module_and_publishes_plannable_artifact(self):
+        import test_module_commit as sample
+        from unittest import mock
+        case, name, repository, invoke = self.module_fixture()
+        row = self.main[0]
+        self.task_checkout(['src/cf/'+name])
+        (self.directory/'src/cf'/name).write_bytes(case.request['module_text'].encode())
+        digest = self.task_diff()['diff_sha256']
         with mock.patch.object(sample.ibcmd_backend.Compiler, 'execute', autospec=True, side_effect=case.overlay):
             repository.repository_id.return_value = str(uuid.uuid4())
             with self.assertRaisesRegex(ValueError, 'another repository'):
@@ -1819,16 +2921,162 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(sample.commit_artifacts.review_diff(out,review)['diff_sha256'],result['diff_sha256'])
         self.assertEqual(result['prepared_directory'], str(out))
         self.assertEqual(result['target_profile'], 'primary')
-        probe = Mock(return_value=dict(repository_id=sample.REPO, user_id=str(uuid.uuid4()),
-                     configuration_version='Test', captures=[], ready=True, conflicts=[]))
-        plan = sample.commit_artifacts.make_plan(
-            dict(prepared_directory=result['prepared_directory'],comment='Local test'),
-            dict(url=row['endpoint'],platform=row['platform'],username='test',state_directory=str(self.work/'state')),
-            probe)
-        self.assertEqual(probe.call_args.args[0],'commit.inspect')
-        self.assertTrue(plan['plan']['ready'])
-        self.assertEqual(plan['plan']['packet_sha256'],packet['packet_sha256'])
-        self.assertFalse(plan['executed'] or plan['captured'] or plan['committed'])
+        self.assert_local_plan(result, row)
+
+    def test_export_reviewed_cf_and_cfe_together(self):
+        import base64
+        from contextlib import nullcontext
+        import cf_records
+        import environment_export
+        import export_coverage
+        import extension_image
+        import shared_native
+        import test_repository_cache as fx
+        from native_storage_file import FileStorage
+        source, row, paths, extra, _, _ = self.extension_fixture()
+        main = source.with_name('cf_adopted_catalog_main_data_851.cf')
+        packed, _ = cf_records.record_fingerprints(main)
+        image = cf_records.read_records(main,set(packed))
+        versions = fx.cache.versions(image['versions'])
+        root = fx.s.val(fx.s.Parser(image['root'].decode('utf-8-sig')).documents()[0][1])
+        oid = '7354b83b-032a-4af7-9ac6-43cf483c0db2'
+        key = oid+'.0'
+        primary, folder, files = self.main
+        primary.update(root_id=root,platform=row['platform'])
+        path = 'CommonModules/CRSAPI_TestModule/Ext/Module.bsl'
+        text = export_coverage._module(image[key])
+        for name, value in {
+                'Configuration.xml':f'<MetaDataObject><Configuration uuid="{root}"/></MetaDataObject>',
+                'CommonModules/CRSAPI_TestModule.xml':f'<MetaDataObject><CommonModule uuid="{oid}"/></MetaDataObject>',
+                path:text}.items():
+            (folder/name).parent.mkdir(exist_ok=True,parents=True)
+            data = value.encode('utf-8-sig')
+            (folder/name).write_bytes(data)
+            files[name] = dict(bytes=len(data),sha256=sha256(data).hexdigest())
+        primary.update(index_sha256=snapshot.index_hash(files),files=len(files))
+        self.task_checkout(['src/cf/'+path,*paths])
+        new_text = text.replace('CRS API updated','Workspace export')
+        (self.directory/'src/cf'/path).write_bytes(new_text.encode('utf-8-sig'))
+        for name in paths:
+            file = self.directory/name
+            file.write_bytes(file.read_bytes()+b'\r\n')
+        review = self.task_diff()
+        doc = self.config['document']
+        designer = os.environ.get('CRS_TEST_DESIGNER_851')
+        doc['runtime'] = dict(ibcmd=os.environ['CRS_IBCMD_TEST_EXE'], designer=designer or 'designer.exe')
+        for profile in doc['repositories'].values():
+            profile.update(username='reader',password_env='CRS_FAKE_PASSWORD')
+        directory, pool = self.work/'cache',self.work/'shared'
+        doc['repositories']['primary'].update(cache_directory=str(directory),shared_native_directory=str(pool))
+        # Supply local repository metadata over the complete fixture, with no external server.
+        objects = {k:fx.docs(k,fx.s.ZERO if k==root else root,versions[k],
+                   {s:versions[s] for s in image if s.startswith(k+'.')})
+                   for k in image if '.' not in k and k not in fx.cache.SERVICE}
+        objects[oid][0][2] = fx.s.atom(fx.metadata_identifiers.class_id('CommonModule'))
+        descriptor = dict(fx.snapshot_descriptor(oid,objects[oid]),deleted=False)
+        binding = {k:primary[k] for k in ('platform','repository_version','repository_id')}
+        fx.cache.Cache(directory).initialize(dict(binding,seed_cf=str(main),context=fx.context(objects)))
+        repo = Mock(spec=['session','repository_id','read_snapshot','check_version','descriptions','work'])
+        repo.work = self.work
+        repo.session.platform = primary['platform']
+        repo.session.alias = primary['profile']
+        repo.session.version.return_value = primary['repository_version']
+        repo.repository_id.return_value = primary['repository_id']
+        repo.descriptions.return_value = {oid:descriptor}
+        saved = self.work/'module.bin'
+        saved.write_bytes(base64.b64decode(fx.snapshot(oid,objects[oid],image[oid],{key:image[key]})))
+        repo.read_snapshot.return_value = fx.external_data.VersionIndex(FileStorage(saved))
+        shared_native.refresh(repo,directory,pool,binding=binding)
+        preview = self.preview(self.main,self.extra)
+        output = self.work/'combined'
+        params = dict(task=self.task['task'],output_directory=str(output),expected_diff_sha256=review['diff_sha256'])
+        request = cli.validate(dict(schema=1,action='workspace.export_cf',profile='test',params=params))
+        check = nullcontext() if designer else patch.object(environment_export,'check_extensions')
+        with patch.dict(os.environ, CRS_FAKE_PASSWORD=''), patch.object(cli, 'update_environment', return_value=preview), \
+                patch('repository_connection.RepositorySession'), patch('repository_objects.RepositoryObjects',side_effect=[repo,extra]), \
+                check as check_call:
+            result = cli.backend(request,self.config)
+        if not designer:
+            check_call.assert_called_once()
+            rejected = self.work/'not-published'
+            failure = dict(request,params=dict(request['params'],output_directory=str(rejected)))
+            with patch.dict(os.environ, CRS_FAKE_PASSWORD=''), patch.object(cli, 'update_environment', return_value=preview), \
+                    patch('repository_connection.RepositorySession'), patch('repository_objects.RepositoryObjects',side_effect=[repo,extra]), \
+                    patch.object(environment_export,'check_extensions',side_effect=ValueError('incompatible')) as refused:
+                with self.assertRaises(cli.CLIError):
+                    cli.backend(failure,self.config)
+                refused.assert_called_once()
+            self.assertFalse(rejected.exists())
+        cf, cfe = result['files']
+        self.assertEqual([cf['version'],cfe['version']],[primary['number'],row['number']])
+        self.assertFalse(result['captured'] or result['committed'])
+        self.assertEqual(set(output.iterdir()),{Path(cf['file']),Path(cfe['file'])})
+        for item in result['files']:
+            self.assertEqual(sha256(Path(item['file']).read_bytes()).hexdigest(),item['sha256'])
+        after = cf_records.read_records(Path(cf['file']), set(image),expected_names=set(image))
+        self.assertEqual({k for k in image if image[k]!=after[k]},{key,'versions'})
+        updated_versions = fx.cache.versions(after['versions'])
+        self.assertEqual(versions.keys(),updated_versions.keys())
+        self.assertEqual({k for k in versions if versions[k]!=updated_versions[k]}, {'','versions',oid,key})
+        self.assertEqual(export_coverage._module(after[key]),new_text)
+        self.assertEqual(set(extension_image.read(Path(cfe['file'])).records),set(extension_image.read(source).records))
+
+    def test_export_cf_from_reviewed_module(self):
+        import agent_workspace_export as export
+        import test_module_commit as sample
+        import test_shared_native
+        import shared_native
+        case, name, _, invoke = self.module_fixture()
+        row, folder, files = self.main
+        row.update(root_id=sample.ROOT)
+        path = folder / 'Configuration.xml'
+        path.write_bytes(f'<MetaDataObject><Configuration uuid="{sample.ROOT}"/></MetaDataObject>'.encode())
+        files[path.name] = dict(bytes=path.stat().st_size, sha256=sha256(path.read_bytes()).hexdigest())
+        row.update(index_sha256=snapshot.index_hash(files))
+        self.task_checkout(['src/cf/'+name])
+        (self.directory/'src/cf'/name).write_bytes(case.request['module_text'].encode())
+        fixture = test_shared_native.SharedNativeTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        image = dict(fixture.fixture.image, **case.streams)
+        image[sample.CHILD] = case.body
+        # The complete inventory also contains a second, unselected stream and the root.
+        fixture.directory = self.work/'cache'
+        fixture.store = shared_native.SharedCache(fixture.directory,fixture.pool)
+        source = self.work/'source.cf'
+        sample.cf_records.write_cf(source,image)
+        shared_native.cache.Cache(fixture.directory).initialize(dict(fixture.fixture.request,seed_cf=str(source)))
+        fixture.refresh()
+        before = fixture.store.load_metadata()
+        self.config['document']['repositories']['primary'].update(cache_directory=str(fixture.directory),
+                                                                  shared_native_directory=str(fixture.pool))
+        output = self.work/'images'
+        digest = self.task_diff()['diff_sha256']
+        request = cli.validate(dict(schema=1, action='workspace.export_cf', profile='test',
+            params=dict(task=self.task['task'], output_directory=str(output),expected_diff_sha256=digest)))
+        preview = self.preview(self.main,self.extra)
+        def sync(**options):
+            self.assertTrue(options['dry_run'])
+            return preview
+        with patch.object(sample.ibcmd_backend.Compiler, 'execute', autospec=True, side_effect=case.overlay):
+            with self.assertRaisesRegex(ValueError, 'reviewed'):
+                export.run(self.config, dict(request['params'],expected_diff_sha256='0'*64),sync,self.fail)
+            with self.assertRaisesRegex(ValueError, 'outside'):
+                export.run(self.config, dict(request['params'],output_directory=str(self.directory/'unsafe')),sync,self.fail)
+            self.assertFalse(output.exists())
+            result = export.run(self.config, request['params'],sync,invoke)
+        report, = result['files']
+        self.assertEqual(report['version'],row['number'])
+        self.assertFalse(result['captured'] or result['committed'])
+        target = Path(report['file'])
+        self.assertEqual(sha256(target.read_bytes()).hexdigest(),report['sha256'])
+        restored = sample.cf_records.read_records(target,set(image),expected_names=set(image))
+        self.assertEqual({k for k in image if image[k]!=restored[k]}, {case.name,'versions'})
+        self.assertIn(case.request['module_text'].encode(),restored[case.name])
+        self.assertEqual(fixture.store.load_metadata(),before)
+        with self.assertRaisesRegex(ValueError, 'Native cache'):
+            export._assemble(self.config,dict(row,repository_version=str(uuid.uuid4())),self.work/'bad.cf')
+        self.assertFalse((self.work/'bad.cf').exists())
 
     def test_update_defaults_and_boundaries(self):
         request = dict(schema=1, action='workspace.update', profile='test', params=dict(task='KA-1'))

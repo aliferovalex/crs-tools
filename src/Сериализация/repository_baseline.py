@@ -1,6 +1,7 @@
 """Explicit immutable repository baselines, independent of Git."""
 import base64
 from contextlib import ExitStack
+from typing import NamedTuple
 from tempfile import TemporaryDirectory
 import copy
 import json
@@ -19,6 +20,7 @@ import repository_cache
 import repository_metadata
 import resource_limits as limits
 import standalone_exchange
+from workspace_timing import stage as timed
 
 
 NATIVE_VERSION_EVIDENCE = 'native-cf'
@@ -85,9 +87,13 @@ def store(cache,folder,manifest):
 
 
 def publish(cache,folder,manifest):
-    result=store(cache,folder,manifest)
-    raw=(folder/'manifest.json').read_bytes()
-    pointer = dict(baseline_id=manifest['baseline_id'],manifest_sha256=repository_cache.digest(raw))
+    if 'git_xml' in manifest and ('coverage_ref' in manifest or manifest.get('kind') != 'partial'):
+        pointer = git_pointer(manifest)
+        result = dict(manifest)
+    else:
+        result=store(cache,folder,manifest)
+        raw=(folder/'manifest.json').read_bytes()
+        pointer = dict(baseline_id=manifest['baseline_id'],manifest_sha256=repository_cache.digest(raw))
     if cache.auto_remove_previous_cf and (cache.directory/'baseline.json').is_file():
         import cf_retention
         cf_retention.schedule(cache, pointer, manifest)
@@ -96,6 +102,12 @@ def publish(cache,folder,manifest):
         xml_retention.schedule(cache, pointer, manifest)
     activate(cache, pointer)
     return result
+
+
+def git_pointer(manifest):
+    raw = json.dumps(manifest, ensure_ascii=False, separators=(',', ':'))
+    return dict(baseline_id=manifest['baseline_id'], manifest=raw,
+                manifest_sha256=repository_cache.digest(raw.encode()))
 
 
 def activate(cache, pointer):
@@ -121,12 +133,44 @@ def editable_directory(basis):
     return Path(basis['working_directory'])
 
 
+class RetainedInputs(NamedTuple):
+    baselines: set
+    versions: set
+
+
+def retained_inputs(root, current):
+    """Existing receipts can still need their source during conflict recovery."""
+    from partial_baseline import key
+    pending = root / 'pending'
+    pins = RetainedInputs(set(), set())
+    if not os.path.lexists(pending):
+        return pins
+    if pending.resolve(strict=True) != pending:
+        raise ValueError('unsafe_pending_directory')
+    for folder in pending.iterdir():
+        path = folder / 'receipt.json'
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise ValueError('unsafe_pending_receipt')
+        row = json.loads(path.read_bytes())
+        if (row['schema'] != 1 or key(row['receipt_id']) != folder.name
+                or any(row[k] != current[k] for k in ('repository_id', 'platform', 'root_id'))
+                or not isinstance(row['source_version'], str) or not row['source_version']):
+            raise ValueError('unexpected_pending_receipt')
+        pins.baselines.add(key(row['baseline_id']))
+        pins.versions.add(row['source_version'])
+    return pins
+
+
 def _detach_clean_workspace(cache, result):
     """Detach only the active binding. Preserve both the immutable manifest and the user's files."""
     with cache.locked():
         basis = header(cache.directory)
         if basis['baseline_id'] != result['baseline_id'] or basis['working_directory'] != result['working_directory']:
             raise ValueError('Active workspace changed before switching to Git')
+        for path in (cache.directory / 'pending').glob('*/receipt.json'):
+            receipt = json.loads(path.read_bytes())
+            if receipt['baseline_id'] == basis['baseline_id']:
+                raise WorkspaceBindingError('Existing commit receipt references this workspace. Finish recovery or use a separate cache')
         working = editable_directory(basis)
         if not working.is_dir() or working.resolve() != working:
             raise WorkspaceBindingError('Unsafe or missing working directory')
@@ -328,7 +372,8 @@ def header(directory):
 def manifest_for(cache, pointer):
     key=pointer['baseline_id']
     if not isinstance(key,str) or len(key)!=32 or any(c not in '0123456789abcdef' for c in key):raise ValueError('Invalid baseline identity')
-    folder=cache.directory/'baselines'/key;raw=(folder/'manifest.json').read_bytes()
+    raw=(pointer['manifest'].encode() if 'manifest' in pointer else
+         (cache.directory/'baselines'/key/'manifest.json').read_bytes())
     return checked_manifest(raw, pointer)
 
 
@@ -400,7 +445,7 @@ def read_with_coverage(directory,*,verify_all_files=False,keyed=()):
     return manifest,coverage
 
 
-def reuse_current(cache, working_directory, *, repository_version, repository_id, platform, allow_partial):
+def reuse_current(cache, working_directory, *, repository_version, repository_id, platform, allow_partial, shared=None):
     """Return the active workspace only when the live version and frozen basis agree."""
     working = Path(working_directory).resolve() if working_directory is not None else None
     if (working is not None and not working.is_dir()) or not (cache.directory/'baseline.json').is_file():
@@ -414,7 +459,16 @@ def reuse_current(cache, working_directory, *, repository_version, repository_id
                 != (repository_version, repository_id, platform)
                 or not (cache.directory/'current.json').is_file()):
             return None
-        state, cf = cache.load_state()
+        cf = cache.directory/'generations'/manifest['cache_generation']/'base.cf'
+        if shared and 'git_xml' in manifest and not cf.exists() and not cf.is_symlink():
+            import shared_native
+            state = cache.load_index()
+            if state['generation'] != manifest['cache_generation']:
+                return None
+            with shared_native.SharedCache(cache.directory, shared).reader(state):
+                pass
+        else:
+            state, cf = cache.load_state()
         if (state['generation'] != manifest['cache_generation']
                 or any(state[key] != manifest[key] for key in
                        ('repository_id', 'platform', 'root_id', 'repository_version', 'cf_sha256'))):
@@ -454,6 +508,8 @@ def initialize_workspace(repository, params, config):
     if git_only and prior:
         directory = prior['working_directory']
     binding = repository_cache.repository_binding(repository)
+    if git_only and directory is not None and prior['repository_version'] != binding['repository_version']:
+        raise WorkspaceBindingError('Preserve the previous working directory and initialize Git in a separate cache')
     expected = config.get('expected_workspace_head')
     if expected and any(binding[key] != expected[key] for key in ('repository_id', 'repository_version')):
         raise WorkspaceBindingError('Main configuration changed since preview')
@@ -463,15 +519,13 @@ def initialize_workspace(repository, params, config):
     if git_only and prior and any(prior[k] != binding[k] for k in ('repository_id', 'platform')):
         raise WorkspaceBindingError('Git baseline belongs to another repository or platform')
     executable = config.get('ibcmd')
-    result = reuse_current(cache, directory, allow_partial=allow_partial, **binding)
+    shared = config.get('shared_native_directory') if git_only else None
+    with timed('baseline.reuse'):
+        result = reuse_current(cache, directory, allow_partial=allow_partial, shared=shared, **binding)
     if result is not None:
         repository.check_version(binding['repository_version'])
-    elif allow_partial and prior:
+    elif allow_partial and prior and not (git_only and directory is not None):
         import partial_delta
-        if git_only and directory is not None:
-            import partial_baseline
-            partial_baseline.verify_clean_workspace(cache.directory / 'baselines' / prior['baseline_id'],
-                                                    prior, editable_directory(prior))
         if (prior.get('kind') == 'partial'
                 and (git_only or (prior.get('working_directory') and
                      editable_directory(prior) == Path(directory).resolve()))):
@@ -488,7 +542,8 @@ def initialize_workspace(repository, params, config):
             ibcmd_runtime.require(executable or '')
         except ValueError as error:
             raise WorkspaceCompilerError(str(error)) from error
-        state = repository_cache.refresh_workspace(repository, cache.directory, binding, config)
+        with timed('native.refresh'):
+            state = repository_cache.refresh_workspace(repository, cache.directory, binding, config)
         options = dict(cache_directory=config['cache_directory'], generation=state['generation'],
                        executable=executable, working_directory=directory, allow_partial=allow_partial,
                        compiler_timeout_seconds=config.get('compiler_timeout_seconds'))
@@ -499,8 +554,25 @@ def initialize_workspace(repository, params, config):
                 options['git_export'] = {k:sync[k] for k in ('git_directory','environment')}
         if cache.auto_remove_previous_cf:
             options['auto_remove_previous_cf'] = True
-        repository.check_version(binding['repository_version'])
-        result = dict(initialize(options), reused=False)
+        transient = shared and options.get('git_export') and state.get('assembled')
+        try:
+            repository.check_version(binding['repository_version'])
+            with timed('xml.initialize'):
+                result = dict(initialize(options), reused=False)
+        finally:
+            if transient:
+                import shared_native
+                shared_native.SharedCache(cache.directory, shared).discard_assembly(state)
+    if 'git_xml' in result:
+        for key in ('baseline_directory', 'coverage_file', 'manifest_file', 'coverage_ref'):
+            result.pop(key, None)
+        cf = cache.directory/'generations'/result['cache_generation']/'base.cf'
+        if shared and not cf.is_file():
+            result.pop('base_cf', None)
+            result['cf_storage'] = 'shared'
+        if shared:
+            import shared_native
+            shared_native.SharedCache(cache.directory, shared).release_previous(result['repository_version'])
     result['compiler_settings'] = dict(backend='ibcmd', executable=executable,
                                        cache_directory=config['cache_directory'], use_git=False)
     return result
@@ -531,10 +603,11 @@ def initialize(request, *, require_dump_info=False):
                 raise ValueError('Existing XML has a different base version; initialize before edits or supply a known historical baseline')
             verify_complete_versions(original,state,embedded_bindings(original,original_records),
                 error='Existing XML has a different base version; initialize before edits or supply a known historical baseline')
-        folder.mkdir(parents=True)
         xml=folder/'xml'
         if git_only and request.get('git_export'):
-            xml=Path(scratch.enter_context(TemporaryDirectory(dir=folder)))/'xml'
+            xml=Path(scratch.enter_context(TemporaryDirectory(dir=cache.directory)))/'xml'
+        else:
+            folder.mkdir(parents=True)
         options=dict(compiler=dict(backend='ibcmd',executable=request['executable'],base_cf=str(cf)),
                      compiler_timeout_seconds=request.get('compiler_timeout_seconds'))
         with ibcmd_backend.Compiler(options) as compiler:

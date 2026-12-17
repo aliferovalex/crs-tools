@@ -1,10 +1,11 @@
-"""Advance a sparse XML snapshot using two local, version-bound CF generations."""
+"""Advance an XML snapshot using verified native records from SQLite or CF."""
 import errno
 import os
 from pathlib import Path
 import shutil
 import time
 import uuid
+from workspace_timing import stage as timed
 
 import cf_records
 import git_baseline
@@ -61,17 +62,29 @@ def project_module(owner, class_id, key, name, original, before, after):
     return updated
 
 
-def replacements(data, source, old_cf, state, cf, config):
+def _records(path, names, index, shared, *, previous=False):
+    if path.is_file() or not shared:
+        return cf_records.open_cf_records(path, expected_names=names, file_backed=True)
+    if path.is_symlink() or not index or index['entries'].keys() != names:
+        raise ValueError('Missing verified shared inventory')
+    return shared.reader(index, previous=previous)
+
+
+def replacements(data, source, old_cf, state, cf, config, *, store=None):
     """Read both native indexes once. Decode only service records and selected members."""
     previous = inventory.prior_records(data)
-    parents = inventory.owners(previous, state['objects'], data['root_id'])
+    parents = inventory.owners(previous, state['objects'], data['root_id'], data['entries'])
     left, right = data['entries'].keys(), state['entries'].keys()
     added, removed = right-left, left-right
-    changed = inventory.candidates(data,old_cf,state,previous)
+    prior = None
+    if store and not old_cf.is_file():
+        if not data.get('cache_index_sha256'):
+            raise ValueError('Missing frozen native index checksum')
+        prior = inventory.prior_index(data, old_cf, previous)
+    changed = inventory.candidates(data,old_cf,state,previous,prior)
     files = {}
     project = set()
-    with cf_records.open_cf_records(old_cf, expected_names=left, file_backed=True) as old, \
-            cf_records.open_cf_records(cf, expected_names=right, file_backed=True) as new:
+    with _records(old_cf, left, prior, store, previous=True) as old, _records(cf, right, state, store) as new:
         for reader, names, records in ((old,left,previous),(new,right,state['objects'])):
             native.validate_inventory(names,{k:reader(k)[1] for k in ('root','versions')},data['root_id'],records)
         for key in sorted(changed):
@@ -99,8 +112,9 @@ def replacements(data, source, old_cf, state, cf, config):
         if project or added or removed:
             if not config.get('ibcmd'):
                 raise UnsupportedDelta('Scoped XML export requires ibcmd-rs')
-            files.update(partial_delta_export.project(data,state,previous,old,new,project,config,
-                                                      source,added,removed,parents))
+            with timed('xml.project'):
+                files.update(partial_delta_export.project(data,state,previous,old,new,project,config,
+                                                          source,added,removed,parents))
     dump = 'ConfigDumpInfo.xml'
     if dump in data['files']:
         original = files.get(dump) or frozen_bytes(source, dump, data['files'][dump])
@@ -145,8 +159,8 @@ def freeze(source, target, old_files, changes, files, *, shared=None):
         raise ValueError('Frozen XML inventory changed')
 
 
-def publish(cache, basis, folder, data, old_files, updates, verify, *, retention=None, staged=None):
-    checksum = limits.file_digest(folder / 'coverage.json')
+def publish(cache, basis, folder, data, old_files, updates, verify, *, retention=None, staged=None, ref=None):
+    checksum = native.digest(ref) if ref else limits.file_digest(folder / 'coverage.json')
     marker = dict(schema=1, baseline_id=folder.name, coverage_sha256=checksum)
     manifest = {k: v for k, v in basis.items() if k not in ('receipt_id', 'workspace_updates_sha256')}
     if staged:
@@ -159,6 +173,9 @@ def publish(cache, basis, folder, data, old_files, updates, verify, *, retention
     manifest.update(file_count=len(data['files']), object_count=len(data['objects']), export_counts=data['counts'])
     manifest.update(marker, coverage_file=str(folder / 'coverage.json'), working_directory_created=False,
                     **{k: data[k] for k in ('cache_generation', 'cf_sha256', 'repository_version')})
+    if staged:
+        manifest['coverage_ref'] = ref.decode()
+        manifest.pop('coverage_file')
     partial.verify(folder, manifest)
     prior = folder.parent / basis['baseline_id']
     if (baseline.header(cache.directory) != basis
@@ -217,22 +234,40 @@ def advance(repository, cache, basis, binding, config, check):
         raise ValueError('Partial workspace belongs to another repository or layout')
     if working is not None:
         partial.verify_working_directory(prior, working)
-    if cache.load_index()['repository_version'] != binding['repository_version']:
-        native.refresh_workspace(repository, cache.directory, binding, config)
+    store = None
+    if 'git_xml' in basis and config.get('shared_native_directory'):
+        import shared_native
+        store = shared_native.SharedCache(cache.directory, config['shared_native_directory'])
+    if cache.load_index(keyed=True)['repository_version'] != binding['repository_version']:
+        with timed('native.refresh'):
+            if store:
+                info = shared_native.refresh(repository, cache.directory, config['shared_native_directory'], binding=binding)
+                store.publish_index_only(info['shared_generation'], lambda: repository.check_version(binding['repository_version']))
+            else:
+                native.refresh_workspace(repository, cache.directory, binding, config)
     with cache.locked():
         if baseline.header(cache.directory) != basis:
             raise ValueError('Active XML baseline changed')
-        state, cf = cache.load_state()
+        state = cache.load_index(keyed=True)
+        cf = cache.directory/'generations'/state['generation']/'base.cf'
+        if not store or cf.exists():
+            state, cf = cache.load_state()
+        else:
+            state = cache.load_index()
         if state['root_id'] != basis['root_id'] or any(state[k] != v for k, v in binding.items()):
             raise ValueError('Native cache does not match the selected repository revision')
         old_cf = cache.directory / 'generations' / partial.key(basis['cache_generation']) / 'base.cf'
-        if native.cf_digest(old_cf) != basis['cf_sha256']:
+        if (not store or old_cf.exists()) and native.cf_digest(old_cf) != basis['cf_sha256']:
             raise ValueError('Frozen baseline CF was modified')
-        data = partial.verify(prior, basis)
+        with timed('coverage.read'):
+            data = partial.verify(prior, basis)
         old_files = data['files'].copy()
+        proofs = {}
         try:
             source = git_baseline.source(prior, basis)
-            changes = replacements(data, source, old_cf, state, cf, config)
+            with timed('native.compare'):
+                changes = replacements(data, source, old_cf, state, cf,
+                                       dict(config, role_projections=proofs), store=store)
         except UnsupportedDelta:
             raise
         except partial_delta_export.ProjectionError as exc:
@@ -241,12 +276,15 @@ def advance(repository, cache, basis, binding, config, check):
             if 'Insufficient disk space' in str(exc):
                 raise
             raise UnsupportedDelta('Cannot verify native records or scoped XML export') from exc
-        changes = {name:raw for name,raw in changes.items()
-                   if name not in old_files or native.digest(raw) != old_files[name]['sha256']}
         files = data['files']
         data['cache_index_sha256'] = cache.index_checksum(state['generation'])
-        for name, raw in changes.items():
-            files[name] = dict(files[name], bytes=len(raw), sha256=native.digest(raw))
+        for name in list(changes):
+            raw = changes[name]
+            digest = proofs[name][1] if name in proofs else native.digest(raw)
+            if name in old_files and digest == old_files[name]['sha256']:
+                del changes[name]
+            else:
+                files[name] = dict(files[name], bytes=len(raw), sha256=digest)
         data.update(files=files, repository_version=state['repository_version'],
                     cache_generation=state['generation'], cf_sha256=state['cf_sha256'])
         data.pop('refresh', None)
@@ -257,7 +295,8 @@ def advance(repository, cache, basis, binding, config, check):
             obj['local_version'] = versions[oid]
         updates = [] if working is None else partial_refresh.plan(working, dict(files=old_files), data, {}, include_dump=True)
         folder = prior.parent / uuid.uuid4().hex
-        folder.mkdir()
+        if not isinstance(source, git_baseline.Source):
+            folder.mkdir()
         staged = None
         try:
             check()
@@ -270,7 +309,9 @@ def advance(repository, cache, basis, binding, config, check):
             if isinstance(source, git_baseline.Source):
                 compact = False
                 interval = 0
-                staged = git_baseline.stage(source, basis, old_files, changes, files, folder.name)
+                with timed('git.stage'):
+                    staged = git_baseline.stage(source, basis, old_files, changes, files, folder.name,
+                                                state['repository_version'])
             elif not compact and (previous or len(old_files) > partial_snapshot.SCAN_BATCH):
                 try:
                     links, shared = partial_snapshot.freeze(prior/'xml',folder/'xml',old_files,changes,files,previous,
@@ -283,19 +324,28 @@ def advance(repository, cache, basis, binding, config, check):
             else:
                 freeze(prior / 'xml', folder / 'xml', old_files, changes, files, shared=previous)
             elapsed = time.monotonic()-started
-            workspace_index.write_coverage(folder, data)
+            with timed('coverage.write'):
+                ref = workspace_index.write_coverage(folder, data, inline=bool(staged))
             def verify():
                 repository.check_version(binding['repository_version'])
                 check()
             retention = dict(age=0 if compact else age,
                              origins=sorted(set(data.get('shared_directories', {}).values()))) if interval else None
-            result = publish(cache, basis, folder, data, old_files, updates, verify, retention=retention, staged=staged)
+            with timed('baseline.publish'):
+                result = publish(cache, basis, folder, data, old_files, updates, verify, retention=retention, staged=staged, ref=ref)
         except Exception:
             if staged:
                 git_baseline.discard(folder.name, staged)
-            shutil.rmtree(folder)
+            if not isinstance(source, git_baseline.Source):
+                shutil.rmtree(folder)
             workspace_index.release_xml(cache.directory, folder.name)
             raise
+        # The new pointer is durable. Never release its tree in the rollback
+        # handler if retiring a superseded staging ref fails.
+        if staged and basis['git_xml']['commit'] is None:
+            git_baseline.discard(basis['baseline_id'], basis['git_xml'])
+        if proofs and 'role_projections' in config:
+            config['role_projections'].update(proofs)
         return dict(result, incremental=True, xml_compacted=compact, changed_files=sorted(changes.keys() | (old_files.keys()-files.keys())),
                     linked_files=0 if staged else len(files) - len(changes) - shared, shared_files=shared,
                     shared_directories=len(data.get('shared_directories',{})), freeze_seconds=round(elapsed,3),

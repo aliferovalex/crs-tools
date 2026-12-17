@@ -9,7 +9,6 @@ import configuration_commit
 import configuration_export
 import module_commit
 from native_storage_file import publish_new
-import repository_baseline
 import repository_cache
 
 
@@ -321,7 +320,7 @@ class HistoricalPreparation:
             try:
                 return repository.sources(dict(selection, expected_repository_version=self.head))
             except SnapshotBatchTooLarge as error:
-                if len(selection.get('snapshot_ids', ())) > 1 and not selection.get('streams'):
+                if len(selection.get('snapshot_ids', ())) > 1:
                     raise object_bootstrap.SnapshotBatchLimit(str(error)) from error
                 raise
 
@@ -475,24 +474,41 @@ def prepare_extension(repository, params, config):
     import extension_preparation
     import extension_resource_relations
 
-    version=repository.session.version()
-    platform=repository.session.platform
-    repository_id=repository.repository_id()
+    current=repository_cache.repository_binding(repository)
+    version=current['repository_version']
+    platform=current['platform']
+    repository_id=current['repository_id']
+    component,originals=config.get('workspace_extension',(None,None))
+    if component is not None and any(component[key]!=value for key,value in current.items()):
+        raise ValueError('Extension changed after workspace.diff')
+    if component is None and 'base_cfe' not in params:
+        raise ValueError('Standalone extension preparation requires base_cfe')
     archive=repository.version_storage(version)
     output=Path(params['output_directory'])
-    source=Path(params['base_cfe'])
     working=configuration_export.complete_directory(params['directory'])
     request=dict(platform=platform,executable=config['ibcmd'],base_version_storage=archive,
                  compiler_timeout_seconds=config.get('compiler_timeout_seconds'))
     request.update({name:params[name] for name in ('resource_cf','main_cf') if name in params})
     with TemporaryDirectory(prefix='crs-extension-',dir=output) as stage:
         work=Path(stage)
+        if 'base_cfe' in params:
+            source=Path(params['base_cfe'])
+        else:
+            import extension_refresh
+            source=work/'source.cfe'
+            extension_refresh.from_archive(repository,source,current,archive,
+                                           expected_root=component['root_id'],compiler_scope=True)
         candidate,original_xml=work/'candidate.cfe',work/'original'
         rename_projection=work/'projected-names.cfe'
         plan,image,binding=extension_preparation.compile_verified(
             request,source,working,candidate,original_xml=original_xml,rename_projection=rename_projection)
         plan['compiled_cfe_sha256']=plan.pop('output_sha256')
         before=extension_preparation.extension_files(original_xml)
+        if component is not None:
+            if binding.image.manifest.root_id!=component['root_id']:
+                raise ValueError('Extension root differs from the workspace component')
+            expected={name:originals[name] for name in extension_preparation.source_paths(originals)}
+            extension_preparation.verify_export(before,expected,reference='Git baseline')
         after=extension_preparation.extension_files(working)
         after,value_comparison=extension_identity_projection.verified_target(
             source,binding.image,before,after,plan,platform)
@@ -599,6 +615,13 @@ def prepare_extension(repository, params, config):
                 raise ValueError('Extension source descriptor differs from the current repository')
             repository.check_version(version)
             path=publish_packet(output,dto,repository_id,sources,config)
+            if config.get('workspace_export'):
+                import shutil
+                from resource_limits import file_digest
+                with candidate.open('rb') as src, config['workspace_export'].open('xb') as dest:
+                    shutil.copyfileobj(src, dest)
+                if file_digest(config['workspace_export']) != plan['compiled_cfe_sha256']:
+                    raise ValueError('Compiled extension changed during export')
             plan.update((key,dto[key]) for key in ('changed_ids','new_ids','removed_ids'))
         else:
             repository.check_version(version)
@@ -611,24 +634,13 @@ def prepare_extension(repository, params, config):
 
 
 def prepare_complete(repository, params, config):
-    cache, state, request = repository_cache.refresh(repository, config['cache_directory'])
+    baseline_directory = params['baseline_directory']
+    if not (Path(baseline_directory) / 'ConfigDumpInfo.xml').is_file():
+        raise ValueError('Original XML export needs ConfigDumpInfo.xml')
+    cache, state, request = repository_cache.refresh(repository, repository.work / 'verified-base')
     version = request['repository_version']
-    basis = repository_baseline.read(cache.directory) if (cache.directory / 'baseline.json').exists() else None
-    baseline_directory = params.get('baseline_directory')
-    if basis is not None and (basis['repository_id'], basis['platform'], basis['root_id']) != (
-            state['repository_id'], request['platform'], state['root_id']):
-        raise ValueError('XML baseline belongs to another repository, platform or root')
-    if baseline_directory is None:
-        if basis is None or basis['repository_version'] != version:
-            raise ValueError('A current XML baseline or explicit baseline_directory is required')
-        if repository_baseline.editable_directory(basis).resolve() != Path(params['directory']).resolve():
-            raise ValueError('Working directory differs from the active baseline')
-        baseline_directory = basis['baseline_directory']
     request.update(directory=params['directory'], baseline_directory=baseline_directory)
     request.update({name:params[name] for name in ('form_cf','resource_cf') if name in params})
-    if basis is not None:
-        request['baseline_update'] = dict(cache_directory=config['cache_directory'], baseline_id=basis['baseline_id'],
-                                          generation=state['generation'], use_git=False)
     plan = configuration_export.plan(request)
     plan['repository_version'] = version
     result = dict(plan=plan, baseline_directory=baseline_directory, packet_file=None, has_changes=False,
@@ -651,8 +663,6 @@ def prepare_complete(repository, params, config):
             source = dict(row)
             source.update(version=source.pop('version_number'), own_version=source.pop('self_version_number'), deleted=False)
             sources.append(source)
-        if dto.get('baseline_update'):
-            dto['baseline_update']['python'] = config['python']
         repository.check_version(version)
         path = publish_packet(output, dto, request['repository_id'], sources, config)
     result.update(packet_file=path, has_changes=True)

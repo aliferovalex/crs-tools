@@ -158,7 +158,7 @@ def remember_sources(root, generation, sources, descriptors):
             _update_descriptions(db, generation, descriptors, previous=generation)
 
 
-def store(path, data, *, descriptors=None, previous=None, removed=()):
+def store(path, data, *, descriptors=None, previous=None, removed=(), inline=False):
     """Commit a complete version before publishing its small, checksummed reference."""
     root, identity = _location(path)
     header = _json([dict((k,v) for k,v in data.items() if k not in _SECTIONS),
@@ -184,7 +184,8 @@ def store(path, data, *, descriptors=None, previous=None, removed=()):
         if descriptors is not None:
             _update_descriptions(db, data['generation'], descriptors, previous, removed)
         ref = _json(_reference(identity, header, parts))+b'\n'
-        path.write_bytes(ref)
+        if not inline:
+            path.write_bytes(ref)
     return ref
 
 
@@ -281,14 +282,84 @@ def resolve_reference(path, ref, *, keyed=()):
         return data
 
 
-def write_coverage(folder, data):
+def write_coverage(folder, data, *, inline=False):
     root = folder.parent.parent
     path = folder / XML
     # A legacy generation can be adopted without migrating its native state.
-    if (root / DATABASE).is_file():
-        store(path, data)
+    if inline or (root / DATABASE).is_file():
+        return store(path, data, inline=inline)
     else:
-        path.write_text(json.dumps(data,ensure_ascii=False,separators=(',',':'))+'\n', encoding='utf-8')
+        raw = json.dumps(data,ensure_ascii=False,separators=(',',':')).encode() + b'\n'
+        path.write_bytes(raw)
+        return raw
+
+
+def _release(db, identity):
+    ids = db.execute('SELECT block FROM parts WHERE snapshot=?', (identity,)).fetchall()
+    db.execute('DELETE FROM snapshots WHERE id=?', (identity,))
+    db.executemany('DELETE FROM blocks WHERE id=? AND NOT EXISTS '
+                   '(SELECT 1 FROM parts WHERE block=blocks.id)',ids)
+
+
+def _generation_targets(db, candidates, current, protected):
+    """Check all owners in one pass, before renaming any index pointer."""
+    signatures = dict(candidates)
+    if current['cache_generation'] in signatures:
+        raise ValueError('active_generation')
+    targets = []
+    for key, header in db.execute('SELECT id,header FROM snapshots'):
+        kind, _, identity = key.partition('/')
+        if kind == 'generations' and identity not in signatures:
+            continue
+        data, _ = json.loads(header)
+        generation = identity if kind == 'generations' else data.get('cache_generation')
+        if generation not in signatures:
+            continue
+        if key == 'baselines/' + current['baseline_id'] or any(
+                data[k] != current[k] for k in ('repository_id','root_id')):
+            raise ValueError('unexpected_generation_binding')
+        if kind == 'generations':
+            if data['generation'] != generation or data['platform'] != current['platform']:
+                raise ValueError('unexpected_native_binding')
+            if data['repository_version'] in protected.versions:
+                raise ValueError('pending_receipt')
+        elif (not re.fullmatch('baselines/[a-f0-9]{32}', key)
+              or data.get('cache_index_sha256') != signatures[generation]):
+            raise ValueError('unexpected_coverage_binding')
+        elif identity in protected.baselines:
+            raise ValueError('pending_receipt')
+        targets.append(key)
+    return targets
+
+
+def preview_generations(root, candidates, current, protected):
+    """Count only compressed blocks that would lose their last reference."""
+    with _database(root) as db:
+        targets = set(_generation_targets(db, candidates, current, protected))
+        if not targets:
+            return dict(snapshots_planned=0, blocks_planned=0, sqlite_payload_bytes=0)
+        db.create_function('retiring', 1, targets.__contains__)
+        count, size = db.execute(
+            'SELECT COUNT(*), COALESCE(SUM(length(payload)),0) FROM blocks WHERE id IN '
+            '(SELECT block FROM parts GROUP BY block HAVING MIN(retiring(snapshot))=1)').fetchone()
+        return dict(snapshots_planned=len(targets), blocks_planned=count, sqlite_payload_bytes=size)
+
+
+@contextmanager
+def release_generations(root, candidates, current, protected):
+    """Rename verified pointers under one SQLite transaction, then release their blocks."""
+    with _database(root, write=True) as db:
+        targets = _generation_targets(db, candidates, current, protected)
+        yield len(targets)
+        for key in targets:
+            _release(db, key)
+        tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        ids = [(generation,) for generation, _ in candidates]
+        if 'preparation_sources' in tables:
+            db.executemany('DELETE FROM preparation_sources WHERE generation=?', ids)
+        if 'descriptor_generation' in tables:
+            if db.executemany('DELETE FROM descriptor_generation WHERE id=?', ids).rowcount:
+                db.execute('DELETE FROM native_descriptors')
 
 
 def release_xml(root, key):
@@ -296,8 +367,4 @@ def release_xml(root, key):
     if not (root / DATABASE).exists():
         return
     with _database(root, write=True) as db:
-        identity = 'baselines/' + key
-        ids = db.execute('SELECT block FROM parts WHERE snapshot=?', (identity,)).fetchall()
-        db.execute('DELETE FROM snapshots WHERE id=?', (identity,))
-        db.executemany('DELETE FROM blocks WHERE id=? AND NOT EXISTS '
-                       '(SELECT 1 FROM parts WHERE block=blocks.id)',ids)
+        _release(db, 'baselines/' + key)

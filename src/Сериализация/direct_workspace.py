@@ -41,7 +41,14 @@ def refresh_settings(repository, settings, *, binding=None):
     return repository_cache.refresh(repository, cache.directory, binding=binding, seed_cf=seed)
 
 
+def require_git(settings):
+    import shutil
+    if not settings.get('use_git') or not shutil.which('git'):
+        raise ValueError('Для ведения рабочей папки требуется Git и use_git=true.')
+
+
 def initialize(repository, data, settings):
+    require_git(settings)
     cache = repository_cache.Cache(settings['cache_directory'])
     binding = repository_cache.repository_binding(repository)
     working = data.get('directory')
@@ -115,27 +122,26 @@ def prepare_configuration(repository, data, settings):
     directory, baseline = data['directory'], data.get('baseline_directory')
     use_cache = 'cache_directory' in settings
     needs_basis = data['require_cached_basis']
-    if needs_basis and not use_cache:
+    if settings.get('use_git'):
+        require_git(settings)
+    elif baseline is None:
+        raise ValueError('Без Git передайте исходную XML-выгрузку и используйте разовую подготовку.')
+    if (needs_basis or settings.get('use_git')) and not use_cache:
         raise ValueError('Для составной подготовки нужен cache_directory.')
     basis = None
     if use_cache:
         settings = checked_settings(settings)
         cache, state, request = refresh_settings(repository, settings)
-        has_basis = (cache.directory / 'baseline.json').exists()
-        if needs_basis and not has_basis:
-            raise ValueError('Инициализируйте основу перед подготовкой с захватом.')
-        if settings.get('use_git', False):
+        if settings.get('use_git'):
+            has_basis = (cache.directory / 'baseline.json').exists()
+            if needs_basis and not has_basis:
+                raise ValueError('Инициализируйте основу перед подготовкой с захватом.')
             merged = reconcile_state(data, settings, state, request['platform'])
             if not merged['merged']:
                 raise ValueError('Конфликт XML: ' + merged['report_file'])
             directory, baseline = merged['directory'], merged['baseline_directory']
-        elif baseline is None:
-            basis = read_basis(settings, state, request['platform'], directory)
-            if basis['repository_version'] != state['repository_version']:
-                raise ValueError('Основа устарела. Согласуйте входящие изменения или инициализируйте основу.')
-            baseline = basis['baseline_directory']
-        if has_basis and basis is None:
-            basis = read_basis(settings, state, request['platform'])
+            if has_basis:
+                basis = read_basis(settings, state, request['platform'])
     else:
         request = repository_cache.repository_binding(repository)
         request['context'] = repository.context_graph(request['repository_version'])
@@ -222,10 +228,10 @@ def advance(repository, data):
 
 
 def claim_preparation(repository, directory):
-    from commit_inspection import _user
+    import repository_user_rpc
     import preparation_journal
 
-    user_id, _ = _user(repository)
+    user_id, _ = repository_user_rpc.current_user(repository.session)
     record = preparation_journal.run(dict(mode='claim', directory=directory, user_id=user_id,
         repository_id=repository.repository_id(), platform=repository.session.platform, file_backed=True))
     return dict(user_id=user_id, record=record)
@@ -235,6 +241,8 @@ def run(data):
     mode = data['mode']
     if mode == 'workspace-prepare-configuration' and not data.get('settings'):
         raise ValueError('Нужны настройки ibcmd-rs: backend, executable, base_cf.')
+    if mode in ('workspace-initialize', 'workspace-reconcile'):
+        require_git(data['settings'])
     args = data['connection']
     if args['digest'] is None:
         raise ValueError('Для работы с объектами сначала подключитесь к хранилищу.')

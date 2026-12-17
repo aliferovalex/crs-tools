@@ -30,6 +30,10 @@ def _checked_path(base: Path, name: str, row: dict) -> Path:
 def frozen_bytes(base: Path, name: str, row: dict) -> bytes:
     """Verify the exact buffer passed to an in-memory parser."""
     data = base.blob(name) if hasattr(base, 'blob') else _checked_path(base, name, row).read_bytes()
+    return checked_bytes(name, row, data)
+
+
+def checked_bytes(name, row, data):
     if len(data) != row['bytes'] or sha256(data).hexdigest() != row['sha256']:
         raise ValueError('Frozen source file was modified: '+name)
     return data

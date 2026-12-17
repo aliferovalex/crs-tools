@@ -1,5 +1,6 @@
 """Read-only, stable RLM sources built from verified CRS snapshots."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -8,11 +9,16 @@ import stat
 import subprocess
 import time
 import uuid
+from workspace_timing import stage as timed
 
-from frozen_inputs import frozen_bytes, frozen_file, relative
+from frozen_inputs import frozen_file, relative
 import git_baseline
 import partial_snapshot
 import resource_limits
+import tool_version
+
+
+MINIMUM_VERSION = (1, 53, 0)
 
 
 def _save(path, value):
@@ -128,7 +134,7 @@ def path_changes(before, after):
                 removed=before.keys() - after.keys())
 
 
-def project(source, root, files, branches, state_file, state, old):
+def project(source, root, files, branches, state_file, state, old, *, verified=None):
     if isinstance(source, git_baseline.Tree):
         state['tree'] = source.tree
     if old is None:
@@ -136,8 +142,11 @@ def project(source, root, files, branches, state_file, state, old):
         return len(files), True, dict(added=len(files), modified=0, removed=0)
     paths = path_changes(old['files'], state['files'])
     if isinstance(source, git_baseline.Source) and old.get('tree') and old['status'] == 'ready':
-        if source.changed(old['tree']) != set().union(*paths.values()):
+        changed_paths = source.changed(old['tree'])
+        if changed_paths != set().union(*paths.values()):
             raise ValueError('Git changes differ from the projected XML inventory')
+        if verified is not None:
+            verified.update(changed_paths)
     changed, rebuild = _apply(source, root, files, state_file, state, old, paths)
     return changed, rebuild, {kind: len(names) for kind, names in paths.items()}
 
@@ -149,6 +158,7 @@ def _apply(source, root, files, state_file, state, old, paths):
     current = state['files']
     names = set(pending).union(*paths.values())
     replacements = {}
+    selected = {}
     rebuild = old['status'] != 'ready'
     for name in sorted(names):
         info = _existing(root, name)
@@ -161,21 +171,24 @@ def _apply(source, root, files, state_file, state, old, paths):
                 continue
         elif name not in current:
             continue
-        src = None
-        if name in current:
+        if name not in current:
+            replacements[name] = None
+        else:
             if isinstance(source, git_baseline.Tree):
-                src = frozen_bytes(source, name, files[name])
+                selected[name] = files[name]
+                size, modified = files[name]['bytes'], time.time()
             else:
                 src = frozen_file(source, name, files[name])
-            if info and name.lower().endswith('.bsl'):
-                if isinstance(src, bytes):
-                    size, modified = len(src), time.time()
-                else:
-                    stamp = src.stat()
-                    size, modified = stamp.st_size, stamp.st_mtime
-                if info.st_size == size and abs(info.st_mtime - modified) <= 1:
-                    rebuild = True
-        replacements[name] = src
+                replacements[name] = src
+                stamp = src.stat()
+                size, modified = stamp.st_size, stamp.st_mtime
+            if (info and name.lower().endswith('.bsl') and info.st_size == size
+                    and abs(info.st_mtime - modified) <= 1):
+                rebuild = True
+    if selected:
+        source.read_files(selected, replacements.__setitem__)
+        if not selected.keys() <= replacements.keys():
+            raise ValueError('Incomplete Git selection for analysis')
     if replacements:
         # Preserve the actual pre-change identities even when retrying a failed delta.
         before = previous.copy()
@@ -205,13 +218,120 @@ def _apply(source, root, files, state_file, state, old, paths):
     return len(replacements), rebuild
 
 
+def _component(git, commit):
+    oid = git_baseline._oid(commit)
+    return git.execute('rev-parse', '--verify', oid + ':src/cf').stdout.decode().strip()
+
+
+def _cf_listing(files):
+    """Mirror RLM's shallow listing using only the verified component inventory."""
+    if 'Configuration.xml' not in files:
+        return None
+    directories = set()
+    modules = 0
+    for path in files:
+        parts = path.split('/', 4)
+        directories.update(parts[:-1][:3])
+        if len(parts) <= 4 and path.endswith('.bsl'):
+            modules += 1
+    if 'Ext' in directories:
+        return dict(directories=sorted(directories), modules=modules)
+
+
+def _delta_plan(source, old, state, db, root, names):
+    """Prove what RLM indexed even if the checkout advanced after indexing."""
+    if not isinstance(source, git_baseline.Tree) or not old.get('tree'):
+        return None
+    if not names and (old['tree'] != source.tree or old['files'] != state['files']):
+        return None
+    if not old.get('commit') or not state.get('commit') or root.parts[-2:] != ('src', 'cf'):
+        return None
+    try:
+        if _check(db, old['files'], root) != old.get('counts'):
+            return None
+        with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)) as conn:
+            meta = dict(conn.execute('SELECT key,value FROM index_meta'))
+        head, dirty = meta['git_head_commit'], meta['git_dirty_paths']
+        if (_component(source.git, old['commit']) != old['tree']
+                or _component(source.git, state['commit']) != source.tree):
+            return None
+        before = old['tree'] if head == old['commit'] else _component(source.git, head)
+        expected = set() if before == old['tree'] else git_baseline.Tree(source.git, old['tree']).changed(before)
+        dirty_paths = json.loads(dirty)
+        if not isinstance(dirty_paths, list) or sorted(expected) != sorted(dirty_paths):
+            return None
+    except (ValueError, KeyError, TypeError, sqlite3.Error):
+        return None
+    modules = {name for name in names if name.lower().endswith('.bsl')}
+    added = sum(path not in old['files'] for path in modules)
+    removed = sum(path not in state['files'] for path in modules)
+    return dict(root=str(root), database=str(db), compact=old['profile']['compact'],
+                head=head, dirty=dirty, commit=state['commit'], paths=sorted(names),
+                counts=dict(added=added, changed=len(modules)-added-removed, removed=removed))
+
+
+def _verified_selectors(projections, names, previous, current):
+    return {path: selectors for path, (before, after, selectors) in projections.items()
+            if path in names and previous.get(path) == before and current.get(path) == after}
+
+
+def _update_delta(settings, source, old, state, names, extensions=None, *, extensions_changed=False):
+    exe = Path(settings['executable'])
+    python = exe.with_name('python.exe' if os.name == 'nt' else 'python')
+    if (not exe.is_absolute() or exe.name not in ('rlm-bsl-index', 'rlm-bsl-index.exe')
+            or not (exe.parent.parent/'pyvenv.cfg').is_file() or not python.is_file()):
+        return False
+    db = _index_path(old['profile'], old['index_file'])
+    plan = _delta_plan(source, old, state, db, Path(settings['directory']), names)
+    if plan is None:
+        return False
+    plan['release'] = settings['release']
+    if names and 'Configuration.xml' not in names:
+        listing = _cf_listing(state['files'])
+        if listing:
+            # Paths were checked against both inventories and the immutable Git trees.
+            def shallow(path):
+                return path.endswith('.bsl') and path.count('/') <= 3
+            growth = sum((path in state['files']) - (path in old['files']) for path in names if shallow(path))
+            plan.update(listing=listing, previous_modules=listing['modules'] - growth)
+            if any(not path.lower().endswith('.bsl') for path in names):
+                from rlm_delta import navigation_digest
+                plan['navigation'] = navigation_digest(state['files'])
+    plan['role_selectors'] = _verified_selectors(settings.get('role_projections', {}), names,
+                                                 old['files'], state['files'])
+    if extensions or extensions_changed:
+        plan['extensions_changed'] = extensions_changed
+        plan['extensions'] = extensions
+        plan['previous_tree'] = old['tree']
+        plan['tree'] = state['tree']
+        if all(path.lower().endswith('.bsl') for path in names):
+            plan['previous_scans'] = old.get('override_scans', {})
+    done = subprocess.run([str(python), '-I', '-B', str(Path(__file__).with_name('rlm_delta.py'))],
+                          input=json.dumps(plan, ensure_ascii=False).encode(), capture_output=True,
+                          timeout=settings['timeout_seconds'], env=_environment(settings))
+    if done.returncode == 78:  # Declined before writing.
+        return False
+    if done.returncode:
+        raise ValueError('RLM index delta failed')
+    result = json.loads(done.stdout)
+    state['delta_stats'] = result['delta']
+    if 'extensions' in plan:
+        state['override_scans'] = result['scans']
+        state['override_stats'] = result['stats']
+    return True
+
+
+def _environment(settings):
+    env = dict(os.environ, RLM_INDEX_DIR=settings['index_directory'], PYTHONUTF8='1')
+    env.setdefault('RLM_INDEX_WORKERS', '3')
+    return env
+
+
 def _run(settings, operation):
     args = [settings['executable'], 'index', operation, settings['directory']]
     if operation == 'build' and settings['compact']:
         args.extend(['--no-calls', '--no-metadata'])
-    env = dict(os.environ, RLM_INDEX_DIR=settings['index_directory'], PYTHONUTF8='1')
-    env.setdefault('RLM_INDEX_WORKERS', '3')
-    done = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, env=env,
+    done = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, env=_environment(settings),
                           timeout=settings['timeout_seconds'], encoding='utf-8', errors='replace')
     if done.returncode or 'incomplete/building' in done.stdout:
         raise ValueError('RLM index ' + operation + ' failed')
@@ -274,16 +394,25 @@ def _synchronize(config, result, root, settings):
         if (old['schema'] != 1 or old['repository_id'] != manifest['repository_id']
                 or old['root_id'] != manifest['root_id'] or not root.is_dir()):
             raise ValueError('RLM directory belongs to another workspace or is missing')
-    profile = {k: settings[k] for k in ('index_directory', 'executable', 'compact')}
+    profile = {k: settings[k] for k in ('index_directory', 'executable', 'compact')} if settings else None
     binding = result.get('analysis_binding', {})
+    extensions = result.get('analysis_extensions')
+    if extensions is not None:
+        binding = dict(binding, extension_trees=extensions)
+    extensions_changed = (extensions is not None and old is not None
+                          and old.get('extension_trees', {}) != extensions)
     if binding and isinstance(source, git_baseline.Tree) and source.tree != binding['tree']:
         raise ValueError('RLM source differs from the published Git tree')
     inventory = result.get('analysis_inventory')
     if old and old['status'] == 'ready' and old.get('profile') == profile:
         if not _existing(root, 'Configuration.xml'):
             raise ValueError('RLM configuration file is missing')
-        db = _index_path(profile, old['index_file'])
-        if db.is_file() and old['baseline_id'] == manifest['baseline_id']:
+        if not settings and old['baseline_id'] == manifest['baseline_id'] and all(
+                old.get(k) == v for k, v in binding.items()):
+            return dict(status='ready', operation='reuse', changed_files=0,
+                        path_counts=dict(added=0, modified=0, removed=0))
+        db = _index_path(profile, old['index_file']) if settings else None
+        if db and db.is_file() and old['baseline_id'] == manifest['baseline_id'] and not extensions_changed:
             if binding and (old.get('tree'), old.get('index_sha256')) != (binding['tree'], binding['index_sha256']):
                 inventory = inventory or _inventory(folder, manifest)
                 if old['files'] != {k: v['sha256'] for k, v in inventory[0].items()}:
@@ -300,11 +429,25 @@ def _synchronize(config, result, root, settings):
     files, branches = inventory or _inventory(folder, manifest)
     state = dict(_metadata(manifest, files), profile=profile, status='pending',
                  files={k: row['sha256'] for k, row in files.items()}, **binding)
-    changed, rebuild, paths = project(source, root, files, branches, side, state, old)
+    verified = set()
+    with timed('sources.cf'):
+        changed, rebuild, paths = project(source, root, files, branches, side, state, old, verified=verified)
+    if not settings:
+        _save(side, dict(state, status='ready'))
+        return dict(status='ready', operation='project', changed_files=changed, path_counts=paths)
     rebuild = rebuild or old.get('profile') != profile or not Path(old['index_file']).is_file()
     _save(side, state)
+    started = time.monotonic()
+    with timed('rlm.delta'):
+        delta = not rebuild and (bool(verified) or extensions_changed) and _update_delta(
+            settings, source, old, state, verified, extensions, extensions_changed=extensions_changed)
+    # RLM may ignore the entire CF delta, e.g. a picture changed alongside an extension.
+    if not delta and extensions_changed:
+        rebuild = True
     operation = 'build' if rebuild else 'update'
-    output = _run(settings, operation)
+    if not delta:
+        with timed('rlm.cli'):
+            output = _run(settings, operation)
     if rebuild:
         index_file = next((s.partition(':')[2].strip() for s in output.splitlines()
                            if s.strip().startswith('DB path:')), None)
@@ -312,20 +455,34 @@ def _synchronize(config, result, root, settings):
             raise ValueError('RLM did not report the index path')
     else:
         index_file = old['index_file']
-    counts = _finish(cache, root, side, state, index_file)
-    return dict(status='ready', operation=operation, changed_files=changed, path_counts=paths, **counts)
+    stats = state.pop('override_stats', None)
+    details = state.pop('delta_stats', None)
+    with timed('rlm.verify'):
+        counts = _finish(cache, root, side, state, index_file)
+    if details is not None:
+        counts['delta'] = details
+    if stats is not None:
+        counts['overrides'] = stats
+    return dict(status='ready', operation=operation, changed_files=changed, path_counts=paths,
+                mode='git_delta' if delta else 'cli', index_seconds=round(time.monotonic()-started, 3), **counts)
 
 
 def refresh(config, result):
     """Index only a published snapshot. A failed side effect must not roll it back."""
     import repository_cache
-    settings = config['rlm']
-    root = Path(settings['directory'])
+    settings = config.get('rlm')
+    root = Path(settings['directory']) if settings else result['source_directory'] / 'cf'
     report = dict(directory=str(root), baseline_id=result['baseline_id'], **result.get('analysis_binding', {}))
     try:
+        if settings:
+            # A venv can upgrade the package without replacing its CLI launcher.
+            version = tool_version.require(settings['executable'], 'rlm-bsl-index', MINIMUM_VERSION,
+                                           timeout=min(settings['timeout_seconds'], 15))
+            report['version'] = '.'.join(map(str, version))
+            settings = dict(settings, release=report['version'], role_projections=config.get('role_projections', {}))
         if not root.name or not root.is_absolute() or root.resolve() != root:
             raise ValueError('RLM requires a physical directory')
-        for other in (config['cache_directory'], result['working_directory'], settings['index_directory']):
+        for other in (config['cache_directory'], result.get('working_directory'), settings and settings['index_directory']):
             if other is None:
                 continue
             other = Path(other).resolve()

@@ -11,7 +11,6 @@ import indexed_cf
 import partial_baseline as partial
 import partial_cf
 import partial_snapshot
-import repository_baseline
 import repository_cache as cache
 import workspace_index
 
@@ -21,16 +20,16 @@ class NotApplicable(ValueError):
 
 
 def available(params, config):
-    if 'cache_directory' not in config or params.keys() & {'form_cf','resource_cf','base_cfe'}:
+    import shutil
+    if 'object_id' not in params or 'cache_directory' not in config or params.keys() & {'form_cf','resource_cf','base_cfe'}:
         return False
     directory = Path(config['cache_directory'])
     if not (directory/workspace_index.DATABASE).is_file() and not config.get('shared_native_directory'):
         return False
     basis = agent_partial.baseline(config)
-    if not basis:
+    if not basis or (basis.get('git_xml') and not shutil.which('git')):
         return False
-    return basis.get('workspace_layout') == 'sparse' or (
-        'object_id' in params and basis.get('workspace_layout') == 'git')
+    return basis.get('workspace_layout') in ('sparse', 'git')
 
 
 def _selection(data, scan):
@@ -75,15 +74,24 @@ def _files(data, entries):
     return files
 
 
-def _copy_file(source, destination, name, row):
-    raw = frozen_inputs.frozen_bytes(source, name, row)
+def _write_file(destination, name, raw):
     path = destination/name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(raw)
-    return raw
 
 
-def _project(directory, basis, state, data, image, packed, edited, ids, working, scan, addressed):
+def _project_files(source, destination, files):
+    def write(name, raw):
+        _write_file(destination, name, raw)
+
+    if isinstance(source, git_baseline.Tree):
+        source.read_files(files, write)
+    else:
+        for name, row in files.items():
+            write(name, frozen_inputs.frozen_bytes(source, name, row))
+
+
+def _project(directory, basis, state, data, image, packed, edited, ids, working, scan):
     """Issue fresh identities for the temporary generation and its sparse XML."""
     objects = {i:state['objects'][i] for i in ids}
     identity = {key:state[key] for key in ('repository_id','repository_version','root_id','platform')}
@@ -96,21 +104,19 @@ def _project(directory, basis, state, data, image, packed, edited, ids, working,
     xml = folder/'xml'
     files = _files(data, image)
     source = git_baseline.source(Path(basis['manifest_file']).parent, basis)
-    for name, row in files.items():
-        _copy_file(source, xml, name, row)
-        # The verified copy is a regular file, outside the source NTFS junction.
-        files[name] = dict(row)
+    _project_files(source, xml, files)
+    # The verified copies are regular files outside any source NTFS junction.
+    files = {name: dict(row) for name, row in files.items()}
     target = directory/'working'
-    if addressed:
-        # An addressed selection contains only edited files, never implicit removals.
-        for name in set(files)-scan.keys()-{'ConfigDumpInfo.xml'}:
-            if edited.intersection(files[name]['owner_ids']):
-                _copy_file(xml, target, name, files[name])
+    # Omitted files of a selected owner are never implicit removals.
+    for name in set(files)-scan.keys()-{'ConfigDumpInfo.xml'}:
+        if edited.intersection(files[name]['owner_ids']):
+            _write_file(target, name, frozen_inputs.frozen_bytes(xml, name, files[name]))
     if any(name not in files and row['sha256'] != data['files'][name]['sha256']
            for name,row in scan.items()):
         raise ValueError('Edited file is outside the projected record set')
     for name in files.keys() & scan.keys():
-        _copy_file(working, target, name, scan[name])
+        _write_file(target, name, frozen_inputs.frozen_bytes(working, name, scan[name]))
     owners = {i:dict(data['objects'][i], entries=[k for k in data['objects'][i]['entries'] if k in image])
               for i in ids}
     projected = dict(data, files=files, shared_directories={}, objects=owners,
@@ -136,15 +142,10 @@ def prepare(repository, params, config):
     source = cache.Cache(config['cache_directory'])
     with source.locked(), TemporaryDirectory(prefix='crs-indexed-') as scratch:
         basis = agent_partial.baseline(config)
-        addressed = 'object_id' in params
-        if not basis or (basis.get('workspace_layout') != 'sparse'
-                         and not (addressed and basis.get('workspace_layout') == 'git')):
+        if not basis or basis.get('workspace_layout') not in ('sparse','git'):
             raise ValueError('Indexed preparation workspace changed')
-        working = Path(params['directory']).resolve() if addressed else repository_baseline.editable_directory(basis).resolve()
+        working = Path(params['directory']).resolve()
         folder = Path(basis['manifest_file']).parent
-        if working != Path(params['directory']).resolve() or (
-                'baseline_directory' in params and Path(params['baseline_directory']).resolve() != folder/'xml'):
-            raise ValueError('Indexed preparation belongs to another workspace')
         data = partial.lookup(folder,basis)
         if 'cache_index_sha256' not in data:
             raise NotApplicable('Legacy XML coverage does not bind the native index')
@@ -154,24 +155,16 @@ def prepare(repository, params, config):
                 or data.get('cache_index_sha256') != checksum
                 or any(state[k] != basis[k] for k in ('platform','repository_id','root_id','repository_version','cf_sha256'))):
             raise ValueError('XML and native snapshots do not match')
-        if not addressed:
-            marker = (folder/'xml'/partial.MARKER).read_bytes()
-            if (working/partial.MARKER).read_bytes() != marker:
-                raise ValueError('Working marker differs from indexed basis')
         scan = partial.scan(working)
         owners = _selection(data, scan)
-        if addressed and params['object_id'] not in owners:
+        if params['object_id'] not in owners:
             raise NotApplicable('Addressed edit requires a different anchor')
-        if not owners:
-            return dict(baseline_kind='partial',baseline_id=basis['baseline_id'],
-                        has_changes=False,captured=False,committed=False,packet_file=None,
-                        baseline_updated=False,baseline_refresh_required=False,baseline_update_planned=False)
         providers = _providers(data, working, scan, owners)
         image, packed, current = indexed_cf.fetch(repository,source.directory,state,data,owners,providers,
-            shared=config.get('shared_native_directory'), anchor=params.get('object_id'),
-            expected_version=params.get('expected_version'))
+            shared=config.get('shared_native_directory'), anchor=params['object_id'],
+            expected_version=params['expected_version'])
         ids = set(current['snapshots'])
-        directory, target = _project(Path(scratch),basis,state,data,image,packed,owners,ids,working,scan,addressed)
+        directory, target = _project(Path(scratch),basis,state,data,image,packed,owners,ids,working,scan)
         local = dict(config, cache_directory=str(directory))
         projected = dict(directory=str(target), output_directory=params['output_directory'])
         def reader(req):
@@ -191,7 +184,7 @@ def prepare(repository, params, config):
                     return None,records[key]
                 if not partial_cf.context(data,keys,read,read) <= ids:
                     raise ValueError('Compiled edit needs additional native context')
-            if (partial.scan(working) != scan or (not addressed and (working/partial.MARKER).read_bytes() != marker)
+            if (partial.scan(working) != scan
                     or agent_partial.baseline(config) != basis or source.index_checksum(state['generation']) != checksum):
                 raise ValueError('Indexed source or working files changed during preparation')
             # The compiler's verified coverage belongs to the temporary generation.

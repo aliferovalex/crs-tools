@@ -19,7 +19,11 @@ def schedule(cache, pointer, manifest):
     old = baseline.manifest_for(cache, previous)
     if not _transition(old, manifest):
         return
-    record = {k: previous[k] for k in ('baseline_id', 'manifest_sha256')}
+    if 'git_xml' in old and not _payload(cache, old['cache_generation']).exists():
+        if previous.get('pending_cf'):
+            pointer['pending_cf'] = previous['pending_cf']
+        return
+    record = {k: previous[k] for k in ('baseline_id', 'manifest_sha256', 'manifest') if k in previous}
     pointer['pending_cf'] = [*previous.get('pending_cf', []), record]
 
 
@@ -43,13 +47,19 @@ def _checked_file(path, digest):
     return stamp
 
 
-def _check_current(cache, current):
+def _check_current(cache, current, shared=None):
     active = _payload(cache, current['cache_generation'])
     state = cache.load_index()
     if (state['generation'] != current['cache_generation']
             or any(state[k] != current[k] for k in
                    ('repository_id','repository_version','root_id','platform','cf_sha256'))):
         raise ValueError('native_and_xml_differ')
+    if shared and 'git_xml' in current and not active.exists():
+        import shared_native
+        store = shared_native.SharedCache(cache.directory, shared)
+        stamp = native.cf_stamp(store.path)
+        with store.reader(state):
+            return store.path, stamp
     return active, _checked_file(active, current['cf_sha256'])
 
 
@@ -88,7 +98,13 @@ def finish(config, baseline_id):
             if not pointer.get('pending_cf'):
                 return report
             current = baseline.manifest_for(cache, pointer)
-            active, stamp = _check_current(cache, current)
+            protected = baseline.retained_inputs(cache.directory, current)
+            if protected.versions and any(
+                    row['baseline_id'] in protected.baselines or
+                    baseline.manifest_for(cache, row)['repository_version'] in protected.versions
+                    for row in pointer['pending_cf']):
+                raise ValueError('pending_receipt')
+            active, stamp = _check_current(cache, current, config.get('shared_native_directory'))
             while pointer.get('pending_cf'):
                 pending = pointer['pending_cf']
                 if not isinstance(pending, list):

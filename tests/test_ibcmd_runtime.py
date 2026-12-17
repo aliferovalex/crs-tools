@@ -28,14 +28,14 @@ class CompilerVersionTests(unittest.TestCase):
         for output, returncode, message in cases:
             with self.subTest(output=output, returncode=returncode):
                 result = subprocess.CompletedProcess([], returncode, stdout=output)
-                with mock.patch.object(runtime.subprocess, 'run', return_value=result):
+                with mock.patch.object(subprocess, 'run', return_value=result):
                     with self.assertRaisesRegex(ValueError, message):
                         runtime.require(self.exe)
 
     def test_caches_release_info_until_the_executable_is_replaced(self):
         minimum = subprocess.CompletedProcess([], 0, stdout=b'ibcmd-rs 0.9.0\r\n')
         replacement = subprocess.CompletedProcess([], 0, stdout=b'ibcmd-rs 0.10.0+build\n')
-        with mock.patch.object(runtime.subprocess, 'run', side_effect=(minimum, replacement)) as run:
+        with mock.patch.object(subprocess, 'run', side_effect=(minimum, replacement)) as run:
             self.assertEqual(runtime.require(self.exe), (0, 9, 0))
             self.assertEqual(runtime.require(self.exe), (0, 9, 0))
             run.assert_called_once_with([str(self.exe.resolve()), '--version'], capture_output=True, timeout=15)

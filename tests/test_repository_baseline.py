@@ -92,7 +92,7 @@ class PackedBaselinePreparationTests(unittest.TestCase):
                 {name:self.streams[oid][name] for name in names},packed_streams=self.compressed[oid])
         return dict(self.context,snapshots=selected)
 
-    def check_package(self,folder,packet,oid):
+    def check_packet_content(self,folder,packet,oid):
         from commit_artifacts import PacketContentMismatch, validate_packet_metadata
         import repository_metadata
         from test_partial_structure_preparation import packet_objects
@@ -114,12 +114,54 @@ class PackedBaselinePreparationTests(unittest.TestCase):
             validate_packet_metadata(folder,wrong,self.work)
         self.assertEqual(mismatch.exception.details, dict(status='mismatch', object_id=oid,
                                                           field='stream_version', stream=oid+'.0'))
+        return streams
+
+    def check_package(self,folder,packet,oid):
+        streams = self.check_packet_content(folder,packet,oid)
         update=packet['baseline_update']
         saved=self.cache.directory/'pending'/update['receipt_id']/'receipt.json'
         receipt=json.loads(saved.read_text(encoding='utf-8'))
         expected=receipt['expected_objects'][oid]
         self.assertEqual(expected['externals'],{name:row['version'] for name,row in streams.items()})
         self.assertEqual(expected['local'],next(row['local'] for row in packet['descriptions'] if row['id']==oid))
+
+    def test_one_off_cli_without_git_preserves_revision6_and_skips_workspace_receipt(self):
+        import agent_cli
+        import commit_artifacts
+        from test_module_commit import long_module_text
+
+        full = self.basis(False)
+        source = self.work/'original'
+        shutil.copytree(full['baseline_directory'],source)
+        dump = E.Element(export.D+'ConfigDumpInfo',format='Hierarchical')
+        versions = E.SubElement(dump,export.D+'ConfigVersions')
+        for key,value in export.source_versions(self.objects).items():
+            E.SubElement(versions,export.D+'Metadata',id=key,configVersion=value)
+        E.ElementTree(dump).write(source/'ConfigDumpInfo.xml',encoding='utf-8')
+        edited = self.work/'edited'
+        shutil.copytree(source,edited)
+        module = next((edited/'Catalogs').glob('*/Ext/ObjectModule.bsl'))
+        module.write_bytes(long_module_text().encode('utf-8'))
+        output = self.work/'one-off'
+        params = dict(directory=str(edited),baseline_directory=str(source),output_directory=str(output))
+        req = agent_cli.validate(dict(schema=1,action='changes.prepare',profile='fixture',params=params))
+        cfg = dict(platform=self.context['platform'],username='test',password_env='LOCAL_TEST',repository='fixture',
+                   limits={},ibcmd=self.compiler,python=sys.executable,url='tcp://localhost:1542/fixture')
+        repository = mock.Mock(work=self.work)
+        repository.session.alias = 'fixture'
+        with mock.patch.dict(os.environ,PATH=str(self.work),LOCAL_TEST=''), \
+                mock.patch('repository_connection.RepositorySession.authenticate'), \
+                mock.patch('repository_objects.RepositoryObjects',return_value=repository), \
+                mock.patch.object(repository_cache,'refresh',return_value=(self.cache,self.state,dict(self.context))):
+            self.assertIsNone(shutil.which('git'))
+            result = agent_cli.run_configured(req,cfg)
+        self.assertTrue(result['has_changes'])
+        self.assertFalse(result['committed'])
+        artifact = commit_artifacts.artifact(output)
+        self.assertFalse(artifact.get('baseline_update'))
+        self.check_packet_content(output,artifact['packet'],self.catalog)
+        self.assertFalse((self.cache.directory/'pending').exists())
+        self.assertEqual(module.read_bytes(),long_module_text().encode('utf-8'))
 
     def test_revision6_packets_from_complete_partial_and_structural_xml(self):
         import agent_partial
@@ -235,9 +277,11 @@ class BaselineTests(unittest.TestCase):
         git = Git(self.work/'xml.git', 'storage/test')
         settings = dict(git_directory=str(git.directory), environment='test')
         result = self.initialize(workspace_layout='git', working_directory=None, git_export=settings)
-        folder = Path(result['manifest_file']).parent
-        self.assertFalse((folder/'xml').exists())
-        self.assertEqual(baseline.read(self.cache), result)
+        self.assertNotIn('manifest_file', result)
+        self.assertEqual(baseline.header(self.cache), result)
+        folder = self.cache/'baselines'/result['baseline_id']
+        self.assertFalse(folder.exists())
+        self.assertEqual(baseline.read(self.cache), baseline.locate(self.cache, result))
         files, _ = rlm_workspace._inventory(folder, result)
         source = snapshot.component(profile='main', endpoint='tcp://localhost:1542/example', number=1,
                                     binding=result, directory=git_baseline.Source(result),
@@ -247,6 +291,7 @@ class BaselineTests(unittest.TestCase):
         git_baseline.pin(self.cache, baseline.header(self.cache), git, 'test', commit, row)
         pinned = baseline.read(self.cache)
         self.assertEqual(pinned['git_xml']['commit'], commit)
+        self.assertFalse(folder.exists())
         self.assertEqual(git_baseline.Source(pinned).blob('Configuration.xml'),
                          (self.fixture/'baseline/Configuration.xml').read_bytes())
         with self.assertRaisesRegex(ValueError, 'modified'):

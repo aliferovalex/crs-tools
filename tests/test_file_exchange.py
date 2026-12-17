@@ -16,6 +16,7 @@ from unittest import mock
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
 import external_data
+import native_storage_file
 import file_exchange as exchange
 import native_metadata as s
 from native_storage_file import FileStorage,write
@@ -112,6 +113,42 @@ class FileExchangeTests(unittest.TestCase):
         for policy in (dict(message_bytes=10),dict(storage_bytes=10),dict(record_bytes=10)):
             with limits.scope(policy),self.assertRaises(ValueError):exchange.extract_version(self.xml,self.output)
             self.assertFalse(self.output.exists())
+
+    @unittest.skipUnless(os.name=='nt','Windows file sharing')
+    def test_release_local_reader_without_rebuilding_or_replacing_destination(self):
+        for competing in (False,True):
+            source=self.work/('staged-'+str(competing))
+            target=self.work/('packet-'+str(competing))
+            source.write_bytes(self.binary)
+            with self.subTest(competing=competing),source.open('rb') as reader:
+                def release(delay):
+                    self.assertGreater(delay,0)
+                    reader.close()
+                    if competing:target.write_bytes(b'other')
+                with mock.patch.object(native_storage_file,'sleep',side_effect=release) as wait:
+                    if competing:
+                        with self.assertRaises(FileExistsError):native_storage_file.publish_new(source,target)
+                        self.assertEqual(source.read_bytes(),self.binary)
+                        self.assertEqual(target.read_bytes(),b'other')
+                    else:
+                        native_storage_file.publish_new(source,target)
+                        self.assertEqual(target.read_bytes(),self.binary)
+                        self.assertFalse(source.exists())
+                    wait.assert_called_once()
+
+    @unittest.skipUnless(os.name=='nt','Windows file sharing')
+    def test_local_publication_is_bounded_and_other_errors_are_immediate(self):
+        for code in (5,32):
+            error=PermissionError('blocked')
+            error.winerror=code
+            with self.subTest(code=code),mock.patch.object(native_storage_file,'sleep') as wait, \
+                    mock.patch.object(os,'rename',side_effect=error) as rename:
+                with self.assertRaises(PermissionError) as failure:
+                    native_storage_file.publish_new(self.xml,self.output)
+                self.assertIs(failure.exception,error)
+                self.assertEqual(rename.call_count,wait.call_count+1)
+                self.assertEqual(wait.call_count,4 if code==32 else 0)
+                self.assertLess(sum(c.args[0] for c in wait.call_args_list),1)
 
     def test_existing_files_are_never_overwritten_or_removed(self):
         self.xml.write_bytes(self.xml_bytes());self.output.write_bytes(b'')

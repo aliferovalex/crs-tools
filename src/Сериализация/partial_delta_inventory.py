@@ -19,43 +19,56 @@ def prior_records(data):
             for oid, row in data['objects'].items()}
 
 
-def candidates(data, old_cf, state, previous):
-    """The index only adds candidates. Version changes are always checked independently."""
+def prior_index(data, old_cf, previous):
     entries = data['entries']
-    current = state['entries']
-    shared = entries.keys() & current.keys()
-    versions = native.record_versions(state['objects'])
-    changed = {k for k in shared if entries[k]['version'] != versions.get(k)}
     index = old_cf.with_name('repository-state.json')
     if not index.is_file():
         if data.get('cache_index_sha256'):
             raise ValueError('Frozen CF index is missing')
         # Legacy imports without a saved index must compare all common records.
-        return shared - {'versions'}
+        return None
     raw = index.read_bytes()
     if data.get('cache_index_sha256') and native.digest(raw) != data['cache_index_sha256']:
         raise ValueError('Frozen CF index was modified')
     prior = workspace_index.decode(index,raw)
     if 'entries' not in prior:
-        return shared - {'versions'}
+        return None
     if (prior['generation'] != data['cache_generation'] or prior['entries'].keys() != entries.keys()
             or any(prior[k] != data[k] for k in ('cf_sha256','repository_version','repository_id','root_id'))
             or prior['objects'].keys() != previous.keys()
             or any(any(prior['objects'][oid][k] != v for k,v in obj.items()) for oid,obj in previous.items())):
         raise ValueError('Previous CF index does not match coverage')
-    return (changed | {k for k in shared if prior['entries'][k] != current[k]}) - {'versions'}
+    return prior
 
 
-def owners(previous, current, root):
+def candidates(data, old_cf, state, previous, prior=None):
+    """The index only adds candidates. Version changes are always checked independently."""
+    entries = data['entries']
+    current = state['entries']
+    shared = entries.keys() & current.keys()
+    prior = prior or prior_index(data, old_cf, previous)
+    if not prior:
+        return shared - {'versions'}
+    versions = native.record_versions(state['objects'])
+    return {k for k in shared - {'versions'} if entries[k]['version'] != versions.get(k)
+            or prior['entries'][k] != current[k]}
+
+
+def owners(previous, current, root, entries):
     """Only whole object trees may enter or leave. Surviving streams keep their owner."""
     shared = previous.keys() & current.keys()
     if root not in shared:
         raise ValueError('Missing configuration root')
     for oid in shared:
         before, after = previous[oid], current[oid]
-        if (before['class_id'] != after['class_id'] or before['parent_id'] != after['parent_id']
-                or before['externals'].keys() != after['externals'].keys()):
-            raise ValueError('Changed ownership or stream membership: ' + oid)
+        if before['class_id'] != after['class_id'] or before['parent_id'] != after['parent_id']:
+            raise ValueError('Changed object ownership or class: ' + oid)
+    # A new or removed stream has only one producer. A surviving stream cannot move,
+    # including between two objects which are themselves added and removed.
+    for oid, obj in current.items():
+        for key in obj['externals']:
+            if key in entries and entries[key]['owner_id'] != oid:
+                raise ValueError('Changed stream ownership: ' + key)
     parents = set()
     for objects in (previous, current):
         for oid in objects.keys() - shared:
@@ -174,8 +187,9 @@ def update_dump(original, incoming, added, removed):
     return ET.tostring(root, encoding='utf-8', xml_declaration=True)
 
 
-def merge(data, target, added, removed, deleted_files):
+def merge(data, target, added, removed, deleted_files, current):
     objects = data['objects']
+    affected = {data['entries'][k]['owner_id'] for k in removed}
     for k in removed:
         data['entries'].pop(k)
         objects.pop(k,None)
@@ -184,11 +198,18 @@ def merge(data, target, added, removed, deleted_files):
     for k in added:
         row = target['entries'][k]
         data['entries'][k] = row
-        if k == row['owner_id']:
-            objects[k] = target['objects'][k]
+        oid = row['owner_id']
+        if oid not in added and (not objects[oid]['definition']
+                or target['objects'][oid]['definition'] != objects[oid]['definition']):
+            raise ValueError('New stream lacks a verified owner: ' + k)
+        affected.add(oid)
         for name in row['outputs']:
             if name in data['files'] or name in deleted_files:
                 raise ValueError('Incoming file shadows an existing path: ' + name)
             data['files'][name] = target['files'][name]
+    for oid in affected & current.keys():
+        # The compiler fragment may omit unchanged siblings. Use the complete inventory.
+        definition = (target['objects'] if oid in added else objects)[oid]['definition']
+        objects[oid] = partial.covered_object(oid, current[oid], data['entries'], definition)
     counts = Counter(row['status'] for row in data['entries'].values())
     data['counts'] = {k: counts[k] for k in data['counts']}

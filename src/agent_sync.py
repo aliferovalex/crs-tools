@@ -2,6 +2,7 @@
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from workspace_timing import stage as timed
 
 import environment_snapshot as snapshot
 import environment_resume
@@ -67,12 +68,15 @@ def preview(config, probe, error_type):
 
 
 def synchronize(config, params, probe, export, error_type, *, prepare_main=None):
-    plan = checked_plan(config, params, probe, error_type)
+    with timed('preview'):
+        plan = checked_plan(config, params, probe, error_type)
     if params.get('dry_run', True) is not False:
         return plan
     if prepare_main:
-        config = dict(config, required_baseline=prepare_main(plan['components'][0]))
-    return publish_plan(config, plan, probe, export, error_type)
+        with timed('baseline'):
+            config = dict(config, required_baseline=prepare_main(plan['components'][0]))
+    with timed('git.publish'):
+        return publish_plan(config, plan, probe, export, error_type)
 
 
 def checked_plan(config, params, probe, error_type):
@@ -91,15 +95,17 @@ def checked_plan(config, params, probe, error_type):
 
 def _export_component(config, exports, row, old, export, error_type):
     path = row['path']
-    target = dict(row, prior=old) if path == 'src/cf' and old else row
+    target = dict(row, prior=old) if old else row
     try:
         with TemporaryDirectory(prefix='crs-sync-') as temp:
-            source, proof = export(target, Path(temp))
+            with timed('export.' + path):
+                source, proof = export(target, Path(temp))
             stage = snapshot.import_tree
             if path == 'src/cf' and config.get('source_directory'):
                 import environment_sources
                 stage = environment_sources.delta_stage(old, source)
-            return exports.save(row, source, proof, old, stage), proof
+            with timed('git.import.' + path):
+                return exports.save(row, source, proof, old, stage), proof
     except error_type as exc:
         raise error_type(exc.code, path + ': ' + str(exc)) from exc
     except ValueError as exc:
@@ -119,7 +125,8 @@ def publish_plan(config, plan, probe, export, error_type):
 
     def recheck():
         for row in plan['components']:
-            live = probe(row['profile'], row)
+            with timed('heads.recheck'):
+                live = probe(row['profile'], row)
             if any(row[key] != live[key] for key in ('repository_id', 'repository_version', 'number')):
                 raise error_type('workspace_conflict', 'Source changed during export: ' + row['path'])
 
@@ -141,13 +148,17 @@ def publish_plan(config, plan, probe, export, error_type):
         meta = source[0]
         row.update(files=meta['files'], coverage=meta['coverage'])
         sources.append(source)
-    commit = snapshot.publish(git, plan['environment'], sources, expected=expected, recheck=recheck)
+    evidence = (pin or {}).get('git_xml', {}).get('removal_sha256')
+    commit = snapshot.publish(git, plan['environment'], sources, expected=expected, recheck=recheck,
+                              removal_sha256=evidence)
     exports.finish()
     return dict(plan, dry_run=False, previous_commit=expected, commit=commit, changed=expected != commit,
                 resumed_components=resumed)
 
 
 def finish_workspace(config, result, baseline_id, ready):
+    # The per-run RLM proofs have no consumers beyond source publication.
+    config.pop('role_projections', None)
     deferred = dict(status='deferred', reason='workspace_not_ready', removed=0)
     if config.get('auto_remove_previous_cf'):
         import cf_retention
@@ -156,31 +167,43 @@ def finish_workspace(config, result, baseline_id, ready):
     if config.get('xml_compact_interval'):
         import xml_retention
         result['xml_cleanup'] = xml_retention.finish(config, baseline_id) if ready else deferred
+    if config.get('shared_native_directory') and config.get('environment_sync', {}).get('source_directory'):
+        import generation_retention
+        completed = ready and all(result.get(key, {}).get('status') != 'deferred'
+                                  for key in ('cf_cleanup', 'xml_cleanup'))
+        result['generation_cleanup'] = (generation_retention.finish(config, baseline_id) if completed
+                                        else dict(deferred, bytes_removed=0, released_snapshots=0))
 
 
 def _sync_baseline(main, target, initialize):
     """Direct sync can reuse a matching active generation without reading the CF."""
     import repository_baseline
     import repository_cache
+    import shared_native
     cache = Path(main['cache_directory'])
     if not (cache / 'baseline.json').is_file():
         return initialize(dict(allow_partial=True))
     prior = repository_baseline.header(cache)
+    if prior.get('working_directory'):
+        raise repository_baseline.WorkspaceBindingError('Migrate the editable workspace with workspace.init before synchronization')
     if (target['action'] == 'reuse' and prior['platform'] == main['platform']
             and all(prior[k] == target[k] for k in ('repository_id', 'repository_version'))):
         generation = prior['cache_generation']
         if (repository_cache.Cache(cache).index_checksum(generation)
-                and (cache/'generations'/generation/'base.cf').is_file()):
+                and shared_native.available(cache, generation, main.get('shared_native_directory'))):
             return prior
     options = dict(allow_partial=prior.get('kind') == 'partial')
-    if prior.get('working_directory'):
-        options['directory'] = prior['working_directory']
     return initialize(options)
+
+
+def designer_available(settings):
+    return bool(settings.get('designer')) and Path(settings['designer']).is_file()
 
 
 def run(config, params, resolve, dispatch, error_type, *, main=None, init_request=None):
     """One checked plan, from component heads through projection and retention."""
     import environment_sources
+    import repository_baseline
     import resource_limits
 
     managed = bool(config.get('source_directory')) and params.get('dry_run', True) is False
@@ -193,8 +216,9 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
         else:
             settings = resolve(name, 'connect')
             if target:
-                if not settings.get('designer') or not Path(settings['designer']).is_file():
+                if not designer_available(settings):
                     raise error_type('configuration_error', 'CFE sync requires runtime.designer')
+                settings = dict(settings, git_directory=config['git_directory'])
                 settings.setdefault('compiler_timeout_seconds', 420)
         with resource_limits.scope(settings['limits']):
             return dispatch(dict(action='workspace.sync', profile=name, params=args), settings)
@@ -222,11 +246,13 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
     stage = 'preview'
     try:
         if managed:
-            main = main or resolve(profile, 'workspace.init')
+            main = dict(main or resolve(profile, 'workspace.init'), role_projections={})
             environment_sources.validate(config, main)
         linked = managed and main.get('environment_sync', {}).get('environment') == config['environment']
         result = synchronize(config, params, probe, export, error_type,
                              prepare_main=prepare_main if init_request is not None or linked else None)
+    except repository_baseline.WorkspaceBindingError as exc:
+        raise error_type('workspace_conflict', str(exc)) from exc
     except (ValueError, KeyError, TypeError, OSError) as exc:
         error = exc if isinstance(exc, error_type) else error_type(
             'workspace_conflict', 'Cannot verify the workspace at stage ' + stage)
@@ -239,7 +265,8 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
     if managed and result['ready']:
         try:
             pinned = dict(config, required_baseline=baseline) if baseline else config
-            result['sources'] = environment_sources.refresh(pinned, main, result)
+            with timed('sources'):
+                result['sources'] = environment_sources.refresh(pinned, main, result)
             result['status'] = 'ready'
         except (ValueError, KeyError, TypeError, OSError) as exc:
             failed = 'rlm' if result.get('rlm', {}).get('status') == 'failed' else 'sources'
@@ -266,5 +293,6 @@ def finish_initialization(main, baseline):
         else:
             baseline['rlm'] = dict(status='skipped', reason='environment_sync_failed')
         ready = ready and baseline['rlm']['status'] == 'ready'
-    finish_workspace(main, baseline, baseline.get('baseline_id'), ready)
+    with timed('cleanup'):
+        finish_workspace(main, baseline, baseline.get('baseline_id'), ready)
     return baseline

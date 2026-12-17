@@ -509,6 +509,40 @@ class BackendTests(unittest.TestCase):
                     with self.assertRaisesRegex(backend.ExportMismatch, 'changed native records'):
                         backend.retained_asset_targets(target, projected, indexed, delta)
 
+    def test_form_inputs_use_remaining_edits_and_preserve_explicit_module_clearing(self):
+        layout = 'CommonForms/Form/Ext/Form.xml'
+        module = 'CommonForms/Form/Ext/Form/Module.bsl'
+        supplied = {layout: b'layout'}
+        paths = {'owner.0': layout}
+        both = {module, layout}
+        edits = {'owner.0': ('--form-xml', layout)}
+        modules, sources, companions, covered = backend._staged_forms(paths, edits, both, supplied)
+        self.assertEqual(modules, {})
+        self.assertEqual(sources, {'owner.0': dict(owner_id='owner', paths=(layout,))})
+        self.assertEqual(companions, {'owner.0': (module, b'')})
+        self.assertEqual(covered, both)
+        self.assertEqual(backend._staged_forms(paths, {}, {module}, supplied),
+                         (companions, {}, {}, {module}))
+        self.assertEqual(backend._staged_forms(paths, {}, set(), supplied), ({}, {}, {}, set()))
+
+    def test_partial_versions_exclude_deleted_and_require_each_updated_record(self):
+        import partial_structure_compilation as partial
+        import repository_cache
+        original, compiled = str(uuid.uuid4()), str(uuid.uuid4())
+        before = dict.fromkeys(('keep', 'retire', 'versions', ''), original)
+        updates = {'added': b'data'}
+        with self.assertRaisesRegex(ValueError, 'retains compiled'):
+            partial._apply_versions(updates, before, {}, {'added'})
+        with self.assertRaisesRegex(ValueError, 'omitted record version'):
+            partial._apply_versions(updates, before, {}, {'retire'})
+        self.assertNotIn('versions', updates)
+        result = partial._apply_versions(updates, before, {'added': compiled}, {'retire'})
+        expected = {'': original, 'added': compiled, 'keep': original, 'versions': original}
+        self.assertEqual(result, expected)
+        self.assertEqual(repository_cache.versions(updates['versions']), expected)
+        self.assertEqual(updates['versions'], s.text_bytes([[s.atom(1), s.atom(4)] + [
+            atom for key, value in expected.items() for atom in (s.atom(key, True), s.atom(value))]]))
+
     def test_reassembled_cf_retains_source_versions_and_matches_final_record_inventory(self):
         import repository_cache
 

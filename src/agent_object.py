@@ -128,6 +128,7 @@ def _prepare(params,config,reader,checker,packet_output,*,restored_from=None,res
         if root.tag=='{'+xml_namespaces.MD+'}MetaDataObject':
             metadata_count+=1
         documents[name]=(text,root,scopes)
+    removed_modules=config.get('workspace_modules')
     compiled_inputs=params.keys()&{'form_cf','resource_cf'}
     form_files=native_streams.managed_form_files(snapshot,allow_module_only=not compiled_inputs)
     template_files=native_streams.template_files(snapshot)
@@ -136,7 +137,7 @@ def _prepare(params,config,reader,checker,packet_output,*,restored_from=None,res
     source_probe=None
     scoped_form_files=False
     scoped_resource=None
-    if not (compiled_inputs or restored_from) and (form_files or template_files or xdto_files):
+    if not (compiled_inputs or restored_from or removed_modules) and (form_files or template_files or xdto_files):
         oid=params['object_id']
         source_probe=reader(dict(snapshot_ids=[oid],streams=[],include_context=False))
         packed=native_metadata.decode_storage(source_probe['snapshots'][oid])
@@ -151,7 +152,7 @@ def _prepare(params,config,reader,checker,packet_output,*,restored_from=None,res
 
             (_,_,body,_),=external_data.iter_native(packed,{oid},partial_externals=True)
             scoped_resource=object_xml_changes.adopted_resource_codec(kind,oid,native_metadata.inflate(body))
-    lifecycle=not (donor_input or scoped_resource) and (bool(metadata_count or compiled_inputs) or ROOT_RESOURCE_PLAN in snapshot or ROOT_COLLECTION_PLAN in snapshot or bool(root_resource_inputs(snapshot))
+    lifecycle=bool(removed_modules) or not (donor_input or scoped_resource) and (bool(metadata_count or compiled_inputs) or ROOT_RESOURCE_PLAN in snapshot or ROOT_COLLECTION_PLAN in snapshot or bool(root_resource_inputs(snapshot))
                or (not scoped_form_files and (native_streams.standalone_module_group(snapshot)
                    or any(native_streams.standalone_input(name) for name in snapshot))))
     names=set()
@@ -170,7 +171,7 @@ def _prepare(params,config,reader,checker,packet_output,*,restored_from=None,res
     # coherent graph and lazy addressed source reads instead of inheriting
     # that transport selection limit as a compiler/preparation restriction.
     compact_additions = None
-    if ROOT_COLLECTION_PLAN in snapshot and not (compiled_inputs or restored_from):
+    if ROOT_COLLECTION_PLAN in snapshot and not (compiled_inputs or restored_from or removed_modules):
         import root_append
 
         compact_additions = root_append.candidate(directory/ROOT_COLLECTION_PLAN, documents, snapshot)
@@ -216,6 +217,7 @@ def _prepare(params,config,reader,checker,packet_output,*,restored_from=None,res
         directory=str(directory),platform=config['platform'],executable=config['ibcmd'],
         compiler_timeout_seconds=config.get('compiler_timeout_seconds'),packet_output=packet_output)
     options.update((field,params[field]) for field in compiled_inputs)
+    if removed_modules:options['_reviewed_module_sources']=removed_modules
     if scoped_donor:options['_scoped_form_donor']=True
     if restored_from is not None:
         options['_historical_resource_removals']=restore_stream_proofs(restored_from,'resource_removals')

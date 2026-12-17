@@ -688,8 +688,20 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         tree[0].find(Q+'Properties/'+Q+'DataLockControlMode').text='AutomaticAndManaged'
         legacy=xml_namespaces.render(tree,text,scopes).encode()
         (partial.working/path).write_bytes(legacy)
-        prepared,_=partial.prepare(compiler='ibcmd-bootstrap-metadata')
-        native_collections.verify_external_functions(packet_objects(prepared)[oid][1],oid,members,expected)
+        prepared,compiled=partial.prepare(compiler='ibcmd-bootstrap-metadata')
+        legacy_sent=packet_objects(prepared)
+        self.assertEqual(native.metadata_relations(legacy_sent[oid][0][0][14]),
+                         native.metadata_relations(partial_sent[oid][0][0][14]))
+        self.assertEqual(compiled['verified_return_types'],{oid:{identity:'cfg:CatalogRef.'+name}})
+        native_collections.verify_external_functions(legacy_sent[oid][1],oid,members,expected)
+
+        import partial_preparation, repository_cache
+        review_file=Path(compiled['review_file'])
+        review=json.loads(review_file.read_bytes())
+        review['verified_return_types'][oid][identity]='cfg:CatalogObject.'+name
+        review_file.write_text(json.dumps(review),encoding='utf-8')
+        with self.assertRaisesRegex(ValueError,'return type differs from its verified provider'):
+            partial_preparation.prepare(partial.preparation_request(review_file,repository_cache.digest(review_file.read_bytes())))
 
         complete=CompleteStandaloneTests()
         complete.objects=deepcopy(life.case.objects)
@@ -739,11 +751,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         proof = review['compilation_context']['external_source_functions'][oid]
         self.assertEqual(proof['count'], len(features))
         self.assertEqual(proof['sha256'], repository_cache.digest(original.encode('utf-8')))
-        request = dict(cache_directory=str(partial.cache.directory), compilation_directory=str(review_file.parent),
-                       repository_id=partial.state['repository_id'], repository='fixture', platform=partial.state['platform'],
-                       repository_version=partial.state['repository_version'], repository_version_after=partial.state['repository_version'],
-                       context=partial.ctx, snapshots=partial.snapshots)
-
+        request = partial.preparation_request(review_file,review_hash)
         changed_review = deepcopy(review)
         changed_review['compilation_context']['external_source_functions'][oid]['sha256'] = '0' * 64
         review_file.write_text(json.dumps(changed_review, ensure_ascii=False), encoding='utf-8')
@@ -813,11 +821,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                     review['compilation_context']['external_source_functions'][oid]):
             row['sha256'] = '0' * 64
         review_file.write_text(json.dumps(review), encoding='utf-8')
-        request = dict(cache_directory=str(partial.cache.directory), compilation_directory=str(review_file.parent),
-                       review_sha256=repository_cache.digest(review_file.read_bytes()),
-                       repository_id=partial.state['repository_id'], repository='fixture', platform=partial.state['platform'],
-                       repository_version=partial.state['repository_version'], repository_version_after=partial.state['repository_version'],
-                       context=partial.ctx, snapshots=partial.snapshots)
+        request = partial.preparation_request(review_file,repository_cache.digest(review_file.read_bytes()))
         with self.assertRaisesRegex(ValueError, 'function block differs from its verified source bytes'):
             partial_preparation.prepare(request)
 
@@ -4036,11 +4040,16 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                 if owned:
                     dto,compiled = partial.prepare(compiler='ibcmd-bootstrap-form')
                 else:
+                    control,_ = partial.prepare(compiler='ibcmd-bootstrap-form')
                     prepared,reads,packet = partial.agent_prepare()
                     compiled = prepared['plan']
                     encoded = base64.b64encode(Path(prepared['packet_file']).read_bytes()).decode()
                     dto = dict(data=encoded,changed_ids=packet['packet']['changed_ids'])
                     self.assertIn(table,reads['snapshot_ids'])
+                    reference,actual = (packet_objects(value)[form] for value in (control,dto))
+                    self.assertEqual(reference[1:],actual[1:])
+                    self.assertEqual(native.metadata_relations(reference[0][0][14]),
+                                     native.metadata_relations(actual[0][0][14]))
                 self.assertIn(table,compiled['compilation_context']['external_type_owners'])
                 self.verify_external_type_packet(dto,form,{table:type_id})
 

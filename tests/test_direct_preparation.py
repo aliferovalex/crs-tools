@@ -4,6 +4,7 @@ from unittest import TestCase, mock
 
 from test_commit_executor import ITEM, NEW, PARENT, REPO, USER
 import direct_preparation
+import repository_user_rpc
 import preparation_journal
 
 
@@ -27,7 +28,7 @@ class DirectPreparationTests(TestCase):
         patches = (
             mock.patch.object(preparation_journal, 'process_identity', return_value=self.owner),
             mock.patch.object(preparation_journal.repository_cache.Cache, 'load', return_value=(state, {}, None)),
-            mock.patch.object(direct_preparation, '_user', return_value=(USER, 3)),
+            mock.patch.object(repository_user_rpc, 'current_user', return_value=(USER, 3)),
         )
         for patch in patches:
             patch.start()

@@ -257,10 +257,7 @@ def recover_modules(compiler, work, before, read_compiled, paths, baseline, targ
 
 def fragment(name, raw, version):
     values = {'': str(uuid.uuid4()), name: version or str(uuid.uuid4()), 'versions': str(uuid.uuid4())}
-    atoms = [s.atom(1), s.atom(len(values))]
-    for key, value in sorted(values.items()):
-        atoms.extend([s.atom(key, True), s.atom(value)])
-    return {name: raw, 'versions': s.text_bytes([atoms])}
+    return {name: raw, 'versions': repository_cache.version_bytes(values)}
 
 
 def verify_fragment_inventory(before, after, name):

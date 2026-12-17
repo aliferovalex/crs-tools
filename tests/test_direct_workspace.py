@@ -32,7 +32,9 @@ class DirectWorkspaceTests(unittest.TestCase):
         params = dict(directory=str(self.case.work / 'workspace'), allow_partial=True)
         existing = dict(baseline_id='previous', reused=True)
         with mock.patch.object(direct_workspace.repository_baseline, 'reuse_current', return_value=existing) as reuse,              mock.patch.object(direct_workspace.repository_cache, 'refresh') as refresh:
-            current = direct_workspace.initialize(repository, params, self.settings)
+            with self.assertRaisesRegex(ValueError, 'use_git'):
+                direct_workspace.initialize(repository, params, self.settings)
+            current = direct_workspace.initialize(repository, params, dict(self.settings, use_git=True))
         refresh.assert_not_called()
         repository.check_version.assert_called_once_with(OLD)
         self.assertEqual(reuse.call_args.kwargs, dict(allow_partial=True, repository_version=OLD,
@@ -83,6 +85,20 @@ class DirectWorkspaceTests(unittest.TestCase):
         update.assert_called_once_with(dict(receipt, generation=state['generation']),
                                        packet_sha256=resource_limits.file_digest(path), require_dump_info=True)
         self.assertFalse(repository.mock_calls)
+
+    def test_explicit_export_without_git_keeps_capture_checks_and_ignores_old_folder(self):
+        repository = mock.Mock()
+        params = dict(directory='working', baseline_directory='original', require_cached_basis=True)
+        binding = dict(repository_version=OLD)
+        with mock.patch('direct_workspace.refresh_settings',return_value=(None,{},binding)) as refresh, \
+                mock.patch('direct_workspace.configuration_export.plan',return_value=dict(xml_paths=[])), \
+                mock.patch('direct_workspace.read_basis',side_effect=AssertionError('legacy folder')):
+            result = direct_workspace.prepare_configuration(repository,params,self.settings)
+            self.assertFalse(result['has_changes'])
+            repository.check_version.assert_called_once_with(OLD)
+            with self.assertRaisesRegex(ValueError,'Без Git'):
+                direct_workspace.prepare_configuration(repository,dict(params,baseline_directory=None),self.settings)
+            refresh.assert_called_once()
 
     def test_full_noop_validates_live_version_without_compiling(self):
         repository = mock.Mock()

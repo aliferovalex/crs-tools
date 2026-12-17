@@ -10,7 +10,6 @@ import zlib
 
 from test_partial_inline import tabular_section
 import test_configuration_commit as complete_tests
-from test_exchange_plan_tabular import EXTENDED_COMPILER
 from test_module_commit import native_module
 from test_repository_cache import context, snapshot
 
@@ -38,13 +37,12 @@ def captured_sample():
     return next(row for row in cases if row['kind'] == KIND and row['phase'] == 'default')
 
 
-@unittest.skipUnless(EXTENDED_COMPILER, 'Select an ibcmd-rs build with ChartOfAccounts tabular export')
+@unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Select an ibcmd-rs build with ChartOfAccounts tabular export')
 class CompleteChartMetadataOverlayTests(unittest.TestCase):
     def setUp(self):
         self.model = model = complete_tests.CompleteStandaloneTests()
         self.addCleanup(model.doCleanups)
-        with mock.patch.dict(os.environ, CRS_IBCMD_TEST_EXE=EXTENDED_COMPILER):
-            model.setUp()
+        model.setUp()
         sample = captured_sample()
         raw = sample['xml']
         tree, scopes = xml_namespaces.parse(raw)

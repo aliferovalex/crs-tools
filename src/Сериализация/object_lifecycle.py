@@ -475,6 +475,25 @@ def resource_declarations(context,definitions,snapshot,platform):
     return {oid:records[oid] for oid in sorted(selected)}
 
 
+def reviewed_module_plan(context, reviewed):
+    """Convert Git deletions to the same pinned stream versions as an explicit plan."""
+    import module_commit
+    import object_commit
+
+    bindings = object_commit.bind_module_paths(context, reviewed, context.request['platform'], require_selected=False)
+    versions = {}
+    for path, (owner, key, embedded) in bindings.items():
+        if embedded or key not in context.rows[owner]['externals']:
+            raise ValueError('Missing standalone module registration: '+path)
+        versions[path] = context.rows[owner]['externals'][key]
+    streams = context.read(key for _, key, _ in bindings.values())
+    for path, (_, key, _) in bindings.items():
+        source = module_commit.source_text(streams[key]).encode('utf-8')
+        if not xml_compare.file_equal(path, source, reviewed[path]):
+            raise ValueError('Reviewed module differs from native source: '+path)
+    return dict(schema=1,remove=versions)
+
+
 def prepare(request,*,fetcher=None):
     import external_native_donor
     import object_commit
@@ -507,6 +526,16 @@ def prepare(request,*,fetcher=None):
         # Verify the caller's selected expected version and descriptor against
         # the actual snapshot, even when none of its old streams are needed.
         object_commit.source(dict(request,sources=context.sources()),complete=False)
+        if reviewed := request.get('_reviewed_module_sources'):
+            if historical_removals or control in snapshot:
+                raise ValueError('Conflicting module removal instructions')
+            plan=reviewed_module_plan(context,reviewed)
+            working=work/'reviewed-modules'
+            working.mkdir()
+            partial.copy_files(input_directory,working,snapshot)
+            partial.json_file(working/control,plan)
+            input_directory=working
+            working_snapshot=snapshot=partial.scan(working)
         if not historical_removals:
             raw,removals=partial_resource_files.resource_removal_requests(snapshot,working)
             if (oid!=context.root and donor is None and resource_donor is None

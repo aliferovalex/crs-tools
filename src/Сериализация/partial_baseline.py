@@ -171,6 +171,14 @@ def check_dump_versions(actual, wanted, permitted=()):
     check_versions(actual,wanted,permitted,error='Partial export versions differ from native cache')
 
 
+def covered_object(oid, record, entries, definition):
+    names = [oid] + sorted(record['externals'])
+    complete = definition and all(entries[n]['status']=='supported' and entries[n]['outputs'] for n in names)
+    return dict(class_id=record['class_id'], parent_id=record['parent_id'], local_version=record['local'],
+                entries=names, definition=definition,
+                representation='exported' if complete else 'partial' if definition else 'unavailable')
+
+
 def coverage(state,cf,xml,report,*,index_file=None):
     """Bind the complete storage report, XML version map and native cache."""
     if (not isinstance(report,dict) or report.get('schema_version')!=1
@@ -271,12 +279,8 @@ def coverage(state,cf,xml,report,*,index_file=None):
         parsed.update(pool.map(definition,batch))
     objects={}
     for oid,record in state['objects'].items():
-        names=[oid]+sorted(record['externals']);definitions=parsed[oid]
-        complete=bool(definitions) and all(entries[n]['status']=='supported' and entries[n]['outputs'] for n in names)
-        objects[oid]=dict(class_id=record['class_id'],parent_id=record['parent_id'],
-                          local_version=record['local'],entries=names,
-                          representation='exported' if complete else 'partial' if definitions else 'unavailable',
-                          definition=definitions[0] if definitions else None)
+        definitions = parsed[oid]
+        objects[oid] = covered_object(oid, record, entries, definitions[0] if definitions else None)
     for name,row in files.items():row['owner_ids']=sorted(file_owners[name])
     result=dict(schema=1,repository_id=state['repository_id'],repository_version=state['repository_version'],
                 cache_generation=state['generation'],cf_sha256=state['cf_sha256'],root_id=state['root_id'],
@@ -319,7 +323,8 @@ def _index_stamp(folder):
 
 
 def _bound_coverage(folder,manifest,keyed,*,reuse=None):
-    coverage=(folder/'coverage.json').read_bytes()
+    coverage=(manifest['coverage_ref'].encode() if 'coverage_ref' in manifest and 'git_xml' in manifest
+              else (folder/'coverage.json').read_bytes())
     if repository_cache.digest(coverage)!=manifest['coverage_sha256']:
         raise ValueError('Partial coverage map was modified')
     if reuse is not None:
@@ -433,6 +438,7 @@ def initialize(request,*,adopt=False):
         folder=cache.directory/'baselines'/identity;xml=folder/'xml'
         working=None if request.get('workspace_layout')=='git' else working_path(cache,request,identity)
         if (folder/'manifest.json').exists():raise ValueError('Partial snapshot has already been published')
+        inline = bool(not adopt and working is None and request.get('git_export'))
         report_path=folder/'export-report.json'
         if adopt:
             source_report=Path(request['report_file']).resolve()
@@ -441,9 +447,10 @@ def initialize(request,*,adopt=False):
                 json_file(report_path,report)
             data=coverage(state,cf,xml,report,index_file=folder/'file-index.json')
         else:
-            folder.mkdir(parents=True)
-            if working is None and request.get('git_export'):
-                xml=Path(scratch.enter_context(TemporaryDirectory(dir=folder)))/'xml'
+            if inline:
+                xml=Path(scratch.enter_context(TemporaryDirectory(dir=cache.directory)))/'xml'
+            else:
+                folder.mkdir(parents=True)
             options=dict(compiler=dict(backend='ibcmd',executable=request['executable'],base_cf=str(cf)),
                          compiler_timeout_seconds=request.get('compiler_timeout_seconds'))
             with ibcmd_backend.Compiler(options) as compiler:
@@ -454,15 +461,16 @@ def initialize(request,*,adopt=False):
                         with suppress(OSError):
                             json_file(report_path,error.report)
                     raise
-                json_file(report_path,report)
-                data=coverage(state,cf,xml,report,index_file=folder/'file-index.json')
+                if not inline:
+                    json_file(report_path,report)
+                data=coverage(state,cf,xml,report,index_file=None if inline else folder/'file-index.json')
                 restore_standalone(data,state,cf,xml,compiler)
         # This mode intentionally never decodes/rebuilds the complete CF.
         current,current_cf=cache.load_state()
         if current!=state or current_cf!=cf:raise ValueError('Cache changed during partial export')
         data['cache_index_sha256'] = cache.index_checksum(state['generation'])
-        workspace_index.write_coverage(folder,data)
-        checksum=limits.file_digest(folder/'coverage.json')
+        ref=workspace_index.write_coverage(folder,data,inline=inline)
+        checksum=repository_cache.digest(ref)
         marker=dict(schema=1,baseline_id=identity,coverage_sha256=checksum)
         if xml == folder/'xml':
             json_file(xml/MARKER,marker)
@@ -481,6 +489,8 @@ def initialize(request,*,adopt=False):
         if working is None:
             manifest.update(baseline.git_layout())
             if xml != folder/'xml':
+                manifest['coverage_ref'] = ref.decode()
+                manifest.pop('coverage_file')
                 return git_baseline.publish_initial(cache,folder,manifest,request['git_export'],xml,data['files'])
         return baseline.publish(cache,folder,manifest)
 

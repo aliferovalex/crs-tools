@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 import unittest
-from unittest import mock
 from xml.etree import ElementTree
 
 import test_agent_addressed_sources as addressed_tests
@@ -18,7 +17,6 @@ import serialization_context
 import xml_namespaces
 
 Q = configuration_export.Q
-EXTENDED_COMPILER = os.environ.get('CRS_IBCMD_EXTENDED_TEST_EXE')
 
 
 def add_section(path):
@@ -35,13 +33,12 @@ def features(docs):
     return {native_metadata.val(value) for value in docs[0][13][1:]}
 
 
-@unittest.skipUnless(EXTENDED_COMPILER, 'Select an ibcmd-rs build with ExchangePlan tabular export')
+@unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Select an ibcmd-rs build with ExchangePlan tabular export')
 class ExchangePlanTabularTests(unittest.TestCase):
     def fixture(self, fixture_type):
         model = fixture_type()
         self.addCleanup(model.doCleanups)
-        with mock.patch.dict(os.environ, CRS_IBCMD_TEST_EXE=EXTENDED_COMPILER):
-            model.setUp()
+        model.setUp()
         return model
 
     def assert_packet(self, dto, sent, owner, expected_features, original_docs):

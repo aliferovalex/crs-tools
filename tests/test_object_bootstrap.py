@@ -136,6 +136,36 @@ class ObjectBootstrapTests(unittest.TestCase):
         self.assertEqual(reader.read(iter(expected)),{oid:self.image[oid] for oid in expected})
         self.assertEqual(len(self.calls),3)
 
+    def test_stream_batches_split_only_between_owners_and_reuse_loaded_inputs(self):
+        reader=self.reading_context(self.fetch)
+        grouped=[(oid,sorted(row['externals'])) for oid,row in reader.rows.items()
+                 if row['externals'] and row['externals'].keys()<=self.image.keys()]
+        selected=dict(sorted(grouped)[:3])
+        self.assertGreaterEqual(len(selected),2)
+        keys=set(selected)
+        names=keys|{key for streams in selected.values() for key in streams}
+        expected={key:self.image[key] for key in names}
+        self.assertEqual(reader.read(names),expected)
+        requests=[dict(owner_id=oid,name=name) for oid,streams in selected.items() for name in streams]
+        self.assertEqual(self.calls,[(sorted(keys),requests)])
+        self.assertEqual(reader.read(names),expected)
+        self.assertEqual(len(self.calls),1)
+        self.calls.clear()
+        def limited(ids,streams):
+            if len(ids)>1:raise object_bootstrap.SnapshotBatchLimit('Too many owners')
+            return self.fetch(ids,streams)
+        limited_reader=self.reading_context(limited)
+        self.assertEqual(limited_reader.read(names),expected)
+        self.assertEqual(limited_reader.encoded,reader.encoded)
+        self.assertEqual(self.calls,[([oid],[item for item in requests if item['owner_id']==oid])
+                                     for oid in sorted(keys)])
+        self.calls.clear()
+        def missing(ids,streams):
+            return self.fetch(ids,[])
+        with self.assertRaisesRegex(ValueError,'streams are incomplete'):
+            self.reading_context(missing).read(names)
+        self.assertEqual(len(self.calls),1)
+
     def test_addressed_body_batches_split_only_after_the_read_budget(self):
         targets=sorted(self.model.objects)[:4]
         attempts=[]

@@ -1259,16 +1259,41 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
     empty_new_form_modules=set()
     carried_help_routes={}
     carried_help_targets={}
-    carried_help_files=set()
-    carried_help_omissions=set()
+    carried_resource_files = set()
+    carried_omissions = set()
+    replaced_files = set(replaced_files)
     side_stream_lifecycle=dict(new_streams={},removed_streams={})
     for key,route in index_routes.items():
         if key not in data['entries']:
             side_stream_lifecycle['new_streams'][key]=route
             virtual['entries'][key]=dict(owner_id=route['owner_id'],version=None)
         virtual['entries'][key].update(status='supported',reason='',outputs=[route['path']])
-    carried_template_routes={};carried_template_files=set();carried_template_omissions=set()
-    empty_template_moves={}
+    carried_template_routes = {}
+    empty_template_moves = {}
+
+    def register_bundle(key, destination, bundle, originals, *, created, empty):
+        """Publish one validated whole resource under its final owner and paths."""
+        owner = destination['owner_id']
+        carried_resource_files.update(bundle)
+        expected.update(bundle)
+        file_owners.update((name, [owner]) for name in bundle)
+        if created and empty:
+            return
+        selected.add(owner)
+        replaced_files.update(originals)
+        carried_omissions.update(originals - bundle.keys())
+        for name in originals:
+            carried_exports.pop(name, None)
+        if empty:
+            side_stream_lifecycle['removed_streams'][key] = destination
+            virtual['entries'][key]['outputs'] = []
+            return
+        carried_exports.update((name, key) for name in bundle)
+        if created:
+            side_stream_lifecycle['new_streams'][key] = destination
+            virtual['entries'][key] = dict(owner_id=owner, status='supported', version=None)
+        virtual['entries'][key]['outputs'] = sorted(bundle)
+
     if inherited or carried_exports or opaque_form_declarations or opaque_template_declarations or template_changes:
         from form_attribute_types import project_type_names,renamed_type_aliases
         import resource_limits as limits
@@ -1285,28 +1310,12 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
         if not include_content and opaque_form_declarations:
             for key,route,destination,bundle,originals,empty in opaque_help.carried_changes(
                     data,frozen,working,snapshot,opaque_form_declarations,renamed_paths,carried_exports):
-                carried_help_files.update(bundle)
                 if empty and not originals:
+                    carried_resource_files.update(bundle)
                     continue
-                owner=route['owner_id']
-                carried_help_routes[key]=route
-                carried_help_targets[key]=destination['path']
-                selected.add(owner)
-                expected.update(bundle)
-                file_owners.update((name,[owner]) for name in bundle)
-                replaced_files=set(replaced_files)|originals
-                carried_help_omissions.update(originals-bundle.keys())
-                for name in originals:
-                    del carried_exports[name]
-                if empty:
-                    side_stream_lifecycle['removed_streams'][key]=destination
-                    virtual['entries'][key]['outputs']=[]
-                else:
-                    carried_exports.update((name,key) for name in bundle)
-                    if not originals:
-                        side_stream_lifecycle['new_streams'][key]=destination
-                        virtual['entries'][key]=dict(owner_id=owner,status='supported',version=None)
-                    virtual['entries'][key]['outputs']=sorted(bundle)
+                carried_help_routes[key] = route
+                carried_help_targets[key] = destination['path']
+                register_bundle(key, destination, bundle, originals, created=not originals, empty=empty)
             if carried_help_routes:
                 opaque_help.source_owners(data,platform,source,carried_help_routes)
         if not include_content:
@@ -1328,29 +1337,14 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
                         raise ValueError('Relocated template has a competing edit: '+original_path)
                     renamed_paths[original_path]=path
                     retired.add(original_path)
-                    replaced_files=set(replaced_files)|{original_path}
-                carried_template_files.update(bundle)
-                expected.update(bundle)
-                file_owners.update((name,[owner]) for name in bundle)
-                empty=opaque_templates.cleared(route,path,bundle)
+                    replaced_files.add(original_path)
+                empty = opaque_templates.cleared(route, path, bundle)
+                destination = dict(route, path=path)
+                register_bundle(key, destination, bundle, originals, created=created, empty=empty)
                 if created and empty:
-                    empty_template_moves[key]=dict(route,path=path)
-                    continue
-                carried_template_routes[key]=route
-                carried_template_omissions.update(originals-bundle.keys())
-                selected.add(owner)
-                replaced_files=set(replaced_files)|originals
-                for name in originals:
-                    carried_exports.pop(name,None)
-                if empty:
-                    side_stream_lifecycle['removed_streams'][key]=dict(route,path=path)
-                    virtual['entries'][key]['outputs']=[]
+                    empty_template_moves[key] = destination
                 else:
-                    carried_exports.update((name,key) for name in bundle)
-                    if created:
-                        side_stream_lifecycle['new_streams'][key]=dict(route,path=path)
-                        virtual['entries'][key]=dict(owner_id=owner,status='supported',version=None)
-                    virtual['entries'][key]['outputs']=sorted(bundle)
+                    carried_template_routes[key] = route
             if carried_template_routes or empty_template_moves:
                 opaque_templates.source_owners(data,source,platform,carried_template_routes|empty_template_moves)
         for key,route in forms.items():
@@ -1363,7 +1357,7 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
                 elif old==route['module'] and old not in data['files'] and name in snapshot and name not in sources:
                     new_modules[name]=(key,route)
         for name in carried_exports:
-            if name in carried_help_files or name in carried_template_files:
+            if name in carried_resource_files:
                 continue
             origin,row=sources[name]
             raw=frozen_bytes(frozen,origin,row)
@@ -1443,7 +1437,7 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
     if opaque_root and not (root_edit or root_streams):selected.remove(root)
     for name in snapshot:
         if (name in retired or name in excluded_files or name in carried_exports
-                or name in empty_new_form_modules or name in carried_help_files or name in carried_template_files):continue
+                or name in empty_new_form_modules or name in carried_resource_files):continue
         if name in sources:owners=set(sources[name][1]['owner_ids'])
         elif name in by_path:owners={by_path[name]['id']}
         elif name in optional_modules:owners={optional_modules[name][0]}
@@ -1539,7 +1533,7 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
         modules.update(carried_form_changes)
         if modules:proof['opaque_form_modules']=modules
         help_routes=opaque_help.edited_routes(data,frozen,expected,selected-new_ids,compound['omitted'],file_owners,
-            other_files=carried_exports.keys()|carried_help_files|carried_template_files|
+            other_files=carried_exports.keys()|carried_resource_files|
                 {name for route in modules.values() for name in (route['path'],route['module'])})
         if resources:
             help_routes.update((key,route) for key,route in new_help.items() if key in resources['plan']['new_streams'])
@@ -1648,9 +1642,9 @@ def discover(data,frozen,working,snapshot,*,include_content=False,resource_files
         proof['removed_records']=sorted(set(proof['removed_records'])|side_removed.keys())
         if 'resource_entries' in proof:
             proof['resource_entries']={key:row for key,row in proof['resource_entries'].items() if key not in side_removed}
-    if carried_help_omissions or carried_template_omissions:
+    if carried_omissions:
         proof['removed_resource_files']=sorted(set(proof.get('removed_resource_files',()))
-            |carried_help_omissions|carried_template_omissions)
+            |carried_omissions)
     if support_lifecycle:
         lifecycle=proof.setdefault('resource_lifecycle',dict(new_streams={},removed_streams={}))
         for key,path in support_delta['added'].items():

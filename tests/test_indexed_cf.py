@@ -4,6 +4,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import unittest
 from unittest.mock import Mock, patch
@@ -14,6 +15,7 @@ import agent_cli
 import agent_indexed
 import commit_artifacts
 import external_data
+import git_baseline
 import native_metadata as native
 import repository_cache as cache
 import repository_objects
@@ -70,7 +72,8 @@ class IndexedPreparationTests(unittest.TestCase):
     def prepare(self, name):
         output = self.case.work/name
         output.mkdir()
-        params = dict(directory=str(self.case.working),output_directory=str(output))
+        params = dict(directory=str(self.case.working),output_directory=str(output),
+                      object_id=self.oid,expected_version=dict(cache.descriptor_fields(self.headers))[self.oid]['version'])
         return agent_indexed.prepare(self.repo,params,self.config)
 
     def test_cold_then_warm_without_source_cf(self):
@@ -91,21 +94,43 @@ class IndexedPreparationTests(unittest.TestCase):
             self.prepare('invalid')
         self.assertFalse((self.case.work/'invalid/compiled').exists())
 
-    def test_auto_cli_shared_records_and_warm_packet(self):
-        self.config.update(shared_native_directory=str(self.pool),username='reader',password_env='TEST_CRS')
+    def fixed_versions(self):
         original = partial_preparation.prepare
         def fixed_versions(request):
             ids = (uuid.UUID(int=i, version=4) for i in range(1,100))
             with patch.object(uuid,'uuid4',side_effect=ids):
                 return original(request)
+        return patch.object(partial_preparation, 'prepare', side_effect=fixed_versions)
+
+    @unittest.skipUnless(shutil.which('git'), 'Git is required')
+    def test_pinned_git_selection_matches_the_file_based_packet(self):
+        xml = Path(self.case.basis['baseline_directory'])
+        manifest = xml.parent/'manifest.json'
+        old = json.loads(manifest.read_bytes())
+        settings = dict(git_directory=self.case.work/'test.git', environment='test')
+        with self.fixed_versions():
+            self.prepare('original')
+            pin = git_baseline.initial(settings, old['baseline_id'], xml, self.case.coverage['files'])
+            partial_baseline.json_file(manifest, dict(old, workspace_layout='git', git_xml=pin))
+            pointer = self.case.cache.directory/'baseline.json'
+            partial_baseline.json_file(pointer, dict(json.loads(pointer.read_bytes()), workspace_layout='git',
+                                                  manifest_sha256=cache.digest(manifest.read_bytes())))
+            xml.rename(xml.with_name('offline'))
+            self.prepare('pinned')
+        for name in ('packet.bin', 'plan.diff'):
+            self.assertEqual((self.case.work/'original'/name).read_bytes(), (self.case.work/'pinned'/name).read_bytes())
+
+    def test_auto_cli_shared_records_and_warm_packet(self):
+        self.config.update(shared_native_directory=str(self.pool),username='reader',password_env='TEST_CRS')
         with (patch('repository_objects.RepositoryObjects',return_value=self.repo),
               patch('repository_connection.RepositorySession.authenticate'),
               patch.dict(os.environ,TEST_CRS=''),
-              patch.object(partial_preparation,'prepare',side_effect=fixed_versions)):
+              self.fixed_versions()):
             for name in ('cold','warm'):
                 output = self.case.work/name
                 output.mkdir()
-                params = dict(directory=str(self.case.working),output_directory=str(output))
+                params = dict(directory=str(self.case.working), output_directory=str(output),
+                              object_id=self.oid, expected_version=dict(cache.descriptor_fields(self.headers))[self.oid]['version'])
                 result = agent_cli.backend(dict(schema=1,action='changes.prepare',profile='fixture',params=params),self.config)
                 self.assertTrue(result['baseline_refresh_required'])
                 self.assertTrue((output/'packet.bin').is_file())

@@ -30,7 +30,7 @@ def read_source(context,key,keys):
         stream=key+suffix;codec=route['codec']
         if codec=='ManagedForm' and stream in context.rows[key]['externals']:
             context.read({stream})
-        elif stream in keys:
+        if stream in keys:
             metadata_references.resource_predefined_context(key,definition['kind'],codec,stream,context.objects,
                                                            context.image,context.request['platform'],context.read)
     style_owners=native_streams.named_style_owners(context.data['objects'],context.root)

@@ -6,6 +6,7 @@ from unittest import TestCase, mock
 from test_commit_executor import ITEM, NEW, PARENT, REPO, USER, ZERO, row
 import prepared_locks
 import direct_preparation
+import repository_user_rpc
 
 
 class PreparedLocksTests(TestCase):
@@ -96,7 +97,7 @@ class PreparedLocksTests(TestCase):
                 mock.patch.object(journal.repository_cache.Cache, 'load', return_value=(
                     dict(repository_id=REPO, root_id=PARENT, platform='8.5.1.1529', repository_version=REPO),
                     {}, Path(work) / 'base.cf')), \
-                mock.patch.object(direct_preparation, '_user', return_value=(USER, 3)), \
+                mock.patch.object(repository_user_rpc, 'current_user', return_value=(USER, 3)), \
                 mock.patch.object(prepared_locks, 'revise', side_effect=lost) as revise:
             self.snapshot.update(connection=PARENT, recovery=None)
             created = journal.run(dict(mode='create', cache_directory=work, user_id=USER, snapshot=self.snapshot))

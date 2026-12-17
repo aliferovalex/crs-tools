@@ -59,7 +59,11 @@ OWN_OBJECT_COMPATIBILITY = {'DefinedType': 80320}
 
 def extension_files(directory):
     files=configuration_export.index_files(directory,exclude={'ConfigDumpInfo.xml'})
-    return files.select(name for name in files if not name.startswith('.ibcmd/'))
+    return files.select(source_paths(files))
+
+
+def source_paths(files):
+    return (name for name in files if name!='ConfigDumpInfo.xml' and not name.startswith('.ibcmd/'))
 
 
 def retained_projection_context(files,image,platform):
@@ -361,13 +365,13 @@ def recover_projected_records(compiler, source, platform, output, error):
     return result
 
 
-def verify_export(actual,expected):
+def verify_export(actual,expected,*,reference='target'):
     if actual.keys()!=expected.keys():
         paths=sorted(actual.keys()^expected.keys())
-        raise ValueError('CFE reverse export file set differs from target: '+', '.join(paths[:20]))
+        raise ValueError(f'CFE reverse export file set differs from {reference}: '+', '.join(paths[:20]))
     for path in sorted(expected):
         if not configuration_export.file_equal(path,expected,actual):
-            raise ValueError('CFE reverse export differs from target: '+path)
+            raise ValueError(f'CFE reverse export differs from {reference}: '+path)
 
 
 def project_composite_constant_xml(before, after, key):
