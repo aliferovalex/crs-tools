@@ -6,8 +6,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'Сериализация'))
-import frozen_inputs
+SOURCE = Path(__file__).resolve().parents[1] / 'src'
+sys.path.insert(0, str(SOURCE))
+from crs_tools.storage import frozen_inputs
 
 
 class FrozenInputTests(unittest.TestCase):
@@ -28,13 +29,13 @@ class FrozenInputTests(unittest.TestCase):
         code = """
 import sys
 from pathlib import Path
-sys.path.insert(0,sys.argv[1])
-from frozen_inputs import frozen_file
+sys.path.insert(0, sys.argv[1])
+from crs_tools.storage.frozen_inputs import frozen_file
 path=frozen_file(Path(sys.argv[2]),sys.argv[3],dict(bytes=8,sha256=sys.argv[4]))
 assert path.read_bytes()==b'original'
-assert not {'partial_compilation','partial_baseline','ibcmd_backend','agent_preparation'} & sys.modules.keys()
+assert not {'partial_compilation', 'crs_tools.build.partial_compilation','partial_baseline', 'partial_workspace', 'crs_tools.exports.partial_baseline','ibcmd_backend', 'crs_tools.build.ibcmd_backend','agent_preparation', 'crs_tools.agent.preparation'} & sys.modules.keys()
 """
-        subprocess.run([sys.executable, '-I', '-c', code, str(Path(frozen_inputs.__file__).parent),
+        subprocess.run([sys.executable, '-I', '-c', code, str(SOURCE),
                         str(self.base), self.name, self.row['sha256']], check=True)
 
     def test_manifest_paths(self):
@@ -48,14 +49,14 @@ assert not {'partial_compilation','partial_baseline','ibcmd_backend','agent_prep
         code = """
 import sys
 sys.path.insert(0,sys.argv[1])
-import agent_cli
+from crs_tools.agent import cli as agent_cli
 params=dict(prepared_directory=sys.argv[2],conflict_sha256='1'*64,
             resolutions=[dict(path='Catalogs/Example.xml',choice='local',expected_local_sha256=None)])
 before=set(sys.modules)
 agent_cli.validate(dict(schema=1,action='workspace.resolve',profile='fixture',params=params), recovery=True)
-assert not {'partial_baseline','ibcmd_backend','repository_cache'} & (sys.modules.keys()-before)
+assert not {'partial_baseline', 'partial_workspace', 'crs_tools.exports.partial_baseline','ibcmd_backend', 'crs_tools.build.ibcmd_backend','repository_cache', 'crs_tools.cache.repository_cache'} & (sys.modules.keys()-before)
 """
-        subprocess.run([sys.executable, '-I', '-c', code, str(Path(frozen_inputs.__file__).parents[1]),
+        subprocess.run([sys.executable, '-I', '-c', code, str(SOURCE),
                         str(self.base)], check=True)
 
     def test_frozen_bytes_verify_the_returned_buffer_in_one_read(self):

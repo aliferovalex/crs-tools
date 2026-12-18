@@ -5,9 +5,9 @@ import sys
 import unittest
 from unittest import mock
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import native_metadata as native
-import root_registration_edits as registrations
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats import native_metadata as native
+from crs_tools.changes import root_registration_edits as registrations
 from test_configuration_root import body,CHILD,CLASS,OID,OTHER
 
 

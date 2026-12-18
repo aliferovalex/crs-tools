@@ -16,19 +16,24 @@ import uuid
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
-SERIALIZATION=Path(__file__).resolve().parents[1]/'src'/'Сериализация'
-sys.path.insert(0,str(SERIALIZATION))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats.native_metadata import splice
+from crs_tools.metadata.native_inline import at as native_at
+from crs_tools.metadata.metadata_structure import bound_class_id
+from crs_tools.metadata import native_identity
+from crs_tools.metadata.forms.native_form_profiles import role_profiles
 
-import extension_image
-import extension_preparation
-import extension_commit
-import extension_properties
-import compiled_graph
-import external_dependencies
-import cf_records, ibcmd_backend
-import metadata_identifiers
-import native_metadata as native
-import resource_limits
+from crs_tools.changes import extension_image
+from crs_tools.build import extension_preparation
+from crs_tools.changes import extension_commit
+from crs_tools.changes import extension_properties
+from crs_tools.metadata import compiled_graph
+from crs_tools.changes import external_dependencies
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats import native_metadata as native
+from crs_tools.runtime import resource_limits
 
 
 ROOT='00000000-0000-4000-8000-000000000001'
@@ -53,7 +58,7 @@ def build(path, *, manifest_records=None, descriptor=None, root_id=ROOT,
 
 class CfeImageTests(unittest.TestCase):
     def test_command_replacement_requires_both_exports_and_both_lifetime_events(self):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         old,new=(key.partition('.')[0]+'.2' for key in (MODULE,FORM))
         path='Catalogs/Owner/Commands/Example/Ext/CommandModule.bsl'
@@ -98,8 +103,8 @@ class CfeImageTests(unittest.TestCase):
         self.folder=Path(scratch.name)
 
     def test_cfe_object_boundary_by_platform_and_belonging(self):
-        import configuration_export
-        import xml_namespaces
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.formats import xml_namespaces
 
         source=self.folder/'original.cfe'
         output=self.folder/'result.cfe'
@@ -114,7 +119,7 @@ class CfeImageTests(unittest.TestCase):
         for kind,old,supported,mode,old_format,supported_format,boundary in scenarios:
             with self.subTest(kind=kind):
                 xml=self.folder/kind
-                declarations=xml/configuration_export.folder(kind)
+                declarations=xml/metadata_structure.folder(kind)
                 declarations.mkdir(parents=True)
                 prefix=f'<MetaDataObject xmlns="{xml_namespaces.MD}">'
                 compatibility=f'<ConfigurationExtensionCompatibilityMode>{mode}</ConfigurationExtensionCompatibilityMode>' if mode else ''
@@ -145,7 +150,7 @@ class CfeImageTests(unittest.TestCase):
                             extension_preparation.verify_platform_objects(files,root,old,old_format)
 
     def test_cfe_index_resource_boundary(self):
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
 
         source=self.folder/'original.cfe'
         output=self.folder/'result.cfe'
@@ -384,7 +389,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         xml.write_bytes(edited)
 
     def write_form_help(self, layout):
-        import xml_compare
+        from crs_tools.changes import xml_compare
 
         primary=layout.with_name('Help.xml')
         page=primary.with_suffix('')/'ru.html'
@@ -398,7 +403,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         return primary,page,attachment
 
     def test_prepares_help_lifecycle_for_existing_extension_form(self):
-        import commit_artifacts
+        from crs_tools.changes import commit_artifacts
 
         self.versioned_source()
         work=self.folder
@@ -458,11 +463,11 @@ class ExtensionPreparationTests(unittest.TestCase):
             {'First':'c3dd5a62-da4c-45a4-b7fe-2e3743805fcd'})
 
     def test_prepares_own_zero_subkonto_account_changes(self):
-        import configuration_export
-        from external_data import VersionIndex,iter_native
-        from native_predefined_reader import account_dimension_cells,read as predefined_values
-        from native_storage_file import FileStorage
-        import xml_namespaces
+        from crs_tools.exports import configuration_export
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.metadata.native_predefined_reader import account_dimension_cells,read as predefined_values
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.formats import xml_namespaces
 
         fixtures=Path(__file__).with_name('fixtures')/'cfe_zero_subkonto_851'
         work=self.folder
@@ -524,10 +529,10 @@ class ExtensionPreparationTests(unittest.TestCase):
                         self.assertTrue(all(native.render(cell)=='{"U"}' for *_,cell in account_dimension_cells(raw)))
 
     def test_prepares_cfe_subkonto_limit_changes(self):
-        from external_data import VersionIndex,iter_native
-        from native_predefined_reader import account_dimension_cells,account_dimension_configuration
-        from native_storage_file import FileStorage
-        import zero_subkonto_predefined
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.metadata.native_predefined_reader import account_dimension_cells,account_dimension_configuration
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.changes import zero_subkonto_predefined
 
         fixtures=Path(__file__).with_name('fixtures')
         zero=fixtures/'cfe_zero_subkonto_851'
@@ -578,10 +583,10 @@ class ExtensionPreparationTests(unittest.TestCase):
                                      [native.render(row[-1]) for row in reference])
 
     def test_reassigns_cfe_account_subkonto_provider(self):
-        from external_data import VersionIndex,iter_native
-        from native_predefined_reader import account_dimension_cells,account_dimension_configuration,read
-        from native_storage_file import FileStorage
-        import zero_subkonto_predefined
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.metadata.native_predefined_reader import account_dimension_cells,account_dimension_configuration,read
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.changes import zero_subkonto_predefined
 
         fixtures=Path(__file__).with_name('fixtures')/'cfe_account_provider_851'
         work=self.folder
@@ -636,9 +641,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_creates_and_assigns_cfe_account_subkonto_provider(self):
-        from external_data import VersionIndex,iter_native
-        from native_predefined_reader import account_dimension_configuration,account_dimension_values,read
-        from native_storage_file import FileStorage
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.metadata.native_predefined_reader import account_dimension_configuration,account_dimension_values,read
+        from crs_tools.formats.native_storage_file import FileStorage
 
         fixtures=Path(__file__).with_name('fixtures')
         work=self.folder
@@ -707,9 +712,9 @@ class ExtensionPreparationTests(unittest.TestCase):
                                  {'First':subkonto_id})
 
     def test_rebinds_cfe_predefined_subkonto_values(self):
-        from external_data import VersionIndex,iter_native
-        from native_predefined_reader import account_dimension_values,read
-        from native_storage_file import FileStorage
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.metadata.native_predefined_reader import account_dimension_values,read
+        from crs_tools.formats.native_storage_file import FileStorage
 
         fixtures=Path(__file__).with_name('fixtures')
         self.base=fixtures/'cfe_account_predefined_851'/'with-items.cfe'
@@ -777,7 +782,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                                      {'First':replacement})
 
     def test_projects_stable_subkonto_name_in_account_stream(self):
-        from native_predefined_reader import account_dimension_values,read
+        from crs_tools.metadata.native_predefined_reader import account_dimension_values,read
 
         self.base=Path(__file__).with_name('fixtures')/'cfe_account_predefined_851'/'with-items.cfe'
         resource='ChartsOfAccounts/CRSAPI_PredefinedChartOfAccounts/Ext/Predefined.xml'
@@ -862,11 +867,11 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(plan['plan']['capture_ids'],[provider])
 
     def test_prepares_own_calculation_predefined_lifecycle(self):
-        import configuration_export
-        import ibcmd_backend
-        from external_data import VersionIndex,iter_native
-        from native_predefined_reader import calculation_items
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.build import ibcmd_backend
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.metadata.native_predefined_reader import calculation_items
+        from crs_tools.formats.native_storage_file import FileStorage
 
         fixtures=Path(__file__).with_name('fixtures')/'cfe_calculation_predefined_851'
         work=self.folder
@@ -916,13 +921,13 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertEqual(values(native.inflate(streams[stream])),values(native_witness[stream]))
 
     def test_prepares_calculation_links_or_base_plan_order(self):
-        import calculation_base_plans
-        import configuration_export
-        import ibcmd_backend
-        import xml_namespaces
-        from external_data import VersionIndex,iter_native
-        from native_predefined_reader import calculation_items
-        from native_storage_file import FileStorage
+        from crs_tools.changes import calculation_base_plans
+        from crs_tools.exports import configuration_export
+        from crs_tools.build import ibcmd_backend
+        from crs_tools.formats import xml_namespaces
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.metadata.native_predefined_reader import calculation_items
+        from crs_tools.formats.native_storage_file import FileStorage
 
         fixtures=Path(__file__).with_name('fixtures')/'cfe_calculation_cross_links_851'
         work=self.folder
@@ -974,7 +979,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertNotIn(stream,streams)
 
     def test_reconciles_calculation_predefined_dependencies_in_cfe(self):
-        import ibcmd_backend
+        from crs_tools.build import ibcmd_backend
 
         fixtures=Path(__file__).with_name('fixtures')/'cfe_calculation_cross_links_851'
         work=self.folder
@@ -1014,10 +1019,10 @@ class ExtensionPreparationTests(unittest.TestCase):
                 self.assertEqual(planned['plan']['capture_ids'],[owner])
 
     def test_rebinds_extension_calculation_items_from_provider_xml(self):
-        import ibcmd_backend
-        from external_data import VersionIndex,iter_native
-        from native_predefined_reader import calculation_items
-        from native_storage_file import FileStorage
+        from crs_tools.build import ibcmd_backend
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.metadata.native_predefined_reader import calculation_items
+        from crs_tools.formats.native_storage_file import FileStorage
 
         fixtures=Path(__file__).with_name('fixtures')/'cfe_calculation_cross_links_851'
         work=self.folder
@@ -1071,7 +1076,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                             self.assertEqual(second['Displaced'][1],((owner,'8db626f3-4c38-445b-959b-5bb49e02d7d9'),))
 
     def test_projects_stable_calculation_item_names_across_plans(self):
-        from native_predefined_reader import calculation_items
+        from crs_tools.metadata.native_predefined_reader import calculation_items
 
         self.base=Path(__file__).with_name('fixtures')/'cfe_calculation_cross_links_851'/'target.cfe'
         kind='ChartOfCalculationTypes'
@@ -1119,7 +1124,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertEqual(after.manifest.entries[consumer_key],image.manifest.entries[consumer_key])
 
     def test_prepares_extension_module_with_retained_or_edited_calculation_predefined(self):
-        import ibcmd_backend
+        from crs_tools.build import ibcmd_backend
 
         fixtures=Path(__file__).with_name('fixtures')/'cfe_calculation_predefined_851'
         self.base=fixtures/'with-items.cfe'
@@ -1156,9 +1161,9 @@ class ExtensionPreparationTests(unittest.TestCase):
             'cfe_account_predefined_851/with-items.cfe','cfe_calculation_predefined_851/with-items.cfe')
 
     def verify_extension_chart_creation_with_predefined_xml(self, kind, base, donor):
-        import configuration_export
-        import ibcmd_backend
-        from native_predefined_reader import FAMILIES
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.build import ibcmd_backend
+        from crs_tools.metadata.native_predefined_reader import FAMILIES
 
         fixtures=Path(__file__).with_name('fixtures')
         self.base=fixtures/base
@@ -1167,7 +1172,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         options=dict(backend='ibcmd',executable=EXE,base_cf=str(native_target))
         with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
             extension_preparation.reverse_export(compiler,native_target,self.platform,self.working)
-        declaration,=(self.working/configuration_export.folder(kind)).glob('*.xml')
+        declaration,=(self.working/metadata_structure.folder(kind)).glob('*.xml')
         chart=ET.parse(declaration).getroot()[0].get('uuid')
         stream=chart+FAMILIES[kind][1]
         root=extension_image.read(self.base).manifest.root_id
@@ -1184,11 +1189,11 @@ class ExtensionPreparationTests(unittest.TestCase):
             use_donor=use_donor)
 
     def verify_own_predefined_changes(self, kind, runtime_kind, fixture, declaration, values, *, use_donor=False):
-        import commit_artifacts
-        from external_data import VersionIndex,iter_native
-        from native_predefined_reader import FAMILIES,account_dimension_cells,read as predefined_values
-        from native_storage_file import FileStorage
-        import object_resources
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.metadata.native_predefined_reader import FAMILIES,account_dimension_cells,read as predefined_values
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.changes import object_resources
 
         fixture=Path(__file__).with_name('fixtures')/fixture
         work=self.folder
@@ -1235,9 +1240,9 @@ class ExtensionPreparationTests(unittest.TestCase):
                                                                                 witness[stream],raw))
 
     def test_prepares_predefined_xml_with_a_dependent_cfe_form(self):
-        from external_data import VersionIndex,iter_native
-        from metadata_references import form_value_pairs
-        from native_storage_file import FileStorage
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.changes.metadata_references import form_value_pairs
+        from crs_tools.formats.native_storage_file import FileStorage
 
         fixture=Path(__file__).with_name('fixtures')/'cfe_catalog_predefined_851'
         self.base=fixture/'base.cfe'
@@ -1304,9 +1309,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         return self.output
 
     def test_rebinds_predefined_values_in_unchanged_cfe_form(self):
-        from external_data import VersionIndex,iter_native
-        from metadata_references import form_value_pairs,verify_native_substitutions
-        from native_storage_file import FileStorage
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.changes.metadata_references import form_value_pairs,verify_native_substitutions
+        from crs_tools.formats.native_storage_file import FileStorage
 
         source=self.cfe_with_predefined_form_choice()
         work,source_xml=self.folder,self.working
@@ -1359,7 +1364,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertIn((ref_type,new),form_value_pairs(updated))
                     self.assertNotIn((ref_type,old),form_value_pairs(updated))
                     if mixed=='embedded':
-                        from partial_form_files import verify_module_only
+                        from crs_tools.changes.partial_form_files import verify_module_only
 
                         expected_layout=original[form_stream].replace(old.encode(),new.encode())
                         verify_module_only(expected_layout,updated,embedded,target.read_bytes())
@@ -1373,9 +1378,9 @@ class ExtensionPreparationTests(unittest.TestCase):
                         verify_native_substitutions(original[form_stream],updated,{(ref_type,old):new},form=True)
 
     def test_stable_predefined_name_keeps_pair_in_cfe_form(self):
-        from external_data import VersionIndex,iter_native
-        from metadata_references import form_value_pairs
-        from native_storage_file import FileStorage
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.changes.metadata_references import form_value_pairs
+        from crs_tools.formats.native_storage_file import FileStorage
         from test_stable_reference_type_rename import set_form_title
 
         work=self.folder
@@ -1416,8 +1421,8 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertEqual(set(form_value_pairs(native.inflate(streams[key]))),set(form_value_pairs(original)))
 
     def test_refuses_retired_predefined_value_in_retained_cfe_form(self):
-        import extension_repository_base
-        import extension_resource_relations
+        from crs_tools.changes import extension_repository_base
+        from crs_tools.changes import extension_resource_relations
         from test_extension_repository_base import archive_for_cfe
 
         source=self.cfe_with_predefined_form_choice()
@@ -1439,11 +1444,11 @@ class ExtensionPreparationTests(unittest.TestCase):
             extension_resource_relations.verify_predefined_changes(binding,source,target,target_image,before,after,{stream})
 
     def test_rebinds_predefined_addressing_in_an_unchanged_cfe_flowchart(self):
-        from external_data import VersionIndex,iter_native
-        from metadata_references import resource_value_pairs,verify_native_substitutions
-        from native_storage_file import FileStorage
-        from repository_metadata import stream_versions
-        import xml_namespaces
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.changes.metadata_references import resource_value_pairs,verify_native_substitutions
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository.repository_metadata import stream_versions
+        from crs_tools.formats import xml_namespaces
 
         self.base=Path(__file__).with_name('fixtures')/'cfe_predefined_flowchart_851.cfe'
         self.working=self.folder/'flowchart-values'
@@ -1492,9 +1497,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse(rejected.exists())
 
     def test_projects_stable_value_name_in_cfe_flowchart(self):
-        from external_data import VersionIndex,iter_native
-        from metadata_references import resource_value_pairs
-        from native_storage_file import FileStorage
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.changes.metadata_references import resource_value_pairs
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         self.base=Path(__file__).with_name('fixtures')/'cfe_predefined_flowchart_851.cfe'
@@ -1541,10 +1546,10 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertEqual(set(resource_value_pairs('Flowchart',native.inflate(streams[key]))),{pair})
 
     def test_prepares_explicit_cfe_flowchart_edits(self):
-        from external_data import VersionIndex,iter_native
-        from metadata_references import resource_value_pairs
-        from native_storage_file import FileStorage
-        from repository_metadata import stream_versions
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.changes.metadata_references import resource_value_pairs
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository.repository_metadata import stream_versions
 
         work=self.folder
         self.base=Path(__file__).with_name('fixtures')/'cfe_predefined_flowchart_851.cfe'
@@ -1599,9 +1604,9 @@ class ExtensionPreparationTests(unittest.TestCase):
                 self.assertEqual(actual_values,set() if edit=='addressing' else {value})
 
     def test_prepares_common_picture_reference_in_cfe_flowchart(self):
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
-        from repository_metadata import stream_versions
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository.repository_metadata import stream_versions
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -1666,9 +1671,9 @@ class ExtensionPreparationTests(unittest.TestCase):
                 self._verify_graphical_picture_composition(fixture,kind,resource,suffix)
 
     def _verify_graphical_picture_composition(self,fixture,kind,resource,suffix):
-        import configuration_export
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -1783,10 +1788,10 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertNotIn(owner,storage.entries)
 
     def test_projects_picture_renames_in_graphical_resources(self):
-        import configuration_export
-        import graphical_picture_references as pictures
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import graphical_picture_references as pictures
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -1855,9 +1860,9 @@ class ExtensionPreparationTests(unittest.TestCase):
                         self.assertIn(pictures.PLACEHOLDER_ID.encode(),raw)
 
     def test_removes_and_restores_cfe_flowchart_of_existing_process(self):
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
-        from repository_metadata import stream_versions
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository.repository_metadata import stream_versions
 
         work=self.folder
         source=Path(__file__).with_name('fixtures')/'cfe_predefined_flowchart_851.cfe'
@@ -1908,10 +1913,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(native.inflate(packed),original_map)
 
     def test_removes_and_creates_cfe_business_process_with_flowchart_and_task(self):
-        from external_data import VersionIndex,iter_native
-        from metadata_references import resource_value_pairs
-        from native_storage_file import FileStorage
-        from repository_metadata import stream_versions
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.changes.metadata_references import resource_value_pairs
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository.repository_metadata import stream_versions
 
         work=self.folder
         source=Path(__file__).with_name('fixtures')/'cfe_predefined_flowchart_851.cfe'
@@ -1968,12 +1973,12 @@ class ExtensionPreparationTests(unittest.TestCase):
                          {'75cc49c3-da10-44ec-a767-16e862c93009'})
 
     def test_prepares_adopted_business_process_task_and_flowchart(self):
-        import agent_cli
-        import extension_property_states
-        import xml_compare
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
-        from repository_metadata import stream_versions
+        from crs_tools.agent import cli as agent_cli
+        from crs_tools.changes import extension_property_states
+        from crs_tools.changes import xml_compare
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository.repository_metadata import stream_versions
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -2059,11 +2064,11 @@ class ExtensionPreparationTests(unittest.TestCase):
                         self.prepare_and_plan(affected,names)
 
     def test_assigns_task_to_adopted_business_process(self):
-        import agent_cli
-        import extension_property_states
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
-        from repository_metadata import stream_versions
+        from crs_tools.agent import cli as agent_cli
+        from crs_tools.changes import extension_property_states
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository.repository_metadata import stream_versions
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -2125,7 +2130,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                 with extension_image.open_records(targets[target],extension_image.read(targets[target])) as oracle:
                     expected=native.Parser(oracle[process].decode('utf-8-sig')).documents()
                 if label in {'explicit-empty','empty-from-inherited'}:
-                    import native_object_reader
+                    from crs_tools.metadata import native_object_reader
 
                     native_object_reader.declaration_assignment_fields(expected,process,'BusinessProcess')['Task'].value=native.ZERO
                 self.assertEqual([native.render(doc) for doc in docs],[native.render(doc) for doc in expected])
@@ -2141,11 +2146,11 @@ class ExtensionPreparationTests(unittest.TestCase):
                         self.prepare_and_plan(owners,names)
 
     def test_composes_adopted_task_assignment_and_local_form_registration(self):
-        import configuration_export
-        import extension_property_states
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
-        from repository_metadata import stream_versions
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_property_states
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository.repository_metadata import stream_versions
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -2208,10 +2213,10 @@ class ExtensionPreparationTests(unittest.TestCase):
                         self.assertEqual(native.inflate(blobs[form+'.0']),target[form+'.0'])
 
     def test_prepares_addressing_of_an_adopted_task(self):
-        import agent_cli
-        import extension_property_states
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.agent import cli as agent_cli
+        from crs_tools.changes import extension_property_states
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -2277,10 +2282,10 @@ class ExtensionPreparationTests(unittest.TestCase):
                         self.prepare_and_plan(owners,names,incoming={task:prior})
 
     def test_prepares_task_addressing_with_an_existing_module(self):
-        import extension_property_states as states
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
-        from repository_metadata import stream_versions
+        from crs_tools.changes import extension_property_states as states
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository.repository_metadata import stream_versions
 
         fixtures=Path(__file__).with_name('fixtures')
         task='14b90c5c-83dd-4f13-a0dc-ddb74c720a02'
@@ -2324,9 +2329,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(flags[module_id],'3')
 
     def test_prepares_own_data_in_adopted_process_and_task(self):
-        import configuration_export
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -2372,10 +2377,10 @@ class ExtensionPreparationTests(unittest.TestCase):
                             self.assertEqual(list(map(native.render,actual_body)),list(map(native.render,expected_body)))
 
     def test_prepares_assigning_and_clearing_main_addressing_in_an_own_task(self):
-        import agent_cli
-        import native_object_reader
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.agent import cli as agent_cli
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -2430,13 +2435,13 @@ class ExtensionPreparationTests(unittest.TestCase):
                         self.prepare_and_plan({task:'Task'},self.extension_names(),incoming=incoming)
 
     def test_prepares_own_addressing_attributes_in_an_adopted_task(self):
-        import agent_cli
-        import extension_task_addressing
-        import native_inline
-        import native_object_profiles
-        import native_object_reader
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.agent import cli as agent_cli
+        from crs_tools.changes import extension_task_addressing
+        from crs_tools.metadata import native_inline
+        from crs_tools.metadata import native_object_profiles
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -2507,11 +2512,11 @@ class ExtensionPreparationTests(unittest.TestCase):
                             self.prepare_and_plan({task:'Task'},self.extension_names(),resource_cf=invalid)
 
     def test_prepares_dimensions_for_own_and_adopted_task_addressing_attributes(self):
-        import agent_cli
-        import extension_property_states
-        import extension_task_addressing
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.agent import cli as agent_cli
+        from crs_tools.changes import extension_property_states
+        from crs_tools.changes import extension_task_addressing
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
         from test_integration_clients import register
 
         work=self.folder
@@ -2595,9 +2600,9 @@ class ExtensionPreparationTests(unittest.TestCase):
                           'InformationRegister.CRSAPI_CollectionRegister.Dimension.RouteRole'])
 
     def test_creates_adopted_document_in_cfe(self):
-        import agent_cli
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.agent import cli as agent_cli
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -2628,7 +2633,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                 (_,_,body,_),=iter_native(storage,{oid},partial_externals=True)
                 raw_body=native.inflate(body)
                 docs=native.Parser(raw_body.decode('utf-8-sig')).documents()
-                common=compiled_graph.common_identity(docs,oid,'CRSAPI_TestDocument')
+                common=native_identity.common_identity(docs,oid,'CRSAPI_TestDocument')
                 self.assertEqual(native.render(common[-2]),main_id)
                 if resource is not None:
                     self.assertEqual(raw_body,expected)
@@ -2647,8 +2652,8 @@ class ExtensionPreparationTests(unittest.TestCase):
             self.prepare_and_plan(owners,names,created=[oid],resource_cf=donor)
 
     def test_creates_adopted_catalog_and_renamed_document_in_cfe(self):
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -2678,7 +2683,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                 for oid,_,body,_ in iter_native(storage,set(adopted),partial_externals=True):
                     name,base_id=adopted[oid]
                     docs=native.Parser(native.inflate(body).decode('utf-8-sig')).documents()
-                    common=compiled_graph.common_identity(docs,oid,name)
+                    common=native_identity.common_identity(docs,oid,name)
                     self.assertEqual(native.render(common[-2]),base_id)
 
     def test_prepares_verified_adopted_module_states_and_removal(self):
@@ -2695,15 +2700,16 @@ class ExtensionPreparationTests(unittest.TestCase):
                 self.verify_adopted_module_states(kind,name,base)
 
     def verify_adopted_module_states(self,kind,name,expected_base):
-        import agent_cli
-        import configuration_export
-        import extension_property_states
-        import module_commit
-        import xml_compare
-        import xml_namespaces
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
-        from repository_metadata import stream_versions
+        from crs_tools.agent import cli as agent_cli
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.changes import extension_property_states
+        from crs_tools.changes import module_commit
+        from crs_tools.changes import xml_compare
+        from crs_tools.formats import xml_namespaces
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository.repository_metadata import stream_versions
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -2714,7 +2720,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         options=dict(backend='ibcmd',executable=EXE,base_cf=str(donor.resolve()))
         with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
             extension_preparation.reverse_export(compiler,donor,self.platform,self.working)
-        path=self.working/configuration_export.folder(kind)/(name+'.xml')
+        path=self.working/metadata_structure.folder(kind)/(name+'.xml')
         oid=ET.parse(path).getroot()[0].get('uuid')
         root=extension_image.read(seed).manifest.root_id
         names=self.extension_names()
@@ -2821,10 +2827,10 @@ class ExtensionPreparationTests(unittest.TestCase):
              'InformationRegister':('.1','.2'),'AccumulationRegister':('.1','.2')},first_module='RecordSetModule')
 
     def test_prepares_first_adopted_register_fields_with_designer_defaults(self):
-        import compiled_graph
-        import configuration_export
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.metadata import compiled_graph
+        from crs_tools.exports import configuration_export
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         fixtures=Path(__file__).with_name('fixtures')
         self.base=fixtures/'cfe_adopted_chart_manager_module_source_851.cfe'
@@ -2853,14 +2859,14 @@ class ExtensionPreparationTests(unittest.TestCase):
                 self.assertEqual(native.inflate(body),witness[oid])
 
     def test_plans_first_adopted_registers_with_complete_stored_children(self):
-        from agent_cli import CLIError
-        import compiled_graph
-        import configuration_export
-        import extension_lifecycle
-        import module_commit
-        import native_configuration_reader
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.metadata import compiled_graph
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_lifecycle
+        from crs_tools.changes import module_commit
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -2958,10 +2964,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.verify_retained_register_fields('cfe_adopted_register_fields_forms',with_forms=True)
 
     def verify_retained_register_fields(self,fixture,*,with_forms=False):
-        from agent_cli import CLIError
-        import configuration_export
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -2982,7 +2988,7 @@ class ExtensionPreparationTests(unittest.TestCase):
             self.assertEqual(row['name'],'ExtraRegisterForm')
             self.assertEqual(inventories['after'][oid]['parent_id'],row['parent_id'])
         if with_forms:
-            import extension_scoped_records
+            from crs_tools.build import extension_scoped_records
 
             form=next(iter(forms))
             replaced=dict(inventories['after'])
@@ -3051,11 +3057,11 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_composes_adopted_register_fields_and_local_form_registrations(self):
-        from agent_cli import CLIError
-        import configuration_export
-        import extension_lifecycle
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_lifecycle
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -3133,10 +3139,10 @@ class ExtensionPreparationTests(unittest.TestCase):
              'Enum':('.0',),'DocumentJournal':('.1',),'FilterCriterion':('.0',)})
 
     def test_prepares_first_adoption_of_chart_and_manager_module_owners(self):
-        import configuration_export
-        import extension_body_relations
-        import extension_resource_relations
-        import native_streams
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_body_relations
+        from crs_tools.changes import extension_resource_relations
+        from crs_tools.metadata import native_streams
 
         kinds={'ChartOfAccounts','ChartOfCalculationTypes','ChartOfCharacteristicTypes',
                'Enum','DocumentJournal','FilterCriterion','SettingsStorage'}
@@ -3165,7 +3171,7 @@ class ExtensionPreparationTests(unittest.TestCase):
             {'Constant','Sequence','IntegrationService','CommonCommand'},9)
 
     def verify_first_adoption_of_module_owners(self, source_name, donor_name, kinds, records):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         fixtures=Path(__file__).with_name('fixtures')
         self.base=fixtures/source_name
@@ -3211,13 +3217,13 @@ class ExtensionPreparationTests(unittest.TestCase):
 
     def verify_adopted_modules(self, platform, source_name, donor_name, suffixes, *, repack=False,
                                first_module='ObjectModule', removed_module='ManagerModule'):
-        import configuration_export
-        import extension_property_states as states
-        import module_commit
-        import xml_compare
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
-        from repository_metadata import stream_versions
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_property_states as states
+        from crs_tools.changes import module_commit
+        from crs_tools.changes import xml_compare
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository.repository_metadata import stream_versions
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -3300,14 +3306,14 @@ class ExtensionPreparationTests(unittest.TestCase):
             self.assertEqual(stream_versions(header[0]),expected)
 
     def test_prepares_modules_of_adopted_exchange_plan(self):
-        import configuration_export
-        import extension_property_states as states
-        import module_commit
-        import native_object_profiles
-        import xml_compare
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
-        from repository_metadata import stream_versions
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_property_states as states
+        from crs_tools.changes import module_commit
+        from crs_tools.metadata import native_object_profiles
+        from crs_tools.changes import xml_compare
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository.repository_metadata import stream_versions
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -3395,14 +3401,15 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(native.render(prepared[0][slot]),attributes)
 
     def test_prepares_modules_of_adopted_http_and_web_services(self):
-        import agent_cli
-        import configuration_export
-        import extension_property_states
-        import module_commit
-        import repository_metadata
-        import xml_compare
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.agent import cli as agent_cli
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.changes import extension_property_states
+        from crs_tools.changes import module_commit
+        from crs_tools.repository import repository_metadata
+        from crs_tools.changes import xml_compare
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -3478,7 +3485,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                             continue
                         self.assertEqual(set(externals),{key})
                         self.assertEqual(versions,{key:hashlib.sha1(externals[key]).hexdigest()})
-                        bsl=self.working/configuration_export.folder(kind)/name/'Ext/Module.bsl'
+                        bsl=self.working/metadata_structure.folder(kind)/name/'Ext/Module.bsl'
                         self.assertEqual(module_commit.source_text(native.inflate(externals[key])).replace('\r\n','\n'),
                                          bsl.read_text(encoding='utf-8-sig'))
                         if label=='adopt':
@@ -3505,20 +3512,15 @@ class ExtensionPreparationTests(unittest.TestCase):
                     with self.assertRaisesRegex(agent_cli.CLIError,'requires an Extended property state: .*Module'):
                         self.prepare_and_plan(owners,names)
 
-    def test_cli_prepares_form_and_module_together(self):
+    def test_package_prepares_form_and_module_together(self):
         from test_extension_repository_base import archive_for_cfe
 
         self.edit_form()
         module=self.working/next(iter(self.module.values()))
         module.write_bytes(module.read_bytes()+b'\r\n// CRS local CFE test\r\n')
-        request=self.folder/'request.json'
-        response=self.folder/'response.json'
         archive=self.folder/'repository-version.bin'
         archive_for_cfe(self.base,archive)
-        request.write_text(json.dumps(dict(self.request(),base_version_storage=str(archive))),encoding='utf-8')
-        subprocess.run([sys.executable,str(SERIALIZATION/'extension_preparation.py'),str(request),str(response)],check=True)
-        result=json.loads(response.read_text(encoding='utf-8'))
-        self.assertTrue(result['ok'],result)
+        result=extension_preparation.prepare(dict(self.request(),base_version_storage=str(archive)))
         self.assertEqual(result['native_records'],dict(added=[],removed=[],changed=sorted(self.form.keys()|self.module.keys())))
         for key,path in (self.form|self.module).items():
             self.assertIn(path,result['record_outputs'][key])
@@ -3579,9 +3581,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         return zlib.decompress(base64.b64decode(sample['without_rules_zlib_base64']))
 
     def seed_implicit_panels(self):
-        import form_layout_properties as properties
-        import legacy_form_visual_export as legacy
-        import native_form_reader
+        from crs_tools.changes import form_layout_properties as properties
+        from crs_tools.exports import legacy_form_visual_export as legacy
+        from crs_tools.metadata.forms import native_form_reader
 
         key, = self.form
         raw = self.table_form_record()
@@ -3625,11 +3627,11 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.verify_extension_form_with_implicit_panels(edit_help=True)
 
     def verify_extension_form_with_implicit_panels(self, *, constant_case=None, edit_help=False):
-        from external_data import VersionIndex, iter_native
-        import legacy_form_visual_export as legacy
-        import metadata_type_references
-        from native_object_reader import declaration_type_pattern
-        from native_storage_file import FileStorage
+        from crs_tools.repository.external_data import VersionIndex, iter_native
+        from crs_tools.exports import legacy_form_visual_export as legacy
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata.native_object_reader import declaration_type_pattern
+        from crs_tools.formats.native_storage_file import FileStorage
 
         key,with_panels = self.seed_implicit_panels()
         proof = legacy.project_implicit_panels(with_panels)
@@ -3680,8 +3682,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         packed = legacy.project_implicit_panels(native.inflate(streams[key]))
         self.assertEqual(packed.panels,proof.panels)
         if edit_help:
-            import export_coverage
-            import xml_compare
+            from crs_tools.exports import export_coverage
+            from crs_tools.changes import xml_compare
 
             fields,=native.Parser(native.inflate(streams[oid+'.1']).decode('utf-8-sig')).documents()
             pages,attachments=export_coverage.help_slots(fields)
@@ -3721,7 +3723,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],[root,oid])
 
     def test_extension_removal_of_projected_form_checks_incoming_references(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         root,oid,names = self.remove_projected_common_form()
         module = next(iter(self.module)).removesuffix('.0')
@@ -3815,7 +3817,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.check_extension_move_to_retired_form(True)
 
     def test_extension_move_to_retired_form_rejects_retained_reference(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         root,kept,removed,names=self.displaced_common_form(False)
         module=ET.parse(next((self.working/'CommonModules').glob('*.xml'))).getroot()[0].get('uuid')
@@ -3835,9 +3837,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(plan['renamed_forms'][oid]['name'],new)
 
     def test_extension_renames_projected_common_form_and_edits_layout(self):
-        from external_data import VersionIndex, iter_native
-        import legacy_form_visual_export as legacy
-        from native_storage_file import FileStorage
+        from crs_tools.repository.external_data import VersionIndex, iter_native
+        from crs_tools.exports import legacy_form_visual_export as legacy
+        from crs_tools.formats.native_storage_file import FileStorage
 
         oid,_,new,names = self.rename_projected_common_form(change_layout=True)
         key = oid+'.0'
@@ -3919,8 +3921,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         return path
 
     def test_compiles_extension_report_rename_preserving_default_form_records(self):
-        import extension_lifecycle
-        import native_form_roles
+        from crs_tools.changes import extension_lifecycle
 
         owner,form,names,path = self.rename_extension_report_with_form()
         source = extension_image.read(self.base)
@@ -3943,7 +3944,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertEqual(source.records[key],compiled.records[key])
                 with extension_image.open_records(output,compiled) as records:
                     body = native.Parser(records[owner].decode('utf-8-sig')).documents()
-                role = next(iter(native_form_roles.profiles()['Report']['properties']))
+                role = next(iter(role_profiles()['Report']['properties']))
                 self.assertEqual(extension_lifecycle.read_form_roles(owner,'Report',body,[role],self.platform),{role:form})
 
     def assert_extension_report_rename_packet(self, *, edit_module=False, edit_form=False, rename_form=False):
@@ -4006,9 +4007,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(result['plan']['native_records'],dict(added=[new,new+'.0'],removed=[old,old+'.0'],changed=[owner]))
 
     def test_prepares_extension_document_rename_preserving_default_form_records(self):
-        import extension_lifecycle
-        from external_data import VersionIndex, iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.changes import extension_lifecycle
+        from crs_tools.repository.external_data import VersionIndex, iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         _,branches = self.add_catalog_and_document(form_kinds=('Document',))
         owner,form,declaration = branches['Document']
@@ -4079,10 +4080,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         return root,owner,old,new,names
 
     def test_extension_replaces_default_report_form_at_the_same_name(self):
-        from external_data import VersionIndex, iter_native
-        import extension_lifecycle
-        import native_form_roles
-        from native_storage_file import FileStorage
+        from crs_tools.repository.external_data import VersionIndex, iter_native
+        from crs_tools.changes import extension_lifecycle
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,owner,old,new,names = self.replace_default_report_form()
         result,_ = self.prepare_and_plan({owner:'Report',old:'ReportForm'},names,created={new},removed={old},
@@ -4094,7 +4094,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         (_,_,packed,streams), = iter_native(payload,{owner},partial_externals=True)
         self.assertFalse(streams)
         body = native.Parser(native.inflate(packed).decode('utf-8-sig')).documents()
-        role = next(iter(native_form_roles.profiles()['Report']['properties']))
+        role = next(iter(role_profiles()['Report']['properties']))
         self.assertEqual(extension_lifecycle.read_form_roles(owner,'Report',body,[role],self.platform),{role:new})
 
     def test_extension_renames_one_form_and_replaces_another_in_one_packet(self):
@@ -4108,7 +4108,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(plan['native_records'],dict(added=[new,new+'.0'],removed=[old,old+'.0'],changed=sorted([owner,common])))
 
     def test_extension_form_replacement_refuses_retained_incoming_reference(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         root,old,new,names = self.replace_projected_common_form()
         module = next(iter(self.module)).removesuffix('.0')
@@ -4118,10 +4118,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_extension_sets_and_clears_measured_form_properties(self):
-        from external_data import VersionIndex, iter_native
-        import form_layout_properties as properties
-        from native_storage_file import FileStorage
-        import xml_compare
+        from crs_tools.repository.external_data import VersionIndex, iter_native
+        from crs_tools.changes import form_layout_properties as properties
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.changes import xml_compare
 
         key, = self.form
         raw = self.table_form_record()
@@ -4214,11 +4214,11 @@ class ExtensionPreparationTests(unittest.TestCase):
     def test_extension_retargets_conditional_style_color(self):
         import zlib
 
-        import external_dependencies
-        import form_conditional_appearance as conditional
-        import xml_compare
-        from external_data import VersionIndex, iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.changes import external_dependencies
+        from crs_tools.changes import form_conditional_appearance as conditional
+        from crs_tools.changes import xml_compare
+        from crs_tools.repository.external_data import VersionIndex, iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         metadata = json.loads((Path(__file__).with_name('fixtures')/'native_form_style_appearance.json').read_text(encoding='utf-8'))
         style_files = {'StyleItems/'+name+'.xml':zlib.decompress(base64.b64decode(raw))
@@ -4272,10 +4272,10 @@ class ExtensionPreparationTests(unittest.TestCase):
                                                     additional_operands=(), structure_variant=None, compiled_field=None):
         import zlib
 
-        import export_coverage
-        import form_conditional_appearance as conditional
-        from external_data import VersionIndex, iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.exports import export_coverage
+        from crs_tools.changes import form_conditional_appearance as conditional
+        from crs_tools.repository.external_data import VersionIndex, iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         key, = self.form
         fixture = Path(__file__).with_name('fixtures') / fixture_name
@@ -4299,7 +4299,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         target = source
         expected_structure = None
         if structure_variant is not None:
-            import xml_compare
+            from crs_tools.changes import xml_compare
 
             def rules_proof(raw):
                 block, settings, scopes, _ = conditional.inspect(raw)
@@ -4327,7 +4327,7 @@ class ExtensionPreparationTests(unittest.TestCase):
             target, count = re.subn(pattern, lambda match: match[1]+after+match[2], target)
             self.assertEqual(count, 1)
         if layout_edit:
-            import form_layout_properties as properties
+            from crs_tools.changes import form_layout_properties as properties
             from test_legacy_form_visual_export import add_form_parameter_and_command
 
             target = properties.edit_properties(target,{
@@ -4397,10 +4397,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         if embedded_module:
             self.assertIn('Synthetic module edit', export_coverage._form_module(compiled))
         if layout_edit:
-            import external_dependencies
-            import native_collections
-            import native_form_reader
-            from metadata_identifiers import group_id
+            from crs_tools.changes import external_dependencies
+            from crs_tools.metadata import native_collections
+            from crs_tools.metadata.forms import native_form_reader
+            from crs_tools.metadata.metadata_identifiers import group_id
 
             projected = conditional.project(compiled).stream
             before_form = native_form_reader.bundle(raw)
@@ -4417,7 +4417,7 @@ class ExtensionPreparationTests(unittest.TestCase):
             self.assertNotIn(group_id('ManagedFormCommand'),external_dependencies.form_ids(compiled))
             blank_parameters = native_form_reader.bundle(raw)[4]
             parameters = native_form_reader.bundle(projected)[4]
-            changed_interface = native_collections.splice(projected,projected.decode('utf-8-sig'),
+            changed_interface = splice(projected,projected.decode('utf-8-sig'),
                 [(parameters.start,parameters.end,native.render(blank_parameters))])
             with self.assertRaisesRegex(ValueError,'changed unrequested native form fields'):
                 conditional.compose_layout(projected,changed_interface,compiled,changed_sections={5})
@@ -4425,7 +4425,7 @@ class ExtensionPreparationTests(unittest.TestCase):
             bound = next(row for row in native_form_reader.attribute_entries(native_form_reader.bundle(projected))
                          if native.val(row[3])==bound_name)
             name = bound[3]
-            invalid = native_collections.splice(projected, projected.decode('utf-8-sig'),
+            invalid = splice(projected, projected.decode('utf-8-sig'),
                                                 [(name.start, name.end, '"Unbound'+bound_name+'"')])
             # Compare with a baseline that keeps the same embedded module.
             with self.assertRaisesRegex(ValueError, 'changed native attribute bindings'):
@@ -4469,7 +4469,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],owners)
 
     def test_edits_extension_root_prefix_and_purpose_with_synonyms(self):
-        import native_configuration_reader as configuration
+        from crs_tools.metadata import native_configuration_reader as configuration
 
         self.edit_extension_synonyms()
         config=self.working/'Configuration.xml'
@@ -4485,8 +4485,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         result,_=self.prepare_and_plan(owners,self.extension_names())
         self.assertCountEqual(result['plan']['native_records']['changed'],owners)
 
-        from external_data import VersionIndex, iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.repository.external_data import VersionIndex, iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
         index=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
         (_,_,packed,_),=iter_native(index,{root},stream_filter=lambda *_:False)
         def properties(body):
@@ -4515,10 +4515,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         path.write_bytes(raw)
 
     def test_packs_extension_compatibility_run_mode_mapping_and_vendor(self):
-        import configuration_version
-        import external_data
-        import native_configuration_reader as configuration
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.metadata import native_configuration_reader as configuration
+        from crs_tools.formats.native_storage_file import FileStorage
 
         self.edit_extension_root_modes()
         root=extension_image.read(self.base).manifest.root_id
@@ -4571,7 +4570,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         after=before.replace(b'<Comment/>',b'<Comment>Verified comment</Comment>',1)
         old=native.inflate(body)
         docs=native.Parser(old.decode('utf-8-sig')).documents()
-        common=compiled_graph.common_identity(docs,oid,name)
+        common=native_identity.common_identity(docs,oid,name)
         common[4].value='Verified comment'
         edited=native.text_bytes(docs)
         args=(oid,name,'CommonModule',self.platform)
@@ -4788,7 +4787,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],[root,old])
 
     def test_rejects_replacing_an_extension_common_module_with_a_retained_incoming_link(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         root,old,new,names = self.replace_extension_common_module_at_same_name()
         form = next(iter(self.form)).removesuffix('.0')
@@ -4823,7 +4822,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(result['plan']['changed_ids'],[root,retained])
 
     def test_extension_common_module_removal_rejects_an_incoming_reference(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         root,old,_,names=self.edit_common_module_collection(create=False)
         form_id=next(iter(self.form)).partition('.')[0]
@@ -4868,8 +4867,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(planned['plan']['capture_ids'],[root])
 
     def test_creates_replaces_and_removes_extension_form_with_help(self):
-        from agent_cli import CLIError
-        import extension_lifecycle
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.changes import extension_lifecycle
 
         root,owner,names,layout=self.create_common_form()
         work=self.folder
@@ -4921,7 +4920,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(set(result['plan']['record_outputs'][owner+'.1']),expected_paths)
 
     def reorder_root_extension_collection(self,kind):
-        import native_object_reader
+        from crs_tools.metadata import native_object_reader
 
         seed=self.folder/'reorder-source.cfe'
         extension_preparation.prepare(dict(self.request(),output_cfe=str(seed)))
@@ -5013,7 +5012,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(planned['plan']['capture_ids'],[root])
 
     def test_new_extension_report_cannot_reuse_another_reports_generated_types(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         self.versioned_source()
         root=extension_image.read(self.base).manifest.root_id
@@ -5133,7 +5132,7 @@ class ExtensionPreparationTests(unittest.TestCase):
 
     def add_catalog_and_document(self, *, form_kinds=('Catalog','Document')):
         from test_configuration_commit import CompleteStandaloneTests
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         model=CompleteStandaloneTests()
         self.addCleanup(model.doCleanups)
@@ -5234,8 +5233,8 @@ class ExtensionPreparationTests(unittest.TestCase):
             {'Report','DataProcessor'},templates=4)
 
     def test_preparation_keeps_one_main_cf_index_and_refuses_a_changed_snapshot(self):
-        import configuration_export
-        from extension_inherited_fields import MainCF
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes.extension_inherited_fields import MainCF
 
         fixtures=Path(__file__).with_name('fixtures')
         self.base=fixtures/'cfe_adopted_register_module_source_851.cfe'
@@ -5299,12 +5298,12 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse(rejected.exists())
 
     def verify_first_adoption_with_owned_resources(self,source_name,donor_name,owner_kinds,*,templates):
-        import configuration_export
-        import extension_property_states as states
-        import external_data
-        import module_commit
-        import native_object_reader
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_property_states as states
+        from crs_tools.repository import external_data
+        from crs_tools.changes import module_commit
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.formats.native_storage_file import FileStorage
 
         fixtures=Path(__file__).with_name('fixtures')
         initial=fixtures/source_name
@@ -5382,8 +5381,8 @@ class ExtensionPreparationTests(unittest.TestCase):
                                                  module_commit.snapshot_module_text(witness[key],module).replace('\r\n','\n'))
 
         if 'Catalog' in owner_kinds:
-            import extension_inherited_fields
-            import native_object_profiles
+            from crs_tools.changes import extension_inherited_fields
+            from crs_tools.metadata import native_object_profiles
 
             catalog,=(oid for oid,kind in parents.items() if kind=='Catalog')
             local_form,=(oid for oid in children if children[oid]==catalog and kinds[oid]=='CatalogForm')
@@ -5419,9 +5418,9 @@ class ExtensionPreparationTests(unittest.TestCase):
             extension_preparation.prepare(dict(self.request(),resource_cf=str(invalid)))
 
     def check_own_children_of_adopted_owner(self,kind,name,fixture,form_template):
-        import external_data
-        from extension_lifecycle import allows_stored_child
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.changes.extension_lifecycle import allows_stored_child
+        from crs_tools.formats.native_storage_file import FileStorage
 
         self.base=Path(__file__).with_name('fixtures')/fixture
         self.working=self.folder/'adopted-owner-xml'
@@ -5510,9 +5509,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(result['plan']['native_records'],dict(added=[],changed=[owner],removed=[]))
 
     def test_prepares_default_object_form_of_adopted_catalog(self):
-        import external_data
-        import extension_property_states as states
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.changes import extension_property_states as states
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         self.base=Path(__file__).with_name('fixtures')/'cfe_adopted_catalog_modules_851.cfe'
@@ -5606,12 +5605,11 @@ class ExtensionPreparationTests(unittest.TestCase):
                 self.assertEqual(planned['plan']['capture_ids'],[owner])
 
     def test_prepares_adopted_owner_form_roles(self):
-        import configuration_export
-        import external_data
-        import extension_property_states as states
-        import native_form_roles
-        from extension_lifecycle import collection_order
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.repository import external_data
+        from crs_tools.changes import extension_property_states as states
+        from crs_tools.changes.extension_lifecycle import collection_order
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         default_template,=(self.working/'CommonForms').glob('*.xml')
@@ -5648,7 +5646,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                 siblings={oid:1 for oid,row in inventory.items() if row['parent_id']==owner}
                 forms={name:self.add_owned_form(parent,name,kind=kind,make_default=False,template=form_template)[0]
                        for name in ('CRSZFirstForm','CRSZSecondForm')}
-                roles=list(native_form_roles.profiles()[kind]['properties'])
+                roles=list(role_profiles()[kind]['properties'])
                 short_report=kind=='Report' and platform=='8.3.27.2342'
                 if short_report:
                     roles.remove('AuxiliaryVariantForm')
@@ -5699,11 +5697,11 @@ class ExtensionPreparationTests(unittest.TestCase):
                                  {role:forms[name] for role,name in changed.items()})
 
     def test_assigns_switches_and_clears_adopted_report_main_composition_schema(self):
-        import configuration_export
-        import extension_property_states as states
-        import external_data
-        from extension_lifecycle import collection_order
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_property_states as states
+        from crs_tools.repository import external_data
+        from crs_tools.changes.extension_lifecycle import collection_order
+        from crs_tools.formats.native_storage_file import FileStorage
 
         fixtures=Path(__file__).with_name('fixtures')
         self.base=fixtures/'cfe_first_adopted_report_processor_with_children_851.cfe'
@@ -5792,8 +5790,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.verify_adopted_report_child_edits('cfe_renamed_adopted_report_with_children_851.cfe')
 
     def test_prepares_adopted_report_rename_without_rewriting_children(self):
-        import extension_identity_projection
-        import extension_property_states as states
+        from crs_tools.changes import extension_identity_projection
+        from crs_tools.changes import extension_property_states as states
 
         fixtures=Path(__file__).with_name('fixtures')
         self.base=fixtures/'cfe_first_adopted_report_processor_with_children_851.cfe'
@@ -5825,12 +5823,12 @@ class ExtensionPreparationTests(unittest.TestCase):
             extension_preparation.prepare(self.request())
 
     def verify_adopted_report_child_edits(self,donor_name):
-        import configuration_export
-        import extension_property_states as states
-        import external_data
-        import native_features
-        from extension_lifecycle import collection_order
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_property_states as states
+        from crs_tools.repository import external_data
+        from crs_tools.metadata import native_features
+        from crs_tools.changes.extension_lifecycle import collection_order
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -5883,12 +5881,12 @@ class ExtensionPreparationTests(unittest.TestCase):
                 self.assertIn('DefaultForm',states.verify_assignments(inventory[owner],inventory,expected))
 
     def test_prepares_inherited_and_overridden_adopted_templates(self):
-        from agent_cli import CLIError
-        import configuration_export
-        import extension_property_states as states
-        import external_data
-        from native_storage_file import FileStorage
-        import repository_metadata
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_property_states as states
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository import repository_metadata
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -5997,11 +5995,11 @@ class ExtensionPreparationTests(unittest.TestCase):
 
     def test_composes_adopted_text_templates_with_other_cfe_edits(self):
         from dataclasses import replace
-        import configuration_export
-        import configuration_version
-        import extension_scoped_records
-        import external_data
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import configuration_version
+        from crs_tools.build import extension_scoped_records
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -6076,12 +6074,12 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse(rejected.exists())
 
     def test_prepares_first_adopted_templates_with_complete_resources(self):
-        import configuration_export
-        import extension_property_states as states
-        import native_collections
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
-        from repository_metadata import stream_versions
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_property_states as states
+        from crs_tools.metadata import native_collections
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository.repository_metadata import stream_versions
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -6144,7 +6142,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                 collections={}
                 with extension_image.open_records(oracle,oracle_image) as expected:
                     for parent,kind in owners.items():
-                        classes={configuration_export.class_id(inventory[oid],inventory)
+                        classes={bound_class_id(inventory[oid],inventory)
                                  for oid in created if inventory[oid]['parent_id']==parent}
                         _,registered,_=native_collections.groups(expected[parent],parent,kind,platform,
                                                                   include_extension=True)
@@ -6172,7 +6170,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                         extension_preparation.compile_verified(options,self.base,self.working,rejected)
                     self.assertFalse(rejected.exists())
                 if label=='schema-main':
-                    import extension_inherited_fields
+                    from crs_tools.changes import extension_inherited_fields
 
                     base_id=inventory[provider]['node'].findtext(q+'Properties/'+q+'ExtendedConfigurationObject')
                     with extension_inherited_fields.MainCF(main_cf,platform) as main:
@@ -6188,15 +6186,15 @@ class ExtensionPreparationTests(unittest.TestCase):
                             extension_preparation.prepare(dict(self.request(),main_cf=str(main_cf),output_cfe=str(rejected)))
                     self.assertFalse(rejected.exists())
                 if label=='schema-main-default':
-                    import extension_inherited_fields
-                    import native_form_roles
-                    import native_object_reader
+                    from crs_tools.changes import extension_inherited_fields
+                    from crs_tools.metadata.forms import native_form_roles
+                    from crs_tools.metadata import native_object_reader
 
                     base_id=inventory[provider]['node'].findtext(q+'Properties/'+q+'ExtendedConfigurationObject')
                     with extension_inherited_fields.MainCF(main_cf,platform) as main:
                         original=main.body(base_id,'Catalog')
                     docs=native.Parser(original.decode('utf-8-sig')).documents()
-                    cls=configuration_export.class_id({'kind':'Form','parent_id':provider},inventory)
+                    cls=bound_class_id({'kind':'Form','parent_id':provider},inventory)
                     forms=native_object_reader.stored_collections(docs,'Catalog',{cls})[cls]
                     assignment=native_form_roles.assignment_atoms(docs,'Catalog',base_id,{'DefaultObjectForm'})
                     self.assertIn(assignment['DefaultObjectForm'].value,forms)
@@ -6208,8 +6206,8 @@ class ExtensionPreparationTests(unittest.TestCase):
                             extension_preparation.prepare(dict(self.request(),main_cf=str(main_cf),output_cfe=str(rejected)))
                     self.assertFalse(rejected.exists())
                 if label=='schema-main-data':
-                    import extension_inherited_fields
-                    import native_features
+                    from crs_tools.changes import extension_inherited_fields
+                    from crs_tools.metadata import native_features
 
                     base_id=inventory[provider]['node'].findtext(q+'Properties/'+q+'ExtendedConfigurationObject')
                     with extension_inherited_fields.MainCF(main_cf,platform) as main:
@@ -6239,8 +6237,8 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertFalse(rejected.exists())
 
     def test_native_form_owner_without_marker_rejects_registered_forms(self):
-        import extension_property_states as states
-        import configuration_export
+        from crs_tools.changes import extension_property_states as states
+        from crs_tools.exports import configuration_export
 
         donor=Path(__file__).with_name('fixtures')/'cfe_first_adopted_form_owners_with_children_851.cfe'
         options=dict(backend='ibcmd',executable=EXE,base_cf=str(donor))
@@ -6256,10 +6254,10 @@ class ExtensionPreparationTests(unittest.TestCase):
             states.new_form_owner_state(body,oid,base,'Catalog',compiled=False)
 
     def test_prepares_whole_assets_of_retained_adopted_templates(self):
-        import configuration_export
-        import external_data
-        from native_storage_file import FileStorage
-        import repository_metadata
+        from crs_tools.exports import configuration_export
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository import repository_metadata
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -6348,10 +6346,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((work/'rejected.cfe').exists())
 
     def test_prepares_adopted_schema_with_verified_providers(self):
-        import configuration_export
-        import external_data
-        from native_storage_file import FileStorage
-        import repository_metadata
+        from crs_tools.exports import configuration_export
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository import repository_metadata
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -6424,9 +6422,9 @@ class ExtensionPreparationTests(unittest.TestCase):
                          dict(extension_image.read_packed(candidate,after,{schema,stream})))
 
     def test_prepares_adopted_visual_templates_with_verified_styles(self):
-        import configuration_export
-        import external_data
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -6481,10 +6479,10 @@ class ExtensionPreparationTests(unittest.TestCase):
                                          {key:expected[key]} if key in expected else {})
 
     def test_prepares_common_properties_of_retained_adopted_template(self):
-        import configuration_export
-        import external_data
-        from native_storage_file import FileStorage
-        import repository_metadata
+        from crs_tools.exports import configuration_export
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository import repository_metadata
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -6526,8 +6524,8 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertEqual(repository_metadata.stream_versions(header[0]),{key:hashlib.sha1(stream).hexdigest()})
 
     def test_creates_extension_templates_with_complete_assets(self):
-        import external_data
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,owner,templates=self.add_extension_templates(native_report=True)
         with extension_image.open_records(self.base,extension_image.read(self.base)) as original:
@@ -6693,8 +6691,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(result['native_records'],dict(added=[],removed=[],changed=sorted([owner,oid,oid+'.0'])))
 
     def check_extension_template_representation(self,root,owner,templates,original_type,provider=None):
-        import external_data
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         original_xml=work/'original-xml'
@@ -6760,7 +6758,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],owners)
 
     def test_extension_schema_edit_rejects_missing_source_relation(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         _,_,_,templates,typed,_=self.add_extension_schemas()
         seeded=self.folder/'schemas-with-source-types.cfe'
@@ -7049,10 +7047,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(planned['plan']['capture_ids'],[role])
 
     def test_prepares_existing_adopted_role_rights_from_verified_cfe(self):
-        import external_data
-        from native_storage_file import FileStorage
-        import repository_metadata
-        import role_rights_native
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository import repository_metadata
+        from crs_tools.changes import role_rights_native
 
         fixtures=Path(__file__).with_name('fixtures')
         explicit=fixtures/'cfe_adopted_role_explicit_851.cfe'
@@ -7103,9 +7101,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(states['inherit'],dict(states['allow'],**{read:2}))
 
     def test_updates_restrictions_of_retained_adopted_role_from_xml(self):
-        import external_data
-        from native_storage_file import FileStorage
-        import repository_metadata
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository import repository_metadata
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -7142,10 +7140,10 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertEqual(native.inflate(packed[stream]),records[stream])
 
     def test_registers_and_removes_adopted_extension_role(self):
-        from agent_cli import CLIError
-        import external_data
-        from metadata_identifiers import class_id
-        from native_storage_file import FileStorage
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.repository import external_data
+        from crs_tools.metadata.metadata_identifiers import class_id
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -7201,9 +7199,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_adds_and_removes_rights_stream_of_existing_adopted_extension_role(self):
-        import external_data
-        from native_storage_file import FileStorage
-        import repository_metadata
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository import repository_metadata
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -7267,9 +7265,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         return root,catalog,declaration,role,rights,before
 
     def test_updates_extension_role_field_restriction(self):
-        import external_data
-        import role_rights_native
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.changes import role_rights_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,catalog,_,role,rights,before=self.extension_catalog_role_fixture()
         source=self.folder/'with-extension-restricted-role.cfe'
@@ -7287,10 +7285,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertNotIn(b'"WHERE FALSE"',raw)
 
     def test_retargets_extension_rights_stream_with_unchanged_xml(self):
-        from external_data import VersionIndex, iter_native
-        import extension_resource_relations
-        from native_storage_file import FileStorage
-        import role_rights_native
+        from crs_tools.repository.external_data import VersionIndex, iter_native
+        from crs_tools.changes import extension_resource_relations
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.changes import role_rights_native
 
         root,old,declaration,role,rights,original_xml = self.extension_catalog_role_fixture()
         source = self.folder/'with-extension-role.cfe'
@@ -7388,8 +7386,9 @@ class ExtensionPreparationTests(unittest.TestCase):
             self.assertNotIn('retargeted_resource_streams',result['plan'])
             self.assertIn('CommonForm.'+names[old],row['diff'])
             return
-        import external_data,role_rights_native
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.changes import role_rights_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         key=role+'.0'
         self.assertEqual(result['plan']['retargeted_resource_streams'],{key:{old:new}})
@@ -7411,8 +7410,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.prepare_form_rights_name_reuse(clear=True)
 
     def test_extension_rejects_wrong_rights_target_after_name_projection(self):
-        import extension_resource_relations as resources
-        from agent_cli import CLIError
+        from crs_tools.changes import extension_resource_relations as resources
+        from crs_tools.agent.cli import CLIError
 
         verify=resources.verify_reference_substitution
         def stale(role,key,before,after,pairs):
@@ -7485,10 +7484,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(planned['plan']['capture_ids'],[root])
 
     def test_plans_own_children_of_adopted_subsystem(self):
-        import configuration_export
-        import extension_property_states as states
-        import external_data
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_property_states as states
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
 
         fixtures=Path(__file__).with_name('fixtures')
         initial,added,removed=(fixtures/f'cfe_own_branches_under_adopted_subsystem_{stage}_851.cfe'
@@ -7548,10 +7547,10 @@ class ExtensionPreparationTests(unittest.TestCase):
             extension_preparation.prepare(dict(self.request(),resource_cf=str(bad)))
 
     def test_composes_adopted_subsystem_content_and_child_edits(self):
-        import configuration_export
-        import extension_property_states as states
-        import native_object_reader
-        from extension_lifecycle import collection_order
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_property_states as states
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.changes.extension_lifecycle import collection_order
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -7602,11 +7601,11 @@ class ExtensionPreparationTests(unittest.TestCase):
                                                                       changed=[owner]))
 
     def test_plans_first_subsystem_adoption_with_children_and_removes_branch(self):
-        import configuration_export
-        import extension_property_states as states
-        import external_data
-        import native_object_reader
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_property_states as states
+        from crs_tools.repository import external_data
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.formats.native_storage_file import FileStorage
 
         fixtures=Path(__file__).with_name('fixtures')
         initial,added,removed=(fixtures/f'cfe_subsystem_adoption_with_neighbor_{stage}_851.cfe'
@@ -7673,13 +7672,13 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertEqual(flags.get(states.SUBSYSTEM_COLLECTION_STATE),expected)
 
     def test_plans_first_adopted_subsystem_with_content_and_children(self):
-        import configuration_export
-        import extension_property_states as states
-        import external_data
-        import native_object_reader
-        from extension_lifecycle import collection_order
-        from extension_scoped_records import write_files
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_property_states as states
+        from crs_tools.repository import external_data
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.changes.extension_lifecycle import collection_order
+        from crs_tools.build.extension_scoped_records import write_files
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -7752,7 +7751,7 @@ class ExtensionPreparationTests(unittest.TestCase):
             extension_preparation.prepare(dict(self.request(),resource_cf=str(invalid)))
 
     def test_retains_supplied_native_subsystem_defaults(self):
-        import extension_property_states as states
+        from crs_tools.changes import extension_property_states as states
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -7960,7 +7959,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],owners)
 
     def test_extension_subsystem_branch_removal_rejects_retained_reference(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         owners,names,removed,incoming=self.remove_extension_subsystem_branch()
         module=next(iter(self.module)).partition('.')[0]
@@ -7970,9 +7969,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_changes_extension_subsystem_content_and_reorders_children(self):
-        import external_data
-        import native_object_reader
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.formats.native_storage_file import FileStorage
 
         _,branches=self.add_catalog_and_document(form_kinds=())
         root,parent,child,_,paths=self.add_extension_subsystems(sibling=True)
@@ -8004,10 +8003,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(native_object_reader.subsystem_content(native.inflate(packed)),tuple(targets))
 
     def test_prepares_own_subsystem_flags_with_or_without_content(self):
-        import commit_artifacts
-        import configuration_export
-        import native_object_reader
-        from extension_scoped_records import write_files
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.build.extension_scoped_records import write_files
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -8053,12 +8052,12 @@ class ExtensionPreparationTests(unittest.TestCase):
                 self.assertEqual(proof['relations'],relations)
 
     def test_prepares_own_subsystem_explanation_and_picture(self):
-        import commit_artifacts
-        import configuration_export
-        import native_object_reader
-        import native_picture
-        from extension_scoped_records import write_files
-        from owner_declaration_export import pairs
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.changes import native_picture
+        from crs_tools.build.extension_scoped_records import write_files
+        from crs_tools.exports.owner_declaration_export import pairs
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -8139,11 +8138,11 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertNotIn(picture,proof['relations'])
 
     def test_replaces_extension_subsystem_standard_picture(self):
-        import commit_artifacts
-        import configuration_export
-        import native_object_reader
-        import native_picture
-        from extension_scoped_records import write_files
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.changes import native_picture
+        from crs_tools.build.extension_scoped_records import write_files
 
         work=self.folder
         source=Path(__file__).with_name('fixtures')/'cfe_own_subsystem_explanation_picture_content_851.cfe'
@@ -8195,7 +8194,7 @@ class ExtensionPreparationTests(unittest.TestCase):
             native_picture.standard_address([native.atom(0)],lambda _:None)
 
     def reorder_extension_subsystem_collections(self):
-        import native_object_reader
+        from crs_tools.metadata import native_object_reader
 
         self.versioned_source()
         root,parent,child,grandchild,paths=self.add_extension_subsystems(sibling=True)
@@ -8288,9 +8287,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(result['plan']['record_outputs'][parent+'.1'],[path.relative_to(self.working).as_posix()])
 
     def test_retargets_extension_command_interface_with_unchanged_xml(self):
-        from external_data import VersionIndex, iter_native
-        from native_storage_file import FileStorage
-        import native_resource_references
+        from crs_tools.repository.external_data import VersionIndex, iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.metadata import native_resource_references
 
         _,old,group,command_xml,_,_ = self.extension_common_command_fixture()
         root,subsystem,child,_,paths = self.add_extension_subsystems()
@@ -8327,9 +8326,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(result['plan']['native_records'],dict(added=[parent+'.1'],removed=[],changed=[]))
 
     def test_updates_extension_subsystem_command_visibility(self):
-        import external_data
-        import native_resource_references
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.metadata import native_resource_references
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,parent,child,_,form,definition,commands=self.subsystem_interface_fixture(with_interface=True)
         self.write_extension_command_interface(definition,commands.values(),visible=False)
@@ -8401,9 +8400,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         definition.unlink()
 
     def test_prepares_extension_command_and_group_pictures(self):
-        import commit_artifacts
-        import configuration_export
-        from extension_scoped_records import write_files
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.exports import configuration_export
+        from crs_tools.build.extension_scoped_records import write_files
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -8448,8 +8447,8 @@ class ExtensionPreparationTests(unittest.TestCase):
                 self.assertNotIn('sha256',stream)
 
     def test_projects_extension_picture_rename_without_writing_unchanged_consumers(self):
-        import commit_artifacts
-        import configuration_export
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.exports import configuration_export
 
         work=self.folder
         examples=(('cfe_command_pictures_target_851.cfe','CommonCommand','ExtensionCommand'),
@@ -8506,10 +8505,10 @@ class ExtensionPreparationTests(unittest.TestCase):
                         self.assertEqual(path.read_bytes(),definition)
 
     def test_projects_extension_type_rename_without_writing_unchanged_consumer(self):
-        import commit_artifacts
-        import configuration_export
-        import metadata_type_references
-        import native_object_reader
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata import native_object_reader
 
         work=self.folder
         source=Path(__file__).with_name('fixtures')/'cfe_command_parameter_type_target_851.cfe'
@@ -8553,8 +8552,8 @@ class ExtensionPreparationTests(unittest.TestCase):
                 packet=commit_artifacts.artifact(self.folder/'prepared')['packet']
                 self.assertEqual({row['id'] for row in packet['verification']},owners.keys())
                 if command in owners:
-                    import external_data
-                    from native_storage_file import FileStorage
+                    from crs_tools.repository import external_data
+                    from crs_tools.formats.native_storage_file import FileStorage
 
                     proof,=(row for row in packet['verification'] if row['id']==command)
                     self.assertEqual([row['name'] for row in proof['streams'] if 'version' in row],[command+'.2'])
@@ -8565,11 +8564,11 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertEqual(metadata_type_references.type_ids(pattern),expected_types)
 
     def test_prepares_extension_command_declaration_properties(self):
-        import commit_artifacts
-        import configuration_export
-        import module_commit
-        import native_object_profiles
-        from native_inline import at
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import module_commit
+        from crs_tools.metadata import native_object_profiles
+        from crs_tools.metadata.native_inline import at
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -8625,14 +8624,14 @@ class ExtensionPreparationTests(unittest.TestCase):
                 self.assertIn(dict(object_id=command,action=0,**stream),packet['externals'])
 
     def test_prepares_extension_command_parameter_type(self):
-        import commit_artifacts
-        import configuration_export
-        import extension_body_relations
-        import metadata_type_references
-        import native_object_reader
-        from extension_scoped_records import write_files
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_body_relations
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.build.extension_scoped_records import write_files
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -8709,7 +8708,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         field=native_object_reader.declaration_type_pattern(docs,command,kind)
         self.assertEqual(metadata_type_references.type_ids(field),{enum_type})
         self.assertIn('{"S",43,1}',[native.render(item) for item in field[1:]])
-        self.assertEqual(compiled_graph.common_identity(docs,command,name)[4].value,'CRS type change')
+        self.assertEqual(native_identity.common_identity(docs,command,name)[4].value,'CRS type change')
         self.assertFalse(streams)
 
         self.base=source
@@ -8732,11 +8731,11 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(planned['plan']['capture_ids'],[root])
 
     def test_reassigns_extension_command_to_platform_group_with_module_edit(self):
-        import external_data
-        import module_commit
-        import native_commands
-        from native_resource_references import STANDARD_COMMAND_GROUP_IDS
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.changes import module_commit
+        from crs_tools.metadata import native_commands
+        from crs_tools.metadata.native_resource_references import STANDARD_COMMAND_GROUP_IDS
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,command,group,command_xml,group_xml,module=self.extension_common_command_fixture(existing=True)
         names=self.extension_names()
@@ -8777,9 +8776,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(result['plan']['native_records']['changed'],[root,command])
 
     def test_retargets_extension_command_group_with_unchanged_xml(self):
-        from external_data import VersionIndex, iter_native
-        import native_commands
-        from native_storage_file import FileStorage
+        from crs_tools.repository.external_data import VersionIndex, iter_native
+        from crs_tools.metadata import native_commands
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,command,old,command_xml,group_xml,_ = self.extension_common_command_fixture(existing=True)
         names = self.extension_names()
@@ -8801,9 +8800,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(native.val(native_commands.common_group_atom(body)),new)
 
     def test_retargets_extension_subsystem_ordered_content_with_unchanged_xml(self):
-        from external_data import VersionIndex, iter_native
-        import native_object_reader
-        from native_storage_file import FileStorage
+        from crs_tools.repository.external_data import VersionIndex, iter_native
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.formats.native_storage_file import FileStorage
 
         _,retained,_,_ = self.create_common_form()
         root,subsystem,child,_,paths = self.add_extension_subsystems()
@@ -8835,7 +8834,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(native_object_reader.subsystem_content(native.inflate(packed)),(new,retained))
 
     def test_refuses_unreviewed_native_reference_substitution_for_unchanged_command(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         root,command,old,_,group_xml,_ = self.extension_common_command_fixture(existing=True)
         names = self.extension_names()
@@ -8856,7 +8855,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_keeps_extension_group_when_another_retained_object_references_it(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         _,command,group,replacement,owners,names,_=self.replace_extension_common_command_group()
         form=next(iter(self.form)).partition('.')[0]
@@ -8957,9 +8956,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(planned['plan']['capture_ids'],[root])
 
     def test_changes_extension_option_location_content_privilege_and_parameter_use(self):
-        import external_data
-        import native_object_reader
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.formats.native_storage_file import FileStorage
 
         source=self.extension_option_fixture(existing=True)
         root,constant,option,parameter=[source[key] for key in ('root','constant','option','parameter')]
@@ -9019,10 +9018,10 @@ class ExtensionPreparationTests(unittest.TestCase):
 
     def verify_extension_constant_references(self, *, include_primitive, reference_kinds=('Catalog',),
                                               include_type_set=False):
-        import external_data
-        import metadata_type_references
-        import native_object_reader
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.formats.native_storage_file import FileStorage
 
         typed=self.extension_typed_declarations(with_catalog=True) if include_type_set else None
         root,branches=(typed['root'],typed['branches']) if typed else self.add_catalog_and_document(form_kinds=())
@@ -9117,13 +9116,13 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(planned['plan']['capture_ids'],[root])
 
     def test_plans_adopted_defined_type_and_its_type_extension(self):
-        from agent_cli import CLIError
-        import configuration_export
-        import extension_adopted_type
-        import metadata_type_references
-        from external_data import VersionIndex,iter_native
-        from native_object_reader import declaration_type_pattern
-        from native_storage_file import FileStorage
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_adopted_type
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.metadata.native_object_reader import declaration_type_pattern
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -9169,7 +9168,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                 storage=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
                 (_,_,body,_),=iter_native(storage,{oid},partial_externals=True)
                 docs=native.Parser(native.inflate(body).decode('utf-8-sig')).documents()
-                state=extension_adopted_type.registration(compiled_graph.common_identity(docs,oid,name))
+                state=extension_adopted_type.registration(native_identity.common_identity(docs,oid,name))
                 self.assertEqual(state.binding,binding)
                 pattern=state.addition
                 if not created:
@@ -9198,12 +9197,12 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],root_owner|defined)
 
     def test_plans_checked_and_added_adopted_type_values(self):
-        from agent_cli import CLIError
-        import configuration_export
-        import extension_adopted_type
-        import metadata_type_references
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_adopted_type
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -9249,7 +9248,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                 storage=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
                 (_,_,body,_),=iter_native(storage,{oid},partial_externals=True)
                 docs=native.Parser(native.inflate(body).decode('utf-8-sig')).documents()
-                state=extension_adopted_type.registration(compiled_graph.common_identity(docs,oid,name))
+                state=extension_adopted_type.registration(native_identity.common_identity(docs,oid,name))
                 self.assertEqual(state.checked,target in (checked,combined))
                 pattern=extension_adopted_type.base_pattern(docs,oid,kind,self.platform)
                 self.assertEqual(metadata_type_references.type_ids(pattern),{catalog_type} if state.checked else set())
@@ -9278,9 +9277,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.verify_extension_constant_acquires_composite_type(create=False)
 
     def verify_extension_constant_acquires_composite_type(self, *, create):
-        import external_data
-        from native_object_reader import declaration_type_pattern
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.metadata.native_object_reader import declaration_type_pattern
+        from crs_tools.formats.native_storage_file import FileStorage
 
         case=self.extension_typed_declarations()
         root,defined,constant=(case[name] for name in ('root','defined','constant'))
@@ -9311,10 +9310,10 @@ class ExtensionPreparationTests(unittest.TestCase):
                          f'{{"Pattern",{{"B"}},{{"#",{type_id}}}}}')
 
     def test_changes_extension_defined_type_shape_without_editing_users(self):
-        import external_data
-        import metadata_type_references
-        import native_object_reader
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.formats.native_storage_file import FileStorage
 
         case=self.extension_typed_declarations(existing=True,with_catalog=True)
         root,defined,constant,parameter=[case[key] for key in ('root','defined','constant','parameter')]
@@ -9351,8 +9350,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.verify_extension_declared_types_with_unchanged_xml(mixed=True)
 
     def extension_composite_constant(self, *, alternate=False):
-        from native_collections import splice
-        from native_object_reader import declaration_type_pattern
+        from crs_tools.formats.native_metadata import splice
+        from crs_tools.metadata.native_object_reader import declaration_type_pattern
 
         case=self.extension_typed_declarations()
         constant,parameter=case['constant'],case['parameter']
@@ -9392,7 +9391,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         return case,source,updated,type_id
 
     def test_reads_cfe_composite_constant_in_native_type_order(self):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         case,source,updated,type_id=self.extension_composite_constant()
         constant=case['constant']
@@ -9441,9 +9440,9 @@ class ExtensionPreparationTests(unittest.TestCase):
 
     def verify_extension_composite_constant_packet(self, *, edit_constant, edit_type=False, add_primitive=False,
                                                    remove_type_set=False):
-        import external_data
-        from native_object_reader import declaration_type_pattern
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.metadata.native_object_reader import declaration_type_pattern
+        from crs_tools.formats.native_storage_file import FileStorage
 
         case,source,body,type_id=self.extension_composite_constant(alternate=edit_type)
         constant,root,defined=(case[name] for name in ('constant','root','defined'))
@@ -9529,9 +9528,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_replaces_type_provider_of_unchanged_composite_constant(self):
-        import external_data
-        from native_object_reader import declaration_type_pattern
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.metadata.native_object_reader import declaration_type_pattern
+        from crs_tools.formats.native_storage_file import FileStorage
 
         case,self.base,_,old_type=self.extension_composite_constant()
         root,old,constant,parameter=(case[key] for key in ('root','defined','constant','parameter'))
@@ -9580,9 +9579,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],[root,constant])
 
     def test_changes_extension_composite_constant_to_primitive_type(self):
-        import external_data
-        from native_object_reader import declaration_type_pattern
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.metadata.native_object_reader import declaration_type_pattern
+        from crs_tools.formats.native_storage_file import FileStorage
 
         case,self.base,_,_=self.extension_composite_constant()
         root,constant,defined=(case[key] for key in ('root','constant','defined'))
@@ -9604,10 +9603,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(native.render(declaration_type_pattern(documents,constant,'Constant')),'{"Pattern",{"B"}}')
 
     def verify_extension_declared_types_with_unchanged_xml(self,*,mixed=False):
-        import external_data
-        import metadata_type_references
-        import native_object_reader
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.formats.native_storage_file import FileStorage
 
         case=self.extension_typed_declarations()
         root,old,constant,parameter=[case[key] for key in ('root','defined','constant','parameter')]
@@ -9672,7 +9671,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],owners)
 
     def test_extension_defined_type_removal_rejects_retained_reference(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         case,names=self.retype_extension_defined_type_users()
         root,defined,constant,parameter=[case[key] for key in ('root','defined','constant','parameter')]
@@ -9764,9 +9763,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         return before,features
 
     def test_adds_enum_attributes_to_own_extension_catalog_and_document(self):
-        import external_data
-        import metadata_references
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.changes import metadata_references
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,enum,values,branches,_,features=self.extension_inline_data_fixture()
         owners={owner:kind for kind,(owner,_,_) in branches.items()}
@@ -9780,9 +9779,9 @@ class ExtensionPreparationTests(unittest.TestCase):
             self.assertEqual({value for _,value in pairs},{values[-1]})
 
     def test_changes_existing_extension_inline_fill_values(self):
-        import external_data
-        import metadata_references
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.changes import metadata_references
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,enum,values,branches,_,features=self.extension_inline_data_fixture(existing=True)
         owners={owner:kind for kind,(owner,_,_) in branches.items()}
@@ -9798,9 +9797,9 @@ class ExtensionPreparationTests(unittest.TestCase):
             self.assertEqual({value for _,value in pairs},{values[0]})
 
     def test_rebinds_unchanged_inline_fill_values_after_enum_value_replacement(self):
-        import external_data
-        import metadata_references
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.changes import metadata_references
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,enum,values,branches,_,features=self.extension_inline_data_fixture(existing=True)
         owners={owner:kind for kind,(owner,_,_) in branches.items()}
@@ -9834,10 +9833,10 @@ class ExtensionPreparationTests(unittest.TestCase):
                                                                      replace_value=False,mixed=True)
 
     def verify_extension_inline_type_and_enum_value_replacements(self,new_type,*,replace_value=True,mixed=False):
-        import external_data
-        import metadata_references
-        import metadata_type_references
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.changes import metadata_references
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,enum,values,branches,_,features=self.extension_inline_data_fixture(existing=True)
         catalog,_,catalog_path=branches['Catalog']
@@ -9927,11 +9926,11 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(result['plan']['native_records']['changed'],owners)
 
     def test_prepares_own_inline_data_of_adopted_catalog_and_document(self):
-        from agent_cli import CLIError
-        import configuration_export
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
-        from native_object_reader import extension_registration_target
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.metadata.native_identity import extension_registration_target
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -9973,7 +9972,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                 for oid,_,body,streams in iter_native(storage,set(owners),partial_externals=True):
                     self.assertEqual(streams,{})
                     docs=native.Parser(native.inflate(body).decode('utf-8-sig')).documents()
-                    common=compiled_graph.common_identity(docs,oid,sources[oid][1])
+                    common=native_identity.common_identity(docs,oid,sources[oid][1])
                     self.assertEqual(extension_registration_target(common),sources[oid][2])
 
         self.base=fixtures/'cfe_adopted_document_base_851.cfe'
@@ -9991,13 +9990,13 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertEqual([native.val(value) for value in docs[0][13][1:]],features[oid])
                     definition=native.inflate(body)
                     documents=native.Parser(definition.decode('utf-8-sig')).documents()
-                    common=compiled_graph.common_identity(documents,oid,sources[oid][1])
+                    common=native_identity.common_identity(documents,oid,sources[oid][1])
                     self.assertEqual(extension_registration_target(common),sources[oid][2])
                     if main is not None:
                         self.assertEqual(definition,expected[oid])
 
-        import extension_inherited_fields
-        import native_features
+        from crs_tools.changes import extension_inherited_fields
+        from crs_tools.metadata import native_features
 
         base_id=sources[catalog][2]
         main_reader=extension_inherited_fields.MainCF
@@ -10008,7 +10007,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         layout=extension_properties.data_layout('Catalog',self.platform)
         inline_slot=layout['inline_collections']['Attribute']['slot']
         main_attr,=main_docs[0][inline_slot][2:]
-        attribute=compiled_graph.common_identity(main_attr,native_features.attribute_id(main_attr))
+        attribute=native_identity.common_identity(main_attr,native_features.attribute_id(main_attr))
         attribute[1][2]=native.atom(features[catalog][0])
         rejected=self.folder/'catalog-feature-collision.cfe'
         with patch.object(main_reader,'body',autospec=True,side_effect=lambda source,oid,kind:
@@ -10048,10 +10047,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.verify_retained_adopted_inline_rows('cfe_mixed_adopted_inline')
 
     def test_prepares_first_adopted_exchange_plan_from_main_cf(self):
-        import configuration_export
-        import extension_property_states as states
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_property_states as states
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         fixtures=Path(__file__).with_name('fixtures')
         self.base=fixtures/'cfe_adopted_register_module_source_851.cfe'
@@ -10090,10 +10089,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse(rejected.exists())
 
     def test_prepares_first_exchange_plan_adoption_with_adopted_inline_data(self):
-        import configuration_export
-        import extension_lifecycle
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_lifecycle
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         fixtures=Path(__file__).with_name('fixtures')
         self.base=fixtures/'cfe_adopted_register_module_source_851.cfe'
@@ -10139,7 +10138,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.verify_first_adoption_with_adopted_inline_data('catalog_document',{'Catalog','Document'},(31,32))
 
     def test_prepares_first_process_and_task_adoption_with_adopted_inline_data(self):
-        import native_object_reader
+        from crs_tools.metadata import native_object_reader
 
         fixtures=Path(__file__).with_name('fixtures')
         main_cf=fixtures/'cf_adopted_process_task_inline_main_851.cf'
@@ -10161,8 +10160,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse(rejected.exists())
 
     def test_prepares_first_task_adoption_with_inherited_addressing(self):
-        import extension_task_addressing
-        import native_object_reader
+        from crs_tools.changes import extension_task_addressing
+        from crs_tools.metadata import native_object_reader
 
         fixtures=Path(__file__).with_name('fixtures')
         main_cf=fixtures/'cf_adopted_process_task_addressing_inline_main_851.cf'
@@ -10205,7 +10204,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         return members
 
     def test_prepares_first_adopted_registrar_without_reading_register_bodies(self):
-        import native_object_reader
+        from crs_tools.metadata import native_object_reader
 
         document='11742627-ae9d-4462-9aed-402646c0efa8'
         catalog='87eedb6d-4ab9-4df9-a37c-0d4da8cf7381'
@@ -10213,7 +10212,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         layout=extension_properties.data_layout('Document',self.platform)
         path=layout['reference_lists']['RegisterRecords']['path']
         record,=native.Parser(members[document].decode('utf-8-sig')).documents()
-        registrations=native_object_reader.at(record,path)
+        registrations=native_at(record,path)
         registers=native_object_reader.metadata_reference_list_values(registrations)
         self.assertEqual(len(registers),3)
         main_cf=self.folder/'registrar.cf'
@@ -10244,7 +10243,7 @@ class ExtensionPreparationTests(unittest.TestCase):
             self.assertEqual(read(document)[1],members[document])
 
         item_path=layout['reference_lists']['RegisterRecords']['id_path']
-        native_object_reader.at(registrations[2],item_path).value=catalog
+        native_at(registrations[2],item_path).value=catalog
         members[document]=native.native_body_bytes([record])
         invalid=self.folder/'invalid-registrar.cf'
         cf_records.write_cf(invalid,members)
@@ -10254,9 +10253,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse(rejected.exists())
 
     def test_preserves_main_reference_types_in_first_adopted_inline_fields(self):
-        import native_features
-        import native_references
-        import native_tabular
+        from crs_tools.metadata import native_features
+        from crs_tools.changes import native_references
+        from crs_tools.metadata import native_tabular
 
         owners={'562772b9-95fe-46cd-a21c-d0ea9d7a3ede':'DataProcessor',
                 'bb6dda53-a59f-45e2-b469-898a3f13102b':'Report'}
@@ -10294,8 +10293,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse(rejected.exists())
 
     def test_verifies_main_type_ids_added_to_first_adopted_inline_fields(self):
-        import native_features
-        import native_references
+        from crs_tools.metadata import native_features
+        from crs_tools.changes import native_references
 
         fixtures=Path(__file__).with_name('fixtures')
         processor='562772b9-95fe-46cd-a21c-d0ea9d7a3ede'
@@ -10328,10 +10327,10 @@ class ExtensionPreparationTests(unittest.TestCase):
                 self.assertFalse(rejected.exists())
 
     def verify_first_explicit_inline_types(self,donor,main_cf,*,catalog_dependency):
-        import configuration_export
-        import extension_member_types
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_member_types
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         fixtures=Path(__file__).with_name('fixtures')
         self.base=fixtures/'cfe_adopted_register_module_source_851.cfe'
@@ -10374,8 +10373,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         return self.working/inventory[report]['path']
 
     def test_extends_type_of_previously_adopted_field_with_a_non_default_main_type(self):
-        import configuration_export
-        import extension_member_types
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_member_types
 
         fixtures=Path(__file__).with_name('fixtures')
         self.base=fixtures/'cfe_adopted_register_module_source_851.cfe'
@@ -10413,11 +10412,11 @@ class ExtensionPreparationTests(unittest.TestCase):
 
     def verify_first_adoption_with_adopted_inline_data(self,fixture,kinds,lengths,*,column_fill=None,main_cf=None,
                                                       reference_type=None,extra_groups=None):
-        import configuration_export
-        import native_features
-        import native_tabular
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata import native_features
+        from crs_tools.metadata import native_tabular
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         fixtures=Path(__file__).with_name('fixtures')
         self.base=fixtures/'cfe_adopted_register_module_source_851.cfe'
@@ -10474,10 +10473,10 @@ class ExtensionPreparationTests(unittest.TestCase):
                 self.assertEqual(native.render(actual),native.render(expected))
 
     def test_prepares_own_data_in_an_adopted_exchange_plan(self):
-        import configuration_export
-        import native_object_profiles
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata import native_object_profiles
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -10534,13 +10533,13 @@ class ExtensionPreparationTests(unittest.TestCase):
             edit_own=(b'>CRSExtraColumn<',b'>CRSRenamedExtraColumn<'))
 
     def test_prepares_own_data_of_adopted_report_and_processor(self):
-        from agent_cli import CLIError
-        import configuration_export
-        import native_features
-        import native_tabular
-        import xml_compare
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata import native_features
+        from crs_tools.metadata import native_tabular
+        from crs_tools.changes import xml_compare
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -10562,7 +10561,7 @@ class ExtensionPreparationTests(unittest.TestCase):
             self.assertEqual(native.render(old_table[:2]),native.render(final_table[:2]))
             self.assertEqual(native.render(native_tabular.attributes(old_table)[0]),
                              native.render(native_tabular.attributes(final_table)[0]))
-            common=[compiled_graph.common_identity(body,oid,'CRSAdopted'+kind) for body in (old,final)]
+            common=[native_identity.common_identity(body,oid,'CRSAdopted'+kind) for body in (old,final)]
             self.assertEqual(native.render(common[0]),native.render(common[1]))
 
         for label,source,target,resource in (
@@ -10628,12 +10627,12 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_prepares_checked_and_extended_types_of_adopted_inline_fields(self):
-        from agent_cli import CLIError
-        import configuration_export
-        import extension_member_types
-        import xml_compare
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_member_types
+        from crs_tools.changes import xml_compare
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -10732,11 +10731,11 @@ class ExtensionPreparationTests(unittest.TestCase):
              '14c81cea-88e9-5355-b016-4d6da63cb104':'Task'})
 
     def verify_adopted_inline_field_type_additions(self,fixture,owners,*,combined=False):
-        import configuration_export
-        import native_features
-        import native_object_profiles
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata import native_features
+        from crs_tools.metadata import native_object_profiles
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -10808,10 +10807,10 @@ class ExtensionPreparationTests(unittest.TestCase):
             edit_own=(b'>external.output<',b'>external.updated<'))
 
     def test_plans_first_adoption_and_removal_of_an_integration_service(self):
-        from agent_cli import CLIError
-        from external_data import VersionIndex,iter_native
-        from native_object_reader import extension_registration_target
-        from native_storage_file import FileStorage
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.metadata.native_identity import extension_registration_target
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -10852,9 +10851,9 @@ class ExtensionPreparationTests(unittest.TestCase):
                 (_,header,body,_),=iter_native(storage,{service},partial_externals=True)
                 self.assertEqual([native.val(value) for value in header[0][13][1:]],features)
                 docs=native.Parser(native.inflate(body).decode('utf-8-sig')).documents()
-                self.assertEqual(extension_registration_target(compiled_graph.common_identity(docs,service)),source_binding)
+                self.assertEqual(extension_registration_target(native_identity.common_identity(docs,service)),source_binding)
                 if inherited in features:
-                    self.assertEqual(extension_registration_target(compiled_graph.common_identity(docs,inherited)),
+                    self.assertEqual(extension_registration_target(native_identity.common_identity(docs,inherited)),
                                      channel_binding)
                     with extension_image.open_records(mixed,extension_image.read(mixed)) as native_records:
                         expected=native.Parser(native_records[service].decode('utf-8-sig')).documents()
@@ -10903,13 +10902,13 @@ class ExtensionPreparationTests(unittest.TestCase):
     def verify_retained_adopted_inline_rows(
             self,fixture,*,adopted_column=None,path='Documents/CRSAPI_RenamedBaseDocument.xml',
             kind='Document',source_id='510a9dc5-dedc-4707-8baa-fa24893395c3',retained=None,edit_own=None):
-        from agent_cli import CLIError
-        import configuration_export
-        import native_features
-        import native_tabular
-        import xml_compare
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata import native_features
+        from crs_tools.metadata import native_tabular
+        from crs_tools.changes import xml_compare
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -11005,7 +11004,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_extension_attribute_removal_rejects_a_retained_graph_reference(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         _,enum,_,branches,before,features=self.extension_inline_data_fixture(existing=True)
         oid,_,path=branches['Catalog']
@@ -11017,12 +11016,12 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_plans_adopted_characteristic_chart_type(self):
-        from agent_cli import CLIError
-        import configuration_export
-        import extension_adopted_type
-        import metadata_type_references
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_adopted_type
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -11072,7 +11071,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                 (_,_,body,_),=iter_native(storage,{oid},partial_externals=True)
                 docs=native.Parser(native.inflate(body).decode('utf-8-sig')).documents()
                 observed_bodies[label]=native.render(docs)
-                common=compiled_graph.common_identity(docs,oid,name)
+                common=native_identity.common_identity(docs,oid,name)
                 state=extension_adopted_type.registration(common)
                 self.assertEqual(state.binding,base_id)
                 pattern=state.addition
@@ -11215,7 +11214,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],owners)
 
     def append_extension_table(self,path,kind,*,name_suffix=''):
-        import metadata_structure
+        from crs_tools.metadata import metadata_structure
         import zlib
 
         archive=Path(__file__).with_name('fixtures')/'native_tabular_standard.json'
@@ -11305,7 +11304,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],owners)
 
     def test_extension_table_removal_rejects_retained_field_reference(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         root,branches,features=self.extension_other_tables_fixture(existing=True)
         oid,form,path=branches['ExchangePlan']
@@ -11319,9 +11318,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def extension_linked_register_fixture(self):
-        import configuration_export
-        import metadata_structure
-        import xml_namespaces
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.formats import xml_namespaces
         from test_account_flag_forms import linked_register
         from test_account_standard_table import AccountStandardTableTests
         from test_configuration_commit import CompleteStandaloneTests
@@ -11418,7 +11417,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                         '--platform', self.platform], check=True, capture_output=True)
 
     def test_plans_extension_http_service_lifecycle_with_structured_methods(self):
-        from export_coverage import _module
+        from crs_tools.exports.export_coverage import _module
 
         fixture_path = Path(__file__).with_name('fixtures')/'compiled_http_service.json'
         fixture = json.loads(fixture_path.read_bytes())
@@ -11482,7 +11481,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                     names = self.extension_names()
 
     def test_plans_extension_integration_service_with_inline_channels(self):
-        import configuration_export
+        from crs_tools.exports import configuration_export
         from test_integration_clients import channel
 
         # Native CFE saved by Designer 8.5.1.1529 in a disposable file infobase.
@@ -11577,7 +11576,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],[root,oid])
 
     def test_plans_native_extension_cube_creation_and_removal(self):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         fixtures=Path(__file__).with_name('fixtures')
         source=fixtures/'cfe_external_source_empty_851.cfe'
@@ -11629,8 +11628,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(unchanged['native_records'],dict(added=[],removed=[],changed=[]))
 
     def test_plans_native_extension_table_with_managed_form(self):
-        import configuration_export
-        import external_form_export
+        from crs_tools.exports import configuration_export
+        from crs_tools.exports import external_form_export
 
         fixtures=Path(__file__).with_name('fixtures')
         source=fixtures/'cfe_external_source_empty_851.cfe'
@@ -11679,8 +11678,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(plan['plan']['capture_ids'],owner_kind|branch)
 
     def test_plans_native_cfe_branch_with_colliding_short_form_paths(self):
-        import configuration_export
-        import external_form_export
+        from crs_tools.exports import configuration_export
+        from crs_tools.exports import external_form_export
 
         fixtures=Path(__file__).with_name('fixtures')
         self.base=fixtures/'cfe_external_source_table_form_851.cfe'
@@ -11721,7 +11720,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(plan['plan']['capture_ids'],[root])
 
     def test_plans_native_extension_table_form_and_default_assignment(self):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         fixtures=Path(__file__).with_name('fixtures')
         self.base=fixtures/'cfe_external_source_table_form_851.cfe'
@@ -11742,12 +11741,12 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(plan['plan']['capture_ids'],owners)
 
     def test_plans_local_form_on_an_adopted_external_table(self):
-        from agent_cli import CLIError
-        import configuration_export
-        import extension_grouped_properties
-        import external_data
-        from native_storage_file import FileStorage
-        import xml_namespaces
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_grouped_properties
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.formats import xml_namespaces
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -11810,7 +11809,7 @@ class ExtensionPreparationTests(unittest.TestCase):
             previous,expected=(native.Parser(records[table].decode('utf-8-sig')).documents()
                                for records in (source,target))
         extension_grouped_properties.align_registration_order(previous,expected,table,names[table],self.platform)
-        compiled_graph.common_identity(expected,field.get('uuid'))[4]=native.atom(comment,True)
+        native_identity.common_identity(expected,field.get('uuid'))[4]=native.atom(comment,True)
         result,plan=self.prepare_and_plan({table:'Table'},names,created={form:'TableForm'},
             relations={table:{provider:1,form:1},form:{table:1}},expected_bodies={table:expected})
         self.assertEqual(result['plan']['native_records'],dict(added=[form,stream],removed=[],changed=[table]))
@@ -11823,7 +11822,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         image=extension_image.read(with_form)
         with extension_image.open_records(with_form,image) as records:
             docs=native.Parser(records[provider].decode('utf-8-sig')).documents()
-        compiled_graph.common_identity(docs,provider)[-2]=native.atom('876c54b1-ef24-4b6c-821a-5947c5a123d4')
+        native_identity.common_identity(docs,provider)[-2]=native.atom('876c54b1-ef24-4b6c-821a-5947c5a123d4')
         extension_image.install_records(with_form,image,donor,{provider:native.native_body_bytes(docs)})
         with ibcmd_backend.Compiler(dict(compiler=options)) as compiler:
             extension_preparation.reverse_export(compiler,donor,self.platform,self.working)
@@ -11832,9 +11831,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_recovers_and_plans_adopted_external_table(self):
-        import configuration_export
-        import extension_property_states
-        import xml_compare
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_property_states
+        from crs_tools.changes import xml_compare
 
         fixtures=Path(__file__).with_name('fixtures')
         self.base=fixtures/'cfe_adopted_external_table_851.cfe'
@@ -11855,7 +11854,7 @@ class ExtensionPreparationTests(unittest.TestCase):
 
             invalid=self.folder/'unknown-state.cfe'
             docs=native.Parser(body.decode('utf-8-sig')).documents()
-            common=compiled_graph.common_identity(docs,field)
+            common=native_identity.common_identity(docs,field)
             updated=extension_property_states.write_states(docs,common,{'ef5456f3-5454-4856-8428-cda3af11e2a0':'3'})
             extension_image.install_records(self.base,image,invalid,{table:updated})
             with self.assertRaisesRegex(ibcmd_backend.CompilationRejected,'extension export does not know'):
@@ -11864,9 +11863,9 @@ class ExtensionPreparationTests(unittest.TestCase):
 
             donor=self.folder/'with-adopted-table-comment.cfe'
             docs=native.Parser(body.decode('utf-8-sig')).documents()
-            common=compiled_graph.common_identity(docs,table)
+            common=native_identity.common_identity(docs,table)
             common[4]=native.atom('A verified adopted table comment',True)
-            for identity in (common,compiled_graph.common_identity(docs,field)):
+            for identity in (common,native_identity.common_identity(docs,field)):
                 # Designer can save the same property states in a different order.
                 identity[7:-2]=identity[9:-2]+identity[7:9]
             extension_image.install_records(self.base,image,donor,{table:native.native_body_bytes(docs)})
@@ -11879,9 +11878,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(plan['plan']['capture_ids'],[table])
 
     def test_compiles_adopted_external_table_headers_from_xml(self):
-        from agent_cli import CLIError
-        import configuration_export
-        import xml_namespaces
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.formats import xml_namespaces
 
         work=self.folder
         self.base=Path(__file__).with_name('fixtures')/'cfe_adopted_external_table_851.cfe'
@@ -11910,7 +11909,7 @@ class ExtensionPreparationTests(unittest.TestCase):
 
         with extension_image.open_records(self.base,extension_image.read(self.base)) as records:
             expected=native.Parser(records[table].decode('utf-8-sig')).documents()
-        common=compiled_graph.common_identity(expected,table)
+        common=native_identity.common_identity(expected,table)
         common[3]=[native.atom(1),native.atom('ru',True),native.atom(synonym,True)]
         common[4]=native.atom(comment,True)
 
@@ -11945,10 +11944,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_compiles_adopted_external_field_presentations(self):
-        from agent_cli import CLIError
-        import configuration_export
-        import extension_grouped_properties
-        import xml_namespaces
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_grouped_properties
+        from crs_tools.formats import xml_namespaces
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -11994,7 +11993,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                 else:
                     extension_grouped_properties.align_registration_order(prior,expected,table,names[table],self.platform)
                 if label=='combined':
-                    compiled_graph.common_identity(expected,table)[4]=native.atom(table_comment.text,True)
+                    native_identity.common_identity(expected,table)[4]=native.atom(table_comment.text,True)
                 result,plan=self.prepare_and_plan({table:'Table'},names,resource_cf=donor,expected_bodies={table:expected})
                 self.assertEqual(result['plan']['native_records'],dict(added=[],removed=[],changed=[table]))
                 self.assertEqual(plan['plan']['capture_ids'],[table])
@@ -12010,7 +12009,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_plans_native_extension_tables_under_two_owners(self):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         fixtures=Path(__file__).with_name('fixtures')
         source=fixtures/'cfe_external_source_cube_851.cfe'
@@ -12044,13 +12043,12 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(plan['plan']['capture_ids'],owners|tables)
 
     def test_adopts_and_removes_extension_external_source_from_native_target(self):
-        from agent_cli import CLIError
-        import compiled_graph
-        import configuration_export
-        import native_configuration_reader
-        import native_object_reader
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.metadata import native_identity
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -12100,8 +12098,8 @@ class ExtensionPreparationTests(unittest.TestCase):
                 with extension_image.open_records(after,witness) as records:
                     self.assertEqual(body,records[provider])
                 docs=native.Parser(body.decode('utf-8-sig')).documents()
-                common=compiled_graph.common_identity(docs,provider)
-                self.assertEqual(native_object_reader.extension_registration_target(common),adopted_id)
+                common=native_identity.common_identity(docs,provider)
+                self.assertEqual(native_identity.extension_registration_target(common),adopted_id)
 
         self.folder=work/'retained-reference'
         self.folder.mkdir()
@@ -12111,9 +12109,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_plans_extension_external_source_with_inline_functions(self):
-        import bootstrap_context
-        import configuration_export
-        import native_collections
+        from crs_tools.changes import bootstrap_context
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata import native_external_functions
 
         native_cfe=Path(__file__).with_name('fixtures')/'cfe_external_source_functions_851.cfe'
         scratch=self.folder
@@ -12155,7 +12153,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(extension_image.delta(before,after),delta)
         with extension_image.open_records(self.output,after) as records:
             members,_=bootstrap_context.external_function_declarations(declaration.read_bytes(),oid)
-            block=native_collections.external_function_bytes(records[oid],oid,members)
+            block=native_external_functions.external_function_bytes(records[oid],oid,members)
             self.assertIn('schema.updated',block)
 
         self.base=self.output
@@ -12178,10 +12176,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],[root,oid])
 
     def test_plans_adopted_xdto_package_with_service_and_optional_schema(self):
-        from agent_cli import CLIError
-        import configuration_export
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -12255,10 +12253,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_prepares_first_adopted_xdto_from_xml(self):
-        from agent_cli import CLIError
-        import configuration_export
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -12327,12 +12325,12 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_switches_adopted_xdto_schema_with_retained_service(self):
-        from agent_cli import CLIError
-        import configuration_export
-        import extension_property_states as states
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
-        from repository_metadata import stream_versions
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_property_states as states
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository.repository_metadata import stream_versions
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -12394,10 +12392,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_compiles_xml_changes_with_retained_adopted_xdto(self):
-        import configuration_export
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
-        from repository_metadata import stream_versions
+        from crs_tools.exports import configuration_export
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository.repository_metadata import stream_versions
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -12447,7 +12445,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.assertEqual(stream_versions(header[0]),{stream:hashlib.sha1(streams[stream]).hexdigest()})
 
     def test_plans_extension_web_service_and_its_xdto_package(self):
-        from configuration_export import Q
+        from crs_tools.exports.configuration_export import Q
 
         # Captured from a temporary file infobase using Designer 8.5.1.1529.
         native_cfe = Path(__file__).with_name('fixtures')/'cfe_web_service_851.cfe'
@@ -12531,8 +12529,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'], {root, *added})
 
     def test_plans_extension_handlers_and_preserves_independent_schedule(self):
-        from metadata_type_sets import groups
-        import native_configuration_reader
+        from crs_tools.metadata.metadata_type_sets import groups
+        from crs_tools.metadata import native_configuration_reader
         from test_method_handlers import JOB, MODULE, SUBSCRIPTION
 
         native_cfe = Path(__file__).with_name('fixtures')/'cfe_method_handlers_851.cfe'
@@ -12758,7 +12756,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'], [root, oid])
 
     def test_plans_extension_common_attribute_type_and_content(self):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         native_cfe = Path(__file__).with_name('fixtures')/'cfe_common_attribute_851.cfe'
         self.versioned_source()
@@ -12815,14 +12813,26 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(result['plan']['native_records'], dict(added=[], removed=[attribute], changed=[root]))
         self.assertCountEqual(planned['plan']['capture_ids'], [root, attribute])
 
+    def test_typed_adoption_supplies_namespaces_for_prefixed_metadata(self):
+        from crs_tools.build import extension_scoped_records as scoped
+        from crs_tools.formats import xml_namespaces as ns
+        from xml.etree import ElementTree
+
+        raw = (f'<m:MetaDataObject xmlns:m="{ns.MD}"><m:CommonAttribute><m:Properties>'
+               '<m:Name>Sample</m:Name></m:Properties></m:CommonAttribute></m:MetaDataObject>').encode()
+        projected = scoped.project_typed_adoption(raw, 'CommonAttribute', 'Sample', '8.5.1.1529')
+        props = ElementTree.fromstring(projected)[0][0]
+        self.assertEqual(props.findtext(f'{{{ns.MD}}}Name'), 'Sample')
+        self.assertEqual(props.findtext(f'{{{ns.MD}}}Type/{{{ns.CORE}}}Type'), 'xs:string')
+
     def test_plans_adopted_common_attribute_type_and_control(self):
-        from agent_cli import CLIError
-        import configuration_export
-        import extension_adopted_type
-        import metadata_type_references
-        from external_data import VersionIndex,iter_native
-        from native_object_reader import declaration_type_pattern
-        from native_storage_file import FileStorage
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_adopted_type
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.metadata.native_object_reader import declaration_type_pattern
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -12884,7 +12894,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                 (_,_,body,_),=iter_native(storage,{oid},partial_externals=True)
                 docs=native.Parser(native.inflate(body).decode('utf-8-sig')).documents()
                 observed_bodies[label]=native.render(docs)
-                common=compiled_graph.common_identity(docs,oid,name)
+                common=native_identity.common_identity(docs,oid,name)
                 if label=='extend-with-comment':
                     self.assertEqual(native.val(common[4]),'CRS common attribute update')
                 state=extension_adopted_type.registration(common)
@@ -12917,15 +12927,15 @@ class ExtensionPreparationTests(unittest.TestCase):
         storage=VersionIndex(FileStorage(self.folder/'prepared-storage.bin'))
         (_,_,body,_),=iter_native(storage,{oid},partial_externals=True)
         docs=native.Parser(native.inflate(body).decode('utf-8-sig')).documents()
-        self.assertTrue(extension_adopted_type.registration(compiled_graph.common_identity(docs,oid,name)).checked)
+        self.assertTrue(extension_adopted_type.registration(native_identity.common_identity(docs,oid,name)).checked)
         self.assertEqual(native.render(declaration_type_pattern(docs,oid,'CommonAttribute')),'{"Pattern",{"S",10,1}}')
 
-        from extension_inherited_fields import MainCF
+        from crs_tools.changes.extension_inherited_fields import MainCF
 
         with MainCF(main.resolve(),self.platform) as snapshot:
             provider=native.Parser(snapshot.body(binding,'CommonAttribute').decode('utf-8-sig')).documents()
         declaration_type_pattern(provider,binding,'CommonAttribute')[1][:]=[native.atom('S',True)]
-        addition=extension_adopted_type.registration(compiled_graph.common_identity(docs,oid,name)).addition
+        addition=extension_adopted_type.registration(native_identity.common_identity(docs,oid,name)).addition
         with self.assertRaisesRegex(ValueError,'unlimited string cannot add a reference type'):
             extension_adopted_type.verify_first_adoption(provider,binding,'CommonAttribute',
                 None,addition,ET.fromstring(requested)[0],self.platform)
@@ -12956,7 +12966,7 @@ class ExtensionPreparationTests(unittest.TestCase):
             with self.subTest(violation=violation):
                 docs=native.Parser(body.decode('utf-8-sig')).documents()
                 if violation=='unchecked':
-                    common=compiled_graph.common_identity(docs,oid,name)
+                    common=native_identity.common_identity(docs,oid,name)
                     common[:]=extension_adopted_type.without_separation_control(common)
                 else:
                     declaration_type_pattern(docs,oid,'CommonAttribute')[1][1].value='11'
@@ -13007,8 +13017,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(planned['plan']['capture_ids'],[before.manifest.root_id])
 
     def test_plans_extension_palette_color_lifecycle_with_retained_style_dependency(self):
-        import configuration_export
-        import native_object_reader
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata import native_object_reader
 
         native_cfe=Path(__file__).with_name('fixtures')/'cfe_palette_851.cfe'
         self.base=native_cfe
@@ -13096,7 +13106,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(color.read_bytes(),original_color)
 
     def test_plans_extension_style_and_retains_its_native_dependencies(self):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         native_cfe = Path(__file__).with_name('fixtures')/'cfe_style_851.cfe'
         self.versioned_source()
@@ -13185,8 +13195,8 @@ class ExtensionPreparationTests(unittest.TestCase):
 
     def test_extension_formatting_only_returns_an_empty_plan(self):
         from unittest.mock import Mock
-        import agent_preparation
-        import packet_builder
+        from crs_tools.agent import preparation as agent_preparation
+        from crs_tools.changes import packet_builder
         from test_extension_repository_base import archive_for_cfe
         from test_repository_cache import NEW, REPO
 
@@ -13298,7 +13308,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                     self.base = edited_base
 
     def test_prepares_linked_extension_register_and_recalculation_dimensions(self):
-        import native_features
+        from crs_tools.metadata import native_features
 
         self.use_recalculation_cfe()
         self.base = self.base.with_name('native-target.cfe')
@@ -13369,7 +13379,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         return key
 
     def assert_recalculation_lifecycle(self, *, mixed=False):
-        import metadata_identifiers
+        from crs_tools.metadata import metadata_identifiers
 
         scratch = self.folder
         register = 'c8821943-def5-4b6d-a260-819260b5dad8'
@@ -13489,7 +13499,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],[root,*owners])
 
     def test_rejects_removing_extension_chart_with_retained_reference(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         root,owners,links,names=self.remove_extension_accounting_branches()
         form=next(iter(self.form)).partition('.')[0]
@@ -13499,7 +13509,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def extension_accounting_forms_fixture(self, *, existing=False):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         root,owners,links=self.extension_accounting_branches_fixture()
         owners={oid:kind for oid,kind in owners.items() if kind!='ChartOfCalculationTypes'}
@@ -13544,7 +13554,6 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(planned['plan']['capture_ids'],[root])
 
     def test_removes_default_forms_from_extension_accounting_owners(self):
-        import native_form_roles
 
         root,owners,links,forms,alternates=self.extension_accounting_forms_fixture(existing=True)
         names=self.extension_names()
@@ -13553,7 +13562,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         retained={}
         for oid,(path,form,declaration) in forms.items():
             kind=owners[oid]
-            role=next(iter(native_form_roles.profiles()[kind]['properties']))
+            role=next(iter(role_profiles()[kind]['properties']))
             raw,count=re.subn(rb'(?m)^\t\t\t<Form>AccountCard</Form>\r?\n',b'',path.read_bytes(),count=1)
             self.assertEqual(count,1)
             if kind=='ChartOfCharacteristicType':
@@ -13589,7 +13598,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],owners)
 
     def extension_standard_owners(self):
-        import configuration_export
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata import metadata_structure
         from test_configuration_commit import CompleteStandaloneTests
         from test_document_collections import COLLECTIONS,add_document_attribute,reference
         from test_filter_and_external_source import declaration
@@ -13613,7 +13623,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         owners={}
         for kind,(categories,properties) in definitions.items():
             name,oid='Extension'+kind,str(uuid.uuid4())
-            path=Path(configuration_export.folder(kind))/(name+'.xml')
+            path=Path(metadata_structure.folder(kind))/(name+'.xml')
             source=ordinary.working/path
             source.parent.mkdir(exist_ok=True)
             source.write_bytes(declaration(kind,name,oid,categories,properties)[0])
@@ -13754,8 +13764,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],[root,*removed])
 
     def test_rejects_removing_extension_settings_storage_with_retained_report_link(self):
-        import configuration_export
-        from agent_cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.agent.cli import CLIError
 
         root,removed,links,names,_=self.remove_extension_standard_owners()
         _,_,inventory,_=configuration_export.inventory(self.working,file_backed=True,
@@ -13767,7 +13777,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def retarget_extension_standard_owner_references(self):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         root,owners,links,_,forms=self.extension_standard_owners_with_forms()
         _,_,inventory,_=configuration_export.inventory(self.working,file_backed=True,
@@ -13831,7 +13841,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual({oid:owners[oid][1].read_bytes() for oid in (journal,criterion)},unchanged)
 
     def test_rejects_extension_declaration_retargeting_with_wrong_source_flag(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         owners,links,_,source,_=self.retarget_extension_standard_owner_references()
         journal=next(oid for oid,kind in owners.items() if kind=='DocumentJournal')
@@ -13841,7 +13851,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_rejects_extension_criterion_retargeting_to_missing_field(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         owners,links,_,_,records=self.retarget_extension_standard_owner_references()
         criterion=next(oid for oid,kind in owners.items() if kind=='FilterCriterion')
@@ -13855,7 +13865,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def extension_document_collections_fixture(self, *, existing=False):
-        import configuration_export
+        from crs_tools.exports import configuration_export
         from test_configuration_commit import CompleteStandaloneTests
         from test_document_collections import COLLECTIONS,SEQUENCE_MODULE,add_document_attribute,reference,write_collection
         from test_web_services import register
@@ -13945,7 +13955,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],[journal,sequence])
 
     def test_rejects_removing_extension_journal_column_with_retained_reference(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         _,document,(journal,column,path),_=self.extension_document_collections_fixture(existing=True)
         form=next(iter(self.form)).partition('.')[0]
@@ -13984,7 +13994,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],[root,sequence])
 
     def test_rejects_removing_extension_sequence_with_retained_reference(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         root,document,sequence,names=self.remove_extension_sequence()
         form=next(iter(self.form)).partition('.')[0]
@@ -13994,7 +14004,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def extension_numbering_fixture(self, *, existing=False):
-        import configuration_export as export
+        from crs_tools.exports import configuration_export as export
+        from crs_tools.metadata import metadata_structure
         from test_configuration_commit import CompleteStandaloneTests
         from test_web_services import register
 
@@ -14029,7 +14040,7 @@ class ExtensionPreparationTests(unittest.TestCase):
             fields=ET.SubElement(row,q+'Properties')
             for name_field,value in [('Name',name),('Synonym',None),('Comment',None),*properties.items()]:
                 ET.SubElement(fields,q+name_field).text=value
-            path=Path(export.folder(kind))/(name+'.xml')
+            path=Path(metadata_structure.folder(kind))/(name+'.xml')
             destination=ordinary.working/path
             destination.parent.mkdir(exist_ok=True)
             destination.write_bytes(ET.tostring(wrapper,encoding='utf-8'))
@@ -14059,12 +14070,12 @@ class ExtensionPreparationTests(unittest.TestCase):
         return root,document,created,{config:original_root,document_path:original_document}
 
     def test_prepares_first_adoption_and_removal_of_additional_language(self):
-        from agent_cli import CLIError
-        import configuration_export
-        import extension_property_states as states
-        import native_configuration_reader as configuration
-        from external_data import VersionIndex,iter_native
-        from native_storage_file import FileStorage
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_property_states as states
+        from crs_tools.metadata import native_configuration_reader as configuration
+        from crs_tools.repository.external_data import VersionIndex,iter_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -14169,8 +14180,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],owners)
 
     def test_edits_extension_language_at_its_registered_position_after_reorder(self):
-        import commit_artifacts
-        import native_collections
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.metadata import native_collections
 
         root, _, created, _ = self.extension_numbering_fixture(existing=True)
         language, path = created['Language']
@@ -14195,9 +14206,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual((proof['id'], proof['position']), (language, position))
 
     def assert_extension_language_reorder(self, *, edit_language=None, stale_positions=False):
-        import external_data
-        import native_collections
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.metadata import native_collections
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,_,created,_=self.extension_numbering_fixture(existing=True)
         language,path=created['Language']
@@ -14267,9 +14278,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assert_extension_language_reorder(stale_positions=True)
 
     def test_replaces_extension_language_after_a_requested_only_reorder(self):
-        import external_data
-        import native_collections
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.metadata import native_collections
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root, _, _, _ = self.extension_numbering_fixture(existing=True)
         self.working = self.folder/'language-replacement-xml'
@@ -14335,7 +14346,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],owners)
 
     def test_rejects_removing_extension_numerator_with_a_retained_reference(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         root,document,owners,names,language,numerator,_=self.remove_extension_numbering()
         form=next(iter(self.form)).partition('.')[0]
@@ -14359,9 +14370,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         return root,commands,features
 
     def canonical_extension_commands(self, branches, features, *, support=()):
-        import configuration_export
-        import metadata_structure
-        import xml_namespaces
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.formats import xml_namespaces
         from test_configuration_commit import CompleteStandaloneTests
         from test_web_services import register
 
@@ -14437,7 +14448,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assert_inline_extension_command_additions(root,commands,features,children=children)
 
     def test_adds_inline_commands_to_linked_extension_register_and_chart(self):
-        from configuration_export import Q
+        from crs_tools.exports.configuration_export import Q
 
         root,owners,paths,targets,charts=self.extension_linked_register_fixture()
         accounting=next(oid for oid,kind in owners.items() if kind=='AccountingRegister')
@@ -14636,8 +14647,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assert_inline_extension_command_rename(edit_module=True,edit_root_mode=True)
 
     def prepare_reused_command_selectors(self, *, swap=False, explicit=False):
-        import external_data,native_resource_references,role_rights_native
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.metadata import native_resource_references
+        from crs_tools.changes import role_rights_native
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,commands,_=self.extension_inline_commands_fixture(existing=True)
         owner,(_,path,module,one)=next((oid,row) for oid,row in commands.items() if row[0]=='Catalog')
@@ -14695,8 +14708,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.prepare_reused_command_selectors(explicit=True)
 
     def test_extension_rejects_stale_rebuilt_inline_command_rights(self):
-        import extension_resource_relations as resources
-        from agent_cli import CLIError
+        from crs_tools.changes import extension_resource_relations as resources
+        from crs_tools.agent.cli import CLIError
 
         verify=resources.verify_reference_substitution
         def stale(role,key,before,after,pairs):
@@ -14707,7 +14720,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def assert_inline_extension_command_rename_with_rights(self, *, edit_rights):
-        import role_rights_native
+        from crs_tools.changes import role_rights_native
 
         root,commands,features=self.extension_inline_commands_fixture(existing=True)
         owner,(_,path,module,identity)=next((oid,row) for oid,row in commands.items() if row[0]=='Catalog')
@@ -14745,7 +14758,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assert_inline_extension_command_rename_with_rights(edit_rights=True)
 
     def assert_inline_extension_command_rename_with_interface(self, *, edit_visibility):
-        import native_resource_references
+        from crs_tools.metadata import native_resource_references
 
         root,commands,features=self.extension_inline_commands_fixture(existing=True)
         owner,(_,path,module,identity)=next((oid,row) for oid,row in commands.items() if row[0]=='Catalog')
@@ -14804,7 +14817,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                f'<Visible><xr:Common>false</xr:Common><xr:Value name="Role.{role_xml.stem}">true</xr:Value>'
                '</Visible></Item></CommandBar></CommandInterface>').encode()
         if repeat_namespace:
-            import xml_namespaces
+            from crs_tools.formats import xml_namespaces
 
             declaration=f' xmlns:xr="{xml_namespaces.READABLE}"'.encode()
             self.assertIn(declaration,layout.read_bytes())
@@ -14813,8 +14826,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         return root,command,group,role,definition,group_xml,role_xml,layout,plain
 
     def prepare_stored_form_selectors(self, *, missing_link=False, repeat_namespace=False):
-        import external_data,form_layout_properties,native_resource_references
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.changes import form_layout_properties
+        from crs_tools.metadata import native_resource_references
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,command,group,role,definition,group_xml,role_xml,layout,_=self.stored_form_selector_fixture(
             repeat_namespace=repeat_namespace)
@@ -14857,15 +14872,17 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.prepare_stored_form_selectors(repeat_namespace=True)
 
     def test_extension_rejects_stored_form_selector_missing_from_graph(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         with self.assertRaisesRegex(CLIError,'selector differs from its stored dependency'):
             self.prepare_stored_form_selectors(missing_link=True)
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def verify_edited_form_selectors(self,old,new,button,panel,links=None):
-        import external_data,form_layout_properties,native_resource_references
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.changes import form_layout_properties
+        from crs_tools.metadata import native_resource_references
+        from crs_tools.formats.native_storage_file import FileStorage
 
         key,relative=next(iter(self.form.items()))
         form=key.partition('.')[0]
@@ -14906,7 +14923,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.edit_stored_form_selectors(remove=True)
 
     def test_extension_rejects_removing_form_selectors_without_previous_link(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         with self.assertRaisesRegex(CLIError,'selector differs from its stored dependency'):
             self.edit_stored_form_selectors(remove=True,missing=True)
@@ -14955,8 +14972,11 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.redirect_standard_form_selectors(keep_panel=False,typed=True)
 
     def test_extension_rebinds_standard_form_actions_with_layout_edit(self):
-        import command_name_projection,external_data,form_layout_properties,native_resource_references
-        from native_storage_file import FileStorage
+        from crs_tools.changes import command_name_projection
+        from crs_tools.repository import external_data
+        from crs_tools.changes import form_layout_properties
+        from crs_tools.metadata import native_resource_references
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,branches=self.add_catalog_and_document(form_kinds=())
         old,_,definition=branches['Catalog']
@@ -14987,8 +15007,11 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(native_resource_references.form_command_interface_slots(body)['CommandBar'][1],{(0,new)})
 
     def prepare_form_command_substitution(self, *, edit=None, swap=False):
-        import external_data,form_layout_properties,native_form_reader,native_resource_references
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.changes import form_layout_properties
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.metadata import native_resource_references
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,commands,_=self.extension_inline_commands_fixture(existing=True)
         owner,(_,path,module,one)=next((oid,row) for oid,row in commands.items() if row[0]=='Catalog')
@@ -15044,8 +15067,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.prepare_form_command_substitution(edit='layout')
 
     def test_extension_rejects_unrequested_module_change_during_command_recovery(self):
-        import extension_scoped_records
-        from agent_cli import CLIError
+        from crs_tools.build import extension_scoped_records
+        from crs_tools.agent.cli import CLIError
 
         bootstrap=extension_scoped_records.open_bootstrapped_records
         @contextmanager
@@ -15061,7 +15084,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def assert_inline_extension_command_rename_with_form(self, *, edit_layout):
-        import form_layout_properties
+        from crs_tools.changes import form_layout_properties
 
         root,commands,features=self.extension_inline_commands_fixture(existing=True)
         owner,(_,path,module,identity)=next((oid,row) for oid,row in commands.items() if row[0]=='Catalog')
@@ -15129,7 +15152,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],[root,*owners])
 
     def test_rejects_removing_inline_extension_command_with_retained_reference(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         _,commands,_=self.remove_inline_extension_commands()
         form=next(iter(self.form)).partition('.')[0]
@@ -15140,8 +15163,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_adds_table_to_existing_extension_characteristic_chart(self):
-        import extension_properties
-        import native_features
+        from crs_tools.changes import extension_properties
+        from crs_tools.metadata import native_features
 
         root,_,_,_,charts=self.extension_linked_register_fixture()
         row=charts['ChartOfCharacteristicTypes']
@@ -15157,9 +15180,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(planned['plan']['capture_ids'],[oid])
 
     def test_compiles_extension_account_table_through_exchange_plan(self):
-        import chart_tabular_compile
-        import extension_properties
-        import native_features
+        from crs_tools.changes import chart_tabular_compile
+        from crs_tools.changes import extension_properties
+        from crs_tools.metadata import native_features
 
         root,registers,_,targets,charts=self.extension_linked_register_fixture()
         chart=charts['ChartOfAccounts']
@@ -15184,9 +15207,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual(planned['plan']['capture_ids'],[oid])
 
     def test_edits_extension_account_table_and_linked_register_together(self):
-        import chart_tabular_compile
-        import native_features
-        import extension_properties
+        from crs_tools.changes import chart_tabular_compile
+        from crs_tools.metadata import native_features
+        from crs_tools.changes import extension_properties
 
         root,registers,paths,targets,charts=self.extension_linked_register_fixture()
         chart=charts['ChartOfAccounts']
@@ -15222,8 +15245,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],[oid,register])
 
     def test_creates_extension_enum_and_its_typed_constant(self):
-        import external_data
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,enum,_,ids,_,constant,_,_=self.extension_enum_fixture()
         relations={enum:{root:1},constant:{root:1,enum:0}}
@@ -15236,8 +15259,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual([native.val(value) for value in docs[0][13][1:]],ids)
 
     def test_reorders_extension_enum_values_with_a_retained_user(self):
-        import external_data
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,enum,path,ids,values,constant,_,_=self.extension_enum_fixture(existing=True)
         renamed=values[1].replace(b'<Name>Closed</Name>',b'<Name>Completed</Name>',1)
@@ -15263,7 +15286,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],owners)
 
     def test_extension_enum_removal_rejects_retained_reference(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         root,enum,path,_,_,constant,constant_path,type_ref=self.extension_enum_fixture(existing=True)
         form=next(iter(self.form)).partition('.')[0]
@@ -15317,13 +15340,13 @@ class ExtensionPreparationTests(unittest.TestCase):
         path.write_bytes('\r\n'.join(xml.splitlines()).encode('utf-8-sig'))
 
     def test_composes_extension_document_and_enum_value_replacements(self):
-        import external_data
-        import extension_scoped_records
-        import metadata_references
-        import metadata_type_references
-        import native_collections
-        import native_form_reader
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.build import extension_scoped_records
+        from crs_tools.changes import metadata_references
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata import native_collections
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,owners,links,features=self.extension_standard_owners()
         journal=next(oid for oid,(kind,_) in owners.items() if kind=='DocumentJournal')
@@ -15384,7 +15407,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertIn(new_type,metadata_type_references.type_ids(target_bundle))
         self.assertEqual(set(metadata_references.form_value_pairs(final_layout)),{(enum_type,new_value)})
         module=target_bundle[2]
-        damaged=native_collections.splice(final_layout,final_layout.decode('utf-8-sig'),
+        damaged=splice(final_layout,final_layout.decode('utf-8-sig'),
                                           [(module.start,module.end,'"Changed by unrelated edit"')])
         self.assertNotEqual(damaged,final_layout)
         with self.assertRaisesRegex(ValueError,'outside verified value or TypeId slots'):
@@ -15392,10 +15415,10 @@ class ExtensionPreparationTests(unittest.TestCase):
                 {(enum_type,old_value):new_value},form=True,types=types)
 
     def test_projects_stable_enum_value_name_in_retained_form(self):
-        import external_data
-        import metadata_references
-        import native_form_reader
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.changes import metadata_references
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         (root,enum,path,ids,_,constant,_,_),key,form_path=self.extension_enum_choice_fixture()
@@ -15480,9 +15503,9 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],[enum,form])
 
     def test_replaces_enum_value_and_rebinds_unchanged_form_under_same_name(self):
-        import external_data
-        import metadata_references
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.changes import metadata_references
+        from crs_tools.formats.native_storage_file import FileStorage
 
         (root,enum,path,ids,_,constant,_,_),key,form_path=self.extension_enum_choice_fixture()
         form=key.partition('.')[0]
@@ -15500,7 +15523,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertEqual({value for _,value in metadata_references.form_value_pairs(native.inflate(streams[key]))},{new_id})
 
     def test_retired_enum_guard_checks_retained_native_form_stream(self):
-        import extension_lifecycle
+        from crs_tools.changes import extension_lifecycle
         from test_extension_repository_base import archive_for_cfe
 
         (_,enum,path,ids,values,_,_,_),key,form_path=self.extension_enum_choice_fixture()
@@ -15520,7 +15543,7 @@ class ExtensionPreparationTests(unittest.TestCase):
             lifecycle.verify_inline_references(stale,stale_image)
 
     def register_extension_child(self,parent,kind,name):
-        import metadata_structure
+        from crs_tools.metadata import metadata_structure
 
         raw=parent.read_bytes().replace(b'<ChildObjects/>',b'<ChildObjects>\r\n\t\t</ChildObjects>',1)
         position=raw.index(b'\t\t</ChildObjects>')
@@ -15588,9 +15611,8 @@ class ExtensionPreparationTests(unittest.TestCase):
         return root,owner,templates
 
     def add_profile_form_owners(self, *, kinds=None):
-        import configuration_export
-        import metadata_structure
-        import native_form_roles
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata import metadata_structure
         from test_configuration_commit import CompleteStandaloneTests
         from test_other_standard import OtherStandardTests
 
@@ -15619,11 +15641,11 @@ class ExtensionPreparationTests(unittest.TestCase):
             raw=b'\xef\xbb\xbf'+source.removeprefix('\ufeff').rstrip('\r\n').encode('utf-8')
             node=ET.fromstring(raw)[0]
             name=node.findtext(q+'Properties/'+q+'Name')
-            declaration=self.working/configuration_export.folder(kind)/(name+'.xml')
+            declaration=self.working/metadata_structure.folder(kind)/(name+'.xml')
             declaration.parent.mkdir()
             raw,count=re.subn(rb'(?ms)^\t\t<ChildObjects(?:[ \t]*/>|>.*?^\t\t</ChildObjects>)',b'\t\t<ChildObjects/>',raw,count=1)
             self.assertEqual(count,1)
-            props=native_form_roles.profiles()[kind]['properties']
+            props=role_profiles()[kind]['properties']
             for role in props:
                 tag=role.encode()
                 raw=re.sub(rb'<'+tag+rb'>[^<]+</'+tag+rb'>',b'<'+tag+b'/>',raw)
@@ -15649,7 +15671,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],owners)
 
     def test_extension_report_branch_removal_rejects_an_incoming_form_reference(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         root,report,forms,names=self.remove_form_owner_branch()
         module=next(iter(self.module)).partition('.')[0]
@@ -15710,8 +15732,7 @@ class ExtensionPreparationTests(unittest.TestCase):
 
     def add_owned_form(self, parent, form_name='CRSExtensionReportForm', *, kind='Report', make_default=True,
                        template=None):
-        import metadata_structure
-        import native_form_roles
+        from crs_tools.metadata import metadata_structure
 
         if template is None:
             template,=(self.working/'CommonForms').glob('*.xml')
@@ -15730,7 +15751,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         raw,count=re.subn(rb'(?m)^\t\t</ChildObjects>',f'\t\t\t<Form>{form_name}</Form>\r\n\t\t</ChildObjects>'.encode(),raw,count=1)
         self.assertEqual(count,1)
         if make_default:
-            role=next(iter(native_form_roles.profiles()[kind]['properties']))
+            role=next(iter(role_profiles()[kind]['properties']))
             xml_kind=metadata_structure.xml_name(kind)
             raw,matched=re.subn(f'<{role}/>'.encode(),
                 f'<{role}>{xml_kind}.{parent.stem}.Form.{form_name}</{role}>'.encode(),raw,count=1)
@@ -15787,12 +15808,12 @@ class ExtensionPreparationTests(unittest.TestCase):
         return current
 
     def test_prepares_adopted_common_and_nested_managed_forms(self):
-        from agent_cli import CLIError
-        import configuration_export
-        from extension_lifecycle import collection_order
-        import external_data
-        import native_form_reader
-        from native_storage_file import FileStorage
+        from crs_tools.agent.cli import CLIError
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes.extension_lifecycle import collection_order
+        from crs_tools.repository import external_data
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         fixtures=Path(__file__).with_name('fixtures')
@@ -15917,7 +15938,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],owners)
 
     def extension_names(self):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         _,_,inventory,_=configuration_export.inventory(self.working,file_backed=True,
                                                         files=extension_preparation.extension_files(self.working))
@@ -15927,10 +15948,10 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.verify_report_type_edit(False)
 
     def test_projects_stable_type_name_in_retained_extension_forms(self):
-        import external_data
-        import metadata_type_references
-        import native_form_reader
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.formats.native_storage_file import FileStorage
 
         work=self.folder
         root,branches=self.add_catalog_and_document(form_kinds=('Document',))
@@ -16007,11 +16028,11 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.verify_extension_form_type_retarget('Report','ReportObject','Object')
 
     def verify_extension_form_type_retarget(self, target_kind, type_prefix, category):
-        import extension_form_relations
-        import external_data
-        import metadata_type_references
-        import native_form_reader
-        from native_storage_file import FileStorage
+        from crs_tools.changes import extension_form_relations
+        from crs_tools.repository import external_data
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.formats.native_storage_file import FileStorage
 
         root,branches=self.add_catalog_and_document(form_kinds=('Document',))
         if target_kind=='Catalog':
@@ -16079,14 +16100,14 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.verify_report_type_edit(True,delete_report=True)
 
     def test_extension_report_removal_rejects_another_retained_reference(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         with self.assertRaisesRegex(CLIError,'Final extension has incoming deletion references'):
             self.verify_report_type_edit(True,delete_report=True,remaining_reference=True)
         self.assertFalse((self.folder/'prepared'/'prepared.json').exists())
 
     def test_existing_extension_common_form_rejects_an_unverified_reference_change(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         self.versioned_source()
         key,layout=next(iter(self.form.items()))
@@ -16195,7 +16216,7 @@ class ExtensionPreparationTests(unittest.TestCase):
         self.assertCountEqual(planned['plan']['capture_ids'],owners)
 
     def test_removed_extension_common_form_keeps_incoming_reference_guard(self):
-        from agent_cli import CLIError
+        from crs_tools.agent.cli import CLIError
 
         root,owners,names=self.remove_report_and_common_form()
         removed=owners.keys()-{root}
@@ -16209,17 +16230,17 @@ class ExtensionPreparationTests(unittest.TestCase):
                          features=None,requested_only=(),source_positions=None,renamed=None,resource_cf=None,
                          retained_collections=None,retained_assignments=None,repacked_modules=(),expected_bodies=None,
                          archive_source=None,main_cf=None):
-        import agent_cli
-        import commit_artifacts
-        import commit_inspection
-        import configuration_version
-        import extension_property_states
-        import external_data
-        import metadata_context
-        import native_collections
-        from native_storage_file import FileStorage
-        import packet_builder
-        import repository_metadata
+        from crs_tools.agent import cli as agent_cli
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.changes import commit_inspection
+        from crs_tools.changes import configuration_version
+        from crs_tools.changes import extension_property_states
+        from crs_tools.repository import external_data
+        from crs_tools.repository import metadata_context
+        from crs_tools.metadata import native_collections
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.changes import packet_builder
+        from crs_tools.repository import repository_metadata
         from test_agent_mcp import connection_config, repository_socket
         from test_repository_objects import Q, element
         from test_extension_repository_base import archive_for_cfe
@@ -16433,7 +16454,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                     retained=set(expected)-set(owners)-set(created)
                     feature_refs=retained-index.entries.keys()
                     if feature_refs:
-                        import native_configuration_reader
+                        from crs_tools.metadata import native_configuration_reader
 
                         root_id=extension_image.read(self.base).manifest.root_id
                         (_,_,root_body,_),=external_data.iter_native(index,{root_id},stream_filter=lambda *_:False)
@@ -16484,7 +16505,7 @@ class ExtensionPreparationTests(unittest.TestCase):
                     prior,final=(native_collections.groups(raw,record.object_id,kind,self.platform,include_extension=True)
                                  for raw in (source,target))
                     self.assertEqual(final[1],prior[1]|orders)
-                    masked=[native_collections.splice(raw,text,[(nodes[cls].start,nodes[cls].end,'') for cls in orders])
+                    masked=[splice(raw,text,[(nodes[cls].start,nodes[cls].end,'') for cls in orders])
                             for raw,(text,_,nodes) in zip((source,target),(prior,final))]
                     self.assertEqual(*masked)
                 else:

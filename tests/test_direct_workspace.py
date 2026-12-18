@@ -7,8 +7,8 @@ import unittest
 from unittest import mock
 from xml.etree import ElementTree as ET
 
-import direct_workspace
-import resource_limits
+from crs_tools.direct import workspace as direct_workspace
+from crs_tools.runtime import resource_limits
 from test_version_labels import OSCRIPT, ROOT as PROJECT
 import test_repository_cache as cache_fixtures
 from test_repository_cache import OLD, REPO, context
@@ -45,7 +45,7 @@ class DirectWorkspaceTests(unittest.TestCase):
         state = self.case.initial
         settings = dict(self.settings, xml_repository='separate.git', source_branch='repo/1c')
         params = dict(directory='working', baseline_directory='source')
-        with mock.patch('xml_git.reconcile', return_value=dict(merged=True)) as reconcile:
+        with mock.patch('crs_tools.workspace.xml_git.reconcile', return_value=dict(merged=True)) as reconcile:
             result = direct_workspace.reconcile_state(params, settings, state, '8.5.1.1529')
         self.assertEqual(reconcile.call_args.args[0]['xml_repository'], 'separate.git')
         self.assertEqual(reconcile.call_args.args[0]['source_branch'], 'repo/1c')
@@ -90,9 +90,9 @@ class DirectWorkspaceTests(unittest.TestCase):
         repository = mock.Mock()
         params = dict(directory='working', baseline_directory='original', require_cached_basis=True)
         binding = dict(repository_version=OLD)
-        with mock.patch('direct_workspace.refresh_settings',return_value=(None,{},binding)) as refresh, \
-                mock.patch('direct_workspace.configuration_export.plan',return_value=dict(xml_paths=[])), \
-                mock.patch('direct_workspace.read_basis',side_effect=AssertionError('legacy folder')):
+        with mock.patch('crs_tools.direct.workspace.refresh_settings',return_value=(None,{},binding)) as refresh, \
+                mock.patch('crs_tools.direct.workspace.configuration_export.plan',return_value=dict(xml_paths=[])), \
+                mock.patch('crs_tools.direct.workspace.read_basis',side_effect=AssertionError('legacy folder')):
             result = direct_workspace.prepare_configuration(repository,params,self.settings)
             self.assertFalse(result['has_changes'])
             repository.check_version.assert_called_once_with(OLD)
@@ -107,8 +107,8 @@ class DirectWorkspaceTests(unittest.TestCase):
         repository.repository_id.return_value = REPO
         params = dict(directory='working', baseline_directory='source', require_cached_basis=False)
         settings = dict(backend='ibcmd', executable='test', base_cf='unused.cf')
-        with mock.patch('direct_workspace.configuration_export.plan', return_value=dict(xml_paths=[])), \
-             mock.patch('direct_workspace.configuration_commit.serialize') as compile:
+        with mock.patch('crs_tools.direct.workspace.configuration_export.plan', return_value=dict(xml_paths=[])), \
+             mock.patch('crs_tools.direct.workspace.configuration_commit.serialize') as compile:
             result = direct_workspace.prepare_configuration(repository, params, settings)
             self.assertFalse(result['has_changes'])
             repository.check_version.side_effect = ValueError('Repository changed')

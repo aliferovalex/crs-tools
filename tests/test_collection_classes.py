@@ -2,9 +2,17 @@
 import copy,json,os,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import cf_records,metadata_context,metadata_identifiers as ids,native_collections,native_metadata as native
-import object_bootstrap,partial_baseline,partial_preparation,repository_cache,xml_namespaces
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats import cf_records
+from crs_tools.repository import metadata_context
+from crs_tools.metadata import metadata_identifiers as ids
+from crs_tools.metadata import native_collections
+from crs_tools.formats import native_metadata as native
+from crs_tools.changes import object_bootstrap
+from crs_tools.exports import partial_baseline
+from crs_tools.build import partial_preparation
+from crs_tools.cache import repository_cache
+from crs_tools.formats import xml_namespaces
 import test_object_lifecycle as addressed_fixture
 import test_partial_dependencies as partial_fixture
 import test_partial_structure_compilation as compiler_fixture
@@ -104,7 +112,7 @@ class PartialClassTests(unittest.TestCase):
 
 class RawWatcherTests(unittest.TestCase):
     def test_body_only_watcher_still_rejects_a_deleted_uuid_without_requesting_xml(self):
-        import partial_dependencies
+        from crs_tools.changes import partial_dependencies
         fixture=json.loads((Path(__file__).parent/'fixtures/partial_packet_native.json').read_text(encoding='utf-8'))
         objects=metadata_context.context_objects(fixture['context'])
         oid=next(key for key,docs in objects.items() if native.val(docs[0][2])==ids.class_id('Constant'))

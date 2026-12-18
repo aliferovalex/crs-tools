@@ -11,24 +11,26 @@ import unittest
 from unittest import mock
 import uuid
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/Сериализация'))
-import cf_records
-import export_snapshot
-import ibcmd_backend
-import partial_baseline
-import partial_delta
-import partial_delta_export as scoped
-import partial_refresh
-import repository_baseline as baseline
-import repository_cache as native
-import resource_limits
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats import cf_records
+from crs_tools.exports import export_snapshot
+from crs_tools.build import ibcmd_backend
+from crs_tools.exports import partial_baseline
+from crs_tools.workspace import partial_delta
+from crs_tools.exports import partial_delta_export as scoped
+from crs_tools.changes import partial_refresh
+from crs_tools.workspace import baseline_publication
+from crs_tools.workspace import repository_baseline as baseline
+from crs_tools.workspace.environment_export import partial_component
+from crs_tools.cache import repository_cache as native
+from crs_tools.runtime import resource_limits
 
 
 class SelectionTests(unittest.TestCase):
     def test_pinned_rights_projection_requires_an_exact_unchanged_selector(self):
-        import git_baseline
-        import partial_role_rights as rights
-        from xml_git import Git
+        from crs_tools.workspace import git_baseline
+        from crs_tools.changes import partial_role_rights as rights
+        from crs_tools.workspace.git_repository import Git
         tag = rights.RIGHTS_TAG[1:-1]
         raw = (f'<Rights xmlns="{tag}"><object><name>Catalog.Items.Attribute.ПолеА</name>'
                '</object></Rights>').encode()
@@ -62,7 +64,7 @@ class SelectionTests(unittest.TestCase):
                                          edits,{'ПолеА'})
 
     def test_role_byte_ranges_respect_namespace_collisions_and_xml_boundaries(self):
-        import partial_role_rights as rights
+        from crs_tools.changes import partial_role_rights as rights
         ns = rights.RIGHTS_TAG[1:-1]
         def apply(body, prefix=''):
             raw = (prefix + f'<Rights xmlns="{ns}">' + body + '</Rights>').encode()
@@ -84,7 +86,7 @@ class SelectionTests(unittest.TestCase):
         from xml.etree import ElementTree as ET
         owner, child = str(uuid.uuid4()), str(uuid.uuid4())
         def node(name, identity=child):
-            return ET.fromstring(f'<Catalog xmlns="{partial_baseline.export.Q[1:-1]}" uuid="{owner}">'
+            return ET.fromstring(f'<Catalog xmlns="{partial_baseline.Q[1:-1]}" uuid="{owner}">'
                 '<Properties><Name>Items</Name></Properties><ChildObjects>'
                 f'<Attribute uuid="{identity}"><Properties><Name>{name}</Name></Properties></Attribute>'
                 '</ChildObjects></Catalog>')
@@ -95,7 +97,7 @@ class SelectionTests(unittest.TestCase):
             scoped.inline_renames(data,owner,node('Old'),node('New',str(uuid.uuid4())))
 
     def test_external_record_cannot_change_owner(self):
-        import partial_delta_inventory as inventory
+        from crs_tools.changes import partial_delta_inventory as inventory
         previous = {oid:dict(parent_id='',class_id='class',externals={}) for oid in ('root','old')}
         previous['old']['externals']['stream'] = 'v1'
         current = copy.deepcopy(previous)
@@ -108,7 +110,7 @@ class SelectionTests(unittest.TestCase):
                 inventory.owners(previous, current, 'root', {'stream':dict(owner_id='old')})
 
     def test_compact_root_proves_reorder_with_new_and_existing_collections(self):
-        import partial_delta_inventory as inventory
+        from crs_tools.changes import partial_delta_inventory as inventory
         classes = {r['xml_name']:r['item_class_id'] for r in
                    inventory.metadata_structure.profile('Configuration')['collections']
                    if r['storage']=='stored_name'}
@@ -136,7 +138,7 @@ class SelectionTests(unittest.TestCase):
                 mock.patch.object(scoped.native_collections,'project_root_members',side_effect=[b'a',b'b']), \
                 self.assertRaisesRegex(scoped.ProjectionError,'Root properties changed'):
             scoped.project(dict(root_id='root'),dict(objects=records,platform='platform'),records,
-                lambda oid:(None,b'old'),lambda oid:(None,b'new'),{'root'},{},None,{'doc'},set(),{'root'})
+                lambda oid:(None,b'old'),lambda oid:(None,b'new'),{'root'},{},None,{'doc'},set(),{'root'}, compiler_factory=ibcmd_backend.Compiler)
 
     def setUp(self):
         self.data = dict(entries={'a':dict(owner_id='a', status='supported', outputs=['A.xml'])},
@@ -154,7 +156,7 @@ class SelectionTests(unittest.TestCase):
         self.data['objects']['a'].update(parent_id='root', definition=dict(kind='Catalog',name='Items'))
         types = {'cfg:DynamicList', 'cfg:AnyIBRef', 'cfg:CatalogRef.Items'}
         with mock.patch.object(scoped, 'frozen_bytes', return_value=b'<Form/>'), \
-                mock.patch('xml_metadata_references.read', return_value=([], types)):
+                mock.patch('crs_tools.changes.xml_metadata_references.read', return_value=([], types)):
             self.assertEqual(scoped.providers(self.data, ['A.xml'], None), {'a'})
             types.add('cfg:UnknownPlatformType')
             with self.assertRaisesRegex(ValueError, 'Unsupported metadata reference type'):
@@ -164,7 +166,7 @@ class SelectionTests(unittest.TestCase):
         self.data.update(root_id='root')
         self.data['objects']['a'].update(parent_id='root', definition=dict(kind='ChartOfCharacteristicTypes',name='Items'))
         for token in ('cfg:ChartOfCharacteristicTypesRef.Items', 'cfg:Characteristic.Items'):
-            with mock.patch('xml_metadata_references.read', return_value=([], {token})):
+            with mock.patch('crs_tools.changes.xml_metadata_references.read', return_value=([], {token})):
                 self.assertEqual(scoped.xml_providers(self.data,[b'<doc/>']), {'a'})
 
     def test_decline_incomplete_or_shared_records(self):
@@ -411,7 +413,7 @@ class CoveredWorkspaceTests(unittest.TestCase):
 
     def structural_pair(self, *, git_export=None):
         # Remove unrelated resources referring to the form before making the fixture.
-        import native_collections
+        from crs_tools.metadata import native_collections
         root = self.state['root_id']
         for k in self.state['objects'][root]['externals']:
             del self.original[k]
@@ -451,12 +453,12 @@ class CoveredWorkspaceTests(unittest.TestCase):
         return rows
 
     def test_git_structural_delta_preserves_conflict_and_replays_both_trees(self):
-        import agent_sync
-        import agent_cli
-        import environment_snapshot as snapshot
-        import environment_sources
-        import git_baseline
-        from xml_git import Git
+        from crs_tools.workspace import sync as agent_sync
+        from crs_tools.agent import cli as agent_cli
+        from crs_tools.workspace import environment_snapshot as snapshot
+        from crs_tools.workspace import environment_sources
+        from crs_tools.workspace import git_baseline
+        from crs_tools.workspace.git_repository import Git
 
         cache = self.cache.directory
         src = self.work/'src'
@@ -474,7 +476,7 @@ class CoveredWorkspaceTests(unittest.TestCase):
                 return dict(number=number, repository_id=header['repository_id'],
                             repository_version=header['repository_version'])
             def export(row, folder):
-                return snapshot.partial_component(cache/'baselines'/header['baseline_id'], binding=header,
+                return partial_component(cache/'baselines'/header['baseline_id'], binding=header,
                     profile='test', endpoint=endpoint, number=number), {}
             pin = header if evidence is None else dict(header, git_xml=dict(header['git_xml'], removal_sha256=evidence))
             return agent_sync.synchronize(sync, dict(dry_run=False), probe, export, agent_cli.CLIError,
@@ -504,7 +506,7 @@ class CoveredWorkspaceTests(unittest.TestCase):
         before = partial_baseline.verify(cache/'baselines'/stale['baseline_id'], stale)['files']
         with self.assertRaisesRegex(ValueError, 'Invalid pending deletion evidence'):
             git_baseline._publication_base(stale, before, before, set())
-        with mock.patch.object(baseline, 'publish', side_effect=OSError('pointer failed')), \
+        with mock.patch.object(baseline_publication, 'publish', side_effect=OSError('pointer failed')), \
                 self.assertRaisesRegex(OSError, 'pointer failed'):
             baseline.initialize_workspace(self.repository, {}, self.config)
         self.assertEqual(pending_trees(), [original_ref])
@@ -601,7 +603,7 @@ class CoveredWorkspaceTests(unittest.TestCase):
         self.unchanged()
         original = (self.source/self.form).read_bytes()
         local.write_bytes(original)
-        with mock.patch.object(baseline,'publish',side_effect=OSError('publication failed')), self.assertRaises(OSError):
+        with mock.patch.object(baseline_publication, 'publish',side_effect=OSError('publication failed')), self.assertRaises(OSError):
             baseline.initialize_workspace(self.repository,self.params,self.config)
         self.assertEqual(local.read_bytes(),original)
         self.unchanged()
@@ -643,7 +645,7 @@ class CoveredWorkspaceTests(unittest.TestCase):
         self.assertEqual(local.read_bytes(),b'created locally')
 
     def test_compact_registration_round_trip_preserves_original_bytes(self):
-        import partial_delta_inventory as inventory
+        from crs_tools.changes import partial_delta_inventory as inventory
         self.start()
         root = self.state['root_id']
         oid, = self.data['files'][self.paths['Document']]['owner_ids']
@@ -662,7 +664,7 @@ class CoveredWorkspaceTests(unittest.TestCase):
             inventory.root_xml(intermediate,middle,self.data['objects'],{'Document':([oid,new],[oid])})
 
     def test_nested_registration_must_match_native_and_xml_children(self):
-        import partial_delta_inventory as inventory
+        from crs_tools.changes import partial_delta_inventory as inventory
         objects = {'parent':dict(parent_id='root',definition=dict(kind='DataProcessor',path='P.xml')),
                    'child':dict(parent_id='parent',class_id='class',definition=dict(kind='Form',name='Main'))}
         xml = b'<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><DataProcessor uuid="parent"><ChildObjects><Form>Main</Form></ChildObjects></DataProcessor></MetaDataObject>'

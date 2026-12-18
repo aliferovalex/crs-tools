@@ -5,7 +5,11 @@ from unittest import mock
 import test_object_resources as fixtures
 import test_object_graph_lifecycle as graph_fixture
 import test_agent_addressed_sources as agent_fixture
-import metadata_identifiers,native_metadata as native,xml_namespaces,object_bootstrap,object_resources,packet_builder,object_xml_changes
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats import native_metadata as native, xml_namespaces
+from crs_tools.changes import object_bootstrap, object_resources
+from crs_tools.changes import packet_builder
+from crs_tools.exports import object_xml_changes
 from test_partial_structure_preparation import packet_objects
 from test_repository_cache import context
 
@@ -53,9 +57,9 @@ class ObjectInterfaceTests(unittest.TestCase):
         dto=self.life.prepare();self.assertEqual(dto['changed_ids'],[oid])
 
     def test_addressed_exchange_content_binds_document_when_declaration_is_unavailable(self):
-        import cf_records
-        import native_owner_paths
-        from native_resource_references import exchange_plan_modes
+        from crs_tools.formats import cf_records
+        from crs_tools.changes import native_owner_paths
+        from crs_tools.metadata.native_resource_references import exchange_plan_modes
 
         oid,path=self.source('ExchangePlan','.1')
         (self.life.working/self.resource.source_view.data['objects'][oid]['definition']['path']).unlink()
@@ -106,8 +110,8 @@ class ObjectInterfaceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Unresolved compilation-context reference'):self.life.prepare()
 
     def test_addressed_exchange_content_without_plan_declaration(self):
-        import cf_records
-        from native_resource_references import exchange_plan_modes
+        from crs_tools.formats import cf_records
+        from crs_tools.metadata.native_resource_references import exchange_plan_modes
         from test_module_commit import native_module
 
         oid,path=self.source('ExchangePlan','.1')
@@ -147,7 +151,7 @@ class ObjectInterfaceTests(unittest.TestCase):
                     self.assertFalse(self.life.prepare()['has_changes'])
 
     def test_addressed_exchange_content_adds_first_stream_to_native_plan(self):
-        from native_resource_references import exchange_plan_modes
+        from crs_tools.metadata.native_resource_references import exchange_plan_modes
 
         oid,path=self.source('ExchangePlan','.1')
         (self.life.working/self.resource.source_view.data['objects'][oid]['definition']['path']).unlink()
@@ -178,9 +182,9 @@ class ObjectInterfaceTests(unittest.TestCase):
         self.assertEqual(len(exchange_plan_modes(packet_objects(dto)[oid][2][self.stream])),2)
 
     def test_addressed_native_plan_compiles_content_and_modules_together(self):
-        import cf_records
-        import module_commit
-        from native_resource_references import exchange_plan_modes
+        from crs_tools.formats import cf_records
+        from crs_tools.changes import module_commit
+        from crs_tools.metadata.native_resource_references import exchange_plan_modes
         from test_module_commit import native_module
 
         oid,path=self.source('ExchangePlan','.1')
@@ -248,10 +252,10 @@ class ObjectInterfaceTests(unittest.TestCase):
                 self.life.prepare()
 
     def test_addressed_create_exchange_plan_with_native_document(self):
-        import compiled_graph
-        import metadata_structure
+        from crs_tools.metadata import compiled_graph
+        from crs_tools.metadata import metadata_structure
         from xml.etree import ElementTree as ET
-        from native_resource_references import exchange_plan_modes
+        from crs_tools.metadata.native_resource_references import exchange_plan_modes
 
         oid,path=self.source('ExchangePlan','.1')
         data=self.resource.source_view.data['objects'][oid]['definition']
@@ -324,7 +328,7 @@ class ObjectInterfaceTests(unittest.TestCase):
         dto=self.life.prepare();self.assertEqual(dto['changed_ids'],[oid]);self.assertFalse(dto['removed_ids'])
 
     def test_root_pictures_share_addressed_export_without_a_configuration_module(self):
-        import native_configuration_reader as reader
+        from crs_tools.metadata import native_configuration_reader as reader
 
         self.life.root_source();oid=self.life.oid
         body=self.life.model.image[oid]
@@ -387,7 +391,7 @@ class ObjectInterfaceTests(unittest.TestCase):
         self.assertTrue(changed)
 
     def test_standalone_exchange_period_is_preserved_in_the_native_packet(self):
-        import standalone_exchange
+        from crs_tools.changes import standalone_exchange
         oid,path=self.standalone_source();raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
         tree.find('{http://v8.1c.ru/8.3/xcf/extrnprops}DataExchangeSettings/{http://v8.1c.ru/8.3/xcf/extrnprops}ExchangePeriod').text='600'
         path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
@@ -398,7 +402,7 @@ class ObjectInterfaceTests(unittest.TestCase):
         self.assertEqual(standalone_exchange.contents(streams[self.stream])[-1][2],'600')
 
     def test_standalone_export_without_a_real_module_reads_only_the_content_stream(self):
-        import standalone_exchange
+        from crs_tools.changes import standalone_exchange
         _,path=self.source('Configuration','.f')
         tree,_,_,_=standalone_exchange.settings(path.read_bytes())
         self.assertEqual(tree.tag,standalone_exchange.Q+'StandaloneContent')
@@ -428,7 +432,7 @@ class ObjectInterfaceTests(unittest.TestCase):
     def test_main_section_command_visibility_uses_the_same_route(self):self.command_visibility('.9')
 
     def clear_and_restore_command_interface(self,suffix):
-        import export_coverage
+        from crs_tools.exports import export_coverage
         oid,path=self.command_source(suffix);raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
         tree[:]=[];path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
         dto=self.life.prepare();self.assertEqual(dto['changed_ids'],[oid])
@@ -447,9 +451,9 @@ class ObjectInterfaceTests(unittest.TestCase):
     def test_main_section_command_interface_can_be_cleared_and_restored_from_whole_files(self):self.clear_and_restore_command_interface('.9')
 
     def test_report_cannot_omit_a_nonempty_root_command_interface(self):
-        import ibcmd_backend
+        from crs_tools.ibcmd import Driver
         saved=json.loads(Path(__file__).parent.joinpath('fixtures/native_command_interface.json').read_text(encoding='utf-8'))
-        export=ibcmd_backend.Compiler.export_configuration
+        export=Driver.export_configuration
         omitted=[]
         def incomplete(compiler,source,target,platform,**kwargs):
             report=export(compiler,source,target,platform,**kwargs)
@@ -461,7 +465,7 @@ class ObjectInterfaceTests(unittest.TestCase):
                 report['export']['files_written']-=1
                 omitted.append(True)
             return report
-        with mock.patch.object(ibcmd_backend.Compiler,'export_configuration',incomplete):
+        with mock.patch.object(Driver,'export_configuration',incomplete):
             with self.assertRaisesRegex(ValueError,'did not support every selected record'):
                 self.command_source('.a')
         self.assertTrue(omitted)

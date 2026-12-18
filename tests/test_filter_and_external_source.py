@@ -17,11 +17,15 @@ from test_repository_cache import context, docs
 from test_settings_storage import Q, XR, set_property
 from test_web_services import register
 from test_ws_reference import write
-import cf_records, ibcmd_backend
-import metadata_identifiers
-import native_metadata as native
-import native_collections
-import xml_namespaces
+from crs_tools.formats.native_metadata import splice
+from crs_tools.metadata.metadata_structure import bound_class_id
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats import native_metadata as native
+from crs_tools.metadata import native_collections, native_external_functions
+from crs_tools.formats import xml_namespaces
+from crs_tools.workspace import partial_workspace
 
 
 def declaration(kind, name, oid, categories, properties):
@@ -76,7 +80,7 @@ class FilterCriterionRenameTests(unittest.TestCase):
         return document, document_file, field, alternate, owner, form
 
     def assert_references(self, raw, owner, field, form):
-        import declaration_name_projection as projection
+        from crs_tools.changes import declaration_name_projection as projection
 
         lists = projection.source_slots(raw, owner, 'FilterCriterion')
         self.assertEqual(lists[projection.PROPERTIES+Q+'Content/'+XR+'Item'], {field})
@@ -93,8 +97,8 @@ class FilterCriterionRenameTests(unittest.TestCase):
         self.assertEqual(props.findtext(Q+'UseStandardCommands'), 'false' if edited else 'true')
 
     def complete_rename(self, *, change_commands):
-        import configuration_export
-        from serialization_context import external_versions
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes.serialization_context import external_versions
         from test_configuration_commit import CompleteStandaloneTests
         from test_partial_structure_compilation import PartialStoredCompilationTests
 
@@ -196,7 +200,7 @@ class FilterCriterionRenameTests(unittest.TestCase):
 
 class ExternalDefaultFormSelectorTests(unittest.TestCase):
     def test_rebinding_rejects_a_different_native_default(self):
-        from native_form_roles import rebind_default_forms
+        from crs_tools.metadata.forms.native_form_roles import rebind_default_forms
 
         scenario=native_fixture('native_external_default_form_replacement')
         stale=scenario['other_default']
@@ -206,7 +210,7 @@ class ExternalDefaultFormSelectorTests(unittest.TestCase):
                                  {'DefaultListForm':(scenario['before'],scenario['after'])})
 
     def test_owner_comparison_distinguishes_rename_from_reassignment(self):
-        from external_form_creation import compare_owner_xml
+        from crs_tools.changes.external_form_creation import compare_owner_xml
 
         target=native_fixture('native_external_standalone_form_moves')['simple']
         path=target['path']
@@ -236,7 +240,7 @@ class ExternalDefaultFormSelectorTests(unittest.TestCase):
             self.assertFalse(equal)
 
     def test_owner_comparison_keeps_partial_reassignment_visible(self):
-        from external_form_creation import compare_owner_xml,default_form_names
+        from crs_tools.changes.external_form_creation import compare_owner_xml,default_form_names
 
         scenario=native_fixture('native_external_owner_default_forms')
         counts={'Table':4,'Cube':2,'DimensionTable':3}
@@ -264,7 +268,7 @@ class ExternalFormIndexTests(unittest.TestCase):
     def test_index_restores_only_unedited_recovered_subsystem_bytes(self):
         from tempfile import TemporaryDirectory
 
-        from external_form_export import indexed_paths
+        from crs_tools.exports.external_form_export import indexed_paths
 
         with TemporaryDirectory() as temporary:
             directory=Path(temporary)
@@ -537,7 +541,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         write(life.working,path,xml_namespaces.render(tree,text,scopes).encode())
         reordered=packet_objects(life.prepare())
         members=[[node.get('uuid'),node.findtext(Q+'Properties/'+Q+'Name')] for node in children]
-        native_collections.external_function_bytes(reordered[oid][1],oid,members)
+        native_external_functions.external_function_bytes(reordered[oid][1],oid,members)
         self.assertIn(new_id.encode(),reordered[oid][1])
         self.assertNotIn(removed.encode(),reordered[oid][1])
 
@@ -551,8 +555,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertNotIn(oid, cleared['review']['compilation_context'].get('native_functions', {}))
 
     def test_addressed_external_function_donor_edits_and_recreates_the_source(self):
-        import bootstrap_context
-        import repository_cache
+        from crs_tools.changes import bootstrap_context
+        from crs_tools.cache import repository_cache
         from test_agent_addressed_sources import AddressedAgentSourceTests
 
         life = self.life
@@ -582,8 +586,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(set(sent),{oid})
         self.assertEqual(sent[oid][2],{})
         members, _ = bootstrap_context.external_function_declarations(desired,oid)
-        expected = native_collections.external_function_bytes(changed,oid,members)
-        self.assertEqual(native_collections.external_function_bytes(sent[oid][1],oid,members),expected)
+        expected = native_external_functions.external_function_bytes(changed,oid,members)
+        self.assertEqual(native_external_functions.external_function_bytes(sent[oid][1],oid,members),expected)
         self.assertEqual(dto['review']['supplied_external_functions'][oid]['count'],len(members))
         api = AddressedAgentSourceTests()
         api.life = life
@@ -612,12 +616,12 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         recreated = life.prepare()
         self.assertEqual(recreated['new_ids'],[oid])
         self.assertEqual(set(packet_objects(recreated)),{root,oid})
-        self.assertEqual(native_collections.external_function_bytes(packet_objects(recreated)[oid][1],oid,members),expected)
+        self.assertEqual(native_external_functions.external_function_bytes(packet_objects(recreated)[oid][1],oid,members),expected)
 
         life.request.pop('resource_cf')
         compiled = life.prepare()
         self.assertEqual(compiled['new_ids'],[oid])
-        self.assertEqual(native_collections.external_function_bytes(packet_objects(compiled)[oid][1],oid,members),expected)
+        self.assertEqual(native_external_functions.external_function_bytes(packet_objects(compiled)[oid][1],oid,members),expected)
         peer,_,records,originals=self.install_external_source_tree()
         configuration=life.root_source()
         configuration.unlink()
@@ -633,7 +637,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         recreated=life.prepare()
         sent=packet_objects(recreated)
         self.assertEqual(recreated['new_ids'],[oid])
-        self.assertEqual(native_collections.external_function_bytes(sent[oid][1],oid,members),expected)
+        self.assertEqual(native_external_functions.external_function_bytes(sent[oid][1],oid,members),expected)
         self.assertEqual(sent[peer][1:],(originals[peer],{}))
         self.assertFalse((set(records)-{peer})&sent.keys())
         self.assertTrue(all(not streams and not (set(records)-{peer})&set(ids) for ids,streams in life.calls))
@@ -641,9 +645,9 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(groups[cls],[oid,*before])
 
     def test_function_return_type_binds_to_the_existing_catalog(self):
-        import bootstrap_context
-        import metadata_type_references
-        import repository_baseline
+        from crs_tools.changes import bootstrap_context
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.workspace import repository_baseline
         from test_configuration_commit import CompleteStandaloneTests
         from test_partial_resources import PartialResourceFamilyTests
 
@@ -669,8 +673,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertIn(catalog,dependencies)
         self.assertTrue(metadata_type_references.type_ids(native.Parser(sent[oid][1].decode('utf-8-sig')).documents()))
         members,_=bootstrap_context.external_function_declarations(desired,oid)
-        expected=native_collections.external_function_signature(
-            native_collections.describe_external_functions(sent[oid][1],oid,members))
+        expected=native_external_functions.external_function_signature(
+            native_external_functions.describe_external_functions(sent[oid][1],oid,members))
 
         partial=PartialResourceFamilyTests()
         partial.life=life
@@ -679,7 +683,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         prepared,_=partial.prepare(compiler='ibcmd-bootstrap-metadata')
         partial_sent=packet_objects(prepared)
         self.assertIn(catalog,native.metadata_relations(partial_sent[oid][0][0][14]))
-        native_collections.verify_external_functions(partial_sent[oid][1],oid,members,expected)
+        native_external_functions.verify_external_functions(partial_sent[oid][1],oid,members,expected)
 
         identity,=metadata_type_references.type_ids(native.Parser(sent[oid][1].decode('utf-8-sig')).documents())
         typed=type_node.find('{'+xml_namespaces.CORE+'}Type')
@@ -693,9 +697,10 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(native.metadata_relations(legacy_sent[oid][0][0][14]),
                          native.metadata_relations(partial_sent[oid][0][0][14]))
         self.assertEqual(compiled['verified_return_types'],{oid:{identity:'cfg:CatalogRef.'+name}})
-        native_collections.verify_external_functions(legacy_sent[oid][1],oid,members,expected)
+        native_external_functions.verify_external_functions(legacy_sent[oid][1],oid,members,expected)
 
-        import partial_preparation, repository_cache
+        from crs_tools.build import partial_preparation
+        from crs_tools.cache import repository_cache
         review_file=Path(compiled['review_file'])
         review=json.loads(review_file.read_bytes())
         review['verified_return_types'][oid][identity]='cfg:CatalogObject.'+name
@@ -716,20 +721,20 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         _,complete_sent=complete.prepare_and_advance(direct_cache=True)
         self.assertEqual(set(complete_sent),{oid})
         self.assertIn(catalog,native.metadata_relations(complete_sent[oid][0][0][14]))
-        native_collections.verify_external_functions(complete_sent[oid][1],oid,members,expected)
+        native_external_functions.verify_external_functions(complete_sent[oid][1],oid,members,expected)
 
         life.promote_locally(packet)
         target.write_bytes(legacy)
         addressed=packet_objects(life.prepare())
-        native_collections.verify_external_functions(addressed[oid][1],oid,members,expected)
+        native_external_functions.verify_external_functions(addressed[oid][1],oid,members,expected)
         (complete.working/path).write_bytes(legacy)
         _,complete_sent=complete.prepare_and_advance(direct_cache=True)
-        native_collections.verify_external_functions(complete_sent[oid][1],oid,members,expected)
+        native_external_functions.verify_external_functions(complete_sent[oid][1],oid,members,expected)
 
     def test_external_source_functions_survive_partial_basis_and_review_is_rechecked(self):
-        import commit_artifacts
-        import partial_preparation
-        import repository_cache
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.build import partial_preparation
+        from crs_tools.cache import repository_cache
         from test_partial_resources import PartialResourceFamilyTests
 
         oid, path, body, features = self.install_external_source_functions()
@@ -741,9 +746,9 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         sent = packet_objects(dto)
         self.assertEqual(set(sent), {oid})
         self.assertFalse(sent[oid][2])
-        block = native_collections.external_function_block(body, oid, len(features))[1]
+        block = native_external_functions.external_function_block(body, oid, len(features))[1]
         original = body.decode('utf-8-sig')[block.start:block.end]
-        final_text, final_block = native_collections.external_function_block(sent[oid][1], oid, len(features))
+        final_text, final_block = native_external_functions.external_function_block(sent[oid][1], oid, len(features))
         self.assertEqual(final_text[final_block.start:final_block.end], original)
         review_file = Path(compiled['review_file'])
         review, review_hash = commit_artifacts.read_document(review_file)
@@ -761,9 +766,9 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
 
         compiled_cf = Path(compiled['compiled_cf'])
         tampered = cf_records.read_records(compiled_cf, {oid})[oid]
-        text, part = native_collections.external_function_block(tampered, oid, len(features))
+        text, part = native_external_functions.external_function_block(tampered, oid, len(features))
         # A lexical change preserves the parsed functions and still changes the trusted native block.
-        edit = native_collections.splice(tampered, text, [(part.start + 1, part.start + 1, ' ')])
+        edit = splice(tampered, text, [(part.start + 1, part.start + 1, ' ')])
         replacement = compiled_cf.with_suffix('.tampered.cf')
         cf_records.replace_records(compiled_cf, replacement, {oid: edit})
         replacement.replace(compiled_cf)
@@ -774,11 +779,10 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             partial_preparation.prepare(request)
 
     def test_partial_basis_accepts_compiled_external_functions(self):
-        import bootstrap_context
-        import partial_baseline
-        import partial_preparation
-        import repository_cache
-        from root_registration_edits import PLAN_FILE
+        from crs_tools.changes import bootstrap_context
+        from crs_tools.build import partial_preparation
+        from crs_tools.cache import repository_cache
+        from crs_tools.changes.root_registration_edits import PLAN_FILE
         from test_partial_resources import PartialResourceFamilyTests
 
         life = self.life
@@ -799,12 +803,12 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'ExternalDataSources/'):
             partial.prepare(stored=True, resource_cf=str(stale))
         members, _ = bootstrap_context.external_function_declarations(desired, oid)
-        proof = native_collections.external_function_signature(native_collections.describe_external_functions(changed, oid, members))
+        proof = native_external_functions.external_function_signature(native_external_functions.describe_external_functions(changed, oid, members))
         compiled_only,_ = partial.prepare(compiler='ibcmd-bootstrap-metadata')
-        native_collections.verify_external_functions(packet_objects(compiled_only)[oid][1], oid, members, proof)
+        native_external_functions.verify_external_functions(packet_objects(compiled_only)[oid][1], oid, members, proof)
         language, = (key for key, row in partial.coverage['objects'].items()
                      if (row['definition'] or {}).get('kind') == 'Language')
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'], object_ids=[language]))
         language_path = partial.coverage['objects'][language]['definition']['path']
         set_property(partial.working / language_path, 'Comment', 'Changed alongside external functions')
@@ -813,7 +817,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         sent = packet_objects(dto)
         self.assertEqual(set(sent), {oid, language})
         self.assertFalse(sent[oid][2])
-        native_collections.verify_external_functions(sent[oid][1], oid, members, proof)
+        native_external_functions.verify_external_functions(sent[oid][1], oid, members, proof)
 
         review_file = Path(compiled['review_file'])
         review = json.loads(review_file.read_text(encoding='utf-8'))
@@ -832,7 +836,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         for opaque in (False, True):
             with self.subTest(opaque_root=opaque):
                 if opaque:
-                    self.hide_root_declaration(root)
+                    self.hide_declarations(root)
                 partial.initialize(root, working_name=f'partial-create-source-with-functions-{opaque}')
                 if opaque:
                     self.assertIsNone(partial.coverage['objects'][root]['definition'])
@@ -847,15 +851,15 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                 self.assertEqual(created['review']['supplied_external_functions'], {oid: proof})
                 sent = packet_objects(created)
                 self.assertEqual(set(sent), {root, oid})
-                native_collections.verify_external_functions(sent[oid][1], oid, members, proof)
+                native_external_functions.verify_external_functions(sent[oid][1], oid, members, proof)
                 _, groups, _ = native_collections.groups(sent[root][1], root, 'Configuration', life.request['platform'])
                 self.assertEqual(groups[cls], [peer, oid])
                 created,_=partial.prepare(stored=True)
                 self.assertEqual(created['new_ids'],[oid])
-                native_collections.verify_external_functions(packet_objects(created)[oid][1],oid,members,proof)
+                native_external_functions.verify_external_functions(packet_objects(created)[oid][1],oid,members,proof)
 
     def test_external_source_functions_survive_complete_basis_and_local_readback(self):
-        import repository_baseline
+        from crs_tools.workspace import repository_baseline
         from test_configuration_commit import CompleteStandaloneTests
         from test_partial_resources import PartialResourceFamilyTests
 
@@ -877,15 +881,15 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(dto['changed_ids'], [oid])
         self.assertEqual(set(sent), {oid})
         self.assertFalse(sent[oid][2])
-        original, left = native_collections.external_function_block(body, oid, len(features))
-        final, right = native_collections.external_function_block(sent[oid][1], oid, len(features))
+        original, left = native_external_functions.external_function_block(body, oid, len(features))
+        final, right = native_external_functions.external_function_block(sent[oid][1], oid, len(features))
         self.assertEqual(final[right.start:right.end], original[left.start:left.end])
         exported = E.parse(Path(complete.basis['baseline_directory']) / path).getroot()[0]
         self.assertEqual(exported.findtext(Q + 'Properties/' + Q + 'DataLockControlMode'), 'AutomaticAndManaged')
         self.assertEqual([node.get('uuid') for node in exported.findall(Q + 'ChildObjects/' + Q + 'Function')], features)
 
-        import bootstrap_context
-        import xml_compare
+        from crs_tools.changes import bootstrap_context
+        from crs_tools.changes import xml_compare
 
         _, stale = complete.cache.load_state()
         donor = self.life.case.work / 'complete-function-donor.cf'
@@ -900,12 +904,12 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'ExternalDataSources/'):
             complete.prepare_and_advance(direct_cache=True, resource_cf=stale)
         members, _ = bootstrap_context.external_function_declarations(desired, oid)
-        expected = native_collections.describe_external_functions(changed, oid, members)
+        expected = native_external_functions.describe_external_functions(changed, oid, members)
         dto, sent = complete.prepare_and_advance(direct_cache=True, resource_cf=donor)
         self.assertEqual(set(sent), {oid, partial.state['root_id']})
-        proof = native_collections.external_function_signature(expected)
+        proof = native_external_functions.external_function_signature(expected)
         self.assertEqual(dto['supplied_external_functions'], {oid: proof})
-        native_collections.verify_external_functions(sent[oid][1], oid, members, proof)
+        native_external_functions.verify_external_functions(sent[oid][1], oid, members, proof)
         self.assertFalse(sent[oid][2])
         verified = Path(complete.basis['baseline_directory'])
         self.assertTrue(xml_compare.file_equal(path, desired, (verified / path).read_bytes()))
@@ -914,10 +918,10 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
 
         source.write_bytes(desired.replace(b'schema.crs_changed(',b'schema.function_0('))
         compiled,sent=complete.prepare_and_advance(direct_cache=True)
-        restored=native_collections.describe_external_functions(body,oid,members)
-        recovered=native_collections.external_function_signature(restored)
+        restored=native_external_functions.describe_external_functions(body,oid,members)
+        recovered=native_external_functions.external_function_signature(restored)
         self.assertEqual(compiled['compiled_external_functions'],{oid:recovered})
-        native_collections.verify_external_functions(sent[oid][1],oid,members,recovered)
+        native_external_functions.verify_external_functions(sent[oid][1],oid,members,recovered)
         self.assertEqual(set(sent),{oid})
 
         remove_registrations(root, ('ExternalDataSource', Path(path).stem))
@@ -930,10 +934,9 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(recreated['new_ids'], [oid])
         self.assertEqual(set(sent), {oid, partial.state['root_id']})
         self.assertEqual(recreated['compiled_external_functions'], dto['supplied_external_functions'])
-        native_collections.verify_external_functions(sent[oid][1], oid, members, recreated['compiled_external_functions'][oid])
+        native_external_functions.verify_external_functions(sent[oid][1], oid, members, recreated['compiled_external_functions'][oid])
 
     def test_partial_basis_preserves_functions_in_the_same_packet_as_a_new_constant(self):
-        import partial_baseline
         from test_partial_resources import PartialResourceFamilyTests
 
         oid, path, body, features = self.install_external_source_functions()
@@ -941,7 +944,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial.life = self.life
         partial.initialize(oid)
         root = partial.state['root_id']
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'], object_ids=[root]))
         set_property(partial.working / path, 'DataLockControlMode', 'AutomaticAndManaged')
         new_id = str(uuid4())
@@ -962,8 +965,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(dto['new_ids'], [new_id])
         self.assertEqual(set(dto['changed_ids']), {oid, root})
         self.assertFalse(sent[oid][2])
-        original, left = native_collections.external_function_block(body, oid, len(features))
-        final, right = native_collections.external_function_block(sent[oid][1], oid, len(features))
+        original, left = native_external_functions.external_function_block(body, oid, len(features))
+        final, right = native_external_functions.external_function_block(sent[oid][1], oid, len(features))
         self.assertEqual(final[right.start:right.end], original[left.start:left.end])
         self.assertEqual(compiled['compilation_context']['external_source_functions'][oid]['count'], len(features))
 
@@ -1034,7 +1037,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         return self.external_body_cf('native_external_table_fields','native-external-fields.cf')
 
     def external_body_cf(self, fixture, filename):
-        import repository_cache
+        from crs_tools.cache import repository_cache
 
         life = self.life
         captured = native_fixture(fixture)
@@ -1059,7 +1062,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         return oid,donor,bodies[oid]
 
     def verify_external_cube_packet(self, entry, oid, records, body):
-        import metadata_context
+        from crs_tools.repository import metadata_context
 
         docs,actual,streams=entry
         self.assertEqual(actual,body)
@@ -1122,8 +1125,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_external_cube_packet(sent[oid],oid,records,body)
 
     def test_complete_external_cube_body_with_regular_edit(self):
-        import configuration_export
-        import repository_cache
+        from crs_tools.exports import configuration_export
+        from crs_tools.cache import repository_cache
 
         complete,source,_,_,records,originals=self.complete_external_tree()
         oid,donor,body=self.edit_external_cube(complete.working)
@@ -1142,7 +1145,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
 
     def test_addressed_external_field_preserves_field_uuid_and_registered_form(self):
         from test_agent_addressed_sources import AddressedAgentSourceTests
-        import xml_compare
+        from crs_tools.changes import xml_compare
 
         _, _, records, originals = self.install_external_source_tree()
         life = self.life
@@ -1204,7 +1207,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         return field.get('uuid'), target
 
     def verify_external_field_packet(self, entry, owner, field):
-        import metadata_context
+        from crs_tools.repository import metadata_context
 
         docs, body, streams = entry
         self.assertIn(field.encode(),body)
@@ -1229,8 +1232,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         return complete, source, oid, path, records, originals
 
     def complete_view(self,partial):
-        import metadata_context
-        import repository_baseline
+        from crs_tools.repository import metadata_context
+        from crs_tools.workspace import repository_baseline
         from test_configuration_commit import CompleteStandaloneTests
 
         complete = CompleteStandaloneTests()
@@ -1246,7 +1249,6 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         return complete, source
 
     def partial_external_fields(self):
-        import partial_baseline
         from test_partial_resources import PartialResourceFamilyTests
 
         _,_,records,_=self.install_external_source_tree()
@@ -1254,7 +1256,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial=PartialResourceFamilyTests()
         partial.life=self.life
         partial.initialize(next(iter(bodies)))
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'],object_ids=sorted(bodies)))
         paths={oid:partial.working/partial.coverage['objects'][oid]['definition']['path'] for oid in bodies}
         fields={oid:self.change_external_field(path)[0] for oid,path in paths.items()}
@@ -1267,7 +1269,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_partial_external_table_creation('native_cube_dimension_creation','DimensionTable')
 
     def stage_native_external_records(self, working, source, captured):
-        import repository_cache
+        from crs_tools.cache import repository_cache
 
         for name in captured.get('removed_files',()):
             (working/name).unlink()
@@ -1324,7 +1326,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual({key for key in before if before[key]!=after[key]},{cube,'versions'})
 
     def test_complete_composes_cube_body_edit_with_new_dimension_and_form(self):
-        import repository_cache
+        from crs_tools.cache import repository_cache
 
         complete,source,_,_,_,originals=self.complete_external_tree()
         captured=native_fixture('native_cube_edit_with_dimension')
@@ -1350,8 +1352,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                 self.assertEqual(sent[oid][2],{oid+'.0':records[oid+'.0']})
 
     def test_partial_composes_external_body_edits_with_direct_managed_forms(self):
-        import partial_baseline
-        import repository_cache
+        from crs_tools.cache import repository_cache
         from test_partial_resources import PartialResourceFamilyTests
 
         self.install_external_source_tree()
@@ -1362,7 +1363,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial=PartialResourceFamilyTests()
         partial.life=self.life
         partial.initialize(cube)
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'],object_ids=sorted(owners-{cube})))
         _,source=partial.cache.load_state()
         donor,records=self.stage_native_external_records(partial.working,source,captured)
@@ -1386,7 +1387,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual({key for key in before if before[key]!=after[key]},owners|{'versions'})
 
     def test_complete_composes_external_body_edits_with_direct_managed_forms(self):
-        import repository_cache
+        from crs_tools.cache import repository_cache
 
         complete,source,_,_,_,originals=self.complete_external_tree()
         captured=native_fixture('native_external_owner_edits_with_forms')
@@ -1405,7 +1406,6 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             self.assertEqual((image[key],versions[key]),(originals[key],before[key]))
 
     def test_partial_composes_external_body_edits_with_form_removal_and_replacement(self):
-        import partial_baseline
         from test_partial_resources import PartialResourceFamilyTests
 
         self.install_external_source_tree()
@@ -1417,7 +1417,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial=PartialResourceFamilyTests()
         partial.life=self.life
         partial.initialize(cube)
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'],object_ids=sorted((owners-{cube})|retired.keys())))
         _,source=partial.cache.load_state()
         donor,records=self.stage_native_external_records(partial.working,source,captured)
@@ -1458,8 +1458,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertFalse(sent[unchanged][2])
 
     def test_partial_composes_external_body_edits_with_existing_form_renames(self):
-        import partial_baseline
-        import repository_cache
+        from crs_tools.cache import repository_cache
         from test_partial_resources import PartialResourceFamilyTests
 
         self.install_external_source_tree()
@@ -1468,7 +1467,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial=PartialResourceFamilyTests()
         partial.life=self.life
         partial.initialize(cube)
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'],object_ids=[table,edited,unchanged]))
         _,source=partial.cache.load_state()
         donor,records=self.stage_native_external_records(partial.working,source,captured)
@@ -1500,7 +1499,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_complete_native_form_renames(mixed=True)
 
     def verify_existing_external_form_packet(self, sent, captured, records, before, *, extras=()):
-        from partial_form_files import verify_module_only
+        from crs_tools.changes.partial_form_files import verify_module_only
 
         forms=captured['forms']
         self.assertEqual(set(sent),set(captured['owners'])|set(forms.values())|set(extras))
@@ -1513,8 +1512,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         verify_module_only(before[key],sent[forms['module']][2][key],module,base64.b64decode(captured['files'][module]))
 
     def test_partial_composes_external_body_edits_with_existing_form_files(self):
-        import partial_baseline
-        import repository_cache
+        from crs_tools.cache import repository_cache
         from test_partial_resources import PartialResourceFamilyTests
 
         self.install_external_source_tree()
@@ -1524,7 +1522,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial=PartialResourceFamilyTests()
         partial.life=self.life
         partial.initialize(cube)
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'],object_ids=sorted((set(captured['owners'])-{cube})|set(forms.values()))))
         _,source=partial.cache.load_state()
         donor,records=self.stage_native_external_records(partial.working,source,captured)
@@ -1569,8 +1567,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             self.assertIn(name,native.val(sent[oid][0][0][15]))
 
     def test_partial_renames_external_owners_with_a_nested_module_edit(self):
-        import partial_baseline
-        import repository_cache
+        from crs_tools.cache import repository_cache
         from test_partial_resources import PartialResourceFamilyTests
 
         self.install_external_source_tree()
@@ -1580,7 +1577,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial.life=self.life
         partial.initialize(cube)
         materialized={*captured['owners'],*captured['forms'],captured['source_id']}-{cube}
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'],object_ids=sorted(materialized)))
         _,source=partial.cache.load_state()
         donor,records=self.stage_native_external_records(partial.working,source,captured)
@@ -1612,8 +1609,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(sent[form][1:],(before[form],{form+'.0':records[form+'.0']}))
 
     def test_partial_renames_external_owners_and_changes_child_membership(self):
-        import partial_baseline
-        import repository_cache
+        from crs_tools.cache import repository_cache
         from test_partial_resources import PartialResourceFamilyTests
 
         self.install_external_source_tree()
@@ -1623,7 +1619,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial.life=self.life
         partial.initialize(cube)
         materialized={*captured['owners'],*captured['retired'],captured['form'],captured['source_id']}-{cube}
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'],object_ids=sorted(materialized)))
         _,source=partial.cache.load_state()
         donor,records=self.stage_native_external_records(partial.working,source,captured)
@@ -1662,8 +1658,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_complete_native_renamed_owner_lifecycle(mixed=True)
 
     def verify_complete_native_renamed_owner_lifecycle(self, *, mixed):
-        import configuration_export
-        import repository_cache
+        from crs_tools.exports import configuration_export
+        from crs_tools.cache import repository_cache
 
         complete,source,_,_,_,originals=self.complete_external_tree()
         captured=native_fixture('native_external_renamed_owner_lifecycle')
@@ -1708,8 +1704,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_partial_dimension_branch_removal('replace')
 
     def verify_partial_dimension_branch_removal(self, mode):
-        import partial_baseline
-        import repository_cache
+        from crs_tools.cache import repository_cache
         from test_partial_resources import PartialResourceFamilyTests
 
         self.install_external_source_tree()
@@ -1719,7 +1714,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial.life=self.life
         partial.initialize(cube)
         materialized={*captured['retired'],captured['cube_form'],captured['source_id']}
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'],object_ids=sorted(materialized)))
         _,source=partial.cache.load_state()
         donor,records=self.stage_native_external_records(partial.working,source,captured)
@@ -1757,8 +1752,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_complete_dimension_branch_removal('replace',mixed=True)
 
     def verify_complete_dimension_branch_removal(self, mode, *, mixed=False):
-        import configuration_export
-        import repository_cache
+        from crs_tools.exports import configuration_export
+        from crs_tools.cache import repository_cache
 
         complete,source,_,_,_,originals=self.complete_external_tree()
         captured=native_fixture('native_external_dimension_removals')[mode]
@@ -1803,8 +1798,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         return positions
 
     def verify_projected_external_removal(self, mode, *, materialized):
-        import partial_baseline
-        import repository_cache
+        from crs_tools.cache import repository_cache
         from test_partial_resources import PartialResourceFamilyTests
 
         _,_,_,originals=self.install_external_source_tree()
@@ -1814,7 +1808,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial.life=self.life
         partial.initialize(owner)
         if materialized:
-            partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+            partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
                 baseline_id=partial.basis['baseline_id'],object_ids=target['removed']))
         else:
             self.assertTrue(all(not (partial.working/path).exists() for path in target['files']))
@@ -1848,8 +1842,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_complete_projected_external_removal('dimension',mixed=True)
 
     def verify_complete_projected_external_removal(self, mode, *, mixed=False):
-        import configuration_export
-        import repository_cache
+        from crs_tools.exports import configuration_export
+        from crs_tools.cache import repository_cache
 
         complete,_,_,_,_,originals=self.complete_external_tree()
         target=native_fixture('native_external_removal_without_resource_cf')[mode]
@@ -1897,9 +1891,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_partial_external_removal_and_rename('native_external_removal_rename_layout')
 
     def verify_partial_external_removal_and_rename(self, fixture):
-        import native_form_reader
-        import partial_baseline
-        import repository_cache
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.cache import repository_cache
         from test_partial_resources import PartialResourceFamilyTests
 
         self.install_external_source_tree()
@@ -1908,7 +1901,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial=PartialResourceFamilyTests()
         partial.life=self.life
         partial.initialize(owner)
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'],object_ids=[form,*target['removed']]))
         self.stage_external_removal_and_rename(partial.working,target)
         _,source=partial.cache.load_state()
@@ -1938,9 +1931,9 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_complete_external_removal_and_rename('native_external_removal_rename_layout')
 
     def verify_complete_external_removal_and_rename(self, fixture):
-        import configuration_export
-        import native_form_reader
-        import repository_cache
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.cache import repository_cache
 
         complete,source,_,_,_,originals=self.complete_external_tree()
         target=native_fixture(fixture)
@@ -2004,7 +1997,6 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             self.assertEqual(originals[key],image[key])
 
     def test_partial_replaces_default_external_cube_form_under_same_name(self):
-        import partial_baseline
         from test_partial_resources import PartialResourceFamilyTests
 
         target,overrides=self.external_default_form_replacement()
@@ -2012,7 +2004,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial=PartialResourceFamilyTests()
         partial.life=self.life
         partial.initialize(target['owner'])
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'],object_ids=[target['before']]))
         owner=partial.working/target['path']
         unchanged=owner.read_bytes()
@@ -2065,8 +2057,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_default_forms_of_external_owners(partial_mode=True,replace=True)
 
     def verify_default_forms_of_external_owners(self, *, partial_mode, replace):
-        import partial_baseline
-        import repository_cache
+        from crs_tools.cache import repository_cache
         from test_partial_resources import PartialResourceFamilyTests
 
         scenario=native_fixture('native_external_owner_default_forms')
@@ -2079,7 +2070,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             partial=PartialResourceFamilyTests()
             partial.life=self.life
             partial.initialize(next(iter(sorted(owners))))
-            partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+            partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
                 baseline_id=partial.basis['baseline_id'],object_ids=sorted(owners|old)))
             _,source=partial.cache.load_state()
             working=partial.working
@@ -2135,21 +2126,21 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_complete_default_external_cube_form_assignment(with_donor=False,comment='Updated cube assignment')
 
     def external_default_assignment_body(self, record, oid, comment, *, synonym=None):
-        import compiled_graph
+        from crs_tools.metadata import native_identity
 
         raw=record['body'].encode('utf-8-sig' if record['bom'] else 'utf-8')
         if comment is None and synonym is None:
             return raw
         text=raw.decode('utf-8-sig')
-        common=compiled_graph.common_identity(native.Parser(text).documents(),oid)
+        common=native_identity.common_identity(native.Parser(text).documents(),oid)
         values={4:native.atom(comment,True)} if comment is not None else {}
         if synonym is not None:
             values[3]=[native.atom(1),native.atom('ru',True),native.atom(synonym,True)]
-        return native_collections.splice(raw,text,[(common[slot].start,common[slot].end,native.render(value))
+        return splice(raw,text,[(common[slot].start,common[slot].end,native.render(value))
                                                    for slot,value in values.items()])
 
     def verify_complete_default_external_cube_form_assignment(self, *, with_donor, comment=None):
-        import repository_cache
+        from crs_tools.cache import repository_cache
 
         target,overrides=self.external_default_form_replacement(other_default=True)
         complete,_,_,_,_,_=self.complete_external_tree(overrides=overrides)
@@ -2277,10 +2268,9 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_new_subsystems_with_external_form_donor(partial_mode=True,remove_constant=True)
 
     def verify_new_subsystems_with_external_form_donor(self,*,partial_mode,remove_constant=False):
-        import metadata_context
-        import native_object_reader
-        import partial_baseline
-        import xml_compare
+        from crs_tools.repository import metadata_context
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.changes import xml_compare
         from test_partial_resources import PartialResourceFamilyTests
 
         scenario,overrides=self.external_default_form_replacement()
@@ -2292,7 +2282,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial.life=self.life
         partial.initialize(owner)
         root=partial.state['root_id']
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'],object_ids=[root,old]))
         if remove_constant:
             from test_partial_structure_compilation import PartialStoredCompilationTests
@@ -2357,10 +2347,9 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             self.assertTrue(xml_compare.file_equal(name,saved,raw))
 
     def verify_same_name_external_form_subsystem_rebinding(self,*,partial_mode,resource_cf=False,edit_subsystem=False):
-        import native_object_reader
-        import partial_baseline
-        import repository_cache
-        import xml_compare
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.cache import repository_cache
+        from crs_tools.changes import xml_compare
         from test_partial_resources import PartialResourceFamilyTests
 
         scenario,overrides=self.external_default_form_replacement()
@@ -2372,7 +2361,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial.life=self.life
         partial.initialize(owner)
         root=partial.state['root_id']
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'],object_ids=[root,old]))
         subsystem,name,raw=self.transfer_subsystem([selector,cube])
         path=f'Subsystems/{name}.xml'
@@ -2421,7 +2410,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             constant,definition=next((oid,row['definition']) for oid,row in partial.coverage['objects'].items()
                                      if row['definition'] and row['definition']['kind']=='Constant')
             if partial_mode:
-                partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+                partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
                     baseline_id=partial.basis['baseline_id'],object_ids=[constant]))
             constant_path=definition['path']
             set_property(working/constant_path,'Comment','Ordinary edit in the same package')
@@ -2461,10 +2450,9 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             self.assertEqual(constant_xml.findtext(Q+'Properties/'+Q+'Comment'),'Ordinary edit in the same package')
 
     def verify_default_external_cube_form_transfer(self, *, partial_mode, existing_subsystem=False):
-        import native_object_reader
-        import partial_baseline
-        import repository_metadata
-        from native_form_roles import profiles
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.repository import repository_metadata
+        from crs_tools.metadata.forms.native_form_profiles import role_profiles as profiles
         from test_partial_resources import PartialResourceFamilyTests
 
         scenario,overrides=self.external_default_form_replacement(other_default=True)
@@ -2480,7 +2468,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial.life=self.life
         partial.initialize(old_owner)
         root_id=partial.state['root_id']
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'],object_ids=[root_id,new_owner,old_form]))
         old_selector=f'ExternalDataSource.CRSFormExternalSourceRenamed.Cube.{records[old_owner]["name"]}.Form.ProbeForm'
         selector=f'ExternalDataSource.CRSFormExternalSourceRenamed.Cube.{new_spec["name"]}.Form.ProbeForm'
@@ -2580,10 +2568,9 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         return subsystem,name,xml_namespaces.render(tree,template,scopes).encode()
 
     def verify_default_external_cube_form_lifecycle(self, *, partial_mode, create):
-        import compiled_graph
-        from native_form_roles import profiles
-        import partial_baseline
-        import repository_metadata
+        from crs_tools.metadata import native_identity
+        from crs_tools.metadata.forms.native_form_profiles import role_profiles as profiles
+        from crs_tools.repository import repository_metadata
         from test_partial_resources import PartialResourceFamilyTests
 
         target,overrides=self.external_default_form_replacement(other_default=True)
@@ -2597,7 +2584,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             partial.life=self.life
             partial.initialize(owner)
             if not create:
-                partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+                partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
                     baseline_id=partial.basis['baseline_id'],object_ids=[previous]))
             working=partial.working
         else:
@@ -2651,7 +2638,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         body=native.Parser(sent[owner][1].decode('utf-8-sig')).documents()[0]
         self.assertEqual(native.val(body[group][slot]),replacement)
         if create and not partial_mode:
-            self.assertEqual(native.val(compiled_graph.common_identity([body],owner)[4]),'New standard form')
+            self.assertEqual(native.val(native_identity.common_identity([body],owner)[4]),'New standard form')
 
     def test_complete_renames_default_external_cube_form(self):
         self.verify_complete_default_external_cube_form(edit_layout=True)
@@ -2660,7 +2647,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_complete_default_external_cube_form(edit_layout=False)
 
     def verify_complete_default_external_cube_form(self, *, edit_layout):
-        import repository_cache
+        from crs_tools.cache import repository_cache
 
         target=native_fixture('native_external_standalone_form_moves')['simple']
         owner,form=target['owner'],target['form']
@@ -2690,8 +2677,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_partial_default_external_cube_form(edit_layout=False)
 
     def verify_partial_default_external_cube_form(self, *, edit_layout):
-        import partial_baseline
-        import repository_cache
+        from crs_tools.cache import repository_cache
         from test_partial_resources import PartialResourceFamilyTests
 
         target=native_fixture('native_external_standalone_form_moves')['simple']
@@ -2701,7 +2687,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial=PartialResourceFamilyTests()
         partial.life=self.life
         partial.initialize(owner)
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'],object_ids=[form]))
         self.assertIn(b'.Form.ProbeForm</DefaultListForm>',(partial.working/target['path']).read_bytes())
         if not edit_layout:
@@ -2725,9 +2711,9 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(after_versions[stream]!=before_versions[stream],edit_layout)
 
     def verify_complete_standalone_form_move(self, mode):
-        import configuration_export
-        import native_form_reader
-        import repository_cache
+        from crs_tools.exports import configuration_export
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.cache import repository_cache
 
         overrides=native_fixture('native_external_child_order')['source'] if mode=='mixed' else None
         complete,source,_,_,_,originals=self.complete_external_tree(overrides=overrides)
@@ -2790,8 +2776,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_partial_external_child_order('mixed')
 
     def verify_partial_external_child_order(self, mode):
-        import partial_baseline
-        import repository_cache
+        from crs_tools.cache import repository_cache
         from test_partial_resources import PartialResourceFamilyTests
 
         captured=native_fixture('native_external_child_order')
@@ -2802,7 +2787,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial=PartialResourceFamilyTests()
         partial.life=self.life
         partial.initialize(cube)
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'],object_ids=sorted(existing)))
         _,source=partial.cache.load_state()
         donor,records=self.stage_native_external_records(partial.working,source,target)
@@ -2834,7 +2819,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_complete_external_child_order('mixed')
 
     def verify_complete_external_child_order(self, mode):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         captured=native_fixture('native_external_child_order')
         complete,source,_,_,_,originals=self.complete_external_tree(overrides=captured['source'])
@@ -2857,7 +2842,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             self.assertEqual(image[key],originals[key])
 
     def verify_external_provider_lifecycle_packet(self, sent, captured, records, before, *, extras=()):
-        import bootstrap_context
+        from crs_tools.changes import bootstrap_context
 
         provider=captured['source_id']
         platform=self.life.request['platform']
@@ -2882,8 +2867,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         catalogue=native_fixture('native_whole_external_source')['provider']['xml']
         reference=E.fromstring(base64.b64decode(catalogue))[0].attrib['uuid']
         self.assertIn(reference,native.metadata_relations(sent[provider][0][0][14]))
-        return native_collections.external_function_signature(
-            native_collections.describe_external_functions(records[provider],provider,members))
+        return native_external_functions.external_function_signature(
+            native_external_functions.describe_external_functions(records[provider],provider,members))
 
     def verify_external_provider_order_packet(self, sent, provider, target, originals, *, mixed):
         platform=self.life.request['platform']
@@ -2915,7 +2900,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_partial_provider_order(mixed=True)
 
     def verify_partial_provider_order(self, *, mixed):
-        import repository_cache
+        from crs_tools.cache import repository_cache
         from test_partial_resources import PartialResourceFamilyTests
 
         provider,_,_,originals=self.install_external_source_tree()
@@ -2980,8 +2965,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             self.assertEqual(image[key],originals[key])
 
     def test_partial_composes_native_external_provider_properties_functions_and_branches(self):
-        import partial_baseline
-        import repository_cache
+        from crs_tools.cache import repository_cache
         from test_partial_resources import PartialResourceFamilyTests
 
         self.install_whole_external_source_provider(native_fixture('native_whole_external_source'))
@@ -2991,7 +2975,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial=PartialResourceFamilyTests()
         partial.life=self.life
         partial.initialize(provider)
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'],object_ids=sorted(captured['retired'])))
         _,source=partial.cache.load_state()
         donor,records=self.stage_native_external_records(partial.working,source,captured)
@@ -3027,8 +3011,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_complete_native_external_provider_lifecycle(mixed=True)
 
     def verify_complete_native_external_provider_lifecycle(self, *, mixed):
-        import configuration_export
-        import repository_cache
+        from crs_tools.exports import configuration_export
+        from crs_tools.cache import repository_cache
 
         self.install_whole_external_source_provider(native_fixture('native_whole_external_source'))
         complete,source,_,_,_,originals=self.complete_external_tree()
@@ -3063,8 +3047,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_complete_native_external_owner_renames(mixed=True)
 
     def verify_complete_native_external_owner_renames(self, *, mixed):
-        import configuration_export
-        import repository_cache
+        from crs_tools.exports import configuration_export
+        from crs_tools.cache import repository_cache
 
         complete,source,_,_,_,originals=self.complete_external_tree()
         captured=native_fixture('native_external_owner_renames')
@@ -3093,8 +3077,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
     def verify_complete_native_existing_form_files(self, *, mixed):
         from unittest.mock import patch
 
-        import configuration_export
-        import repository_cache
+        from crs_tools.exports import configuration_export
+        from crs_tools.cache import repository_cache
 
         complete,source,_,_,_,originals=self.complete_external_tree()
         captured=native_fixture('native_external_existing_form_edits')
@@ -3128,8 +3112,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                 self.assertEqual(versions[key],before[key])
 
     def verify_complete_native_form_renames(self, *, mixed):
-        import configuration_export
-        import repository_cache
+        from crs_tools.exports import configuration_export
+        from crs_tools.cache import repository_cache
 
         complete,source,_,_,_,originals=self.complete_external_tree()
         captured=native_fixture('native_external_form_renames')
@@ -3158,8 +3142,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_complete_native_form_removals(mixed=False,replacement=False)
 
     def verify_complete_native_form_removals(self, *, mixed, replacement=True):
-        import configuration_export
-        import repository_cache
+        from crs_tools.exports import configuration_export
+        from crs_tools.cache import repository_cache
 
         complete,source,_,_,_,originals=self.complete_external_tree()
         captured=native_fixture('native_external_form_removals')
@@ -3221,8 +3205,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_partial_external_table_with_managed_form(with_help=True)
 
     def verify_partial_external_table_with_managed_form(self, *, with_help):
-        import metadata_context
-        import repository_cache
+        from crs_tools.repository import metadata_context
+        from crs_tools.cache import repository_cache
         from test_partial_resources import PartialResourceFamilyTests
 
         self.install_external_source_tree()
@@ -3308,8 +3292,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_complete_external_table_with_managed_form(with_help=True)
 
     def verify_complete_external_table_with_managed_form(self, *, with_help):
-        import configuration_export
-        import repository_cache
+        from crs_tools.exports import configuration_export
+        from crs_tools.cache import repository_cache
 
         complete,source,_,_,_,originals=self.complete_external_tree()
         captured=self.external_table_form_capture(with_help=with_help)
@@ -3346,7 +3330,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             write(working,name,raw)
 
     def external_cube_branch_donor(self, source, captured):
-        import repository_cache
+        from crs_tools.cache import repository_cache
 
         saved=cf_records.read_cf(source)
         records={key:base64.b64decode(raw) for key,raw in captured['records'].items()}
@@ -3357,7 +3341,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         return donor,records,saved
 
     def verify_external_cube_branch_packet(self, captured, sent, records, saved, *, orders=None):
-        import metadata_context
+        from crs_tools.repository import metadata_context
 
         parent=captured['parent_id']
         branches=captured['table_id'],captured['cube_id']
@@ -3423,8 +3407,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_external_cube_branch_packet(captured,packet_objects(dict(data=encoded)),records,saved)
 
     def test_complete_creates_cube_branch_and_table_under_same_source(self):
-        import configuration_export
-        import repository_cache
+        from crs_tools.exports import configuration_export
+        from crs_tools.cache import repository_cache
 
         complete,source,_,_,_,originals=self.complete_external_tree()
         captured=native_fixture('native_external_cube_branch')
@@ -3443,7 +3427,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             self.assertEqual((image[key],after[key]),(originals[key],versions[key]))
 
     def test_partial_creates_and_reorders_external_branches(self):
-        import repository_cache
+        from crs_tools.cache import repository_cache
         from test_partial_resources import PartialResourceFamilyTests
 
         self.install_external_source_tree()
@@ -3493,8 +3477,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             self.assertEqual(image[key],originals[key])
 
     def stage_whole_external_source(self, working, captured, source, root, objects, *, register_root=True):
-        import metadata_context
-        import repository_cache
+        from crs_tools.repository import metadata_context
+        from crs_tools.cache import repository_cache
 
         oid=captured['source_id']
         path=captured['members'][oid]['path']
@@ -3537,8 +3521,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         return oid
 
     def verify_mixed_native_root(self, sent, root, constant):
-        import metadata_context
-        import native_configuration_reader
+        from crs_tools.repository import metadata_context
+        from crs_tools.metadata import native_configuration_reader
 
         docs,body,_=sent[root]
         self.assertIn(constant,{key for key,_ in metadata_context.children(docs[0])})
@@ -3546,7 +3530,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             native.Parser(body.decode('utf-8-sig')).documents(),root,self.life.request['platform']),'9.0.0.1')
 
     def verify_whole_external_source_packet(self, captured, sent, records, root):
-        import metadata_context
+        from crs_tools.repository import metadata_context
 
         oid=captured['source_id']
         self.assertIn(oid,{child for child,_ in metadata_context.children(sent[root][0][0])})
@@ -3563,16 +3547,15 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_partial_whole_external_source(mixed=True)
 
     def test_partial_creates_whole_external_source_with_root_plan(self):
-        import native_configuration_reader
-        import root_registration_edits
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.changes import root_registration_edits
         from test_partial_resources import PartialResourceFamilyTests
 
         captured=native_fixture('native_whole_external_source')
         self.install_whole_external_source_provider(captured)
         peer,_,_,_=self.install_external_source_tree()
         root=self.life.oid
-        self.hide_root_declaration(root)
-        self.hide_root_declaration(peer)
+        self.hide_declarations(root, peer)
         partial=PartialResourceFamilyTests()
         partial.life=self.life
         partial.initialize(root)
@@ -3663,10 +3646,10 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_complete_whole_external_source(mixed=False,with_subsystem=True)
 
     def verify_complete_whole_external_source(self, *, mixed, with_subsystem=False):
-        import configuration_export
-        import metadata_context
-        import native_object_reader
-        import repository_cache
+        from crs_tools.exports import configuration_export
+        from crs_tools.repository import metadata_context
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.cache import repository_cache
 
         captured=native_fixture('native_whole_external_source')
         self.install_whole_external_source_provider(captured)
@@ -3727,7 +3710,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         return raw
 
     def verify_partial_external_table_creation(self, fixture, table_kind):
-        import repository_cache
+        from crs_tools.cache import repository_cache
         from test_partial_resources import PartialResourceFamilyTests
 
         self.install_external_source_tree()
@@ -3787,8 +3770,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_complete_external_table_creation(mixed=True)
 
     def verify_complete_external_table_creation(self, *, mixed):
-        import configuration_export
-        import repository_cache
+        from crs_tools.exports import configuration_export
+        from crs_tools.cache import repository_cache
 
         complete,source,_,_,records,originals=self.complete_external_tree()
         _,_,declarations,_=configuration_export.inventory(complete.working)
@@ -3849,16 +3832,15 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             self.assertTrue(any(oid in members for members in registration.values()))
 
     def test_partial_composes_external_field_donor_and_regular_object(self):
-        import partial_baseline
-        import metadata_context
-        import partial_preparation
-        import repository_cache
+        from crs_tools.repository import metadata_context
+        from crs_tools.build import partial_preparation
+        from crs_tools.cache import repository_cache
 
         partial,donor,bodies,records,fields,paths=self.partial_external_fields()
         constant=next(oid for oid,row in partial.coverage['objects'].items()
                       if (row['definition'] or {}).get('kind')=='Constant')
         selected={constant,*bodies}
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'],object_ids=[constant]))
         value=partial.working/partial.coverage['objects'][constant]['definition']['path']
         set_property(value,'Comment','Ordinary edit alongside external tables')
@@ -3911,7 +3893,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             self.verify_external_field_packet(sent[oid],records[oid],fields[oid])
 
     def test_complete_composes_external_field_donor_and_regular_object(self):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         complete,_,_,_,records,originals=self.complete_external_tree()
         donor,bodies=self.external_field_cf()
@@ -3938,7 +3920,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                          {key:raw for key,raw in originals.items() if key not in bodies})
 
     def test_complete_composes_external_field_donor_with_creation(self):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         complete,_,_,_,records,_=self.complete_external_tree()
         donor,bodies=self.external_field_cf()
@@ -3965,7 +3947,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             self.verify_external_field_packet(sent[oid],records[oid],fields[oid])
 
     def external_table_reference(self, source, records, *, owned):
-        import external_form_types
+        from crs_tools.changes import external_form_types
 
         table, definition = next((oid,row) for oid,row in records.items()
                                  if row['class_id']==metadata_identifiers.class_id('Table') and row['children'])
@@ -3978,8 +3960,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         return form,table,type_id,name
 
     def verify_external_type_packet(self, dto, form, bindings):
-        from metadata_type_references import type_ids
-        from native_form_reader import interface
+        from crs_tools.changes.metadata_type_references import type_ids
+        from crs_tools.metadata.forms.native_form_reader import interface
 
         self.assertEqual(dto['changed_ids'],[form])
         docs,_,streams = packet_objects(dto)[form]
@@ -3988,10 +3970,10 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(type_ids(interface(streams[form+'.0'])),set(bindings.values()))
 
     def test_complete_rebuilds_common_and_external_forms_with_a_named_external_table_type(self):
-        from configuration_export import inventory
-        from compiled_graph import generated_type_aliases
+        from crs_tools.exports.configuration_export import inventory
+        from crs_tools.metadata.compiled_graph import generated_type_aliases
         from test_form_reference_types import platform_form
-        import xml_compare
+        from crs_tools.changes import xml_compare
 
         complete,_,source,_,records,_ = self.complete_external_tree()
         for owned in (False,True):
@@ -4064,7 +4046,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                 self.verify_external_type_packet(dict(data=encoded,changed_ids=saved['packet']['changed_ids']),form,{table:type_id})
 
     def test_complete_source_tree_preserves_nested_forms_in_owner_packet(self):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         complete, source, oid, path, records, originals = self.complete_external_tree()
 
@@ -4103,7 +4085,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         saved_form=E.parse(Path(complete.basis['baseline_directory']) / form_path).getroot()[0]
         self.assertEqual(saved_form.findtext(Q + 'Properties/' + Q + 'Comment'), 'CRS complete external table form')
 
-        import partial_form_files
+        from crs_tools.changes import partial_form_files
 
         prefix = form_path[:-4] + '/Ext/'
         layout_name, module_name = prefix + 'Form.xml', prefix + 'Form/Module.bsl'
@@ -4125,8 +4107,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                 self.assertEqual((saved / module_name).read_bytes(), module)
                 self.assertEqual((saved / layout_name).read_bytes(), original_layout)
 
-        import export_coverage
-        import xml_compare
+        from crs_tools.exports import export_coverage
+        from crs_tools.changes import xml_compare
 
         def edit_layout(key, suffix):
             name = declarations[key]['path'][:-4] + '/Ext/Form.xml'
@@ -4229,10 +4211,10 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
 
     def test_complete_creates_and_replaces_new_external_source_forms(self):
         import shutil
-        import configuration_export as export
-        import export_coverage
-        import metadata_context
-        import xml_compare
+        from crs_tools.exports import configuration_export as export
+        from crs_tools.exports import export_coverage
+        from crs_tools.repository import metadata_context
+        from crs_tools.changes import xml_compare
         from test_form_reference_types import platform_form
 
         complete, source, _, _, records, originals = self.complete_external_tree()
@@ -4257,7 +4239,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertEqual(removed_dto['removed_ids'], [removed_id])
         deleted = {removed_id, removed_id+'.0'}
         untouched = cf_records.read_records(source, originals.keys()-owners-deleted)
-        classes = {row['parent_id']: export.class_id(row, rows) for row in original_forms.values()}
+        classes = {row['parent_id']: bound_class_id(row, rows) for row in original_forms.values()}
         name = 'CRSNewExternalForm'
         expected = {}
         for form in original_forms.values():
@@ -4333,12 +4315,11 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
 
     def test_partial_creates_and_replaces_external_source_forms_at_canonical_paths(self):
         import shutil
-        import metadata_context
-        import partial_baseline
-        import partial_form_files
-        import repository_baseline
-        import repository_cache
-        import xml_compare
+        from crs_tools.repository import metadata_context
+        from crs_tools.changes import partial_form_files
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.cache import repository_cache
+        from crs_tools.changes import xml_compare
         from test_form_reference_types import platform_form
         from test_partial_resources import PartialResourceFamilyTests
 
@@ -4351,7 +4332,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial.life = self.life
         partial.initialize(table)
         params = dict(cache_directory=str(partial.cache.directory), baseline_id=partial.basis['baseline_id'])
-        partial_baseline.materialize(dict(params, object_ids=sorted(owners)))
+        partial_workspace.materialize(dict(params, object_ids=sorted(owners)))
         self.assertNotEqual(partial.coverage['entries']['versions']['status'], 'failed')
         scoped = partial.coverage['objects']
         catalog = next(oid for oid, row in scoped.items() if (row['definition'] or {}).get('kind') == 'Catalog')
@@ -4571,7 +4552,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertIn('ConfigDumpInfo.xml', partial.coverage['files'])
 
     def test_recovered_export_refuses_an_occupied_path_or_incorrect_form_name(self):
-        import external_form_export
+        from crs_tools.exports import external_form_export
         from test_partial_resources import PartialResourceFamilyTests
 
         oid, path, _, _ = self.install_external_source_tree()
@@ -4606,12 +4587,11 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                 external_form_export.recover(source, output, state['platform'], report)
 
     def test_partial_renames_external_forms_and_edits_whole_layout_module_and_help(self):
-        import export_coverage
-        import partial_baseline
-        import partial_form_files
-        import repository_baseline
-        import repository_cache
-        import xml_compare
+        from crs_tools.exports import export_coverage
+        from crs_tools.changes import partial_form_files
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.cache import repository_cache
+        from crs_tools.changes import xml_compare
         from test_form_reference_types import platform_form
         from test_partial_resources import PartialResourceFamilyTests
 
@@ -4622,7 +4602,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial.initialize(next(iter(forms)))
         params = dict(cache_directory=str(partial.cache.directory), baseline_id=partial.basis['baseline_id'],
                       executable=self.life.request['executable'])
-        partial_baseline.materialize(dict(params, object_ids=sorted(forms.keys() | set(forms.values()))))
+        partial_workspace.materialize(dict(params, object_ids=sorted(forms.keys() | set(forms.values()))))
         scoped = partial.coverage['objects']
         catalog = next(oid for oid, row in scoped.items() if (row['definition'] or {}).get('kind') == 'Catalog')
         catalog_type = 'cfg:CatalogRef.'+scoped[catalog]['definition']['name']
@@ -4779,10 +4759,9 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
     def test_partial_combines_external_form_lifecycle_with_constant_changes(self):
         import shutil
 
-        import partial_baseline
-        import repository_baseline
-        import repository_cache
-        import xml_compare
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.cache import repository_cache
+        from crs_tools.changes import xml_compare
         from test_partial_resources import PartialResourceFamilyTests
 
         _, _, rows, _ = self.install_external_source_tree()
@@ -4794,7 +4773,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         root = partial.state['root_id']
         params = dict(cache_directory=str(partial.cache.directory), baseline_id=partial.basis['baseline_id'],
                       executable=self.life.request['executable'])
-        partial_baseline.materialize(dict(params, object_ids=[root, owner]))
+        partial_workspace.materialize(dict(params, object_ids=[root, owner]))
         owner_path = partial.working/partial.coverage['objects'][owner]['definition']['path']
         new_path = self.rename_external_form(partial, form, 'CRSFormAlongsideConstant')
 
@@ -4858,10 +4837,9 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_external_form_subsystem_dependencies(include_forms=True, create_forms=True)
 
     def verify_external_form_subsystem_dependencies(self, *, include_forms, create_forms=False):
-        import partial_baseline
-        import repository_cache
-        import xml_compare
-        from native_object_reader import metadata_reference_counts
+        from crs_tools.cache import repository_cache
+        from crs_tools.changes import xml_compare
+        from crs_tools.metadata.native_object_reader import metadata_reference_counts
         from test_partial_resources import PartialResourceFamilyTests
 
         external, _, rows, _ = self.install_external_source_tree()
@@ -4874,7 +4852,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial.life = self.life
         partial.initialize(forms['Table'][0])
         root = partial.state['root_id']
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'],
             object_ids=[root, *(owner for _, owner in forms.values()), forms['Cube'][0]]))
         retired = set()
@@ -5012,8 +4990,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.verify_external_form_target_types(opaque_root=False, replace_form=True)
 
     def external_form_with_document_type(self, *, opaque_root=False):
-        import partial_baseline
-        import repository_cache
+        from crs_tools.cache import repository_cache
         from test_form_reference_types import platform_form
         from test_partial_resources import PartialResourceFamilyTests
 
@@ -5024,10 +5001,10 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         partial.life = self.life
         if opaque_root:
             root, _, _ = repository_cache.inventory(self.life.case.fixture['context'])
-            self.hide_root_declaration(root)
+            self.hide_declarations(root)
         partial.initialize(form)
         root = partial.state['root_id']
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'], object_ids=[owner] if opaque_root else [root, owner]))
         document, old_name = next((oid, row['definition']['name']) for oid, row in partial.coverage['objects'].items()
                                   if (row['definition'] or {}).get('kind') == 'Document')
@@ -5045,9 +5022,9 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         return partial, form, document, old_type, original
 
     def verify_external_form_target_types(self, *, opaque_root, replace_form=False):
-        import partial_baseline
-        import repository_cache
-        import xml_compare
+        from crs_tools.exports import partial_baseline
+        from crs_tools.cache import repository_cache
+        from crs_tools.changes import xml_compare
         from test_form_reference_types import platform_form
 
         partial, form, document, old_type, original = self.external_form_with_document_type(opaque_root=opaque_root)
@@ -5065,7 +5042,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         catalog_xml = xml_namespaces.render(tree, raw, scopes).encode()
         catalog_path = f'Catalogs/{name}.xml'
         if opaque_root:
-            import root_registration_edits as registrations
+            from crs_tools.changes import root_registration_edits as registrations
 
             self.assertIsNone(partial.coverage['objects'][root]['definition'])
             state, source = partial.cache.load_state()
@@ -5122,11 +5099,10 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         self.assertTrue(xml_compare.file_equal(layout, layout_xml, (saved/layout).read_bytes()))
 
     def test_external_form_rename_rebinds_unchanged_layout_after_document_replacement(self):
-        import partial_baseline
-        import partial_form_files
-        import repository_baseline
-        import repository_cache
-        import xml_compare
+        from crs_tools.changes import partial_form_files
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.cache import repository_cache
+        from crs_tools.changes import xml_compare
 
         partial, form, document, _, _ = self.external_form_with_document_type()
         owner = partial.coverage['objects'][form]['parent_id']
@@ -5136,7 +5112,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         for edit_files in (False, True):
             with self.subTest(edit_files=edit_files):
                 settings = dict(config, baseline_id=partial.basis['baseline_id'])
-                partial_baseline.materialize(dict(settings, object_ids=[document]))
+                partial_workspace.materialize(dict(settings, object_ids=[document]))
                 path = partial.coverage['objects'][document]['definition']['path']
                 declaration = partial.working/path
                 raw = declaration.read_text(encoding='utf-8-sig')
@@ -5197,17 +5173,19 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                 self.assertTrue(xml_compare.file_equal(module, expected_module, (saved/module).read_bytes()))
                 document = replacement
 
-    def hide_root_declaration(self, root):
+    def hide_declarations(self, *object_ids):
         from unittest.mock import patch
+        from crs_tools.ibcmd import Driver
 
-        export = ibcmd_backend.Compiler.export_configuration
+        export = Driver.export_configuration
 
-        def export_without_root(compiler, cf, destination, *args, **kwargs):
-            result = export(compiler, cf, destination, *args, **kwargs)
+        def omit_declarations(driver, cf, destination, *args, **kwargs):
+            result = export(driver, cf, destination, *args, **kwargs)
             report = result['export']
             storage = report['storage']
-            row = next(item for item in storage['entries'] if item['logical_key'] == root)
-            if row['disposition'] == 'supported':
+            for row in storage['entries']:
+                if row['logical_key'] not in object_ids or row['disposition'] != 'supported':
+                    continue
                 for path in row['outputs']:
                     (Path(destination)/path).unlink()
                 report['files_written'] -= len(row['outputs'])
@@ -5216,13 +5194,13 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                 row.update(disposition='opaque', outputs=[])
             return result
 
-        override = patch.object(ibcmd_backend.Compiler, 'export_configuration', export_without_root)
+        override = patch.object(Driver, 'export_configuration', omit_declarations)
         override.start()
         self.addCleanup(override.stop)
 
     def test_partial_recovers_form_paths_with_unrelated_export_failure(self):
-        import external_form_export
-        import partial_baseline
+        from crs_tools.exports import external_form_export
+        from crs_tools.exports import partial_baseline
         from test_partial_resources import PartialResourceFamilyTests
 
         oid, _, forms, _ = self.install_external_source_tree()
@@ -5260,25 +5238,25 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
                                      parent.removesuffix('.xml')+'/Forms/ProbeForm.xml')
 
     def test_external_owner_patch_verifies_values_and_preserves_every_other_byte(self):
-        import compiled_graph
-        import external_form_creation
+        from crs_tools.metadata import native_identity
+        from crs_tools.changes import external_form_creation
 
         rows = native_fixture('native_external_source_tree')['records']
         owner, row = next((oid, row) for oid, row in rows.items()
                           if row['class_id'] == metadata_identifiers.class_id('Table'))
         original = row['body'].encode('utf-8-sig' if row['bom'] else 'utf-8')
         text = original.decode('utf-8-sig')
-        body = compiled_graph.common_identity(native.Parser(text).documents(), owner)
+        body = native_identity.common_identity(native.Parser(text).documents(), owner)
         synonym = body[3]
         # A stock overlay may format an untouched empty synonym differently.
-        original = native_collections.splice(original, text, [(synonym.start, synonym.end, '{ 0 }')])
+        original = splice(original, text, [(synonym.start, synonym.end, '{ 0 }')])
         text = original.decode('utf-8-sig')
-        body = compiled_graph.common_identity(native.Parser(text).documents(), owner)
+        body = native_identity.common_identity(native.Parser(text).documents(), owner)
         synonym = body[3]
         comment = body[4]
         change = (comment.start, comment.end, '"Confirmed"')
-        expected = native_collections.splice(original, text, [change])
-        overlay = native_collections.splice(original, text, [change, (synonym.start, synonym.end, '{0}')])
+        expected = splice(original, text, [change])
+        overlay = splice(original, text, [change, (synonym.start, synonym.end, '{0}')])
         self.assertEqual(external_form_creation.bind_owner_patch(original, overlay, owner, {'Comment': 'Confirmed'}),
                          expected)
         with self.assertRaisesRegex(ValueError, 'intended Comment'):

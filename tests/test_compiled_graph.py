@@ -2,15 +2,15 @@
 import json,sys,unittest
 from pathlib import Path
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import compiled_graph as graph
-import native_metadata as s
-import metadata_structure
-import metadata_type_references
-import form_attribute_types
-import metadata_identifiers
-import metadata_type_sets
-import configuration_export as export
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata import compiled_graph as graph, native_identity
+from crs_tools.metadata.metadata_structure import bound_class_id
+from crs_tools.formats import native_metadata as s
+from crs_tools.metadata import metadata_structure
+from crs_tools.changes import metadata_type_references
+from crs_tools.changes import form_attribute_types
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.metadata import metadata_type_sets
 from unittest import mock
 
 OID='11111111-1111-4111-8111-111111111111'
@@ -57,19 +57,19 @@ class CompiledGraphTests(unittest.TestCase):
         for revision,marker,size in ((1,0,7),(2,1,8)):
             with self.subTest(revision=revision):
                 node=[a(revision),[a(marker),a(0),a(OID)],a('LegacyOwner',True),*[a(0) for _ in range(size-3)]]
-                self.assertIs(graph.common_identity([node],OID,'LegacyOwner'),node)
+                self.assertIs(native_identity.common_identity([node],OID,'LegacyOwner'),node)
                 with self.assertRaisesRegex(ValueError,'Missing or ambiguous'):
-                    graph.common_identity([node[:-1]],OID)
+                    native_identity.common_identity([node[:-1]],OID)
                 wrong=list(node);wrong[1]=[a(3),a(0),a(OID)]
                 with self.assertRaisesRegex(ValueError,'Missing or ambiguous'):
-                    graph.common_identity([wrong],OID)
+                    native_identity.common_identity([wrong],OID)
                 quoted=list(node);quoted[0]=a(revision,True)
                 with self.assertRaisesRegex(ValueError,'Missing or ambiguous'):
-                    graph.common_identity([quoted],OID)
+                    native_identity.common_identity([quoted],OID)
                 with self.assertRaisesRegex(ValueError,'Missing or ambiguous'):
-                    graph.common_identity([node,node],OID)
+                    native_identity.common_identity([node,node],OID)
                 with self.assertRaisesRegex(ValueError,'name differs'):
-                    graph.common_identity([node],OID,'OtherOwner')
+                    native_identity.common_identity([node],OID,'OtherOwner')
 
     def test_native_class_constants_and_other_uuids_do_not_become_features(self):
         record,inventory,image=self.records()
@@ -197,11 +197,11 @@ class CompiledGraphTests(unittest.TestCase):
 
     def test_missing_schema_class_is_bound_to_unique_native_member_collection(self):
         inventory,image=self.missing_class_inventory()
-        with self.assertRaisesRegex(ValueError,'Missing stored metadata class'):export.class_id(inventory[OID],inventory)
+        with self.assertRaisesRegex(ValueError,'Missing stored metadata class'):bound_class_id(inventory[OID],inventory)
         index=graph.TypeIndex(inventory,image)
-        self.assertEqual(export.class_id(inventory[OID],index.inventory),UNKNOWN)
+        self.assertEqual(bound_class_id(inventory[OID],index.inventory),UNKNOWN)
         separate=dict(inventory[OID]);separate.pop('_class_id')
-        self.assertEqual(export.class_id(separate,index.inventory),UNKNOWN)
+        self.assertEqual(bound_class_id(separate,index.inventory),UNKNOWN)
         groups=graph.native_object_reader.stored_collections(s.Parser(image[PARENT].decode('utf-8-sig')).documents(),'CalculationRegister',(UNKNOWN,))
         self.assertEqual(groups,{UNKNOWN:[OID]})
 
@@ -233,12 +233,12 @@ class CompiledGraphTests(unittest.TestCase):
 
     def test_source_class_hint_cannot_override_known_schema_class(self):
         record,inventory,image=self.records()
-        with self.assertRaisesRegex(ValueError,'differs from schema'):export.class_id(record,inventory,UNKNOWN)
+        with self.assertRaisesRegex(ValueError,'differs from schema'):bound_class_id(record,inventory,UNKNOWN)
         inventory,image=self.missing_class_inventory()
-        self.assertEqual(export.class_id(inventory[OID],inventory,UNKNOWN),UNKNOWN)
+        self.assertEqual(bound_class_id(inventory[OID],inventory,UNKNOWN),UNKNOWN)
         self.assertNotIn('_class_id',inventory[OID])
         graph.TypeIndex(inventory,image)
-        with self.assertRaisesRegex(ValueError,'differs from schema/source'):export.class_id(inventory[OID],inventory,FEATURE)
+        with self.assertRaisesRegex(ValueError,'differs from schema/source'):bound_class_id(inventory[OID],inventory,FEATURE)
 
 
 if __name__=='__main__':unittest.main()

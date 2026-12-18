@@ -9,7 +9,7 @@ from unittest.mock import patch
 import uuid
 import zlib
 
-import workspace_index as index
+from crs_tools.storage import workspace_index as index
 
 
 class WorkspaceIndexTests(unittest.TestCase):
@@ -102,7 +102,7 @@ class WorkspaceIndexTests(unittest.TestCase):
 
     def test_xml_lookup_checks_manifest_marker_critical_files_and_requested_rows(self):
         import hashlib
-        import partial_baseline
+        from crs_tools.exports import partial_baseline
         path=self.path()
         folder=path.parent
         xml=folder/'xml'

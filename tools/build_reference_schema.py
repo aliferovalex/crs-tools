@@ -2,8 +2,8 @@
 import argparse,hashlib,json,sys
 from pathlib import Path
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(next((Path(__file__).resolve().parents[1]/'src').glob('*/xml_namespaces.py')).parent))
-import xml_namespaces,xml_qnames
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
+from crs_tools.formats import xml_namespaces, xml_qnames
 
 X='{http://www.w3.org/2001/XMLSchema}'
 MD=xml_namespaces.MD;XR=xml_namespaces.READABLE

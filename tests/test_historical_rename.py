@@ -14,10 +14,11 @@ from test_partial_structure_preparation import packet_objects
 from test_repository_cache import context, snapshot
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
-import agent_preparation
-import native_metadata as native
-import packet_builder
-from repository_history import History
+from crs_tools.agent import preparation as agent_preparation
+from crs_tools.agent import history_entries
+from crs_tools.formats import native_metadata as native
+from crs_tools.changes import packet_builder
+from crs_tools.build.repository_history import History
 
 
 class FixtureRepository:
@@ -106,8 +107,8 @@ class HistoricalRenameTests(unittest.TestCase):
         output.mkdir()
         objects=dict(object_id=selection) if isinstance(selection,str) else dict(object_ids=selection)
         with (
-            mock.patch('repository_history.History',return_value=FixtureHistory(repository)),
-            mock.patch('cf_records.read_cf',side_effect=AssertionError('No complete source CF')),
+            mock.patch('crs_tools.build.repository_history.History',return_value=FixtureHistory(repository)),
+            mock.patch('crs_tools.formats.cf_records.read_cf',side_effect=AssertionError('No complete source CF')),
         ):
             result=agent_preparation.restore_object(repository,
                 dict(objects,version=1,restore_names=restore_names,restore_children=restore_children,
@@ -118,9 +119,9 @@ class HistoricalRenameTests(unittest.TestCase):
         return result,packet_objects({'data':base64.b64encode(binary).decode()})
 
     def test_restore_subtree_recreates_and_removes_forms_and_restores_surviving_content(self):
-        import commit_artifacts
-        import xml_namespaces
-        from export_coverage import _form_module
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.formats import xml_namespaces
+        from crs_tools.exports.export_coverage import _form_module
 
         life=self.life
         owner=life.model.oid
@@ -148,7 +149,7 @@ class HistoricalRenameTests(unittest.TestCase):
         later,later_path=life.add_form('LaterForm')
         module.write_bytes(original.replace('historical version','current version').encode())
         life.promote_locally(life.prepare())
-        with self.assertRaisesRegex(agent_preparation.HistoricalRestoreError,'stored child collections differ'):
+        with self.assertRaisesRegex(history_entries.HistoricalRestoreError,'stored child collections differ'):
             self.prepare(historical,owner,restore_names=False)
 
         result,records=self.prepare(historical,owner,restore_names=False,restore_children=True)
@@ -190,7 +191,7 @@ class HistoricalRenameTests(unittest.TestCase):
         self.assertEqual(set(records),{owner,recreated,retained})
 
         rename_form(surviving,'SurvivingForm','CurrentSurvivingForm')
-        with self.assertRaisesRegex(agent_preparation.HistoricalRestoreError,'Use restore_names'):
+        with self.assertRaisesRegex(history_entries.HistoricalRestoreError,'Use restore_names'):
             self.prepare(historical,owner,restore_names=False,restore_children=True)
         result,records=self.prepare(historical,owner,restore_names=True,restore_children=True)
         proof=commit_artifacts.artifact(Path(result['packet_file']).parent)['packet']
@@ -203,14 +204,14 @@ class HistoricalRenameTests(unittest.TestCase):
             return [row for row in read(history,number,cache=cache)
                     if row['id']!=recreated or not row['deleted']]
         with mock.patch.object(FixtureHistory,'objects',without_tombstone):
-            with self.assertRaisesRegex(agent_preparation.HistoricalRestoreError,'not currently deleted'):
+            with self.assertRaisesRegex(history_entries.HistoricalRestoreError,'not currently deleted'):
                 self.prepare(historical,owner,restore_children=True)
 
     def test_restore_configuration_root_and_top_level_members(self):
-        import commit_artifacts
-        import native_configuration_reader
-        import xml_namespaces
-        from export_coverage import _module
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.formats import xml_namespaces
+        from crs_tools.exports.export_coverage import _module
 
         life=self.life
         recreated,old_path=life.add_catalog()
@@ -281,7 +282,7 @@ class HistoricalRenameTests(unittest.TestCase):
         tree[0].find(q+'Properties/'+q+'Name').text='RenamedConfiguration'
         root_path.write_text(xml_namespaces.render(tree,text,scopes),encoding='utf-8')
         life.promote_locally(life.prepare())
-        with self.assertRaisesRegex(agent_preparation.HistoricalRestoreError,'Use restore_names'):
+        with self.assertRaisesRegex(history_entries.HistoricalRestoreError,'Use restore_names'):
             self.prepare(historical,root,restore_names=False,restore_children=True)
         restored,records=self.prepare(historical,[root,life.model.oid],restore_names=True,restore_children=True)
         renamed=restored['restored_from']['name_changes']
@@ -295,7 +296,7 @@ class HistoricalRenameTests(unittest.TestCase):
         owner=life.model.oid
         saved=self.save_current()
         life.promote_locally(life.prepare())
-        with self.assertRaisesRegex(agent_preparation.HistoricalRestoreError, 'has changed'):
+        with self.assertRaisesRegex(history_entries.HistoricalRestoreError, 'has changed'):
             self.prepare(saved,owner,restore_names=False)
         result,sent=self.prepare(saved,owner)
         old_name=native.val(saved[0][owner][0][9])
@@ -313,7 +314,7 @@ class HistoricalRenameTests(unittest.TestCase):
         owner=life.model.oid
         saved=self.save_current()
         life.promote_locally(life.prepare())
-        with self.assertRaisesRegex(agent_preparation.HistoricalRestoreError,'Select the renamed ancestor'):
+        with self.assertRaisesRegex(history_entries.HistoricalRestoreError,'Select the renamed ancestor'):
             self.prepare(saved,form)
         result,sent=self.prepare(saved,[owner,form])
         old_name=native.val(saved[0][owner][0][9])
@@ -323,7 +324,7 @@ class HistoricalRenameTests(unittest.TestCase):
         self.assertFalse(result['captured'] or result['committed'])
 
     def test_restore_inventory_removes_and_recreates_an_owned_form_module(self):
-        from export_coverage import _form_module
+        from crs_tools.exports.export_coverage import _form_module
 
         life=self.life
         form,path=life.add_form()
@@ -354,7 +355,7 @@ class HistoricalRenameTests(unittest.TestCase):
         self.assertEqual(added['files'],[dict(path=module_name,action='create')])
 
     def test_restore_inventory_removes_a_help_attachment_with_its_bundle(self):
-        import export_coverage
+        from crs_tools.exports import export_coverage
 
         life=self.life
         oid=life.model.oid
@@ -408,18 +409,18 @@ class HistoricalRenameTests(unittest.TestCase):
         self.assertEqual(retained,previous)
         self.assertEqual(streams,{})
 
-        absent_resources=agent_preparation.absent_resources
+        absent_resources=history_entries.absent_resources
         def stale(*args):
             removals=absent_resources(*args)
             removals[oid+'.1']['version']=str(uuid.uuid4())
             return removals
 
-        with mock.patch('agent_preparation.absent_resources',side_effect=stale):
-            with self.assertRaisesRegex(agent_preparation.HistoricalRestoreError,'pinned source and target'):
+        with mock.patch('crs_tools.agent.history_entries.absent_resources',side_effect=stale):
+            with self.assertRaisesRegex(history_entries.HistoricalRestoreError,'pinned source and target'):
                 self.prepare(without_help,oid,restore_names=False)
 
     def test_restore_changed_predefined_data_after_proving_the_historical_inverse(self):
-        import object_resources
+        from crs_tools.changes import object_resources
 
         life=self.life
         oid=life.model.oid
@@ -467,16 +468,16 @@ class HistoricalRenameTests(unittest.TestCase):
                 lost.append(path)
             return verify(executable,platform,snapshots,owner,work,files,names,**options)
 
-        with mock.patch('object_resources.verify_snapshot_source',side_effect=lose_description):
-            with self.assertRaisesRegex(agent_preparation.HistoricalRestoreError,'different native version'):
+        with mock.patch('crs_tools.changes.object_resources.verify_snapshot_source',side_effect=lose_description):
+            with self.assertRaisesRegex(history_entries.HistoricalRestoreError,'different native version'):
                 self.prepare(historical,oid,restore_names=False)
         self.assertEqual(lost,[predefined.relative_to(life.working).as_posix()])
 
     def test_restore_predefined_default_pins_historical_item_identity(self):
-        import metadata_references
-        import native_predefined_reader
+        from crs_tools.changes import metadata_references
+        from crs_tools.metadata import native_predefined_reader
         import test_object_graph_lifecycle as graph_tests
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
 
         fixture=graph_tests.ObjectGraphLifecycleTests()
         fixture.setUp()
@@ -503,7 +504,7 @@ class HistoricalRenameTests(unittest.TestCase):
         self.assertEqual(native_predefined_reader.read(life.model.image[key],'Catalog')[fixture.predefined_name],new_id)
 
         with mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('No packet with changed historical identity')):
-            with self.assertRaisesRegex(agent_preparation.HistoricalRestoreError,'Historical predefined reference'):
+            with self.assertRaisesRegex(history_entries.HistoricalRestoreError,'Historical predefined reference'):
                 self.prepare(historical,consumer,restore_names=False)
         result,packet=self.prepare(historical,[consumer,owner],restore_names=False)
         self.assertEqual(set(packet),{consumer,owner})
@@ -518,9 +519,9 @@ class HistoricalRenameTests(unittest.TestCase):
         self.assertFalse(result['captured'] or result['committed'])
 
     def test_restore_managed_form_pins_predefined_choice_identity(self):
-        import native_predefined_reader
-        import predefined_rebinding
-        import xml_namespaces
+        from crs_tools.metadata import native_predefined_reader
+        from crs_tools.changes import predefined_rebinding
+        from crs_tools.formats import xml_namespaces
         from test_predefined_resources import PredefinedResourceTests
 
         fixture=PredefinedResourceTests()
@@ -544,7 +545,7 @@ class HistoricalRenameTests(unittest.TestCase):
         form=fixture.form_id
         key=form+'.0'
         with mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('No packet with changed historical identity')):
-            with self.assertRaisesRegex(agent_preparation.HistoricalRestoreError,'Historical predefined reference'):
+            with self.assertRaisesRegex(history_entries.HistoricalRestoreError,'Historical predefined reference'):
                 self.prepare(historical,form,restore_names=False)
         result,packet=self.prepare(historical,[form,owner],restore_names=False)
         self.assertEqual(set(packet),{form,owner})
@@ -559,8 +560,8 @@ class HistoricalRenameTests(unittest.TestCase):
         self.assertFalse(result['captured'] or result['committed'])
 
     def test_restore_business_process_route_pins_predefined_address_identity(self):
-        import native_predefined_reader
-        import native_resource_references
+        from crs_tools.metadata import native_predefined_reader
+        from crs_tools.metadata import native_resource_references
         from test_business_process_flowchart import BusinessProcessFlowchartTests
         from test_predefined_rebinding import PredefinedRebindingTests
 
@@ -585,7 +586,7 @@ class HistoricalRenameTests(unittest.TestCase):
         self.assertEqual({value for _,value in current},{new})
 
         with mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('No packet with changed historical identity')):
-            with self.assertRaisesRegex(agent_preparation.HistoricalRestoreError,'Historical predefined reference'):
+            with self.assertRaisesRegex(history_entries.HistoricalRestoreError,'Historical predefined reference'):
                 self.prepare(historical,oid,restore_names=False)
         result,packet=self.prepare(historical,[oid,owner],restore_names=False)
         self.assertEqual(set(packet),{oid,owner})
@@ -599,7 +600,7 @@ class HistoricalRenameTests(unittest.TestCase):
         self.assertFalse(result['captured'] or result['committed'])
 
     def test_restore_role_rights_uses_the_historical_reference_declaration(self):
-        import object_resources
+        from crs_tools.changes import object_resources
         from test_object_resources import ObjectResourceTests
 
         life=self.life
@@ -612,8 +613,8 @@ class HistoricalRenameTests(unittest.TestCase):
                           .replace('<name>Read</name>','<name>View</name>'),encoding='utf-8')
         life.promote_locally(life.prepare())
 
-        import ibcmd_backend
-        execute=ibcmd_backend.Compiler.execute
+        from crs_tools.ibcmd import Driver
+        execute=Driver.execute
         contexts={}
         def observe(compiler,*args):
             if args[:2]==('cf','bootstrap') and 'inverse-proof' in str(args[2]):
@@ -622,7 +623,7 @@ class HistoricalRenameTests(unittest.TestCase):
                 contexts[side]={path.relative_to(source).as_posix() for path in source.rglob('*.xml')}
             return execute(compiler,*args)
 
-        with mock.patch.object(ibcmd_backend.Compiler,'execute',observe):
+        with mock.patch.object(Driver,'execute',observe):
             restored,packet=self.prepare(historical,oid,restore_names=False)
         self.assertIn(life.model.name,contexts['historical-inverse'])
         self.assertIn('CommonForms/CRSAPI_StartPage.xml',contexts['current-inverse'])
@@ -637,7 +638,7 @@ class HistoricalRenameTests(unittest.TestCase):
     def test_restore_help_retains_unexportable_unchanged_predefined_data(self):
         from hashlib import sha256
 
-        inverse=mock.patch('object_resources.verify_snapshot_source',side_effect=ValueError('No verified resource inverse'))
+        inverse=mock.patch('crs_tools.changes.object_resources.verify_snapshot_source',side_effect=ValueError('No verified resource inverse'))
         inverse.start()
         self.addCleanup(inverse.stop)
 
@@ -686,7 +687,7 @@ class HistoricalRenameTests(unittest.TestCase):
 
         predefined.write_text(predefined.read_text(encoding='utf-8').replace('RetainedValue','LaterValue'),encoding='utf-8')
         life.promote_locally(life.prepare())
-        with self.assertRaisesRegex(agent_preparation.HistoricalRestoreError,'different native version'):
+        with self.assertRaisesRegex(history_entries.HistoricalRestoreError,'different native version'):
             self.prepare(without_help,oid,restore_names=False)
 
         # An abnormal reply with an old payload under the current version
@@ -697,10 +698,10 @@ class HistoricalRenameTests(unittest.TestCase):
         old_slot=next(i for i in range(1,len(previous),2) if native.val(previous[i])==key)
         new_slot=next(i for i in range(1,len(current),2) if native.val(current[i])==key)
         previous[old_slot+1]=copy.deepcopy(current[new_slot+1])
-        with self.assertRaisesRegex(agent_preparation.HistoricalRestoreError,'different native contents'):
+        with self.assertRaisesRegex(history_entries.HistoricalRestoreError,'different native contents'):
             self.prepare(broken,oid,restore_names=False)
 
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
         broken[1][key]=life.model.image[key]
         declaration=life.working/life.model.name
         source=declaration.read_text(encoding='utf-8-sig')
@@ -709,7 +710,7 @@ class HistoricalRenameTests(unittest.TestCase):
         tree[0].find(q+'Properties/'+q+'Comment').text='Changed owner body'
         declaration.write_text(xml_namespaces.render(tree,source,scopes),encoding='utf-8')
         life.promote_locally(life.prepare())
-        with self.assertRaisesRegex(agent_preparation.HistoricalRestoreError,'unchanged owner body'):
+        with self.assertRaisesRegex(history_entries.HistoricalRestoreError,'unchanged owner body'):
             self.prepare(broken,oid,restore_names=False)
 
     def test_restore_inventory_removes_a_whole_binary_template_data_stream(self):
@@ -759,7 +760,7 @@ class HistoricalRenameTests(unittest.TestCase):
 
     def test_return_nested_name_updates_only_its_current_owner_registration(self):
         life=self.life
-        from export_coverage import _form_module
+        from crs_tools.exports.export_coverage import _form_module
 
         form,path=life.add_form()
         life.promote_locally(life.prepare())
@@ -805,5 +806,5 @@ class HistoricalRenameTests(unittest.TestCase):
 
         life.add_form(before)
         life.promote_locally(life.prepare())
-        with self.assertRaisesRegex(agent_preparation.HistoricalRestoreError,'collides with a current registration'):
+        with self.assertRaisesRegex(history_entries.HistoricalRestoreError,'collides with a current registration'):
             self.prepare(saved,form)

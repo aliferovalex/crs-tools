@@ -17,12 +17,12 @@ from xml.etree import ElementTree as ET
 import test_agent_mcp as protocol
 from test_version_labels import OSCRIPT, ROOT as PROJECT
 from test_repository_cache import CHILD, ROOT, OLD, NEW, docs, joined_snapshots, snapshot, snapshot_descriptor
-import commit_inspection
-import external_data
-import native_metadata as native
-from repository_connection import RepositorySession
-import repository_metadata
-from repository_objects import RepositoryObjects
+from crs_tools.changes import commit_inspection
+from crs_tools.repository import external_data
+from crs_tools.formats import native_metadata as native
+from crs_tools.repository.repository_connection import RepositorySession
+from crs_tools.repository import repository_metadata
+from crs_tools.repository.repository_objects import RepositoryObjects
 
 
 Q = '{' + protocol.CRS_NS + '}'
@@ -222,7 +222,7 @@ class RepositoryObjectTests(unittest.TestCase):
                 self.assertNotIn('result',replies[2])
 
     def test_root_template_uses_only_same_generation_ownership_and_no_cached_cf(self):
-        import repository_cache
+        from crs_tools.cache import repository_cache
         from test_repository_cache import context
 
         with tempfile.TemporaryDirectory() as tmp:

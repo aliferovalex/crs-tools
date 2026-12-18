@@ -9,12 +9,12 @@ import test_configuration_commit as complete_tests
 from test_partial_inline import tabular_section
 import test_partial_structure_preparation as partial_tests
 
-import configuration_export
-import metadata_context
-import native_metadata
-import partial_baseline
-import serialization_context
-import xml_namespaces
+from crs_tools.exports import configuration_export
+from crs_tools.repository import metadata_context
+from crs_tools.formats import native_metadata
+from crs_tools.workspace import partial_workspace
+from crs_tools.changes import serialization_context
+from crs_tools.formats import xml_namespaces
 
 Q = configuration_export.Q
 
@@ -82,7 +82,7 @@ class ExchangePlanTabularTests(unittest.TestCase):
             for oid, row in case.coverage['objects'].items()
             if row.get('definition') and row['definition']['kind'] == 'ExchangePlan'
         )
-        partial_baseline.materialize(dict(cache_directory=str(case.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(case.cache.directory),
                                           baseline_id=case.basis['baseline_id'], object_ids=[owner]))
         declaration = case.working / definition
         original = declaration.read_bytes()

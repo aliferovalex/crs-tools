@@ -18,9 +18,9 @@ import test_object_resources as fixtures
 from test_partial_structure_preparation import add_information_register, packet_objects
 from test_repository_xml_view import ReadRepository
 from test_web_services import register
-import metadata_identifiers
-import native_metadata as native
-import xml_namespaces
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats import native_metadata as native
+from crs_tools.formats import xml_namespaces
 
 
 Q = '{' + xml_namespaces.MD + '}'
@@ -285,11 +285,11 @@ class FunctionalOptionRenameTests(unittest.TestCase):
         ]
 
     def bindings(self, option_rows, image):
-        import declaration_name_projection as projection
+        from crs_tools.changes import declaration_name_projection as projection
         return {oid: projection.source_slots(image[oid], oid, kind) for oid, _, kind in option_rows}
 
     def assert_references(self, bindings, option_rows, catalog, field):
-        import declaration_name_projection as projection
+        from crs_tools.changes import declaration_name_projection as projection
         option, parameter = (row[0] for row in option_rows)
         self.assertEqual(bindings[option], {projection.LOCATION: {field}, projection.CONTENT: {catalog, field}})
         self.assertEqual(bindings[parameter], {projection.USE: {catalog}})
@@ -315,7 +315,7 @@ class FunctionalOptionRenameTests(unittest.TestCase):
             self.assertEqual(properties.findtext(Q+'Comment'), 'Local edit for Catalog.FlagPathCatalog')
 
     def complete_rename(self, *, change_comment):
-        import configuration_export
+        from crs_tools.exports import configuration_export
         from test_configuration_commit import CompleteStandaloneTests
         from test_partial_structure_compilation import PartialStoredCompilationTests
 

@@ -7,10 +7,13 @@ import copy,json,sys,unittest
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
-import agent_cli as cli
+from crs_tools.agent import cli
 import test_partial_packet_native as fixture
-import agent_partial,commit_artifacts,metadata_identifiers,repository_cache
-import native_metadata as s
+from crs_tools.agent import partial as agent_partial
+from crs_tools.changes import commit_artifacts
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.cache import repository_cache
+from crs_tools.formats import native_metadata as s
 
 
 class AgentPartialTests(unittest.TestCase):
@@ -40,9 +43,9 @@ class AgentPartialTests(unittest.TestCase):
     def prepare(self,reader=None,compiled=None):
         with mock.patch.object(agent_partial.partial_compilation,'compile_xml',side_effect=self.compile if compiled is None else lambda _:compiled),\
              mock.patch.object(agent_partial.partial_baseline,'lookup',return_value=self.coverage),\
-             mock.patch.object(agent_partial.partial_preparation,'bind',return_value=self.case.bound),\
+             mock.patch.object(agent_partial.partial_preparation,'_bind',return_value=self.case.bound),\
              mock.patch.object(agent_partial.partial_receipts,'register',return_value=self.update),\
-             mock.patch.object(agent_partial.repository_baseline,'read',return_value=self.basis):
+             mock.patch.object(agent_partial.baseline_reader,'read',return_value=self.basis):
             return agent_partial.prepare(self.params,self.config,self.basis,reader or (lambda _:self.current))
 
     def test_common_artifact_is_reviewable_and_only_changed_external_payload_is_requested(self):
@@ -114,7 +117,7 @@ class AgentPartialTests(unittest.TestCase):
         cache=Path(self.config['cache_directory']);folder=cache/'baselines'/('b'*32);folder.mkdir(parents=True)
         manifest=dict(schema=1,baseline_id='b'*32);raw=json.dumps(manifest).encode();(folder/'manifest.json').write_bytes(raw)
         (cache/'baseline.json').write_text(json.dumps(dict(baseline_id='b'*32,manifest_sha256=repository_cache.digest(raw))))
-        with mock.patch.object(agent_partial.repository_baseline,'read',side_effect=AssertionError('Dispatch opened payloads')):
+        with mock.patch.object(agent_partial.baseline_reader,'read',side_effect=AssertionError('Dispatch opened payloads')):
             self.assertIsNone(agent_partial.baseline(self.config))
 
 

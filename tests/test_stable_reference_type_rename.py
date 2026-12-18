@@ -10,11 +10,11 @@ import test_partial_rename as partial
 import test_partial_structure_compilation as fixtures
 from test_partial_structure_preparation import packet_objects
 
-import configuration_export
-import metadata_type_references
-import native_metadata as native
-import xml_namespaces
-import xml_type_text
+from crs_tools.exports import configuration_export
+from crs_tools.changes import metadata_type_references
+from crs_tools.formats import native_metadata as native
+from crs_tools.formats import xml_namespaces
+from crs_tools.formats import xml_type_text
 
 
 def declare_type(path, name):
@@ -48,7 +48,7 @@ def enum_choice_layout(working,layout):
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
 class StableValueRenameTests(unittest.TestCase):
     def test_complete_value_rename_preserves_native_form(self):
-        import metadata_references
+        from crs_tools.changes import metadata_references
 
         model=complete.CompleteStandaloneTests()
         model.setUp()
@@ -73,7 +73,7 @@ class StableValueRenameTests(unittest.TestCase):
         self.assertEqual((Path(model.basis['baseline_directory'])/name).read_bytes(),expected)
 
     def partial_value_rename(self, *, change_title):
-        import metadata_references
+        from crs_tools.changes import metadata_references
 
         model=partial.PartialRenameTests()
         model.setUp()
@@ -229,7 +229,7 @@ class StableTypeRenameTests(unittest.TestCase):
         self.assertFalse(model.model.fixture.compile(True)['has_changes'])
 
 def declared_form_types(raw, *, nested=False):
-    import native_form_reader
+    from crs_tools.metadata.forms import native_form_reader
 
     form = native_form_reader.bundle(raw)
     attributes = native_form_reader.attribute_entries(form)
@@ -280,7 +280,7 @@ def edit_form_type(path, catalog, host=None):
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
 class StableManagedFormTypeTests(unittest.TestCase):
     def assert_form_stream(self, before, after, *, nested):
-        import native_form_reader
+        from crs_tools.metadata.forms import native_form_reader
 
         self.assertEqual(declared_form_types(after,nested=nested),declared_form_types(before,nested=nested))
         self.assertEqual(native.val(native_form_reader.bundle(after)[2]),native.val(native_form_reader.bundle(before)[2]))
@@ -295,8 +295,8 @@ class StableManagedFormTypeTests(unittest.TestCase):
         return next(iter(type_ids))
 
     def complete_form_rename(self, *, change_title, nested=False):
-        from serialization_context import external_versions
-        from type_name_projection import project_file
+        from crs_tools.changes.serialization_context import external_versions
+        from crs_tools.changes.type_name_projection import project_file
 
         model = complete.CompleteStandaloneTests()
         model.setUp()

@@ -12,9 +12,9 @@ from test_partial_structure_preparation import packet_objects
 from test_settings_storage import Q, set_property
 from test_web_services import register
 from test_ws_reference import write
-import configuration_export
-import declaration_name_projection as projection
-import xml_namespaces
+from crs_tools.exports import configuration_export
+from crs_tools.changes import declaration_name_projection as projection
+from crs_tools.formats import xml_namespaces
 
 
 ROOT_SETTINGS = {'CommonSettingsStorage': 'SharedSettings', 'ReportsUserSettingsStorage': 'SharedVariants',

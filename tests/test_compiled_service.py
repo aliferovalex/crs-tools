@@ -2,11 +2,12 @@
 import json,sys,unittest
 from pathlib import Path
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import compiled_graph as graph
-import compiled_image
-import metadata_structure
-import native_metadata as s
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata import compiled_graph as graph
+from crs_tools.changes import compiled_image
+from crs_tools.metadata import metadata_structure
+from crs_tools.formats import native_metadata as s
+from crs_tools.formats.xml_qnames import MD
 
 
 class CompiledServiceTests(unittest.TestCase):
@@ -17,7 +18,7 @@ class CompiledServiceTests(unittest.TestCase):
     def stage(self,name):
         case=self.case;row=case['stages'][name];oid=case['object_id'];parent=case['parent_id']
         record=dict(id=oid,parent_id=parent,kind='HTTPService',name='CRSAPI_HTTPService',node=E.fromstring(row['xml'])[0])
-        root=dict(id=parent,parent_id=s.ZERO,kind='Configuration',name='Cfg',node=E.Element(graph.export.Q+'Configuration',uuid=parent))
+        root=dict(id=parent,parent_id=s.ZERO,kind='Configuration',name='Cfg',node=E.Element(MD+'Configuration',uuid=parent))
         inventory={oid:record,parent:root}
         image={oid:row['body'].encode('utf-8'),oid+'.0':bytes.fromhex(row['stream_hex'])}
         return graph.TypeIndex(inventory,image),image

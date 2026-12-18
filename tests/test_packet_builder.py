@@ -1,12 +1,64 @@
 """Commit storage preserves manifest order and independently named streams."""
 import hashlib, sys, unittest, copy
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import packet_builder as p
-import native_metadata as s
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import packet_builder as p
+from crs_tools.formats import native_metadata as s
 
 
 class PacketBuilderTests(unittest.TestCase):
+    def test_direct_import_keeps_packet_and_checks_both_descriptors(self):
+        import base64
+        from tempfile import TemporaryDirectory
+        from crs_tools.direct import package as direct_package
+
+        oid = '11111111-1111-4111-8111-111111111111'
+        cls = '22222222-2222-4222-8222-222222222222'
+        version = '33333333-3333-4333-8333-333333333333'
+        packet = s.SERIALIZER + b'fixture'
+        descriptor = (f'<_super><id value="{oid}"/><classID value="{cls}"/></_super>'
+                      f'<version><original value="{"a"*40}"/><local value="{"b"*40}"/></version>')
+        xml = (f'<call xmlns="http://v8.1c.ru/8.2/crs" name="DevDepot_commitObjects"><params>'
+               f'<clientVerID value="{version}"/>'
+               f'<requested><value><first value="{oid}"/><second>{descriptor}</second></value></requested>'
+               f'<changes><value><first value="{oid}"/><second><_super>{descriptor}</_super></second></value></changes>'
+               f'<data>{base64.b64encode(packet).decode()}</data></params></call>')
+        with TemporaryDirectory() as work:
+            source, output = Path(work)/'request.xml', Path(work)/'packet.bin'
+            request = dict(mode='import-packet', owners=[], input_file=str(source), packet_file=str(output))
+            source.write_text(xml, encoding='utf-8-sig')
+            result = direct_package.run(request)
+            self.assertEqual((oid, cls, version), (result['object_id'], result['class_id'], result['repository_version']))
+            self.assertEqual(output.read_bytes(), packet)
+            source.write_text(xml.replace(cls, oid, 1), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'changes и requested'):
+                direct_package.run(request)
+            self.assertEqual(output.read_bytes(), packet)
+
+    def test_direct_and_compiled_paths_share_object_profiles(self):
+        from crs_tools.metadata import native_object_profiles
+        from crs_tools.changes import direct_packet_graph
+        from crs_tools.metadata import metadata_structure
+        self.assertIs(native_object_profiles.profiles, metadata_structure.object_profiles)
+        self.assertIs(direct_packet_graph.object_profiles, metadata_structure.object_profiles)
+        self.assertIn('Catalog', direct_packet_graph.object_profiles())
+
+    def test_requested_context_is_not_a_write_and_written_fields_must_match(self):
+        from crs_tools.changes import commit_graph_check as check
+        oid = '11111111-1111-4111-8111-111111111111'
+        context = dict(id='22222222-2222-4222-8222-222222222222')
+        target = dict(id=oid, class_id=oid, parent_id=context['id'], owner_id=s.ZERO,
+                      name='Example', pos=3, original='a'*40, local='b'*40)
+        packet = dict(descriptions=[target], requested=[context, dict(target)])
+        self.assertEqual(check.request_index(packet), {oid: target, context['id']: context})
+        for requested, reason in (
+                ([context], 'Missing requested descriptor'),
+                ([target, target], 'Invalid or duplicate requested descriptor'),
+                ([dict(target, name='Changed')], 'Requested name differs'),
+                ([dict(target, pos=4)], 'Requested pos differs')):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                check.request_index(dict(packet, requested=requested))
+
     def test_descriptor_versions_preserve_crc_and_reject_a_different_snapshot(self):
         import uuid
         from test_repository_cache import docs

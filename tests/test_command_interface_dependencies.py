@@ -11,15 +11,15 @@ from pathlib import Path
 from xml.etree import ElementTree as E
 from unittest import mock
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import compiled_dependencies
-import external_dependencies as dependencies
-import native_resource_references as interface
-import native_configuration_reader
-import native_metadata as s
-import native_streams
-import external_data
-from native_storage_file import FileStorage
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import compiled_dependencies
+from crs_tools.changes import external_dependencies as dependencies
+from crs_tools.metadata import native_resource_references as interface
+from crs_tools.metadata import native_configuration_reader
+from crs_tools.formats import native_metadata as s
+from crs_tools.metadata import native_streams, native_asset_owners
+from crs_tools.repository import external_data
+from crs_tools.formats.native_storage_file import FileStorage
 from test_repository_cache import docs as metadata,snapshot
 
 ROOT='11111111-1111-4111-8111-111111111111'
@@ -67,7 +67,7 @@ class CommandInterfaceTests(unittest.TestCase):
     def test_shared_asset_ownership_maps_root_feature_and_inline_command(self):
         record=root_record();catalog=E.fromstring('<Catalog xmlns="'+Q[1:-1]+'"><ChildObjects><Command uuid="'+COMMAND+'"><Properties><Name>Run</Name></Properties></Command></ChildObjects></Catalog>')
         records={ROOT:record,SUBSYSTEM:dict(kind='Catalog',path='Catalogs/Test.xml',node=catalog)}
-        owners=native_streams.asset_owners(records)
+        owners=native_asset_owners.asset_owners(records)
         self.assertEqual(owners[FEATURE]['object_id'],ROOT)
         self.assertEqual(owners[COMMAND]['object_id'],SUBSYSTEM)
         self.assertEqual(owners[COMMAND]['path'],'Catalogs/Test/Commands/Run.xml')
@@ -78,12 +78,12 @@ class CommandInterfaceTests(unittest.TestCase):
             native_streams.roles('Configuration',ROOT,[COMMAND+'.2'],owners)
 
     def test_command_interfaces_are_checked_but_other_streams_stay_opaque(self):
-        owners=native_streams.asset_owners({ROOT:root_record()})
+        owners=native_asset_owners.asset_owners({ROOT:root_record()})
         streams={FEATURE+'.a':populated(),FEATURE+'.3':b'BSL '+COMMAND.encode(),FEATURE+'.extra':b'\xff'}
         self.assertEqual(dependencies.stream_references('Configuration',ROOT,b'body',streams,owners),{COMMAND,ROLE,GROUP,SUBSYSTEM})
 
     def test_main_section_uses_same_typed_reader_as_other_command_interfaces(self):
-        owners=native_streams.asset_owners({ROOT:root_record()})
+        owners=native_asset_owners.asset_owners({ROOT:root_record()})
         self.assertEqual(native_streams.roles('Configuration',ROOT,[FEATURE+'.9'],owners),{FEATURE+'.9':'command-interface'})
         self.assertEqual(dependencies.stream_references('Configuration',ROOT,b'body',{FEATURE+'.9':populated()},owners),
                          {COMMAND,ROLE,GROUP,SUBSYSTEM})
@@ -134,7 +134,7 @@ class CommandInterfaceTests(unittest.TestCase):
         dependencies.validate_streams(request,{ROOT:docs},{ROOT},{COMMAND},changed)
 
     def test_malformed_main_section_is_not_silently_treated_as_opaque(self):
-        owners=native_streams.asset_owners({ROOT:root_record()})
+        owners=native_asset_owners.asset_owners({ROOT:root_record()})
         with self.assertRaises(ValueError):
             dependencies.stream_references('Configuration',ROOT,b'body',{FEATURE+'.9':b'{7,0}'},owners)
 

@@ -1,9 +1,9 @@
 """Compiled module payloads and repository stream-version reconciliation."""
 import copy,sys,unittest,uuid
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import native_content as n
-import native_metadata as s
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import native_content as n
+from crs_tools.formats import native_metadata as s
 from test_repository_cache import CHILD as OID, OLD as VERSION, ROOT, docs
 
 

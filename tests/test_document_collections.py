@@ -8,10 +8,10 @@ from xml.etree import ElementTree as E
 
 import test_object_resources as fixtures
 from test_partial_structure_preparation import packet_objects
-import metadata_identifiers
-import native_metadata as native
-import xml_namespaces
-from xml_type_text import CONFIG_NAMESPACE
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats import native_metadata as native
+from crs_tools.formats import xml_namespaces
+from crs_tools.formats.xml_type_text import CONFIG_NAMESPACE
 
 
 Q = '{' + xml_namespaces.MD + '}'
@@ -202,7 +202,7 @@ class DocumentCollectionRenameTests(unittest.TestCase):
         return document, field, alternate, declaration, rows
 
     def assert_references(self, image, rows, document, field):
-        import declaration_name_projection
+        from crs_tools.changes import declaration_name_projection
 
         for oid, _, kind, child, field_property in rows:
             slots = declaration_name_projection.source_slots(image[oid], oid, kind)
@@ -236,8 +236,8 @@ class DocumentCollectionRenameTests(unittest.TestCase):
             self.assertEqual(obj.findtext(Q+'Properties/'+Q+'Comment'), 'Local collection edit')
 
     def complete_rename(self, *, change_comment, typed=False):
-        import configuration_export
-        from serialization_context import external_versions
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes.serialization_context import external_versions
         from test_configuration_commit import CompleteStandaloneTests
         from test_partial_structure_compilation import PartialStoredCompilationTests
 

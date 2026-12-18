@@ -10,9 +10,9 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 from test_repository_cache import snapshot, docs, ROOT, CHILD
-import metadata_identifiers
-import native_metadata as s
-import object_xml_changes as view
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats import native_metadata as s
+from crs_tools.exports import object_xml_changes as view
 
 
 def frame(oid, parent, kind=None, name='Object'):
@@ -52,7 +52,7 @@ class ObjectXMLChangesTests(unittest.TestCase):
                 self.assertEqual(name, expected)
 
     def test_compact_standalone_read_preserves_the_file_and_requires_every_item(self):
-        from standalone_exchange import restore_settings
+        from crs_tools.changes.standalone_exchange import restore_settings
 
         source=s.text_bytes([[s.atom(2),s.atom(1),s.atom(CHILD)]])
         raw=(b'<StandaloneContent xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.20">'
@@ -91,7 +91,7 @@ class ObjectXMLChangesTests(unittest.TestCase):
             view.addressed_context(context(rows),OTHER,criterion[0],plan,[])
 
     def test_retained_configuration_envelope_is_available_for_structural_checks(self):
-        import native_configuration_reader as reader
+        from crs_tools.metadata import native_configuration_reader as reader
         from test_repository_cache import OTHER
 
         a=s.atom;feature=OTHER;catalog=metadata_identifiers.class_id('Catalog')
@@ -231,7 +231,7 @@ class ObjectXMLChangesTests(unittest.TestCase):
         with self.assertRaises(ValueError): run_case(good, ['../Object.xml'], xml)
 
     def test_scope_diagnostic_can_use_a_verified_cf_with_the_same_resource_inverse(self):
-        import scoped_cf_export
+        from crs_tools.exports import scoped_cf_export
 
         key=CHILD+'.1c'
         source=self.context()[:1]+[snapshot(CHILD,docs(CHILD,ROOT,streams={key:ROOT}),b'body',{key:b'asset'})]
@@ -266,7 +266,7 @@ class ObjectXMLChangesTests(unittest.TestCase):
             fragment.assert_called_once()
 
     def test_scoped_cf_does_not_admit_unproved_or_nonempty_predefined_stream(self):
-        import scoped_cf_export as fragment
+        from crs_tools.exports import scoped_cf_export as fragment
 
         key=CHILD+'.1c'
         versions=s.text_bytes([[s.atom(1),s.atom(4),s.atom('',True),s.atom(ROOT),
@@ -279,18 +279,18 @@ class ObjectXMLChangesTests(unittest.TestCase):
         ]}}}
         for approved in (set(),{key}):
             with self.subTest(inverse=bool(approved)), tempfile.TemporaryDirectory() as directory, \
-                 patch.object(fragment.ibcmd_backend,'Compiler') as compiler, \
                  patch.object(fragment.cf_records,'write_cf'), \
                  patch.object(fragment.native_predefined_reader,'read',return_value={'Item':ROOT}) as read:
+                compiler=unittest.mock.MagicMock()
                 active=compiler.return_value.__enter__.return_value
                 active.work=Path(directory);active.export_configuration.return_value=report
                 with self.assertRaisesRegex(ValueError,'did not support every selected record'):
                     fragment.selected(Path('ibcmd'),'8.5.1.1529',image,CHILD,{key},{},{},
-                        kind='Catalog',definition='Catalogs/Object.xml',inverse_streams=approved)
+                        kind='Catalog',definition='Catalogs/Object.xml',inverse_streams=approved,compiler_factory=compiler)
                 self.assertEqual(read.call_count,int(bool(approved)))
 
     def test_missing_scoped_root_uses_the_original_collection_plan(self):
-        import scoped_cf_export
+        from crs_tools.exports import scoped_cf_export
 
         descriptor=dict(uuid=ROOT,emitted_path=None,
                         diagnostic=dict(code='metadata_source.unknown.malformed.legacy_option_none'))
@@ -311,7 +311,7 @@ class ObjectXMLChangesTests(unittest.TestCase):
             self.assertTrue(fragment.call_args.kwargs['project_root'])
 
     def test_current_root_reads_every_declared_stream_with_projected_collections(self):
-        import scoped_cf_export
+        from crs_tools.exports import scoped_cf_export
 
         key=ROOT+'.8'
         for streams in ({},{key:b'home page'}):

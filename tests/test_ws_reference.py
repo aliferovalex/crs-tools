@@ -15,10 +15,10 @@ from test_common_commands import remove_registrations
 from test_partial_structure_preparation import packet_objects
 from test_settings_storage import set_property
 from test_web_services import register
-import export_coverage
-import object_resources
-import xml_compare
-import xml_namespaces
+from crs_tools.exports import export_coverage
+from crs_tools.changes import object_resources
+from crs_tools.changes import xml_compare
+from crs_tools.formats import xml_namespaces
 
 
 NAME = 'AddressedWebReference'
@@ -64,7 +64,7 @@ def write_reference(directory, name=NAME, *, imported=IMPORT_XML, schema='1.xsd'
 
 class WSDefinitionComparisonTests(unittest.TestCase):
     def test_move_compares_wsdl_by_value_but_xml_import_by_bytes(self):
-        from partial_structure_compilation import edited_targets
+        from crs_tools.build.partial_structure_compilation import edited_targets
 
         schema = EXT + '/schema.xml'
         originals = {WSDL: WSDL_XML, schema: IMPORT_XML}
@@ -123,8 +123,8 @@ class WSReferencePreparationTests(unittest.TestCase):
         return fixture, first, second, frozen
 
     def test_swapped_owners_prepare_with_only_the_planned_streams(self):
-        import metadata_context
-        import repository_baseline
+        from crs_tools.repository import metadata_context
+        from crs_tools.workspace import repository_baseline
         from test_repository_cache import snapshot
 
         fixture, first, second, frozen = self.swapped_partial()
@@ -159,8 +159,8 @@ class WSReferencePreparationTests(unittest.TestCase):
 
     def test_swapped_owners_can_add_members_at_vacated_paths_and_advance(self):
         from unittest.mock import patch
-        import partial_incoming
-        import repository_baseline
+        from crs_tools.changes import partial_incoming
+        from crs_tools.workspace import repository_baseline
 
         for both in (False, True):
             with self.subTest(both=both):

@@ -2,11 +2,16 @@
 import copy,sys,unittest
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import test_partial_refresh as fixture
-import partial_baseline as partial,partial_refresh as refresh,partial_receipts as receipts
-import repository_baseline as baseline,repository_cache,workspace_recovery as recovery
-import resource_limits as limits
+from crs_tools.exports import partial_baseline as partial
+from crs_tools.changes import partial_refresh as refresh
+from crs_tools.workspace import partial_receipts as receipts
+from crs_tools.workspace import baseline_publication
+from crs_tools.workspace import repository_baseline as baseline
+from crs_tools.cache import repository_cache
+from crs_tools.workspace import workspace_recovery as recovery
+from crs_tools.runtime import resource_limits as limits
 
 
 class RecoveryTests(unittest.TestCase):
@@ -33,7 +38,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(Path(row['base_file']).read_bytes(),self.case.raw)
         self.assertEqual(Path(row['local_file']).read_bytes(),self.local)
         self.assertEqual(Path(row['incoming_file']).read_bytes(),self.case.incoming)
-        with mock.patch.object(recovery.refresh.ibcmd_backend.Compiler,'execute',side_effect=AssertionError('No compiler during resolution')):
+        with mock.patch.object(recovery.refresh.Driver,'execute',side_effect=AssertionError('No compiler during resolution')):
             result=self.resolve(report=report)
         self.assertTrue(result['updated']);self.assertFalse(result['repository_writes'] or result['commit_replayed'])
         self.assertEqual(self.path.read_bytes(),self.local)
@@ -50,11 +55,11 @@ class RecoveryTests(unittest.TestCase):
         report=self.inspect();source=self.case.source.work/'merged.xml'
         merged=self.case.incoming.replace(b'CRS851Vendor',b'MergedVendor');source.write_bytes(merged)
         selection=dict(source_file=str(source),source_sha256=repository_cache.digest(merged))
-        replace=receipts.os.replace
+        replace=recovery.os.replace
         def interrupted(before,after):
             if Path(after)==self.working/partial.MARKER:raise OSError('interrupted marker')
             return replace(before,after)
-        with mock.patch.object(receipts.os,'replace',side_effect=interrupted):
+        with mock.patch.object(recovery.os,'replace',side_effect=interrupted):
             with self.assertRaisesRegex(OSError,'interrupted marker'):self.resolve('file',report,**selection)
         self.assertEqual(self.path.read_bytes(),merged);source.unlink()
         result=self.resolve('file',report,**selection)
@@ -93,11 +98,11 @@ class RecoveryTests(unittest.TestCase):
 
     def test_snapshot_rediscovery_and_clean_interruption_resume_do_not_reuse_stale_candidate(self):
         old_report=self.inspect();self.path.write_bytes(self.case.raw)
-        replace=receipts.os.replace
+        replace=recovery.os.replace
         def interrupted(before,after):
             if Path(after)==self.working/partial.MARKER:raise OSError('marker interrupted')
             return replace(before,after)
-        with mock.patch.object(receipts.os,'replace',side_effect=interrupted):
+        with mock.patch.object(recovery.os,'replace',side_effect=interrupted):
             with self.assertRaises(OSError):self.case.promote()
         fresh=self.inspect();self.assertNotEqual(fresh['candidate_id'],old_report['candidate_id'])
         self.assertTrue(fresh['baseline_active']);self.assertFalse(fresh['workspace_updated'])
@@ -117,10 +122,10 @@ class RecoveryTests(unittest.TestCase):
         # interruption with a fresh fixture to exercise the already-active case.
         self.case.doCleanups();self.case=fixture.PartialRefreshTests();self.case.setUp();self.addCleanup(self.case.doCleanups)
         self.case.received();self.working=self.case.working;self.path=self.working/'Configuration.xml'
-        publish=baseline.publish
+        publish=baseline_publication.publish
         def racing(*args):
             result=publish(*args);self.path.write_bytes(b'late edit after pointer');return result
-        with mock.patch.object(baseline,'publish',side_effect=racing):
+        with mock.patch.object(baseline_publication, 'publish',side_effect=racing):
             with self.assertRaises(refresh.WorkspaceConflict):self.case.promote()
         update=self.case.case.advance
         self.request={key:update[key] for key in ('cache_directory','receipt_id','receipt_sha256','workspace_policy')}

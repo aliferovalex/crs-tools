@@ -10,11 +10,11 @@ import zlib
 import hashlib
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'Сериализация'))
-import cf_container as cf
-import cf_records
-import native_metadata as s
-import resource_limits
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats import cf_container as cf
+from crs_tools.formats import cf_records
+from crs_tools.formats import native_metadata as s
+from crs_tools.runtime import resource_limits
 
 
 class ContainerTests(unittest.TestCase):

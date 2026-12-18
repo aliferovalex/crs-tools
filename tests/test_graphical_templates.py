@@ -14,23 +14,24 @@ import test_object_resources as resource_fixtures
 import test_owned_templates as owned_templates
 import test_partial_resources as partial_fixtures
 import test_predefined_rebinding as predefined_fixtures
-import compiled_graph
-import configuration_commit
-import graphical_template_compile
-import graphical_template_export as graphical
-import cf_records, ibcmd_backend
-import metadata_structure
-import native_collections
-from native_metadata import Parser,metadata_relations,val
-import native_resource_references
-import object_bootstrap
-import packet_builder
-import partial_baseline
-import repository_baseline
-import repository_cache
-import serialization_context
-import xml_namespaces
-from xml_compare import file_equal
+from crs_tools.metadata import compiled_graph
+from crs_tools.build import configuration_commit
+from crs_tools.changes import graphical_template_compile
+from crs_tools.exports import graphical_template_export as graphical
+from crs_tools.formats.native_metadata import splice
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.metadata import metadata_structure
+from crs_tools.formats.native_metadata import Parser,metadata_relations,val
+from crs_tools.metadata import native_resource_references
+from crs_tools.changes import object_bootstrap
+from crs_tools.changes import packet_builder
+from crs_tools.workspace import partial_workspace
+from crs_tools.workspace import repository_baseline
+from crs_tools.cache import repository_cache
+from crs_tools.changes import serialization_context
+from crs_tools.formats import xml_namespaces
+from crs_tools.changes.xml_compare import file_equal
 from test_partial_structure_preparation import packet_objects, source_docs
 
 
@@ -162,7 +163,7 @@ class GraphicalTemplateTests(unittest.TestCase):
         case.life=self.life
         root=val(self.life.case.objects[self.template_id][0][3])
         case.initialize(root)
-        partial_baseline.materialize(dict(cache_directory=str(case.cache.directory),baseline_id=case.basis['baseline_id'],object_ids=[color]))
+        partial_workspace.materialize(dict(cache_directory=str(case.cache.directory),baseline_id=case.basis['baseline_id'],object_ids=[color]))
         definition=case.working/case.coverage['objects'][color]['definition']['path']
         replacement=str(uuid.uuid4())
         definition.write_bytes(definition.read_bytes().replace(color.encode(),replacement.encode(),1))
@@ -267,7 +268,7 @@ class GraphicalTemplateTests(unittest.TestCase):
         case=partial_fixtures.PartialResourceFamilyTests()
         case.life=self.life
         case.initialize(val(self.life.case.objects[old][0][3]))
-        partial_baseline.materialize(dict(cache_directory=str(case.cache.directory),baseline_id=case.basis['baseline_id'],object_ids=[old]))
+        partial_workspace.materialize(dict(cache_directory=str(case.cache.directory),baseline_id=case.basis['baseline_id'],object_ids=[old]))
         files={name:(case.working/name).read_bytes() for name,row in case.coverage['files'].items() if row['owner_ids']==[old]}
         for name,raw in replaced_process_files(self.life,old,files,new).items():(case.working/name).write_bytes(raw)
         self.assertFalse(any((case.working/path).exists() for _,path in consumers.values()))
@@ -411,13 +412,13 @@ class GraphicalTemplateTests(unittest.TestCase):
             case = partial_fixtures.PartialResourceFamilyTests()
             case.life = self.life
             case.initialize(oid)
-            partial_baseline.materialize(dict(cache_directory=str(case.cache.directory),
+            partial_workspace.materialize(dict(cache_directory=str(case.cache.directory),
                 baseline_id=case.basis['baseline_id'],object_ids=[root_id]))
             working, frozen, coverage = case.working, Path(case.basis['baseline_directory']), case.coverage
             source_cf = case.cache.load_state()[1]
             old_versions = repository_cache.versions(cf_records.read_records(source_cf,{'versions'})['versions'])
         else:
-            import object_resources
+            from crs_tools.changes import object_resources
 
             resource = resource_fixtures.ObjectResourceTests()
             resource.life = self.life
@@ -629,7 +630,7 @@ class GraphicalTemplateTests(unittest.TestCase):
             text = original.decode('utf-8-sig')
             shape = Parser(text).documents()[0][4][2][0][9]
             self.assertEqual(shape.value, '0')
-            changed = native_collections.splice(original, text, [(shape.start, shape.end, '13')])
+            changed = splice(original, text, [(shape.start, shape.end, '13')])
             cf, output = compiler.work/'graphical.cf', compiler.work/'xml'
             cf_records.replace_records(baseline, cf, {key: changed}, file_backed=True)
             report = compiler.export_configuration(cf, output, '8.5.1.1529', indexed=True)

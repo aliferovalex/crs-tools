@@ -12,10 +12,12 @@ from unittest import mock
 
 import sys
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
-import cf_records, ibcmd_backend as backend
-import native_metadata as s
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend as backend
+from crs_tools import ibcmd
+from crs_tools.formats import native_metadata as s
 
 
 class BackendTests(unittest.TestCase):
@@ -29,12 +31,46 @@ class BackendTests(unittest.TestCase):
         self.image = {'root': b'root', 'version': b'version', 'versions': b'versions', 'object': b'original'}
         cf_records.write_cf(self.base, self.image)
         self.request = {'compiler': dict(backend='ibcmd', executable=str(self.exe), base_cf=str(self.base))}
-        version_check = mock.patch.object(backend.ibcmd_runtime, 'require', return_value=(0, 7, 0))
+        version_check = mock.patch.object(ibcmd.ibcmd_runtime, 'require', return_value=(0, 7, 0))
         version_check.start()
         self.addCleanup(version_check.stop)
 
     def compiler(self):
         return backend.Compiler(self.request)
+
+    def test_nested_driver_has_its_own_workspace_without_preparation_state(self):
+        self.request['compiler_timeout_seconds'] = 137
+        with ibcmd.Driver(self.request) as parent:
+            with parent.with_base(self.base) as child:
+                self.assertIs(type(child), ibcmd.Driver)
+                self.assertEqual(child.timeout_seconds, 137)
+                self.assertIsNot(child.indexed_roots, parent.indexed_roots)
+                self.assertNotEqual(parent.work, child.work)
+                self.assertTrue(child.work.is_dir())
+            self.assertFalse(child.work.exists())
+            self.assertTrue(parent.work.is_dir())
+        self.assertFalse(parent.work.exists())
+
+    def test_nested_compiler_keeps_tool_and_timeout_but_isolates_state(self):
+        self.request['compiler_timeout_seconds'] = 137
+        other = self.root / 'staged.cfe'
+        other.write_bytes(b'staged')
+        with self.compiler() as parent:
+            parent.native_file_changes['a'] = b'original'
+            with parent.with_base(other) as child:
+                self.assertIs(type(child), backend.Compiler)
+                self.assertEqual(child.base, other.resolve())
+                self.assertEqual(child.executable, parent.executable)
+                self.assertEqual(child.timeout_seconds, 137)
+                self.assertNotEqual(child.work, parent.work)
+                self.assertEqual(child.native_file_changes, {})
+                child.native_file_changes['b'] = b'new'
+            self.assertFalse(child.work.exists())
+            self.assertTrue(parent.work.is_dir())
+            self.assertEqual(parent.base, self.base.resolve())
+            self.assertEqual(parent.native_file_changes, {'a': b'original'})
+            with self.assertRaisesRegex(ValueError, 'Missing ibcmd executable or base CF'):
+                parent.with_base(self.root / 'absent.cfe')
 
     def test_explicit_base_free_compiler_does_not_admit_whole_base_preparation(self):
         options=dict(compiler=dict(backend='ibcmd',executable=str(self.exe)))
@@ -45,12 +81,12 @@ class BackendTests(unittest.TestCase):
     def test_partial_tree_is_rejected_before_full_cf_load_or_any_compiler_call(self):
         directory=self.root/'partial';directory.mkdir();(directory/'.crs-partial.json').write_text('{}')
         with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Do not decode full CF')),\
-             mock.patch.object(backend.subprocess,'run',side_effect=AssertionError('Do not compile/bootstrap')):
+             mock.patch.object(ibcmd.subprocess,'run',side_effect=AssertionError('Do not compile/bootstrap')):
             with self.assertRaisesRegex(ValueError,'Partial XML'):
                 self.compiler().bind_source(dict(directory=str(directory)),{},[],{},None)
 
     def test_diagnostic_verification_override_never_reaches_the_compiler(self):
-        with mock.patch.dict(backend.os.environ,{'IBCMD_RS_LOAD_NO_VERIFY':'1'}),mock.patch.object(backend.subprocess,'run') as run:
+        with mock.patch.dict(backend.os.environ,{'IBCMD_RS_LOAD_NO_VERIFY':'1'}),mock.patch.object(ibcmd.subprocess,'run') as run:
             with self.assertRaisesRegex(ValueError,'diagnostic mode'):
                 self.compiler().execute('cf','load','source','target')
             run.assert_not_called()
@@ -86,7 +122,7 @@ class BackendTests(unittest.TestCase):
                 image['versions']
 
     def test_compiler_accepts_supported_release_without_requiring_exact_build_catalog(self):
-        with mock.patch.object(backend.subprocess,'run',return_value=subprocess.CompletedProcess([],0,b'{"ok":true}',b'')) as run:
+        with mock.patch.object(ibcmd.subprocess,'run',return_value=subprocess.CompletedProcess([],0,b'{"ok":true}',b'')) as run:
             for version,expected in [('8.3.26.1000','8.3.27'),('8.3.27.1936','8.3.27'),
                                      ('8.5.1.1529','8.5.1'),('8.5.4.1878','8.5.4.1878')]:
                 self.compiler().execute('cf','export',self.base,self.root/'xml','--platform',version)
@@ -99,16 +135,16 @@ class BackendTests(unittest.TestCase):
         rejected = subprocess.CompletedProcess([], 2, b'', message.encode())
         success = subprocess.CompletedProcess([], 0, b'{"ok":true}', b'')
         args = ('cf', 'export', self.base, self.root/'xml', '--platform', version)
-        with mock.patch.object(backend.subprocess, 'run', side_effect=[rejected, success]) as run:
+        with mock.patch.object(ibcmd.subprocess, 'run', side_effect=[rejected, success]) as run:
             self.compiler()._execute(*args, preserve_platform=True)
             self.assertEqual([call.args[0][-1] for call in run.call_args_list], [version, '8.3.27'])
-        with mock.patch.object(backend.subprocess, 'run', return_value=success) as run:
+        with mock.patch.object(ibcmd.subprocess, 'run', return_value=success) as run:
             self.compiler()._execute(*args, preserve_platform=True)
             self.assertEqual(run.call_args.args[0][-1], version)
             run.assert_called_once()
 
     def test_compiler_timeout_is_configurable_and_invalid_values_never_launch(self):
-        with mock.patch.object(backend.subprocess,'run',return_value=subprocess.CompletedProcess([],0,b'{"ok":true}',b'')) as run:
+        with mock.patch.object(ibcmd.subprocess,'run',return_value=subprocess.CompletedProcess([],0,b'{"ok":true}',b'')) as run:
             with mock.patch.dict(backend.os.environ,CRS_COMPILER_TIMEOUT_SECONDS='3600'):
                 self.compiler().execute('cf','export','source','target')
             self.assertEqual(run.call_args.kwargs['timeout'],3600)
@@ -119,14 +155,14 @@ class BackendTests(unittest.TestCase):
             run.assert_not_called()
 
     def test_explicit_profile_timeout_does_not_require_process_environment_mutation(self):
-        with mock.patch.object(backend.subprocess,'run',return_value=subprocess.CompletedProcess([],0,b'{"ok":true}',b'')) as run,\
+        with mock.patch.object(ibcmd.subprocess,'run',return_value=subprocess.CompletedProcess([],0,b'{"ok":true}',b'')) as run,\
              mock.patch.dict(backend.os.environ,CRS_COMPILER_TIMEOUT_SECONDS='240'):
             backend.Compiler(dict(self.request,compiler_timeout_seconds=1200)).execute('cf','export','source','target')
             self.assertEqual(run.call_args.kwargs['timeout'],1200)
             self.assertEqual(backend.os.environ['CRS_COMPILER_TIMEOUT_SECONDS'],'240')
 
     def test_large_image_uses_64_bit_offsets_and_preserves_records(self):
-        from cf_container import Container,Container64,detect_format
+        from crs_tools.formats.cf_container import Container,Container64,detect_format
         with self.base.open('rb') as source:
             self.assertIs(type(detect_format(source)),Container)
         with mock.patch.object(cf_records,'FORMAT15_OFFSET_LIMIT',1):
@@ -139,7 +175,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(cf_records.read_cf(self.base),self.image)
 
     def test_format16_compatibility_envelope_has_native_payloads_and_marker(self):
-        from cf_container import Container
+        from crs_tools.formats.cf_container import Container
         import base64
         raw=cf_records.format16_preamble();reader=Container();reader.read(io.BytesIO(raw))
         self.assertEqual(reader.size,0x1359);self.assertEqual(len(reader.files),5)
@@ -149,13 +185,13 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(len(base64.b64decode(s.val(root[2]))),64)
 
     def test_corrupted_format16_envelope_is_rejected_before_use(self):
-        profile=json.loads(Path(backend.__file__).with_name('cf_format16_envelope.json').read_text(encoding='utf-8'))
+        profile=json.loads(Path(cf_records.__file__).with_name('cf_format16_envelope.json').read_text(encoding='utf-8'))
         profile['sha256']='0'*64
-        with mock.patch.object(backend.json,'loads',return_value=profile),self.assertRaisesRegex(ValueError,'compatibility envelope'):
+        with mock.patch.object(ibcmd.json,'loads',return_value=profile),self.assertRaisesRegex(ValueError,'compatibility envelope'):
             cf_records.format16_preamble()
 
     def test_cf_catalog_does_not_retain_all_compressed_payloads(self):
-        from cf_container import detect_format
+        from crs_tools.formats.cf_container import detect_format
         image=dict(self.image,object=backend.os.urandom(128*1024))
         cf_records.write_cf(self.base,image)
         class CountingReader(io.BytesIO):
@@ -179,13 +215,13 @@ class BackendTests(unittest.TestCase):
         self.assertLess(output.largest_write,64*1024)
 
     def test_last_container_is_effective_and_does_not_merge_compatibility_objects(self):
-        from cf_container import Container64
+        from crs_tools.formats.cf_container import Container64
         image = dict(self.image, object=b'active')
         image.pop('object')
         image['active'] = b'new'
         path = self.root / 'dual.cf'
         compatibility = self.base.read_bytes()
-        from cf_container import detect_format
+        from crs_tools.formats.cf_container import detect_format
         with self.base.open('rb') as source:
             first = detect_format(source, 0)
             first.read(source, 0)
@@ -248,7 +284,7 @@ class BackendTests(unittest.TestCase):
 
     def test_external_process_is_argv_and_has_a_bounded_timeout(self):
         result = types.SimpleNamespace(returncode=0, stdout=b'{"ok":true}', stderr=b'')
-        with mock.patch.object(backend.subprocess, 'run', return_value=result) as execute:
+        with mock.patch.object(ibcmd.subprocess, 'run', return_value=result) as execute:
             self.compiler().execute('cf', 'load', 'a path/with spaces')
         args, kwargs = execute.call_args
         self.assertEqual(args[0], [str(self.exe), 'cf', 'load', 'a path/with spaces'])
@@ -542,8 +578,8 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(backend._staged_forms(paths, {}, set(), supplied), ({}, {}, {}, set()))
 
     def test_partial_versions_exclude_deleted_and_require_each_updated_record(self):
-        import partial_structure_compilation as partial
-        import repository_cache
+        from crs_tools.build import partial_structure_compilation as partial
+        from crs_tools.cache import repository_cache
         original, compiled = str(uuid.uuid4()), str(uuid.uuid4())
         before = dict.fromkeys(('keep', 'retire', 'versions', ''), original)
         updates = {'added': b'data'}
@@ -560,7 +596,7 @@ class BackendTests(unittest.TestCase):
             atom for key, value in expected.items() for atom in (s.atom(key, True), s.atom(value))]]))
 
     def test_reassembled_cf_retains_source_versions_and_matches_final_record_inventory(self):
-        import repository_cache
+        from crs_tools.cache import repository_cache
 
         original = '11111111-1111-4111-8111-111111111111'
         compiled = '22222222-2222-4222-8222-222222222222'
@@ -638,21 +674,21 @@ class BackendTests(unittest.TestCase):
     def test_failed_or_invalid_compiler_reports_and_timeouts_are_rejected(self):
         for result in (types.SimpleNamespace(returncode=2, stdout=b'{"ok":false,"errors":[{"message":"unsupported form"}]}'),
                        types.SimpleNamespace(returncode=0, stdout=b'not JSON')):
-            with mock.patch.object(backend.subprocess, 'run', return_value=result), self.assertRaises(ValueError):
+            with mock.patch.object(ibcmd.subprocess, 'run', return_value=result), self.assertRaises(ValueError):
                 self.compiler().execute('cf', 'load')
-        with mock.patch.object(backend.subprocess, 'run', side_effect=subprocess.TimeoutExpired('ibcmd', 240)):
+        with mock.patch.object(ibcmd.subprocess, 'run', side_effect=subprocess.TimeoutExpired('ibcmd', 240)):
             with self.assertRaisesRegex(ValueError, 'timed out'):
                 self.compiler().execute('cf', 'load')
 
     def test_compiler_has_no_per_class_xml_admission_policy(self):
-        with self.compiler() as compiler,mock.patch.object(backend.subprocess,'run') as execute,mock.patch.object(backend.configuration_export,'inventory',return_value=(self.root,{}, {},None)),mock.patch.object(cf_records,'open_compiler_image',side_effect=RuntimeError('admitted')):
+        with self.compiler() as compiler,mock.patch.object(ibcmd.subprocess,'run') as execute,mock.patch.object(backend.configuration_export,'inventory',return_value=(self.root,{}, {},None)),mock.patch.object(cf_records,'open_compiler_image',side_effect=RuntimeError('admitted')):
             with self.assertRaisesRegex(RuntimeError,'admitted'):
                 compiler.bind_source(dict(directory=str(self.root)),dict(new_ids=['new'],removed_ids=[]),[dict(kind='Constant',object_id='new')],{},None)
             execute.assert_not_called()
 
     def test_structured_error_on_stderr_is_reported(self):
         result = types.SimpleNamespace(returncode=2, stdout=b'', stderr=b'{"ok":false,"errors":[{"message":"unsupported Document layout"}]}')
-        with mock.patch.object(backend.subprocess, 'run', return_value=result):
+        with mock.patch.object(ibcmd.subprocess, 'run', return_value=result):
             with self.assertRaisesRegex(backend.CompilationRejected, 'unsupported Document layout') as failed:
                 self.compiler().execute('cf', 'load')
         self.assertEqual(failed.exception.report,json.loads(result.stderr))
@@ -661,7 +697,7 @@ class BackendTests(unittest.TestCase):
         report = dict(command='export', ok=False, errors=[dict(code='entry_export_failed', message='unsupported layout')])
         diagnostics = b'model export: first entry: unsupported layout\r\nmodel export: second entry: unsupported type\n'
         result = types.SimpleNamespace(returncode=2, stdout=b'', stderr=diagnostics + json.dumps(report).encode())
-        with mock.patch.object(backend.subprocess, 'run', return_value=result):
+        with mock.patch.object(ibcmd.subprocess, 'run', return_value=result):
             with self.assertRaises(backend.CompilationRejected) as failed:
                 self.compiler().execute('cf', 'export')
             self.assertEqual(failed.exception.report, report)
@@ -698,7 +734,7 @@ class BackendTests(unittest.TestCase):
         request['compiler'] = dict(request['compiler'], base_cf=str(base))
         for removed in ([], [ROOT]):
             plan = dict(new_ids=[], removed_ids=removed, snapshot_ids=[ROOT])
-            with self.subTest(removed=removed), backend.Compiler(request) as compiler, mock.patch.object(backend.subprocess,'run') as execute:
+            with self.subTest(removed=removed), backend.Compiler(request) as compiler, mock.patch.object(ibcmd.subprocess,'run') as execute:
                 with self.assertRaisesRegex(ValueError,'Stale or foreign.*object'):
                     compiler.bind_source(request, plan, [], objects, ROOT)
                 execute.assert_not_called()

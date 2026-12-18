@@ -4,8 +4,14 @@ from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree as E
 import test_object_lifecycle as fixture
-import compiled_graph,metadata_structure,native_metadata as native,object_commit,packet_builder,configuration_export,metadata_identifiers
-import xml_namespaces
+from crs_tools.metadata import compiled_graph
+from crs_tools.metadata import metadata_structure
+from crs_tools.formats import native_metadata as native
+from crs_tools.build import object_commit
+from crs_tools.changes import packet_builder
+from crs_tools.exports import configuration_export
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats import xml_namespaces
 import test_agent_addressed_sources as agent_fixture
 import test_object_resources as resources
 from test_partial_structure_preparation import packet_objects
@@ -53,7 +59,7 @@ class ObjectGraphLifecycleTests(unittest.TestCase):
             tree.set('xmlns:cfg','http://v8.1c.ru/8.1/data/enterprise/current-config')
             tree.set('xmlns:xs','http://www.w3.org/2001/XMLSchema')
             tree.set('xmlns:xr','http://v8.1c.ru/8.3/xcf/readable')
-            path=life.working/(configuration_export.folder(kind)+'/'+name+'.xml');path.parent.mkdir(parents=True,exist_ok=True)
+            path=life.working/(metadata_structure.folder(kind)+'/'+name+'.xml');path.parent.mkdir(parents=True,exist_ok=True)
             path.write_text(xml_namespaces.render(tree,text,scopes),encoding='utf-8');self.paths[label]=path
         text=root.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(text);children=tree[0].find(q+'ChildObjects')
         for label in self.created:E.SubElement(children,q+self.kinds[label]).text=self.names[label]
@@ -168,7 +174,7 @@ class ObjectGraphLifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'unknown predefined item'):self.prepare()
 
     def test_source_declaration_with_predefined_default_can_be_edited_addressedly(self):
-        import metadata_references
+        from crs_tools.changes import metadata_references
 
         self.predefined_cycle()
         life = self.life
@@ -262,7 +268,7 @@ class ObjectGraphLifecycleTests(unittest.TestCase):
 
     def test_move_catalog_form_to_new_owner_with_explicit_reference_updates(self):
         from test_filter_and_external_source import register
-        import native_object_reader
+        from crs_tools.metadata import native_object_reader
 
         self.create_cycle()
         life = self.life

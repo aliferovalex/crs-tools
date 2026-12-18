@@ -3,9 +3,10 @@ from pathlib import Path
 from unittest import TestCase, mock
 
 from test_commit_executor import ITEM, NEW, PARENT, REPO, USER
-import direct_preparation
-import repository_user_rpc
-import preparation_journal
+from crs_tools.direct import preparation as direct_preparation
+from crs_tools.cache import repository_cache
+from crs_tools.repository import repository_user_rpc
+from crs_tools.changes import preparation_journal
 
 
 class DirectPreparationTests(TestCase):
@@ -27,7 +28,7 @@ class DirectPreparationTests(TestCase):
         state = dict(repository_id=REPO, platform='8.5.1.1529', root_id=PARENT, repository_version=REPO)
         patches = (
             mock.patch.object(preparation_journal, 'process_identity', return_value=self.owner),
-            mock.patch.object(preparation_journal.repository_cache.Cache, 'load', return_value=(state, {}, None)),
+            mock.patch.object(repository_cache.Cache, 'load', return_value=(state, {}, None)),
             mock.patch.object(repository_user_rpc, 'current_user', return_value=(USER, 3)),
         )
         for patch in patches:
@@ -35,11 +36,11 @@ class DirectPreparationTests(TestCase):
             self.addCleanup(patch.stop)
 
     def prepare(self):
-        journal = preparation_journal.run(dict(mode='create', cache_directory=str(self.work), user_id=USER,
+        journal = preparation_journal.run(load_state=repository_cache.preparation_state, request=dict(mode='create', cache_directory=str(self.work), user_id=USER,
                                                snapshot=copy.deepcopy(self.snapshot)))
         import base64
 
-        record = preparation_journal.run(dict(mode='save', directory=journal['directory'],
+        record = preparation_journal.run(load_state=repository_cache.preparation_state, request=dict(mode='save', directory=journal['directory'],
             revision=journal['revision'], snapshot=self.snapshot, packet=base64.b64encode(self.packet.read_bytes()).decode()))
         return dict(mode='preparation-commit', journal=dict(directory=record['directory'], revision=record['revision']),
                     user_id=USER, packet_file=str(self.packet), packet={}, comment='', defer=True, restored=False)
@@ -88,7 +89,7 @@ class DirectPreparationTests(TestCase):
 
     def install_data(self):
         self.snapshot['state'] = 'Подготовка'
-        record = preparation_journal.run(dict(mode='create', cache_directory=str(self.work), user_id=USER,
+        record = preparation_journal.run(load_state=repository_cache.preparation_state, request=dict(mode='create', cache_directory=str(self.work), user_id=USER,
                                               snapshot=self.snapshot))
         self.repo.session.version.return_value = REPO
         self.repo.capture_states.return_value = {

@@ -9,10 +9,10 @@ from test_partial_structure_preparation import packet_objects
 from test_repository_cache import snapshot
 from test_settings_storage import set_property
 from test_web_services import Q, register
-import module_commit
-import native_metadata as native
-import packet_builder
-import xml_namespaces
+from crs_tools.changes import module_commit
+from crs_tools.formats import native_metadata as native
+from crs_tools.changes import packet_builder
+from crs_tools.formats import xml_namespaces
 
 
 GROUP = 'AddressedNavigation'
@@ -192,8 +192,8 @@ class CommonCommandPreparationTests(unittest.TestCase):
         self.assertNotIn(key, life.model.image)
 
     def test_partial_and_addressed_packets_rebind_an_unchanged_common_picture_reference(self):
-        import native_picture
-        import partial_structure
+        from crs_tools.changes import native_picture
+        from crs_tools.changes import partial_structure
 
         model=partial_fixtures.PartialStoredPreparationTests()
         model.setUp()

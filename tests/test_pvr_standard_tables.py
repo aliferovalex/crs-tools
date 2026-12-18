@@ -5,23 +5,25 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import mock
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import calculation_form_export
-import compiled_dependencies as deps
-import compiled_graph as graph
-import compiled_metadata as compiled
-import export_coverage
-import external_dependencies
-import metadata_identifiers
-import native_form_reader as forms
-import native_metadata as s
-import native_predefined_reader as predefined
-import object_resources
-import predefined_rebinding
-import partial_dependencies
-import partial_resource_files
-import xml_compare
-import xml_namespaces
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.exports import calculation_form_export
+from crs_tools.changes import compiled_dependencies as deps
+from crs_tools.metadata import compiled_graph as graph
+from crs_tools.changes import compiled_metadata as compiled
+from crs_tools.exports import export_coverage
+from crs_tools.changes import external_dependencies
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.metadata.forms import native_form_reader as forms
+from crs_tools.formats import native_metadata as s
+from crs_tools.metadata import native_predefined_reader as predefined
+from crs_tools.changes import object_resources
+from crs_tools.changes import predefined_rebinding
+from crs_tools.changes import partial_dependencies
+from crs_tools.changes import partial_resource_files
+from crs_tools.changes import xml_compare
+from crs_tools.formats import xml_namespaces
+from crs_tools.workspace import partial_workspace
+
 
 Q='{http://v8.1c.ru/8.3/MDClasses}'
 F='{http://v8.1c.ru/8.3/xcf/logform}'
@@ -222,7 +224,7 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     def test_removing_plan_checks_final_stream_even_without_a_graph_link(self):
         from test_repository_cache import OLD, ROOT, context, docs, snapshot
-        import repository_cache
+        from crs_tools.cache import repository_cache
 
         for phase in ('cross-linked','leading-cross-linked'):
             case=self.cases[phase];records,image=self.inputs(case)
@@ -322,7 +324,7 @@ class PVRStandardTablesTests(unittest.TestCase):
             predefined.read(s.native_body_bytes([document]), KIND)
 
     def test_projected_xml_resolves_equal_value_uuids_by_plan_and_preserves_order(self):
-        from calculation_predefined_export import restore_xml
+        from crs_tools.exports.calculation_predefined_export import restore_xml
 
         raw=self.cases['linked']['predefined_xml'].encode('utf-8')
         tree=E.fromstring(raw)
@@ -339,9 +341,9 @@ class PVRStandardTablesTests(unittest.TestCase):
         self.assertEqual([link.text for link in leading],[names[second],names[first]])
 
     def linked_source(self, *, managed_form=False, stored_branches=False):
-        import metadata_context
-        import native_collections
-        import repository_cache
+        from crs_tools.repository import metadata_context
+        from crs_tools.metadata import native_collections
+        from crs_tools.cache import repository_cache
         from test_repository_cache import context,docs
 
         case = self.cases['leading-cross-linked']
@@ -393,11 +395,12 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_read_linked_calculation_xml_through_full_and_addressed_export(self):
-        import calculation_predefined_export
-        import cf_records, ibcmd_backend
-        import object_bootstrap
-        import object_xml_changes
-        import repository_cache
+        from crs_tools.exports import calculation_predefined_export
+        from crs_tools.formats import cf_records
+        from crs_tools.build import ibcmd_backend
+        from crs_tools.changes import object_bootstrap
+        from crs_tools.exports import object_xml_changes
+        from crs_tools.cache import repository_cache
         from test_repository_cache import snapshot
 
         origin=self.linked_source()
@@ -456,7 +459,7 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_explicit_empty_file_clears_opaque_linked_calculation_types(self):
-        with mock.patch('calculation_predefined_export.supplement',
+        with mock.patch('crs_tools.exports.calculation_predefined_export.supplement',
                 side_effect=lambda compiler,source,folder,platform,report,**options:report):
             self.prepare_linked_calculation_types(clear=True)
 
@@ -466,7 +469,7 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_addressed_predefined_links_use_a_verified_compiled_resource(self):
-        import cf_records
+        from crs_tools.formats import cf_records
         from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
 
         model=self.linked_source()
@@ -535,11 +538,10 @@ class PVRStandardTablesTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_partial_predefined_links_use_a_verified_compiled_resource(self):
 
-        import cf_records
-        import partial_baseline
-        import partial_preparation
-        import repository_baseline
-        import repository_cache
+        from crs_tools.formats import cf_records
+        from crs_tools.build import partial_preparation
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.cache import repository_cache
         from test_partial_structure_preparation import packet_objects
         from test_repository_cache import snapshot
 
@@ -555,7 +557,7 @@ class PVRStandardTablesTests(unittest.TestCase):
         working=work/'xml'
         basis=repository_baseline.initialize(dict(compiler,generation=generation,allow_partial=True,
                                                    working_directory=str(working)))
-        partial_baseline.materialize(dict(compiler,baseline_id=basis['baseline_id'],object_ids=[model.owner]))
+        partial_workspace.materialize(dict(compiler,baseline_id=basis['baseline_id'],object_ids=[model.owner]))
         target=self.cases['linked']
         (working/model.relative).write_text(target['predefined_xml'],encoding='utf-8')
         _,native_target=self.inputs(target)
@@ -617,8 +619,8 @@ class PVRStandardTablesTests(unittest.TestCase):
         self.assertEqual(repository_baseline.header(cache.directory)['baseline_id'],basis['baseline_id'])
 
     def prepare_partial_resource(self,cache,basis,working,output,current,snapshots,required,**resources):
-        import agent_partial
-        import repository_baseline
+        from crs_tools.agent import partial as agent_partial
+        from crs_tools.workspace import repository_baseline
 
         def read(request):
             ids=set(request['snapshot_ids'])
@@ -639,8 +641,8 @@ class PVRStandardTablesTests(unittest.TestCase):
         return result
 
     def complete_model(self,origin):
-        import repository_baseline
-        import repository_cache
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.cache import repository_cache
         from test_configuration_commit import CompleteStandaloneTests
 
         fixture=TemporaryDirectory()
@@ -659,7 +661,7 @@ class PVRStandardTablesTests(unittest.TestCase):
         return model,generation
 
     def stage_constant(self,model):
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
 
         relative='Constants/CRSAPI_XML851Constant.xml'
         declaration=Path(__file__).with_name('fixtures')/'ibcmd_document/target'/relative
@@ -674,7 +676,7 @@ class PVRStandardTablesTests(unittest.TestCase):
         return target,E.fromstring(declaration.read_bytes())[0].get('uuid')
 
     def replace_declaration_identities(self,path):
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
 
         text=path.read_text(encoding='utf-8-sig')
         tree,scopes=xml_namespaces.parse(text)
@@ -686,8 +688,9 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_complete_predefined_links_use_a_verified_compiled_resource(self):
-        import cf_records, ibcmd_backend
-        import repository_cache
+        from crs_tools.formats import cf_records
+        from crs_tools.build import ibcmd_backend
+        from crs_tools.cache import repository_cache
         from test_agent_mcp import MCPTests,agent_cli,request,start
         from test_partial_structure_preparation import packet_objects
 
@@ -733,8 +736,8 @@ class PVRStandardTablesTests(unittest.TestCase):
         self.addCleanup(harness.doCleanups)
         server,output=harness.server(run)
         with mock.patch.dict(os.environ,{options['password_env']:''}),mock.patch(
-                'repository_connection.RepositorySession',return_value=repository.session),mock.patch(
-                'repository_objects.RepositoryObjects',return_value=repository):
+                'crs_tools.repository.repository_connection.RepositorySession',return_value=repository.session),mock.patch(
+                'crs_tools.repository.repository_objects.RepositoryObjects',return_value=repository):
             start(server)
             server.receive(request('tools/call',2,name='crs_changes_prepare',
                 arguments=dict(profile='fixture',directory=str(model.working),
@@ -769,12 +772,12 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_created_calculation_plan_uses_a_verified_compiled_resource(self):
-        import commit_artifacts
-        import cf_records
-        import metadata_context
-        import native_collections
-        import repository_baseline
-        import repository_cache
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.formats import cf_records
+        from crs_tools.repository import metadata_context
+        from crs_tools.metadata import native_collections
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.cache import repository_cache
         from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
         from test_repository_cache import context,snapshot
 
@@ -848,7 +851,7 @@ class PVRStandardTablesTests(unittest.TestCase):
             verify(packet,packet['review'])
 
         with self.subTest(route='addressed-native-root'):
-            from root_registration_edits import PLAN_FILE
+            from crs_tools.changes.root_registration_edits import PLAN_FILE
 
             registration=harness.case.working/PLAN_FILE
             cls=metadata_identifiers.class_id(KIND)
@@ -904,7 +907,7 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_addressed_calculation_provider_rebinds_unsubmitted_consumer(self):
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
         from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
 
         origin=self.linked_source(managed_form=True)
@@ -965,11 +968,11 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_partial_cf_infers_unmaterialized_calculation_consumer(self):
-        import cf_records
-        import partial_preparation
-        import repository_baseline
-        import repository_cache
-        import xml_namespaces
+        from crs_tools.formats import cf_records
+        from crs_tools.build import partial_preparation
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.cache import repository_cache
+        from crs_tools.formats import xml_namespaces
         from test_partial_structure_preparation import packet_objects
         from test_repository_cache import snapshot
 
@@ -1113,9 +1116,9 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_partial_cf_projects_retained_calculation_item_names(self):
-        import cf_records
-        import partial_preparation
-        import repository_baseline
+        from crs_tools.formats import cf_records
+        from crs_tools.build import partial_preparation
+        from crs_tools.workspace import repository_baseline
         from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
         from test_repository_cache import snapshot
 
@@ -1170,7 +1173,7 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_complete_xml_edit_reuses_native_calculation_links(self):
-        import ibcmd_backend
+        from crs_tools.build import ibcmd_backend
         from test_settings_storage import set_property
 
         origin=self.linked_source(managed_form=True)
@@ -1225,7 +1228,7 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_complete_xml_combines_linked_edit_and_stored_removals(self):
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
         from test_settings_storage import set_property
 
         origin=self.linked_source(managed_form=True,stored_branches=True)
@@ -1270,8 +1273,9 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_complete_xml_combines_linked_edit_and_creation(self):
-        import cf_records, ibcmd_backend
-        import repository_cache
+        from crs_tools.formats import cf_records
+        from crs_tools.build import ibcmd_backend
+        from crs_tools.cache import repository_cache
         from test_settings_storage import set_property
 
         origin=self.linked_source(managed_form=True)
@@ -1328,7 +1332,7 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_complete_xml_combines_creation_removal_and_linked_edit(self):
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
         from test_settings_storage import set_property
 
         origin=self.linked_source(managed_form=True,stored_branches=True)
@@ -1417,8 +1421,9 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_complete_xml_rebinds_retained_rights_and_rejects_stale_stream(self):
-        import cf_records, ibcmd_backend
-        import role_rights_native
+        from crs_tools.formats import cf_records
+        from crs_tools.build import ibcmd_backend
+        from crs_tools.changes import role_rights_native
         from test_partial_structure_preparation import set_default_roles
         from test_settings_storage import set_property
 
@@ -1476,7 +1481,7 @@ class PVRStandardTablesTests(unittest.TestCase):
                          {origin.root,origin.key,process['id'],key,'versions'})
 
     def stage_task_reference_form(self,model,task):
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
 
         form_id=str(uuid.uuid4())
         name='CRSHeldTaskReferenceForm'
@@ -1547,7 +1552,7 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_complete_xml_rebuilds_form_without_rewriting_neighboring_calculation_layout(self):
-        import export_coverage
+        from crs_tools.exports import export_coverage
         from test_partial_form_modules import PartialFormModuleTests,prefixed_form_with_boolean_attribute
         from test_settings_storage import set_property
 
@@ -1595,7 +1600,7 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_complete_xml_edits_module_of_native_calculation_form_without_rebuilding_layout(self):
-        import partial_form_files
+        from crs_tools.changes import partial_form_files
         from test_partial_form_modules import PartialFormModuleTests,prefixed_form_with_boolean_attribute
         from test_settings_storage import set_property
 
@@ -1676,8 +1681,8 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_addressed_form_attribute_keeps_the_native_standard_table_layout(self):
-        import object_commit
-        import retained_form_attributes
+        from crs_tools.build import object_commit
+        from crs_tools.changes import retained_form_attributes
         from test_repository_cache import snapshot
         from test_partial_structure_preparation import packet_objects
 
@@ -1736,11 +1741,10 @@ class PVRStandardTablesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_partial_form_attribute_keeps_layout_and_prepares_one_stream(self):
-        import partial_baseline
-        import partial_preparation
-        import repository_baseline
-        import repository_cache
-        import retained_form_attributes
+        from crs_tools.build import partial_preparation
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.cache import repository_cache
+        from crs_tools.changes import retained_form_attributes
         from test_partial_form_modules import prefixed_form_with_boolean_attribute
         from test_partial_structure_preparation import packet_objects
         from test_repository_cache import snapshot
@@ -1764,7 +1768,7 @@ class PVRStandardTablesTests(unittest.TestCase):
             generation=cache.publish(origin.image,state)['generation']
             basis=repository_baseline.initialize(dict(allow_partial=True,cache_directory=str(cache.directory),
                 generation=generation,executable=executable,working_directory=str(work/'working')))
-            partial_baseline.materialize(dict(cache_directory=str(cache.directory),baseline_id=basis['baseline_id'],object_ids=[oid]))
+            partial_workspace.materialize(dict(cache_directory=str(cache.directory),baseline_id=basis['baseline_id'],object_ids=[oid]))
             working=Path(basis['working_directory'])
             layout=working/name
             source=layout.read_bytes()
@@ -1832,10 +1836,10 @@ class PVRStandardTablesTests(unittest.TestCase):
         self.assertFalse(compiled.retained_form_context(*args,changed))
 
     def prepare_linked_calculation_types(self, *, clear):
-        import partial_baseline
-        import partial_preparation
-        import repository_baseline
-        import repository_cache
+        from crs_tools.exports import partial_baseline
+        from crs_tools.build import partial_preparation
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.cache import repository_cache
         from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
         from test_repository_cache import snapshot
 
@@ -1895,7 +1899,7 @@ class PVRStandardTablesTests(unittest.TestCase):
         coverage = partial_baseline.verify(Path(basis['manifest_file']).parent,basis)
         self.assertEqual(coverage['entries'][key]['status'],'opaque' if clear else 'supported')
         self.assertEqual(coverage['entries'][key]['outputs'],[] if clear else [relative])
-        partial_baseline.materialize(dict(cache_directory=str(cache.directory),baseline_id=basis['baseline_id'],object_ids=[owner]))
+        partial_workspace.materialize(dict(cache_directory=str(cache.directory),baseline_id=basis['baseline_id'],object_ids=[owner]))
         edited = Path(basis['working_directory'])/relative
         edited.parent.mkdir(parents=True,exist_ok=True)
         edited.write_bytes(target)
@@ -1948,7 +1952,7 @@ class PVRStandardTablesTests(unittest.TestCase):
             frozen=Path(temp);declaration=frozen/path
             declaration.parent.mkdir(parents=True);declaration.write_bytes(raw)
             cf=frozen/'original.cf'
-            with mock.patch('cf_records.read_records',return_value={key:image[key]}):
+            with mock.patch('crs_tools.formats.cf_records.read_records',return_value={key:image[key]}):
                 proof,attachment,represented,unavailable=partial_resource_files.prove_sources({},data,frozen,cf,{key},frozen)
                 self.assertIsNone(attachment);self.assertEqual(represented,{})
                 target=next(iter(unavailable))

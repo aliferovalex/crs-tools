@@ -11,14 +11,19 @@ import tempfile
 import unittest
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'Сериализация'))
-import configuration_commit as commit
-import compiled_metadata
-import cf_records, ibcmd_backend
-import metadata_context
-import native_metadata as s
-import serialization_context
-import compiled_image,native_content,metadata_identifiers
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.build import configuration_commit as commit
+from crs_tools.changes import packet_builder
+from crs_tools.changes import compiled_metadata
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.repository import metadata_context
+from crs_tools.runtime import resource_limits
+from crs_tools.formats import native_metadata as s
+from crs_tools.changes import serialization_context
+from crs_tools.changes import compiled_image
+from crs_tools.changes import native_content
+from crs_tools.metadata import metadata_identifiers
 
 
 class ConfigurationCommitTests(unittest.TestCase):
@@ -68,7 +73,7 @@ class ConfigurationCommitTests(unittest.TestCase):
         form_versions = [original.bytes_le + b'\x11\x22\x33\x44', local.bytes_le + b'\x55\x66\x77\x88']
         commit.packets.commit_metadata(kept[str(form)][0], *form_versions)
 
-        graph = commit.final_graph(objects, kept, [str(form)], set())
+        graph = packet_builder.final_graph(objects, kept, [str(form)], set())
         descriptors = {s.val(key): value for key, value in zip(graph[0][1::2], graph[0][2::2])}
         self.assertEqual([base64.b64decode(s.val(value), validate=True) for value in descriptors[str(owner)][9:11]],
                          [original.bytes_le + bytes(4), local.bytes_le + bytes(4)])
@@ -78,7 +83,7 @@ class ConfigurationCommitTests(unittest.TestCase):
 
     def test_projected_standalone_selector_resolves_reused_exchange_plan_name(self):
         from xml.etree import ElementTree as ET
-        import standalone_exchange as exchange
+        from crs_tools.changes import standalone_exchange as exchange
 
         root,first,second=(str(uuid.UUID(int=i)) for i in range(1,4))
         cls=metadata_identifiers.class_id('ExchangePlan')
@@ -179,9 +184,9 @@ class ConfigurationCommitTests(unittest.TestCase):
         path.write_bytes(bytes((raw[0]^1,))+raw[1:])
         with self.assertRaisesRegex(ValueError,'changed after indexing'):
             indexed['Configuration.xml']
-        with export.limits.scope({'export_total_bytes':1}),self.assertRaisesRegex(ValueError,'Oversized'):
+        with resource_limits.scope({'export_total_bytes':1}),self.assertRaisesRegex(ValueError,'Oversized'):
             export.index_files(work)
-        with export.limits.scope({'export_files':1}),self.assertRaisesRegex(ValueError,'export_files'):
+        with resource_limits.scope({'export_files':1}),self.assertRaisesRegex(ValueError,'export_files'):
             export.index_files(work)
 
     def test_changed_directory_fingerprint_rejected_before_compilation(self):
@@ -192,7 +197,7 @@ class ConfigurationCommitTests(unittest.TestCase):
             prepare.assert_not_called()
 
     def test_rename_keeps_uuid_and_updates_committed_name_and_descriptor(self):
-        import commit_artifacts
+        from crs_tools.changes import commit_artifacts
 
         target=Path(self.temp.name)/'renamed';shutil.copytree(self.request['directory'],target)
         old='CRSAPI_TestDocument';new='RenamedDocument'
@@ -226,7 +231,7 @@ class ConfigurationCommitTests(unittest.TestCase):
                 commit_artifacts.validate_packet_metadata(directory,result,directory)
 
     def test_compiler_rebuilt_object_is_included_even_when_its_xml_did_not_change(self):
-        from native_storage_file import write
+        from crs_tools.formats.native_storage_file import write
 
         objects=metadata_context.context_objects(self.request['context'])
         dependent=next(oid for oid,docs in objects.items() if s.val(docs[0][2])==metadata_identifiers.class_id('Catalog'))
@@ -326,7 +331,7 @@ class ConfigurationCommitTests(unittest.TestCase):
 
     def test_external_records_are_checked_in_sequence_and_form_owner_is_bound(self):
         from test_repository_cache import ROOT, CHILD, OLD, docs, snapshot, joined_snapshots
-        import external_data
+        from crs_tools.repository import external_data
 
         keys = [CHILD+'.0', CHILD+'.1']
         streams = {key: key.encode() for key in keys}
@@ -375,8 +380,11 @@ class ConfigurationCommitTests(unittest.TestCase):
         source = Path(self.temp.name) / 'request.json'
         target = Path(self.temp.name) / 'result.json'
         source.write_text(json.dumps(self.request), encoding='utf-8')
-        result = subprocess.run([sys.executable, str(Path(commit.__file__)), str(source), str(target)],
-                                capture_output=True, timeout=30)
+        script = Path(__file__).resolve().parents[1] / 'tools' / 'crs_onescript.py'
+        env = os.environ.copy()
+        env.pop('PYTHONPATH', None)
+        result = subprocess.run([sys.executable, '-B', str(script), 'configuration_commit', str(source), str(target)],
+                                cwd=self.temp.name, env=env, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0)
         report = json.loads(target.read_text(encoding='utf-8'))
         self.assertFalse(report['ok'])
@@ -425,7 +433,7 @@ class StructuralPlanningTests(unittest.TestCase):
         kind = metadata_identifiers.class_id('Catalog')
         kept[root][0][12] = metadata_context.children_row({kind:[left,right]})
         kept[left][0][12] = metadata_context.children_row({kind:[child]})
-        graph = commit.final_graph(objects, kept, [root], set(), [child])
+        graph = packet_builder.final_graph(objects, kept, [root], set(), [child])
         row = graph[6][2]
         self.assertEqual(int(s.val(row[0])), 4)
         self.assertEqual([s.val(value) for value in row[1::2]], [root,left,child,right])
@@ -433,13 +441,14 @@ class StructuralPlanningTests(unittest.TestCase):
             self.assertTrue(all(len(base64.b64decode(s.val(value), validate=True)) == 20 for value in descriptor[9:11]))
         kept[right][0][12] = metadata_context.children_row({kind:[child]})
         with self.assertRaisesRegex(ValueError, 'Cyclic final creation tree'):
-            commit.final_graph(objects, kept, [root], set(), [child])
+            packet_builder.final_graph(objects, kept, [root], set(), [child])
 
 
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
 class CompleteStandaloneTests(unittest.TestCase):
     def setUp(self):
-        import repository_baseline,repository_cache
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.cache import repository_cache
         from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects,source_docs
         from test_repository_cache import context
 
@@ -476,7 +485,8 @@ class CompleteStandaloneTests(unittest.TestCase):
 
     def prepare_and_advance(self,*,use_git=False,original_crcs=None,file_storage=False,direct_cache=False,expected_route=None,
                             form_cf=None,resource_cf=None):
-        import repository_baseline,repository_cache
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.cache import repository_cache
         from test_partial_structure_preparation import packet_objects,source_docs
         from test_repository_cache import context
 
@@ -533,7 +543,7 @@ class CompleteStandaloneTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_complete_inline_command_review_follows_stream_identity(self):
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
 
         path=self.catalog_path
         q=commit.export.Q
@@ -559,7 +569,7 @@ class CompleteStandaloneTests(unittest.TestCase):
                 self.assertEqual([row['action'] for row in dto['externals'] if row['name']==key],[int(edit)])
 
     def test_complete_inline_command_replacement_preserves_path_but_replaces_stream(self):
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
 
         raw=self.catalog_path.read_text(encoding='utf-8-sig')
         tree,scopes=xml_namespaces.parse(raw)
@@ -575,7 +585,7 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertNotIn(old+'.2',self.image)
 
     def test_complete_inline_commands_exchange_names_at_occupied_module_paths(self):
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
 
         path=self.catalog_path
         raw=path.read_text(encoding='utf-8-sig')
@@ -596,8 +606,8 @@ class CompleteStandaloneTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_complete_configuration_name_prefix_is_read_and_written_in_native_slot(self):
-        import native_configuration_reader as reader
-        import root_prefix_projection
+        from crs_tools.metadata import native_configuration_reader as reader
+        from crs_tools.exports import root_prefix_projection
         from test_settings_storage import set_property
 
         config=self.working/'Configuration.xml'
@@ -627,7 +637,7 @@ class CompleteStandaloneTests(unittest.TestCase):
 
     def test_complete_calculation_register_checks_search_and_ignores_explicit_default(self):
         from xml.etree import ElementTree as E
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
         from test_partial_structure_preparation import add_calculation_register
         from test_repository_cache import context
 
@@ -685,11 +695,11 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertEqual(calc.read_bytes(),explicit)
 
     def test_complete_default_roles_bind_order_and_same_name_replacement(self):
-        import compiled_dependencies
-        import compiled_graph
-        import metadata_identifiers
-        import native_configuration_reader
-        import xml_namespaces
+        from crs_tools.changes import compiled_dependencies
+        from crs_tools.metadata import compiled_graph
+        from crs_tools.metadata import metadata_identifiers
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.formats import xml_namespaces
         from test_partial_structure_preparation import set_default_roles
 
         config=self.working/'Configuration.xml'
@@ -765,7 +775,10 @@ class CompleteStandaloneTests(unittest.TestCase):
 
     def test_complete_role_accepts_reverse_export_order_without_losing_restriction(self):
         from xml.etree import ElementTree as E
-        import metadata_structure,role_rights_native,xml_compare,xml_namespaces
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.changes import role_rights_native
+        from crs_tools.changes import xml_compare
+        from crs_tools.formats import xml_namespaces
         from test_partial_structure_preparation import add_calculation_register
         from test_repository_cache import context
 
@@ -822,7 +835,9 @@ class CompleteStandaloneTests(unittest.TestCase):
 
     def complete_rights_rename(self, *, change_condition=False):
         from xml.etree import ElementTree as E
-        import repository_cache, role_rights_native, xml_namespaces
+        from crs_tools.cache import repository_cache
+        from crs_tools.changes import role_rights_native
+        from crs_tools.formats import xml_namespaces
         from test_partial_structure_preparation import add_calculation_register, set_default_roles
 
         configuration = self.working/'Configuration.xml'
@@ -911,7 +926,8 @@ class CompleteStandaloneTests(unittest.TestCase):
 
     def test_addressed_calculation_register_checks_mode_from_snapshots(self):
         from xml.etree import ElementTree as E
-        import object_commit,xml_namespaces
+        from crs_tools.build import object_commit
+        from crs_tools.formats import xml_namespaces
         from test_partial_structure_preparation import add_calculation_register,packet_objects,source_docs
         from test_repository_cache import context,snapshot
 
@@ -997,7 +1013,7 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertIn(b'RenamedAddressedNotes',body)
 
     def test_native_version_baseline_without_dump_info_prepares_and_advances(self):
-        import repository_baseline
+        from crs_tools.workspace import repository_baseline
         from test_repository_cache import context
 
         execute = ibcmd_backend.Compiler.execute
@@ -1049,7 +1065,7 @@ class CompleteStandaloneTests(unittest.TestCase):
             self.assertNotEqual(first['repository_version'],second['repository_version'])
 
     def test_direct_cache_source_removes_form_and_homepage(self):
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
 
         form_id=self.fixture.case.ids['CommonForm']
         form=commit.export.inventory(self.working)[2][form_id]
@@ -1073,7 +1089,7 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertFalse((Path(self.basis['baseline_directory'])/'Ext/HomePageWorkArea.xml').exists())
 
     def test_no_changes_report_does_not_hide_catalog_and_session_module_edits(self):
-        from export_coverage import _module
+        from crs_tools.exports.export_coverage import _module
 
         original=self.catalog_path.read_bytes()
         target=original.replace(b'<Comment/>',b'<Comment>Verified retry</Comment>',1)
@@ -1106,7 +1122,9 @@ class CompleteStandaloneTests(unittest.TestCase):
 
     def test_complete_xml_retains_verified_root_owner_of_changed_catalog(self):
         from xml.etree import ElementTree as E
-        import commit_artifacts,repository_cache,xml_namespaces
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.cache import repository_cache
+        from crs_tools.formats import xml_namespaces
         from test_partial_inline import PartialInlineTests
         from test_repository_cache import context,snapshot
 
@@ -1156,7 +1174,9 @@ class CompleteStandaloneTests(unittest.TestCase):
                 commit_artifacts.verify_contents(s.decode_storage(snapshot(catalog,wrong,sent[catalog][1],streams)),catalog,proof)
 
     def test_complete_rename_updates_descriptor_only_form_with_root_owner(self):
-        import commit_artifacts,repository_cache,standalone_exchange
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.cache import repository_cache
+        from crs_tools.changes import standalone_exchange
         from test_repository_cache import context,snapshot
 
         owner=self.catalog;header=self.objects[owner][0]
@@ -1210,7 +1230,9 @@ class CompleteStandaloneTests(unittest.TestCase):
                 commit_artifacts.verify_contents(s.decode_storage(snapshot(oid,wrong,sent[oid][1],streams)),oid,proof)
 
     def test_complete_document_rename_omits_retained_form_record(self):
-        import commit_artifacts,repository_cache,standalone_exchange
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.cache import repository_cache
+        from crs_tools.changes import standalone_exchange
         from test_repository_cache import context
 
         owner, record = next((oid,row) for oid,row in commit.export.inventory(self.working)[2].items()
@@ -1246,7 +1268,8 @@ class CompleteStandaloneTests(unittest.TestCase):
         commit_artifacts.validate_packet_metadata(packet.parent,dto,packet.parent)
 
     def test_complete_reorders_root_owned_forms_with_retained_streams(self):
-        import repository_cache,xml_namespaces
+        from crs_tools.cache import repository_cache
+        from crs_tools.formats import xml_namespaces
         from test_repository_cache import context
 
         catalog=self.catalog
@@ -1303,7 +1326,8 @@ class CompleteStandaloneTests(unittest.TestCase):
             self.assertEqual(serialization_context.external_versions(header[11]),old_versions[oid])
 
     def test_complete_inserts_and_removes_form_next_to_fixed_repository_positions(self):
-        import repository_cache,xml_namespaces
+        from crs_tools.cache import repository_cache
+        from crs_tools.formats import xml_namespaces
         from test_repository_cache import context
 
         names=('StableFirst','StableSecond','ShiftFirst','ShiftSecond')
@@ -1357,7 +1381,11 @@ class CompleteStandaloneTests(unittest.TestCase):
         for oid in (left,right):self.assertFalse(sent[oid][2])
 
     def test_complete_reorders_forms_without_service_owner(self):
-        import commit_artifacts,external_data,native_object_reader,repository_cache,xml_namespaces
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.repository import external_data
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.cache import repository_cache
+        from crs_tools.formats import xml_namespaces
         from test_repository_cache import context,snapshot
 
         parent=self.catalog
@@ -1436,7 +1464,8 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertEqual({row['id']:row['pos'] for row in dto['requested'] if row['id'] in original},{first:0,second:1})
 
     def test_full_source_container_must_match_current_object_versions(self):
-        import external_data,hashlib
+        from crs_tools.repository import external_data
+        import hashlib
 
         text=self.catalog_path.read_text(encoding='utf-8-sig')
         self.catalog_path.write_text(text.replace('<Comment/>','<Comment>Source version check</Comment>',1),encoding='utf-8')
@@ -1459,8 +1488,9 @@ class CompleteStandaloneTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Version storage/context mismatch.*fields=7'):self.prepare_and_advance()
 
     def test_cached_file_validates_metadata_body_and_stream_before_compilation(self):
-        import external_data,hashlib
-        from native_storage_file import FileStorage
+        from crs_tools.repository import external_data
+        import hashlib
+        from crs_tools.formats.native_storage_file import FileStorage
 
         text=self.catalog_path.read_text(encoding='utf-8-sig')
         self.catalog_path.write_text(text.replace('<Comment/>','<Comment>Cached source check</Comment>',1),encoding='utf-8')
@@ -1607,7 +1637,7 @@ class CompleteStandaloneTests(unittest.TestCase):
     def test_onescript_builds_mixed_group_from_cache_file_without_snapshots(self):
         from test_repository_cache import context
         from test_version_labels import OSCRIPT, ROOT
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
 
         if not OSCRIPT or not Path(OSCRIPT).is_file():
             self.skipTest('OneScript unavailable')
@@ -1718,9 +1748,9 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertEqual(packet[form][2],cf_records.read_records(wrong,{form+'.0'}))
 
     def test_whole_form_binds_constants_set_and_retires_its_native_links(self):
-        import metadata_references
-        import metadata_type_sets
-        import native_form_reader
+        from crs_tools.changes import metadata_references
+        from crs_tools.metadata import metadata_type_sets
+        from crs_tools.metadata.forms import native_form_reader
         from test_repository_cache import context
         from test_form_reference_types import constants_set_form
 
@@ -1766,9 +1796,9 @@ class CompleteStandaloneTests(unittest.TestCase):
                         metadata_references.form_relations(xml,request,self.root,{},target_raw=wrong)
 
     def test_whole_form_retargets_dynamic_list_and_preserves_platform_type_dependencies(self):
-        import form_attribute_types
-        import metadata_type_sets as types
-        import native_form_reader
+        from crs_tools.changes import form_attribute_types
+        from crs_tools.metadata import metadata_type_sets as types
+        from crs_tools.metadata.forms import native_form_reader
         from test_form_reference_types import independent_main_form,platform_form
 
         records=commit.export.inventory(self.working)[2]
@@ -1834,8 +1864,8 @@ class CompleteStandaloneTests(unittest.TestCase):
                         form_attribute_types.dynamic_table_bindings(xml,tampered,index.metadata_path)
 
     def test_whole_form_accepts_revision_three_and_retires_the_old_list_dependency(self):
-        import metadata_type_sets
-        import native_form_reader
+        from crs_tools.metadata import metadata_type_sets
+        from crs_tools.metadata.forms import native_form_reader
         from test_form_reference_types import platform_form
 
         records=commit.export.inventory(self.working)[2]
@@ -1877,8 +1907,8 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertEqual(s.metadata_relations(sent[form_id][0][0][14]),{self.root:1})
 
     def test_settings_composer_main_type_uses_the_compiler_native_stream(self):
-        import form_attribute_types
-        import native_form_reader
+        from crs_tools.changes import form_attribute_types
+        from crs_tools.metadata.forms import native_form_reader
         from test_form_reference_types import settings_composer_form
 
         records=commit.export.inventory(self.working)[2]
@@ -1905,7 +1935,7 @@ class CompleteStandaloneTests(unittest.TestCase):
                 xml.replace(form_attribute_types.DCS_SETTINGS,'urn:other'),None,'CommonForm',raw,{})
 
     def test_document_form_accepts_a_field_through_its_standard_ref(self):
-        import xml_compare
+        from crs_tools.changes import xml_compare
         from test_form_reference_types import platform_form
 
         document=next(row for row in commit.export.inventory(self.working)[2].values() if row['kind']=='Document')
@@ -1939,8 +1969,8 @@ class CompleteStandaloneTests(unittest.TestCase):
 
     def test_document_form_keeps_compiled_short_tabular_header(self):
         from xml.etree import ElementTree as E
-        import native_tabular
-        import xml_namespaces
+        from crs_tools.metadata import native_tabular
+        from crs_tools.formats import xml_namespaces
         from test_form_reference_types import platform_form
         from test_partial_inline import tabular_section
 
@@ -2032,7 +2062,7 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertEqual(s.metadata_relations(self.objects[document_id][0][14])[register_id],0)
 
     def test_document_form_reconciles_a_proven_catalog_ref_path(self):
-        import native_form_reader
+        from crs_tools.metadata.forms import native_form_reader
         from test_partial_structure_preparation import document_tabular_form
 
         records=commit.export.inventory(self.working)[2]
@@ -2077,7 +2107,7 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertEqual(s.metadata_relations(self.objects[owner][0][14])[self.catalog],0)
 
     def test_document_form_proves_tabular_aggregate_bindings(self):
-        import native_form_reader
+        from crs_tools.metadata.forms import native_form_reader
         from test_partial_structure_preparation import document_tabular_form
         from test_tabular_standard import lists
 
@@ -2103,7 +2133,7 @@ class CompleteStandaloneTests(unittest.TestCase):
                     native_form=native_form_reader.interface(s.native_body_bytes([form_tree])))
 
     def test_complete_rebinds_unchanged_form_after_tabular_columns_swap_names(self):
-        import commit_artifacts
+        from crs_tools.changes import commit_artifacts
         from test_partial_structure_preparation import document_tabular_name_swap
         from test_repository_cache import snapshot
 
@@ -2139,7 +2169,7 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertEqual(layout.read_bytes(),original)
 
     def test_document_form_proves_indexed_tabular_paths_and_local_columns(self):
-        import native_form_reader
+        from crs_tools.metadata.forms import native_form_reader
         from test_partial_structure_preparation import document_tabular_form
         from test_tabular_standard import lists
 
@@ -2172,7 +2202,7 @@ class CompleteStandaloneTests(unittest.TestCase):
             commit.compiled_metadata.validate_form_paths(xml,body,'Document',native_form=form_tree)
 
     def test_document_form_checks_common_attribute_membership(self):
-        import native_form_reader
+        from crs_tools.metadata.forms import native_form_reader
         from test_partial_structure_preparation import common_attribute_form
         from test_tabular_standard import lists
 
@@ -2234,7 +2264,7 @@ class CompleteStandaloneTests(unittest.TestCase):
             self.assertEqual(sent[form_id][2][form_id+'.0'],self.image[form_id+'.0'])
 
     def test_any_reference_alias_compiles_and_its_canonical_spelling_creates_no_plan(self):
-        import metadata_type_sets as types
+        from crs_tools.metadata import metadata_type_sets as types
         from test_form_reference_types import platform_form
         from test_repository_cache import context
 
@@ -2256,10 +2286,10 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertEqual(commit.prepare(request)[0]['operations'],[])
 
     def test_whole_form_switches_grouped_reference_sets_and_retires_old_groups(self):
-        import form_attribute_types
-        import metadata_type_references
-        import metadata_type_sets as types
-        import native_form_reader
+        from crs_tools.changes import form_attribute_types
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata import metadata_type_sets as types
+        from crs_tools.metadata.forms import native_form_reader
         from test_form_reference_types import platform_form
         from test_repository_cache import context
 
@@ -2323,9 +2353,9 @@ class CompleteStandaloneTests(unittest.TestCase):
 
     def test_complete_attributes_preserve_workflow_type_and_weak_group(self):
         from xml.etree import ElementTree as E
-        import metadata_type_references
-        import metadata_type_sets
-        import xml_namespaces
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata import metadata_type_sets
+        from crs_tools.formats import xml_namespaces
         from test_partial_inline import PartialInlineTests
 
         alias='cfg:BusinessProcessRoutePointRef'
@@ -2368,7 +2398,8 @@ class CompleteStandaloneTests(unittest.TestCase):
             self.assertNotIn(docflow,s.metadata_relations(docs[0][14]))
 
     def test_complete_xml_clears_help_with_an_explicit_empty_index(self):
-        import object_resources,xml_git
+        from crs_tools.changes import object_resources
+        from crs_tools.workspace import xml_git
         from test_repository_cache import context
 
         records=commit.export.inventory(self.working)[2]
@@ -2421,7 +2452,12 @@ class CompleteStandaloneTests(unittest.TestCase):
         if git_available:self.assertEqual(git.files(self.basis['repository_commit'])[name],empty)
 
     def test_complete_xml_clears_predefined_items_and_keeps_neighbor_modules(self):
-        import native_predefined_reader,object_resources,repository_baseline,repository_cache,xml_namespaces,zlib
+        from crs_tools.metadata import native_predefined_reader
+        from crs_tools.changes import object_resources
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.cache import repository_cache
+        from crs_tools.formats import xml_namespaces
+        import zlib
         from test_repository_cache import context
 
         owner=self.catalog
@@ -2478,7 +2514,8 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertEqual(serialization_context.external_versions(self.objects[owner][0][11]),versions)
 
     def register_root_child(self,kind,name):
-        import metadata_structure,xml_namespaces
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.formats import xml_namespaces
         from xml.etree import ElementTree as E
 
         q=commit.export.Q
@@ -2490,7 +2527,9 @@ class CompleteStandaloneTests(unittest.TestCase):
         root.write_text(xml_namespaces.render(tree,text,scopes),encoding='utf-8')
 
     def test_complete_xml_clears_binary_template_with_metadata_and_then_refills_it(self):
-        import object_resources,xml_git,xml_namespaces
+        from crs_tools.changes import object_resources
+        from crs_tools.workspace import xml_git
+        from crs_tools.formats import xml_namespaces
         from test_repository_cache import context
         from xml.etree import ElementTree as E
 
@@ -2556,8 +2595,8 @@ class CompleteStandaloneTests(unittest.TestCase):
 
     def test_complete_template_type_change_projects_old_files_and_checks_workspace_cleanup(self):
         from xml.etree import ElementTree as E
-        import partial_refresh
-        import repository_baseline
+        from crs_tools.changes import partial_refresh
+        from crs_tools.workspace import repository_baseline
         from test_repository_cache import context
         from test_template_resources import spreadsheet_xml
 
@@ -2649,7 +2688,10 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertFalse(commit.export.plan(current)['operations'])
 
     def test_complete_xml_preserves_empty_aggregate_table_and_allows_later_metadata_change(self):
-        import native_resource_references,object_resources,xml_git,xml_namespaces
+        from crs_tools.metadata import native_resource_references
+        from crs_tools.changes import object_resources
+        from crs_tools.workspace import xml_git
+        from crs_tools.formats import xml_namespaces
         from xml.etree import ElementTree as E
 
         q=commit.export.Q;kind='AccumulationRegister';owner=str(uuid.uuid4());key=owner+'.3'
@@ -2698,7 +2740,11 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertEqual(serialization_context.external_versions(self.objects[owner][0][11])[key],version)
 
     def test_complete_xml_preserves_empty_configuration_and_subsystem_interfaces(self):
-        import compiled_graph,export_coverage,object_resources,xml_git,xml_namespaces
+        from crs_tools.metadata import compiled_graph
+        from crs_tools.exports import export_coverage
+        from crs_tools.changes import object_resources
+        from crs_tools.workspace import xml_git
+        from crs_tools.formats import xml_namespaces
         from test_repository_cache import context
         from xml.etree import ElementTree as E
 
@@ -2771,7 +2817,8 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertEqual({oid:serialization_context.external_versions(self.objects[oid][0][11]) for oid in keys},versions)
 
     def test_complete_xml_deletes_root_owned_form_and_updates_its_catalog(self):
-        import repository_cache,xml_namespaces
+        from crs_tools.cache import repository_cache
+        from crs_tools.formats import xml_namespaces
         from test_repository_cache import context
 
         catalog=self.catalog
@@ -2816,11 +2863,11 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertNotIn(form,dict(metadata_context.children(self.objects[catalog][0])))
 
     def test_whole_standalone_changes_and_preserves_exchange_settings_across_receipts(self):
-        import standalone_exchange
-        import xml_git
-        from native_resource_references import standalone_layout
+        from crs_tools.changes import standalone_exchange
+        from crs_tools.workspace import xml_git
+        from crs_tools.metadata.native_resource_references import standalone_layout
         from xml.etree import ElementTree as E
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
 
         path=self.working/standalone_exchange.PATH
         original=self.image.copy()
@@ -2899,9 +2946,9 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertEqual((Path(self.basis['baseline_directory'])/standalone_exchange.PATH).read_bytes(),updated)
 
     def test_complete_workspace_mixes_versioned_root_and_module_removals(self):
-        import object_resources
-        import partial_baseline
-        from partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes import object_resources
+        from crs_tools.exports import partial_baseline
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
         from test_repository_cache import context
 
         module = self.catalog_path.with_suffix('')/'Ext/ObjectModule.bsl'
@@ -2935,7 +2982,7 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertEqual(plan['root_resource_removals'],{page:remove[page]})
 
         from xml.etree import ElementTree as E
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
 
         root_file=self.working/'Configuration.xml'
         text=root_file.read_text(encoding='utf-8-sig')
@@ -2946,8 +2993,8 @@ class CompleteStandaloneTests(unittest.TestCase):
         version.text='9.4.3'
         root_file.write_text(xml_namespaces.render(tree,text,scopes),encoding='utf-8')
         original=self.image.copy()
-        import partial_refresh
-        import repository_baseline
+        from crs_tools.changes import partial_refresh
+        from crs_tools.workspace import repository_baseline
 
         advance=repository_baseline.advance
         raw=control.read_bytes()
@@ -2975,18 +3022,18 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertFalse(any((directory/path).exists()
             for directory in (frozen,self.working) for path in (*remove,ROOT_RESOURCE_PLAN)))
         if git_available:
-            import xml_git
+            from crs_tools.workspace import xml_git
             git=xml_git.Git(self.basis['git_directory'],self.basis['source_branch'])
             self.assertFalse({*remove,ROOT_RESOURCE_PLAN}&git.files(self.basis['repository_commit']).keys())
         self.assertEqual(commit.prepare(dict(request,context=context(self.objects),
                                              baseline_directory=self.basis['baseline_directory']))[0]['operations'],[])
 
     def test_complete_workspace_can_retire_empty_module_without_exported_bsl(self):
-        import module_commit
-        import partial_baseline
-        import repository_baseline
-        import repository_cache
-        from partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes import module_commit
+        from crs_tools.exports import partial_baseline
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.cache import repository_cache
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
         from test_repository_cache import context
 
         _,source=self.cache.load_state()
@@ -3028,10 +3075,10 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertEqual({key for key,raw in original.items() if self.image.get(key)!=raw},{self.module_key,'versions'})
 
     def test_last_root_module_removal_preserves_full_standalone_and_allows_next_change(self):
-        import repository_baseline
-        from export_snapshot import version_map
-        import standalone_exchange as exchange
-        import xml_git
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.exports.export_snapshot import version_map
+        from crs_tools.changes import standalone_exchange as exchange
+        from crs_tools.workspace import xml_git
 
         raw=(self.working/exchange.PATH).read_bytes()
         original=self.image.copy()
@@ -3091,7 +3138,7 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.assertEqual(promoted.read_bytes(),expected)
 
     def test_unknown_unchanged_native_standalone_layout_stays_byte_identical(self):
-        import standalone_exchange
+        from crs_tools.changes import standalone_exchange
 
         original=self.image[self.key]
         xml=self.catalog_path.read_bytes()
@@ -3104,10 +3151,10 @@ class CompleteStandaloneTests(unittest.TestCase):
     def test_replacement_uuid_rebinds_full_root_registration_and_unchanged_resources(self):
         from xml.etree import ElementTree as ET
 
-        from native_resource_references import home_page,standalone_content
-        import standalone_exchange as exchange
+        from crs_tools.metadata.native_resource_references import home_page,standalone_content
+        from crs_tools.changes import standalone_exchange as exchange
         from test_repository_cache import context
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
 
         old,form=next((oid,row) for oid,row in commit.export.inventory(self.working)[2].items() if row['kind']=='CommonForm')
         standalone=self.working/exchange.PATH
@@ -3157,13 +3204,13 @@ class CompleteStandaloneTests(unittest.TestCase):
             self.prepare_and_advance()
 
     def test_replacement_catalog_rebinds_unchanged_type_and_exchange_plan(self):
-        import commit_artifacts
-        import compiled_graph
-        import metadata_type_references
-        import native_streams
-        from native_resource_references import exchange_plan,standalone_content
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.metadata import compiled_graph
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata import native_streams
+        from crs_tools.metadata.native_resource_references import exchange_plan,standalone_content
         from test_repository_cache import snapshot
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
 
         objects=commit.export.inventory(self.working)[2]
         catalog=objects[self.catalog]
@@ -3219,12 +3266,12 @@ class CompleteStandaloneTests(unittest.TestCase):
                 commit_artifacts.verify_contents(s.decode_storage(snapshot(oid,stale,self.image[oid],resources)),oid,proof)
 
     def test_swapped_catalog_names_rebind_unchanged_typed_body_and_resources(self):
-        import metadata_type_references
-        import native_resource_references as references
-        import native_streams
-        import repository_cache
-        import standalone_exchange
-        import xml_namespaces
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata import native_resource_references as references
+        from crs_tools.metadata import native_streams
+        from crs_tools.cache import repository_cache
+        from crs_tools.changes import standalone_exchange
+        from crs_tools.formats import xml_namespaces
 
         names=('FirstSwapCatalog','SecondSwapCatalog')
         ids=[]
@@ -3308,11 +3355,11 @@ class CompleteStandaloneTests(unittest.TestCase):
     def test_replacement_exchange_plan_rebinds_selector_from_stock_export(self):
         from xml.etree import ElementTree as ET
 
-        import compiled_graph
-        from native_resource_references import standalone_layout
-        import repository_baseline
-        import standalone_exchange as exchange
-        import xml_namespaces
+        from crs_tools.metadata import compiled_graph
+        from crs_tools.metadata.native_resource_references import standalone_layout
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.changes import standalone_exchange as exchange
+        from crs_tools.formats import xml_namespaces
 
         resource=self.working/exchange.PATH
         raw=resource.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)

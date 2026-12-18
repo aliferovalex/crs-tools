@@ -1,10 +1,15 @@
 """Stored rename packets retain UUIDs while moving complete XML ownership."""
 import copy,os,re,shutil,sys,unittest,uuid
 from pathlib import Path
-sys.path.insert(0,str(next((Path(__file__).resolve().parents[1]/'src').glob('*/partial_structure.py')).parent))
-import metadata_context,native_metadata as native,partial_baseline,repository_baseline,repository_cache
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.repository import metadata_context
+from crs_tools.formats import native_metadata as native
+from crs_tools.workspace import partial_workspace
+from crs_tools.exports import partial_baseline
+from crs_tools.workspace import repository_baseline
+from crs_tools.cache import repository_cache
 import test_partial_structure_preparation as fixtures
-import xml_compare
+from crs_tools.changes import xml_compare
 
 
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
@@ -14,7 +19,7 @@ class PartialRenameTests(unittest.TestCase):
         self.case=self.model.case
 
     def materialize(self,ids):
-        partial_baseline.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=ids))
+        partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=ids))
 
     def prepare_without_branches(self, original, compiled, omitted, paths):
         import tempfile
@@ -58,7 +63,7 @@ class PartialRenameTests(unittest.TestCase):
                 path.write_text(path.read_text(encoding='utf-8-sig').replace(old_name,name),encoding='utf-8')
         if parent_definition is None:return old,new
         parent_path=self.case.working/parent_definition['path']
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
         raw=parent_path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw);q='{'+xml_namespaces.MD+'}'
         matches=[node for node in tree[0].find(q+'ChildObjects') if node.tag==q+definition['kind'] and node.text==old_name]
         self.assertEqual(len(matches),1)
@@ -86,8 +91,8 @@ class PartialRenameTests(unittest.TestCase):
         self.assertIn('Catalog.RenamedCatalog',content.read_text(encoding='utf-8-sig'))
 
     def test_registration_rename_preserves_native_root_unless_its_properties_change(self):
-        import cf_records
-        import xml_namespaces
+        from crs_tools.formats import cf_records
+        from crs_tools.formats import xml_namespaces
 
         root = self.case.ids['Configuration']
         self.rename(self.case.ids['Catalog'], 'RootRegistrationRename')
@@ -119,8 +124,8 @@ class PartialRenameTests(unittest.TestCase):
         self.assertFalse(self.model.fixture.compile(True)['has_changes'])
 
     def test_common_form_rename_updates_homepage_only_in_basis(self):
-        import cf_records
-        import native_resource_references
+        from crs_tools.formats import cf_records
+        from crs_tools.metadata import native_resource_references
 
         oid=self.case.ids['CommonForm']
         path='Ext/HomePageWorkArea.xml'
@@ -146,8 +151,8 @@ class PartialRenameTests(unittest.TestCase):
         self.assertFalse(self.model.fixture.compile(True)['has_changes'])
 
     def test_subsystem_rename_updates_main_section_only_in_basis(self):
-        import cf_records
-        import native_resource_references
+        from crs_tools.formats import cf_records
+        from crs_tools.metadata import native_resource_references
 
         oid,*_=self.add_nested_subsystems()
         self.materialize([self.case.ids['Configuration']])
@@ -184,10 +189,10 @@ class PartialRenameTests(unittest.TestCase):
         self.assertFalse(self.model.fixture.compile(True)['has_changes'])
 
     def test_renamed_selectors_in_main_section_only_in_basis(self):
-        import cf_records
-        import native_resource_references
-        import xml_metadata_references
-        import xml_namespaces
+        from crs_tools.formats import cf_records
+        from crs_tools.metadata import native_resource_references
+        from crs_tools.changes import xml_metadata_references
+        from crs_tools.formats import xml_namespaces
         from test_web_services import register
 
         children={
@@ -269,7 +274,7 @@ class PartialRenameTests(unittest.TestCase):
         self.verify_inline_commands_in_frozen_interface(rename_owner=False, owned_interface=True)
 
     def seed_inline_command_interface(self, *, owned_interface, retained_catalog=None, rebind_content=False):
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
 
         owner=self.case.ids['Catalog']
         declaration=self.case.materialize('Catalog')
@@ -319,10 +324,10 @@ class PartialRenameTests(unittest.TestCase):
         return catalog,commands,declaration,edited_owner,edited_path,path
 
     def verify_inline_commands_in_frozen_interface(self, *, rename_owner, owned_interface=False):
-        import cf_records
-        import native_resource_references
-        import xml_metadata_references
-        import xml_namespaces
+        from crs_tools.formats import cf_records
+        from crs_tools.metadata import native_resource_references
+        from crs_tools.changes import xml_metadata_references
+        from crs_tools.formats import xml_namespaces
 
         catalog,commands,declaration,edited_owner,edited_path,path=self.seed_inline_command_interface(
             owned_interface=owned_interface)
@@ -402,11 +407,11 @@ class PartialRenameTests(unittest.TestCase):
     def verify_frozen_interface_for_catalog_replacement(self, *, owned_interface, hide_owner=False, rebind_content=False):
         from contextlib import nullcontext
         from xml.etree import ElementTree as ET
-        import native_object_reader
-        import native_resource_references
-        import standalone_exchange
-        import xml_metadata_references
-        import xml_namespaces
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.metadata import native_resource_references
+        from crs_tools.changes import standalone_exchange
+        from crs_tools.changes import xml_metadata_references
+        from crs_tools.formats import xml_namespaces
 
         retained=set()
         retained_catalog='RetainedInterfaceCatalog' if hide_owner else None
@@ -515,8 +520,8 @@ class PartialRenameTests(unittest.TestCase):
         self.verify_rename_with_catalog_replacement(dynamic_list=True)
 
     def verify_rename_with_catalog_replacement(self, *, dynamic_list):
-        import metadata_type_sets
-        import native_form_reader
+        from crs_tools.metadata import metadata_type_sets
+        from crs_tools.metadata.forms import native_form_reader
         from test_form_reference_types import platform_form
 
         name = 'ReplacementTargetForRenamedForm'
@@ -580,7 +585,7 @@ class PartialRenameTests(unittest.TestCase):
             staged[target]=raw
         for path,raw in staged.items():
             file=self.case.working/path;self.assertIn(self.case.working.resolve(),file.resolve().parents);file.parent.mkdir(parents=True,exist_ok=True);file.write_bytes(raw)
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
         root=self.case.working/'Configuration.xml'
         if not root.is_file():return
         raw=root.read_text(encoding='utf-8-sig')
@@ -598,12 +603,13 @@ class PartialRenameTests(unittest.TestCase):
 
     def test_swapped_names_rebind_only_submitted_whole_consumers(self):
         import json
-        import cf_records, ibcmd_backend
-        import metadata_type_references
-        import native_resource_references
-        import native_streams
-        import partial_preparation
-        import xml_namespaces
+        from crs_tools.formats import cf_records
+        from crs_tools.build import ibcmd_backend
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata import native_resource_references
+        from crs_tools.metadata import native_streams
+        from crs_tools.build import partial_preparation
+        from crs_tools.formats import xml_namespaces
 
         first,_=self.model.fixture.clone('Catalog','FirstSwapCatalog')
         second,_=self.model.fixture.clone('Catalog','SecondSwapCatalog')
@@ -673,10 +679,10 @@ class PartialRenameTests(unittest.TestCase):
 
     def test_opaque_root_rebinds_whole_resources_after_form_name_swap(self):
         import json
-        import partial_preparation
-        import standalone_exchange
-        import xml_namespaces
-        from native_resource_references import home_page,home_page_values,standalone_content
+        from crs_tools.build import partial_preparation
+        from crs_tools.changes import standalone_exchange
+        from crs_tools.formats import xml_namespaces
+        from crs_tools.metadata.native_resource_references import home_page,home_page_values,standalone_content
         from xml.etree import ElementTree as ET
 
         root=self.case.ids['Configuration']
@@ -739,7 +745,7 @@ class PartialRenameTests(unittest.TestCase):
             self.assertFalse(self.model.fixture.compile(True)['has_changes'])
 
     def test_catalog_with_owned_form_relocates_descendant_paths_and_protocol_descriptors(self):
-        import cf_records
+        from crs_tools.formats import cf_records
 
         oid,form,_=self.model.add_catalog_with_form();dto,compiled=self.model.prepare();self.model.advance(dto,compiled)
         before=metadata_context.context_objects(self.case.data['context']);old,new=self.rename(oid,'RenamedOwner')
@@ -999,7 +1005,7 @@ class PartialRenameTests(unittest.TestCase):
 
         if platform is None:
             import json
-            import partial_structure_preparation
+            from crs_tools.build import partial_structure_preparation
 
             dto, compiled = self.prepare_without_branches(dto, compiled, [form], [renamed.with_suffix('')])
             review_path = Path(compiled['review_file'])
@@ -1040,7 +1046,7 @@ class PartialRenameTests(unittest.TestCase):
             request=self.model.request(compiled)
             request['snapshots']={**request['snapshots'],
                 form:snapshot(form,saved,before[form],{key:before[key] for key in keys-{form}})}
-            import partial_preparation
+            from crs_tools.build import partial_preparation
             with self.assertRaisesRegex(ValueError,'Unrecognized source descriptor prefix'):
                 partial_preparation.prepare(request)
             self.model.advance(dto,compiled)
@@ -1110,7 +1116,7 @@ class PartialRenameTests(unittest.TestCase):
         self.verify_carried_form_rebinding(opaque_root=True)
 
     def verify_carried_form_rebinding(self, *, opaque_root):
-        import partial_form_files
+        from crs_tools.changes import partial_form_files
         from test_form_reference_types import platform_form
 
         owner, form, definition = self.model.add_catalog_with_form()
@@ -1141,7 +1147,7 @@ class PartialRenameTests(unittest.TestCase):
             self.rename(owner, 'RenamedSparseOwner')
             replacement, _ = self.model.fixture.clone('Catalog', name, register=False)
             if opaque_root:
-                import root_registration_edits as registrations
+                from crs_tools.changes import root_registration_edits as registrations
 
                 state, source = self.case.cache.load_state()
                 catalogs = registrations.template(self.case.coverage,source,state['platform'])['collections']['Catalog']
@@ -1188,8 +1194,8 @@ class PartialRenameTests(unittest.TestCase):
         self.verify_carried_form_edit(existing_module=True, change_links=True)
 
     def verify_carried_form_edit(self, *, existing_module, change_links=False):
-        import partial_form_files
-        import xml_namespaces
+        from crs_tools.changes import partial_form_files
+        from crs_tools.formats import xml_namespaces
         from test_form_reference_types import platform_form
 
         owner, form, definition = self.model.add_catalog_with_form()
@@ -1274,8 +1280,8 @@ class PartialRenameTests(unittest.TestCase):
         from xml.etree import ElementTree as ET
         from test_business_process_flowchart import flowchart_xml
         from test_template_resources import appearance_xml, schema_xml, spreadsheet_xml
-        import cf_records
-        import xml_namespaces
+        from crs_tools.formats import cf_records
+        from crs_tools.formats import xml_namespaces
 
         owner = self.case.ids['Catalog']
         declaration = self.case.materialize('Catalog')
@@ -1448,7 +1454,7 @@ class PartialRenameTests(unittest.TestCase):
         self.verify_carried_form_help(hide_layout=True)
 
     def verify_carried_form_help(self, *, hide_layout):
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
 
         owner, form, _ = self.model.add_catalog_with_form()
         self.model.advance(*self.model.prepare())
@@ -1576,7 +1582,10 @@ class PartialRenameTests(unittest.TestCase):
     def add_nested_subsystems(self):
         import json
         from xml.etree import ElementTree as E
-        import configuration_export as export,metadata_structure,partial_structure,xml_namespaces
+        from crs_tools.exports import configuration_export as export
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.changes.native_owner_paths import stored_path
+        from crs_tools.formats import xml_namespaces
 
         capture=json.loads((Path(__file__).parent/'fixtures/compiled_subsystems.json').read_text(encoding='utf-8'))
         children={row['parent_id']:row for row in capture['objects']}
@@ -1584,7 +1593,7 @@ class PartialRenameTests(unittest.TestCase):
         name=children[parent]['name']
         while parent in children:
             row=children[parent]
-            path=partial_structure.stored_path(kind,path,'Subsystem',row['name'])
+            path=stored_path(kind,path,'Subsystem',row['name'])
             destination=self.case.working/path
             destination.parent.mkdir(parents=True,exist_ok=True)
             destination.write_text(row['xml'],encoding='utf-8')
@@ -1602,7 +1611,7 @@ class PartialRenameTests(unittest.TestCase):
         return ids
 
     def test_native_only_nested_subsystem_rebinds_content_without_an_interface(self):
-        import native_object_reader
+        from crs_tools.metadata import native_object_reader
 
         top,middle,leaf=self.add_nested_subsystems()
         catalog=self.case.ids['Catalog']
@@ -1641,7 +1650,7 @@ class PartialRenameTests(unittest.TestCase):
             self.assertFalse(self.model.fixture.compile(True)['has_changes'])
 
     def test_help_creation_below_multiple_native_only_subsystems(self):
-        import xml_compare
+        from crs_tools.changes import xml_compare
 
         top,middle,leaf=self.add_nested_subsystems()
         definition=self.case.coverage['objects'][leaf]['definition']['path']
@@ -1665,7 +1674,7 @@ class PartialRenameTests(unittest.TestCase):
             self.assertIn(primary.relative_to(self.case.working).as_posix(),self.case.coverage['entries'][leaf+'.0']['outputs'])
 
     def test_subsystem_content_compiles_below_a_native_only_ancestor(self):
-        import partial_preparation
+        from crs_tools.build import partial_preparation
         from test_repository_cache import context
 
         top,middle,leaf=self.add_nested_subsystems()
@@ -1734,7 +1743,7 @@ class PartialRenameTests(unittest.TestCase):
         self.check_subsystem_content_and_ancestor_rename(hide_catalog=True)
 
     def check_subsystem_content_and_ancestor_rename(self,*,hide_catalog=False):
-        import partial_preparation
+        from crs_tools.build import partial_preparation
         from test_repository_cache import context
 
         top,middle,leaf=self.add_nested_subsystems()
@@ -1793,7 +1802,8 @@ class PartialRenameTests(unittest.TestCase):
 
     def verify_agent_content_packet(self,dto,compiled,required,absent=(),streams=(),*,output_name='agent-branch-content'):
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
-        import agent_partial,commit_artifacts
+        from crs_tools.agent import partial as agent_partial
+        from crs_tools.changes import commit_artifacts
 
         output=self.case.work/output_name
         output.mkdir()
@@ -1943,7 +1953,11 @@ class PartialRenameTests(unittest.TestCase):
     def check_addressed_replacement_rebinds_unchanged_declaration_consumers(self,*,nested):
         import json
         from xml.etree import ElementTree as E
-        import metadata_structure,metadata_type_references,native_object_reader,root_registration_edits,xml_namespaces,xml_qnames
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.changes import root_registration_edits
+        from crs_tools.formats import xml_namespaces, xml_qnames
 
         root=self.case.ids['Configuration']
         if nested:
@@ -2037,7 +2051,9 @@ class PartialRenameTests(unittest.TestCase):
         self.assertEqual({path:path.read_bytes() for path in frozen},frozen)
 
     def test_removing_reference_type_ignores_changed_object_with_same_name_and_other_class(self):
-        import metadata_type_references, partial_preparation, xml_namespaces
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.build import partial_preparation
+        from crs_tools.formats import xml_namespaces
 
         constant=next(oid for oid,row in self.case.coverage['objects'].items()
                       if (row['definition'] or {}).get('kind')=='Constant')
@@ -2099,7 +2115,10 @@ class PartialRenameTests(unittest.TestCase):
 
     def test_frozen_declaration_keeps_its_reference_type_when_catalog_is_replaced(self):
         import json
-        import metadata_type_references,partial_preparation,root_registration_edits,xml_namespaces
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.build import partial_preparation
+        from crs_tools.changes import root_registration_edits
+        from crs_tools.formats import xml_namespaces
 
         constant=next(oid for oid,row in self.case.coverage['objects'].items()
                       if (row['definition'] or {}).get('kind')=='Constant')
@@ -2195,10 +2214,10 @@ class PartialRenameTests(unittest.TestCase):
 
     def test_frozen_managed_form_keeps_its_reference_type_when_catalog_is_replaced(self):
         import json
-        import metadata_type_references
-        import native_form_reader
-        import partial_preparation
-        import xml_namespaces
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.build import partial_preparation
+        from crs_tools.formats import xml_namespaces
 
         form=self.case.ids['CommonForm']
         parent=self.case.ids['Catalog']
@@ -2281,8 +2300,8 @@ class PartialRenameTests(unittest.TestCase):
 
     def add_named_role_reference(self,name,reference,right,value=True):
         from xml.etree import ElementTree as E
-        import metadata_structure
-        import xml_namespaces
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.formats import xml_namespaces
 
         role=str(uuid.uuid4())
         role_definition=self.case.working/f'Roles/{name}.xml'
@@ -2310,8 +2329,8 @@ class PartialRenameTests(unittest.TestCase):
         return role,rights
 
     def test_role_rights_use_native_catalog_form_and_subsystem_context(self):
-        import cf_records
-        import role_rights_native
+        from crs_tools.formats import cf_records
+        from crs_tools.changes import role_rights_native
 
         top,middle,leaf=self.add_nested_subsystems()
         subsystem_reference='.'.join('Subsystem.'+self.case.coverage['objects'][oid]['definition']['name']
@@ -2393,8 +2412,8 @@ class PartialRenameTests(unittest.TestCase):
         self.verify_frozen_exchange_and_role_rebind(hide_member=True)
 
     def test_create_exchange_plan_with_hidden_document(self):
-        from native_resource_references import exchange_plan_modes
-        import partial_exchange_content
+        from crs_tools.metadata.native_resource_references import exchange_plan_modes
+        from crs_tools.changes import partial_exchange_content
 
         member=next(oid for oid,row in self.case.coverage['objects'].items()
                     if row['definition'] and row['definition']['kind']=='Document'
@@ -2420,8 +2439,8 @@ class PartialRenameTests(unittest.TestCase):
             for oid in participants:self.assertIsNone(self.case.coverage['objects'][oid]['definition'])
 
     def test_move_exchange_plan_files_with_hidden_document(self):
-        from native_resource_references import exchange_plan_modes
-        import partial_exchange_content
+        from crs_tools.metadata.native_resource_references import exchange_plan_modes
+        from crs_tools.changes import partial_exchange_content
 
         definitions={row['definition']['kind']:oid for oid,row in self.case.coverage['objects'].items()
                      if row['definition'] and (row['definition']['kind']=='ExchangePlan'
@@ -2450,10 +2469,10 @@ class PartialRenameTests(unittest.TestCase):
 
     def verify_frozen_exchange_and_role_rebind(self, *, hide_exchange=False, hide_member=False):
         from contextlib import nullcontext
-        from external_dependencies import direct_resource_references
+        from crs_tools.changes.external_dependencies import direct_resource_references
         import json
-        import native_streams
-        import partial_preparation
+        from crs_tools.metadata import native_streams
+        from crs_tools.build import partial_preparation
 
         exchange=next(oid for oid,row in self.case.coverage['objects'].items()
                       if (row['definition'] or {}).get('kind')=='ExchangePlan')
@@ -2551,7 +2570,7 @@ class PartialRenameTests(unittest.TestCase):
         self.assertEqual({name:(baseline/name).read_bytes() for name in frozen},frozen)
         self.assertFalse(self.model.fixture.compile(True)['has_changes'])
         if hidden:
-            from native_resource_references import exchange_plan_modes
+            from crs_tools.metadata.native_resource_references import exchange_plan_modes
 
             member_name=br'Document\.CRSAPI_TestDocument' if hide_member else br'Catalog\.ExchangeTarget'
             changed,count=re.subn(
@@ -2607,7 +2626,9 @@ class PartialRenameTests(unittest.TestCase):
     def test_role_rights_use_native_catalog_members_without_catalog_xml(self):
         import base64,json,zlib
         from xml.etree import ElementTree as E
-        import cf_records,role_rights_native,xml_namespaces
+        from crs_tools.formats import cf_records
+        from crs_tools.changes import role_rights_native
+        from crs_tools.formats import xml_namespaces
 
         catalog=self.case.ids['Catalog']
         self.materialize([catalog])
@@ -2705,7 +2726,9 @@ class PartialRenameTests(unittest.TestCase):
     def test_role_rights_use_native_document_without_document_xml(self):
         import base64,json,zlib
         from xml.etree import ElementTree as E
-        import cf_records,role_rights_native,xml_namespaces
+        from crs_tools.formats import cf_records
+        from crs_tools.changes import role_rights_native
+        from crs_tools.formats import xml_namespaces
         from test_partial_inline import tabular_section
 
         document,definition=next((oid,row['definition']) for oid,row in self.case.coverage['objects'].items()
@@ -2774,7 +2797,7 @@ class PartialRenameTests(unittest.TestCase):
 
     def test_information_register_create_change_field_type_rename_and_remove(self):
         from xml.etree import ElementTree as ET
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
 
         configuration=self.case.ids['Configuration']
         self.materialize([configuration])
@@ -2830,7 +2853,8 @@ class PartialRenameTests(unittest.TestCase):
 
     def test_information_register_resource_changes_type_with_matching_role_rights(self):
         from xml.etree import ElementTree as E
-        import metadata_type_references, role_rights_native, xml_namespaces, xml_type_text
+        from crs_tools.changes import metadata_type_references, role_rights_native
+        from crs_tools.formats import xml_namespaces, xml_type_text
 
         self.materialize([self.case.ids['Configuration']])
         register,name,path=fixtures.add_information_register(self.case.working/'Configuration.xml')
@@ -2918,11 +2942,11 @@ class PartialRenameTests(unittest.TestCase):
 
     def check_partial_role_rename(self, *, edit=False, rename_owner=False, conflict=False, opaque=False):
         from contextlib import nullcontext
-        import cf_records
-        import partial_preparation
-        import partial_refresh
-        import role_rights_native
-        import xml_namespaces
+        from crs_tools.formats import cf_records
+        from crs_tools.build import partial_preparation
+        from crs_tools.changes import partial_refresh
+        from crs_tools.changes import role_rights_native
+        from crs_tools.formats import xml_namespaces
 
         self.materialize([self.case.ids['Configuration']])
         config = self.case.working/'Configuration.xml'
@@ -3012,7 +3036,7 @@ class PartialRenameTests(unittest.TestCase):
                              repository_cache.versions(before['versions'])[stream])
         if conflict:
             import base64
-            import workspace_recovery
+            from crs_tools.workspace import workspace_recovery
 
             newer = submitted+b'<!-- later edit -->'
             rights.write_bytes(newer)
@@ -3061,7 +3085,9 @@ class PartialRenameTests(unittest.TestCase):
 
     def test_role_rights_use_native_information_register_fields(self):
         from xml.etree import ElementTree as E
-        import cf_records,role_rights_native,xml_namespaces
+        from crs_tools.formats import cf_records
+        from crs_tools.changes import role_rights_native
+        from crs_tools.formats import xml_namespaces
 
         self.materialize([self.case.ids['Configuration']])
         register,name,path=fixtures.add_information_register(self.case.working/'Configuration.xml')
@@ -3139,7 +3165,10 @@ class PartialRenameTests(unittest.TestCase):
 
     def test_role_rights_use_native_accumulation_register_fields(self):
         from xml.etree import ElementTree as E
-        import cf_records,metadata_structure,role_rights_native,xml_namespaces
+        from crs_tools.formats import cf_records
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.changes import role_rights_native
+        from crs_tools.formats import xml_namespaces
 
         self.materialize([self.case.ids['Configuration']])
         fixture=Path(__file__).parent/'fixtures/ibcmd_indexes/AccumulationRegisterAggregatesOwner.xml'
@@ -3209,7 +3238,12 @@ class PartialRenameTests(unittest.TestCase):
 
     def test_role_rights_use_native_accounting_register_and_chart_context(self):
         from xml.etree import ElementTree as E
-        import compiled_graph,cf_records,metadata_structure,native_object_profiles,role_rights_native,xml_namespaces
+        from crs_tools.metadata import compiled_graph
+        from crs_tools.formats import cf_records
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.metadata import native_object_profiles
+        from crs_tools.changes import role_rights_native
+        from crs_tools.formats import xml_namespaces
         from test_account_standard_table import AccountStandardTableTests
 
         self.materialize([self.case.ids['Configuration']])
@@ -3314,8 +3348,11 @@ class PartialRenameTests(unittest.TestCase):
     def test_role_rights_use_native_calculation_register_and_plan(self):
         from unittest.mock import patch
         from xml.etree import ElementTree as E
-        import calculation_register_search,cf_records, ibcmd_backend
-        import role_rights_native,xml_namespaces
+        from crs_tools.changes import calculation_register_search
+        from crs_tools.formats import cf_records
+        from crs_tools.build import ibcmd_backend
+        from crs_tools.changes import role_rights_native
+        from crs_tools.formats import xml_namespaces
 
         self.materialize([self.case.ids['Configuration']])
         register,plan,register_path=fixtures.add_calculation_register(self.case.working/'Configuration.xml')
@@ -3471,8 +3508,8 @@ class PartialRenameTests(unittest.TestCase):
         import base64,json,zlib
         from contextlib import nullcontext
         from xml.etree import ElementTree as E
-        import role_rights_native
-        import xml_namespaces
+        from crs_tools.changes import role_rights_native
+        from crs_tools.formats import xml_namespaces
 
         catalog=self.case.ids['Catalog']
         self.materialize([catalog])
@@ -3586,7 +3623,9 @@ class PartialRenameTests(unittest.TestCase):
         self.assertFalse(self.model.fixture.compile(True)['has_changes'])
 
     def test_frozen_form_rebinds_generated_type_of_replaced_tabular_section(self):
-        import metadata_type_references,native_form_reader,xml_namespaces
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.formats import xml_namespaces
         from test_partial_inline import tabular_section
 
         catalog=self.case.ids['Catalog']
@@ -3647,9 +3686,9 @@ class PartialRenameTests(unittest.TestCase):
         self.assertFalse(self.model.fixture.compile(True)['has_changes'])
 
     def test_frozen_home_page_keeps_its_form_when_common_form_is_replaced(self):
-        import native_resource_references
-        import partial_resource_files
-        import root_registration_edits
+        from crs_tools.metadata import native_resource_references
+        from crs_tools.changes import partial_resource_files
+        from crs_tools.changes import root_registration_edits
 
         root=self.case.ids['Configuration']
         form=self.case.ids['CommonForm']
@@ -3714,7 +3753,7 @@ class PartialRenameTests(unittest.TestCase):
 
     def test_stationary_subsystem_keeps_its_content_when_catalog_uuid_changes(self):
         import json
-        import partial_preparation
+        from crs_tools.build import partial_preparation
 
         top,middle,leaf=self.add_nested_subsystems()
         with self.model.hide_from_export({middle}):
@@ -3803,7 +3842,8 @@ class PartialRenameTests(unittest.TestCase):
 
     def test_rename_relocates_verified_declaration_below_an_opaque_intermediate_owner(self):
         from unittest import mock
-        import cf_records,partial_compilation
+        from crs_tools.formats import cf_records
+        from crs_tools.build import partial_records
 
         top,middle,leaf=self.add_nested_subsystems()
         with self.model.hide_from_export({middle}):
@@ -3841,7 +3881,7 @@ class PartialRenameTests(unittest.TestCase):
             plan=self.model.fixture.compile(True)
             self.assertEqual(plan['branch_edits'],{leaf:moved})
             self.assertIn(dict(name=leaf,path=moved,owner_id=leaf,option='--metadata-xml'),plan['routed_records'])
-            compile_records=partial_compilation.compile_records
+            compile_records=partial_records.compile_records
 
             def alter_an_unselected_record(compiler,source,output,*args,**kwargs):
                 compile_records(compiler,source,output,*args,**kwargs)
@@ -3852,7 +3892,7 @@ class PartialRenameTests(unittest.TestCase):
                 cf_records.replace_records(output,candidate,{middle:changed},expected_source=image)
                 candidate.replace(output)
 
-            with mock.patch.object(partial_compilation,'compile_records',alter_an_unselected_record):
+            with mock.patch.object(partial_records,'compile_records',alter_an_unselected_record):
                 with self.assertRaisesRegex(ValueError,'Overlay changed records outside the relocated declarations'):
                     self.model.prepare()
             source=metadata_context.context_objects(self.case.data['context'])
@@ -3915,7 +3955,7 @@ class PartialRenameTests(unittest.TestCase):
                 self.assertIn(name,native.val(header[15]))
                 self.assertEqual((native.val(header[3]),native.val(header[4])),(parent,root))
                 self.assertEqual(int(native.val(header[10])),positions[oid])
-            import partial_preparation
+            from crs_tools.build import partial_preparation
             bad=copy.deepcopy(objects[form]);bad[0][4]=native.atom(str(uuid.uuid4()))
             bad[0][10]=native.atom(0)  # The only form stays first in its native collection.
             request=self.model.request(compiled)
@@ -3960,7 +4000,7 @@ class PartialRenameTests(unittest.TestCase):
             self.assertIsNone(self.case.coverage['objects'][root]['definition'])
             self.assertFalse(self.model.fixture.compile(True)['has_changes'])
 
-            import root_registration_edits
+            from crs_tools.changes import root_registration_edits
             original_root=self.case.image[root]
             _,current_cf=self.case.cache.load_state()
             template=root_registration_edits.template(self.case.coverage,current_cf,self.case.data['platform'])
@@ -3996,7 +4036,8 @@ class PartialRenameTests(unittest.TestCase):
         self.assertFalse(self.model.fixture.compile(True)['has_changes'])
 
     def test_readback_must_confirm_new_name_and_descriptor_even_with_matching_body(self):
-        import commit_artifacts,cf_records
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.formats import cf_records
         from test_repository_cache import snapshot
         oid=self.case.ids['Catalog'];original=metadata_context.context_objects(self.case.data['context'])[oid]
         self.rename(oid,'RenamedCatalog');dto,compiled=self.model.prepare();sent=self.model.verify_packet(dto,compiled)
@@ -4009,7 +4050,7 @@ class PartialRenameTests(unittest.TestCase):
                 commit_artifacts.verify_contents(native.decode_storage(snapshot(oid,wrong,body,streams)),oid,proof)
 
     def test_late_edit_of_an_obsolete_path_is_not_deleted_by_rename_promotion(self):
-        import partial_refresh
+        from crs_tools.changes import partial_refresh
         oid=self.case.ids['Catalog'];old,new=self.rename(oid,'RenamedCatalog',keep_old=True)
         dto,compiled=self.model.prepare();later=old.read_bytes()+b'\n<!-- later source edit -->\n';old.write_bytes(later)
         with self.assertRaises(partial_refresh.WorkspaceConflict):self.model.advance(dto,compiled)

@@ -1,12 +1,13 @@
 """Native comparison covers all object classes without XML serializers."""
 import base64
+import json
 import sys
 import unittest
 import subprocess
 import tempfile
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import object_changes as changes
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import object_changes as changes
 from test_repository_cache import snapshot, docs, CHILD, ROOT, OLD
 from test_version_labels import OSCRIPT, ROOT as PROJECT
 
@@ -84,6 +85,23 @@ class ObjectChangesTests(unittest.TestCase):
     def test_unterminated_lines_do_not_merge_in_diff(self):
         row = self.compare(self.frame(b'before'), self.frame(b'after'))['streams'][0]
         self.assertIn('-before\n\\ No newline at end of file\n+after\n', row['diff'])
+
+    def test_script_delegates_both_modes_without_pythonpath(self):
+        script = PROJECT / 'tools' / 'crs_onescript.py'
+        before = self.frame(b'before', {CHILD + '.0': b'module'})
+        after = self.frame(b'after')
+        with tempfile.TemporaryDirectory() as directory:
+            source, result = Path(directory) / 'request.json', Path(directory) / 'result.json'
+            for request, handler in (
+                (dict(object_id=CHILD, before=before, after=after), changes.compare),
+                (dict(mode='streams', object_id=CHILD, snapshot=before), changes.stream_manifest),
+            ):
+                with self.subTest(mode=request.get('mode', 'compare')):
+                    source.write_text(json.dumps(request), encoding='utf-8')
+                    subprocess.run([sys.executable, '-E', '-s', '-B', script, 'object_changes', source, result],
+                                   cwd=directory, check=True, timeout=30)
+                    self.assertEqual(json.loads(result.read_text(encoding='utf-8')),
+                                     dict(ok=True, **handler(request)))
 
     @unittest.skipUnless(OSCRIPT and Path(OSCRIPT).is_file(), 'OneScript unavailable')
     def test_oscript_python_bridge(self):

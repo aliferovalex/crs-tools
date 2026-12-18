@@ -2,12 +2,19 @@
 import base64,json,os,sys,unittest,uuid,zlib,struct
 from pathlib import Path
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import export_coverage,native_metadata as native,metadata_identifiers,object_bootstrap,object_lifecycle
-import metadata_structure,object_resources,xml_namespaces
-import configuration_export,compiled_graph
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.exports import export_coverage
+from crs_tools.formats import native_metadata as native
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.changes import object_bootstrap
+from crs_tools.build import object_lifecycle
+from crs_tools.metadata import metadata_structure
+from crs_tools.changes import object_resources
+from crs_tools.formats import xml_namespaces
+from crs_tools.exports import configuration_export
+from crs_tools.metadata import compiled_graph
 from unittest import mock
-import object_xml_changes
+from crs_tools.exports import object_xml_changes
 from test_repository_cache import context
 import test_object_lifecycle as fixtures
 from test_partial_structure_preparation import packet_objects
@@ -113,7 +120,7 @@ class ResourceOwnershipTests(unittest.TestCase):
         self.assertEqual(object_resources.retargeted_metadata(records,records,{owner},read,{retired}),{owner:[retired]})
 
     def test_retargeting_reads_only_whole_submitted_structured_streams(self):
-        import external_dependencies
+        from crs_tools.changes import external_dependencies
         owner='11111111-1111-4111-8111-111111111111';removed='22222222-2222-4222-8222-222222222222';key=owner+'.0'
         node=E.fromstring('<CommonForm xmlns="http://v8.1c.ru/8.3/MDClasses" uuid="'+owner+'"><Properties><Name>Existing</Name></Properties></CommonForm>')
         records={owner:dict(id=owner,kind='CommonForm',path='CommonForms/Existing.xml',node=node)}
@@ -136,7 +143,7 @@ class ResourceOwnershipTests(unittest.TestCase):
         self.assertEqual(result['prior_routes'][key]['path'],result['routes'][key]['path']);self.assertEqual(set(result['replacements']),{key})
 
     def test_standard_field_index_is_nonempty_and_its_local_id_is_not_a_metadata_link(self):
-        import native_resource_references as refs
+        from crs_tools.metadata import native_resource_references as refs
         from test_native_resource_references import ResourceReferencesTests
         raw=ResourceReferencesTests().index_resource();rows=native.Parser(raw.decode()).documents()
         payload=rows[0][1][1][2];payload[2]=[native.atom(1),payload[2][2]];raw=native.text_bytes(rows)
@@ -149,7 +156,7 @@ class ResourceOwnershipTests(unittest.TestCase):
             object_resources.normalize_empty_exports(resources,{path:expected},{},{key:raw},{oid:dict(kind='Document')})
 
     def test_predefined_xml_types_follow_the_shared_family_map(self):
-        import native_streams
+        from crs_tools.metadata import native_streams
         expected=dict(Catalog='CatalogPredefinedItems',ChartOfCharacteristicTypes='PlanOfCharacteristicKindPredefinedItems',
             ChartOfAccounts='ChartOfAccountsPredefinedItems',ChartOfCalculationTypes='CalculationTypePredefinedItems')
         for kind,typ in expected.items():
@@ -250,7 +257,7 @@ class ResourceOwnershipTests(unittest.TestCase):
             with self.subTest(raw=raw):self.assertFalse(object_resources.empty_file(route,raw))
 
     def test_native_help_proof_preserves_page_text_and_exact_attachment_bytes(self):
-        import xml_compare
+        from crs_tools.changes import xml_compare
 
         oid='11111111-1111-4111-8111-111111111111';page=b'<p>one\r\ntwo</p>'
         raw=b'{5,1,"ru",{#base64:'+base64.b64encode(page)+b'},1,"data.html",0,{#base64:YWJj}}'
@@ -285,7 +292,7 @@ class ResourceOwnershipTests(unittest.TestCase):
         self.assertEqual(bindings,{name:oid+'.1' for name in files})
 
     def test_rebuilt_help_uses_page_comparison_and_preserves_other_native_fields(self):
-        import xml_compare
+        from crs_tools.changes import xml_compare
 
         route=dict(codec='Help',path='ExchangePlans/Test/Ext/Help.xml')
         def stream(page,attachment=b'abc'):
@@ -369,7 +376,7 @@ class ObjectResourceTests(unittest.TestCase):
         self.assertEqual([row['name'] for row in dto['externals'] if row['action']==1],[oid+'.1'])
 
     def test_first_catalog_resources_can_share_one_packet_without_its_declaration(self):
-        import native_predefined_reader
+        from crs_tools.metadata import native_predefined_reader
 
         oid=self.life.oid
         source=self.source_resource(oid,set())
@@ -441,7 +448,8 @@ class ObjectResourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.life.prepare()
 
     def test_known_help_warning_does_not_hide_another_diagnostic_on_the_same_stream(self):
-        import subprocess,packet_builder
+        import subprocess
+        from crs_tools.changes import packet_builder
         oid=self.help_source(kind='Catalog');page=next(self.life.working.rglob('*.html'));page.write_bytes(page.read_bytes()+b'\n')
         execute=subprocess.run;injected=[]
         def diagnostic(args,*pos,**kw):
@@ -489,7 +497,7 @@ class ObjectResourceTests(unittest.TestCase):
         properties=E.SubElement(node,q+'Properties')
         for prop,value in [('Name',name),('Synonym',None),('Comment',None),*extra]:
             E.SubElement(properties,q+prop).text=value
-        path=self.life.working/configuration_export.folder(kind)/(name+'.xml');path.parent.mkdir(parents=True)
+        path=self.life.working/metadata_structure.folder(kind)/(name+'.xml');path.parent.mkdir(parents=True)
         path.write_text(E.tostring(wrapper,encoding='unicode'),encoding='utf-8')
         raw=root.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
         children=tree[0].find(q+'ChildObjects');E.SubElement(children,q+kind).text=name
@@ -545,7 +553,7 @@ class ObjectResourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.life.prepare()
 
     def test_empty_html_template_is_not_filled_with_a_dummy_page(self):
-        import ibcmd_backend
+        from crs_tools.build import ibcmd_backend
         _,path=self.html_template_source();(path.with_suffix('')/'index.html').unlink()
         path.write_bytes(path.read_bytes().replace(b'<Page>index</Page>',b''))
         with self.assertRaisesRegex(ibcmd_backend.CompilationRejected,'at least one.*page'):self.life.prepare()
@@ -593,7 +601,7 @@ class ObjectResourceTests(unittest.TestCase):
         dto=self.life.prepare();self.assertFalse(dto['has_changes']);self.assertNotIn('data',dto)
 
     def test_new_empty_optional_xml_resources_are_noop_without_compilation(self):
-        import ibcmd_backend
+        from crs_tools.ibcmd import Driver
         oid=self.life.oid;prefix=self.life.model.name[:-4]+'/Ext/'
         cases=[('Help.xml','<Help xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.21"/>'),
             ('Predefined.xml','<PredefinedData xmlns="http://v8.1c.ru/8.3/xcf/predef" version="2.21"/>'),
@@ -602,7 +610,7 @@ class ObjectResourceTests(unittest.TestCase):
             with self.subTest(resource=name):
                 self.source_resource(oid,set());target=self.life.working/(prefix+name);target.parent.mkdir(parents=True,exist_ok=True)
                 target.write_text(raw,encoding='utf-8')
-                with mock.patch.object(ibcmd_backend.Compiler,'execute',side_effect=AssertionError('Empty absent resource must not compile')):
+                with mock.patch.object(Driver,'execute',side_effect=AssertionError('Empty absent resource must not compile')):
                     dto=self.life.prepare()
                 self.assertFalse(dto['has_changes']);self.assertNotIn('data',dto)
 
@@ -612,7 +620,7 @@ class ObjectResourceTests(unittest.TestCase):
         self.assertEqual(dto['target_files'][text.relative_to(self.life.working).as_posix()],b'')
 
     def test_new_empty_binary_template_keeps_the_stock_compiler_content_limit(self):
-        import ibcmd_backend
+        from crs_tools.build import ibcmd_backend
         _,path=self.add_object('CommonTemplate','AddressedEmptyBinary',[('TemplateType','BinaryData')])
         resource=path.with_suffix('')/'Ext/Template.bin';resource.parent.mkdir(parents=True);resource.write_bytes(b'')
         with self.assertRaises(ibcmd_backend.CompilationRejected) as raised:self.life.prepare()
@@ -642,7 +650,8 @@ class ObjectResourceTests(unittest.TestCase):
         return oid,catalog,self.life.working/relative
 
     def test_role_rights_preserve_existing_denial_on_a_calculation_register_dimension(self):
-        import cf_records,role_rights_native
+        from crs_tools.formats import cf_records
+        from crs_tools.changes import role_rights_native
         from test_partial_structure_preparation import add_calculation_register
 
         reference='CalculationRegister.FixtureCalculation.Dimension.Key'
@@ -686,10 +695,10 @@ class ObjectResourceTests(unittest.TestCase):
         self.assertEqual(self.life.model.image[catalog],before)
 
     def addressed_resource_rename_with_rights(self, *, edit=True, explicit=False):
-        import cf_records
-        import repository_cache
-        import role_rights_native
-        from serialization_context import external_versions
+        from crs_tools.formats import cf_records
+        from crs_tools.cache import repository_cache
+        from crs_tools.changes import role_rights_native
+        from crs_tools.changes.serialization_context import external_versions
         from test_partial_structure_preparation import add_calculation_register
 
         reference = 'CalculationRegister.FixtureCalculation'
@@ -788,14 +797,14 @@ class ObjectResourceTests(unittest.TestCase):
         self.addressed_resource_rename_with_rights(edit=False)
 
     def test_backend_rights_denial_loss_is_rejected_before_packet_creation(self):
-        import ibcmd_backend
+        from crs_tools.build import ibcmd_backend
         _,_,path=self.role_source();raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
         tree.find('{http://v8.1c.ru/8.2/roles}object/{http://v8.1c.ru/8.2/roles}right/{http://v8.1c.ru/8.2/roles}value').text='false'
         path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
         with self.assertRaisesRegex(ibcmd_backend.CompilationRejected,'different Rights.xml'):self.life.prepare()
 
     def test_role_rights_can_remove_permissions_by_replacing_the_whole_file(self):
-        import role_rights_native
+        from crs_tools.changes import role_rights_native
         oid,catalog,path=self.role_source();raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
         for node in tree.findall('{http://v8.1c.ru/8.2/roles}object'):tree.remove(node)
         path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
@@ -1017,7 +1026,7 @@ class ObjectResourceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'references deleted metadata'):self.life.prepare()
 
     def test_submitted_index_rebinds_replaced_attribute_with_same_name(self):
-        import native_resource_references
+        from crs_tools.metadata import native_resource_references
 
         for kind,suffix in (('Catalog','.1d'),('Document','.3'),('AccumulationRegister','.4')):
             with self.subTest(kind=kind):
@@ -1048,7 +1057,7 @@ class ObjectResourceTests(unittest.TestCase):
         self.assertNotIn(self.life.model.inline.feature,dto['verification'][0]['features'])
 
     def test_catalog_index_write_uses_the_registered_suffix_and_code_field(self):
-        import native_resource_references
+        from crs_tools.metadata import native_resource_references
 
         oid,path=self.index_source(kind='Catalog')
         path.write_bytes(path.read_bytes().replace(b'AddressedIndex',b'RenamedCatalogIndex'))
@@ -1089,7 +1098,7 @@ class ObjectResourceTests(unittest.TestCase):
         return oid,self.life.working/(self.index_definition[:-4]+'/Ext/AdditionalIndexes.xml')
 
     def test_tabular_index_keeps_ordered_declared_and_additional_fields(self):
-        import native_resource_references
+        from crs_tools.metadata import native_resource_references
         oid,path=self.tabular_index_source();raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
         ns='{http://v8.1c.ru/8.3/xcf/extrnprops}'
         indexed=tree[0].find(ns+'IndexedFields');indexed.insert(0,E.Element(ns+'Field'));indexed[0].text='Active'
@@ -1101,7 +1110,7 @@ class ObjectResourceTests(unittest.TestCase):
             {self.index_section,self.index_fields['Active'],self.index_fields['Text'],self.index_fields['Quantity']})
 
     def test_tabular_index_projects_table_and_field_rename(self):
-        import native_resource_references
+        from crs_tools.metadata import native_resource_references
 
         oid,path=self.tabular_index_source()
         key=oid+'.3'
@@ -1132,7 +1141,7 @@ class ObjectResourceTests(unittest.TestCase):
         self.assertIn(b'>RenamedText<',edited['target_files'][relative])
 
     def test_tabular_index_preserves_the_native_line_number_encoding(self):
-        import native_resource_references
+        from crs_tools.metadata import native_resource_references
 
         oid,path=self.tabular_index_source();raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
         ns='{http://v8.1c.ru/8.3/xcf/extrnprops}'
@@ -1223,7 +1232,7 @@ class ObjectResourceTests(unittest.TestCase):
         self.assertEqual(native.metadata_relations(packet_objects(dto)[oid][0][0][14]).get(color),0)
 
     def test_style_brand_revision_keeps_custom_references_and_font_border_values(self):
-        import native_resource_references
+        from crs_tools.metadata import native_resource_references
         oid,color,dto=self.style_custom_item_change(brand=True)
         stream=packet_objects(dto)[oid][2][oid+'.0']
         self.assertEqual(native.val(native.Parser(stream.decode('utf-8-sig')).documents()[0][0]),'2')
@@ -1271,7 +1280,7 @@ class ObjectResourceTests(unittest.TestCase):
         self.assertEqual(dto['changed_ids'],[oid]);self.assertTrue(all(row['action']==0 for row in dto['externals']))
 
     def test_empty_predefined_source_still_requires_the_exact_native_inverse(self):
-        import cf_records
+        from crs_tools.formats import cf_records
         oid,path=self.cleared_predefined_source();name=path.relative_to(self.life.working).as_posix()
         view=self.source_resource(oid,set());execute=cf_records.read_records;changed=[]
         def corrupt(cf,names,*args,**kwargs):

@@ -2,12 +2,12 @@
 import base64,json,sys,unittest,zlib
 from pathlib import Path
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import compiled_graph as graph
-import configuration_export as export
-import metadata_structure
-import native_metadata as s
-import native_object_reader
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata import compiled_graph as graph
+from crs_tools.metadata.metadata_structure import bound_class_id
+from crs_tools.metadata import metadata_structure
+from crs_tools.formats import native_metadata as s
+from crs_tools.metadata import native_object_reader
 
 
 class InferredNativeClassesTests(unittest.TestCase):
@@ -31,7 +31,7 @@ class InferredNativeClassesTests(unittest.TestCase):
                 self.assertEqual(child.class_id,case['server_class'])
                 self.assertEqual(child.parent_id,case['parent_id'])
                 self.assertEqual(parent.children[child.class_id],[child.object_id])
-                self.assertEqual(export.class_id(records[child.object_id],records),case['server_class'])
+                self.assertEqual(bound_class_id(records[child.object_id],records),case['server_class'])
 
     def test_known_class_proves_empty_collection_before_creation_and_after_last_deletion(self):
         for case in self.cases:

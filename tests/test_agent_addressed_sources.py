@@ -3,9 +3,14 @@ import base64,hashlib,io,json,os,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
-import agent_cli as cli,agent_mcp as mcp
+from crs_tools.agent import cli, mcp
 import test_object_lifecycle as fixture
-import native_metadata as native,partial_baseline,commit_artifacts,xml_namespaces,cf_records, ibcmd_backend
+from crs_tools.formats import native_metadata as native
+from crs_tools.exports import partial_baseline
+from crs_tools.changes import commit_artifacts
+from crs_tools.formats import xml_namespaces, cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.ibcmd import Driver
 import test_object_resources as resources
 import test_template_resources as templates
 
@@ -39,7 +44,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
             elif query['action']=='objects.check':
                 result={key:life.case.sources[key] for key in ('description','repository_id','repository_version')}
                 if compact_append:
-                    import repository_objects
+                    from crs_tools.repository import repository_objects
                     result['description']=repository_objects.public_description(self.inventory()[life.oid])
                     result['description'].update(final_override or {})
             elif query['action']=='objects.sources' and scoped_donor:
@@ -151,7 +156,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertIn(form+'.0',sent[form][2])
 
     def test_full_template_preserves_appended_order_independently_of_file_order(self):
-        import root_registration_edits
+        from crs_tools.changes import root_registration_edits
 
         life=self.life
         first,_=life.add_catalog()
@@ -168,7 +173,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertEqual({r['id']:r['pos'] for r in packet['requested'] if r['id'] in positions},positions)
 
     def root_text_plan(self, *, append=False, stale=False):
-        import root_registration_edits
+        from crs_tools.changes import root_registration_edits
 
         life=self.life
         root=life.root_source()
@@ -199,7 +204,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertFalse(sent[self.life.oid][2])
 
     def test_root_text_with_catalog_matches_full_graph(self):
-        import native_configuration_reader as reader
+        from crs_tools.metadata import native_configuration_reader as reader
 
         sent,packet=self.compare_compact(self.root_text_plan(append=True))
         self.assertEqual(packet['version_code'],'9.8.7')
@@ -316,11 +321,11 @@ class AddressedAgentSourceTests(unittest.TestCase):
         return sent,actual
 
     def test_single_catalog_module_uses_mcp_cli_and_only_the_requested_stream(self):
-        from export_coverage import _module
-        from module_commit import module_companions
+        from crs_tools.exports.export_coverage import _module
+        from crs_tools.changes.module_commit import module_companions
         from test_module_commit import native_module
         from test_partial_structure_preparation import packet_objects
-        from xml_compare import file_equal
+        from crs_tools.changes.xml_compare import file_equal
 
         life=self.life;owner,key,name=life.metadata_module_group(root_edit=False,owner_edit=False)
         (life.working/'Configuration.xml').unlink();self.select(owner)
@@ -345,12 +350,12 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertTrue(file_equal(name,_module(raw).encode(),target))
 
     def test_http_service_lifecycle_preserves_inline_identities_and_module(self):
-        from export_coverage import _module
-        from metadata_context import children as registered_children
-        from metadata_structure import profile
+        from crs_tools.exports.export_coverage import _module
+        from crs_tools.repository.metadata_context import children as registered_children
+        from crs_tools.metadata.metadata_structure import profile
         from test_partial_structure_preparation import packet_objects
         from xml.etree import ElementTree as ET
-        from xml_compare import file_equal
+        from crs_tools.changes.xml_compare import file_equal
 
         life = self.life
         configuration = life.root_source()
@@ -423,8 +428,8 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertEqual({key:value for key,value in life.model.image.items() if key != root},untouched)
 
     def test_root_resource_removal_uses_mcp_with_only_the_plan(self):
-        from partial_resource_files import ROOT_RESOURCE_PLAN
-        from standalone_exchange import PATH
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes.standalone_exchange import PATH
         from test_partial_structure_preparation import packet_objects
 
         life=self.life;life.root_source().unlink();root=life.oid
@@ -444,8 +449,8 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertEqual(set(partial_baseline.scan(life.working)),{ROOT_RESOURCE_PLAN})
 
     def test_root_resource_removal_seals_native_packet_when_mcp_cannot_export_root(self):
-        from partial_resource_files import ROOT_RESOURCE_PLAN
-        from standalone_exchange import PATH
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes.standalone_exchange import PATH
 
         life=self.life;life.opaque_root_source();root=life.oid
         versions=life.root_view.rows[root]['externals']
@@ -459,7 +464,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertEqual(saved['packet']['verification'][0]['body_sha256'],hashlib.sha256(life.model.image[root]).hexdigest())
 
     def test_root_resources_are_compiled_in_one_mcp_packet_without_root_xml(self):
-        import object_resources
+        from crs_tools.changes import object_resources
         from test_partial_structure_preparation import packet_objects
 
         life=self.life;life.root_source().unlink();root=life.oid
@@ -484,9 +489,9 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertEqual({row['name'] for row in saved['packet']['externals'] if row['action']==0},versions.keys()-{home})
 
     def test_root_resource_removal_and_edit_share_the_same_mcp_snapshot_and_packet(self):
-        import object_resources
-        from partial_resource_files import ROOT_RESOURCE_PLAN
-        from standalone_exchange import PATH
+        from crs_tools.changes import object_resources
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes.standalone_exchange import PATH
         from test_partial_structure_preparation import packet_objects
 
         life=self.life;life.root_source().unlink();root=life.oid
@@ -514,7 +519,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertFalse((Path(result['packet_file']).parent/'submitted'/ROOT_RESOURCE_PLAN).exists())
 
     def test_existing_form_and_root_home_page_share_one_mcp_packet(self):
-        import packet_builder
+        from crs_tools.changes import packet_builder
         from test_partial_structure_preparation import packet_objects
 
         life=self.life
@@ -605,8 +610,8 @@ class AddressedAgentSourceTests(unittest.TestCase):
             life.prepare()
 
     def test_native_root_registration_cycle_without_materializing_sibling_xml(self):
-        import native_collections
-        import root_registration_edits as registrations
+        from crs_tools.metadata import native_collections
+        from crs_tools.changes import root_registration_edits as registrations
         from test_partial_structure_preparation import packet_objects
 
         life=self.life
@@ -652,8 +657,8 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertEqual(sent[root][1],original)
 
     def test_native_root_registration_refuses_stale_and_referenced_deletion(self):
-        import native_collections
-        import root_registration_edits as registrations
+        from crs_tools.metadata import native_collections
+        from crs_tools.changes import root_registration_edits as registrations
 
         life=self.life
         life.opaque_root_source()
@@ -670,9 +675,9 @@ class AddressedAgentSourceTests(unittest.TestCase):
             life.prepare()
 
     def test_native_root_collection_and_homepage_replace_one_reference(self):
-        import packet_builder
-        import root_registration_edits
-        from native_resource_references import references
+        from crs_tools.changes import packet_builder
+        from crs_tools.changes import root_registration_edits
+        from crs_tools.metadata.native_resource_references import references
         from test_addressed_collections import AddressedCollectionTests
         from test_partial_structure_preparation import packet_objects
 
@@ -710,8 +715,8 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertEqual(native.metadata_relations(sent[root][0][0][14])[new],1)
 
     def test_native_root_collection_and_versioned_homepage_removal(self):
-        from partial_resource_files import ROOT_RESOURCE_PLAN
-        from root_registration_edits import PLAN_FILE
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes.root_registration_edits import PLAN_FILE
 
         life=self.life
         form,_,stream,homepage=life.root_home_page_and_form()
@@ -733,7 +738,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertNotIn(stream,{row['name'] for row in saved['packet']['externals']})
 
     def test_reoccupied_command_path_exposes_deletion_and_move_through_mcp(self):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         life=self.life
         resource=resources.ObjectResourceTests()
@@ -769,8 +774,8 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.check_native_root_rename(add_member=True)
 
     def test_native_root_rename_retains_unsubmitted_form_and_stream(self):
-        import native_collections
-        import root_registration_edits as registrations
+        from crs_tools.metadata import native_collections
+        from crs_tools.changes import root_registration_edits as registrations
         from test_partial_structure_preparation import packet_objects
 
         life=self.life
@@ -808,9 +813,9 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertEqual(retained['version'],uuid.UUID(native.val(current[11][2])).bytes_le.hex()+'00000000')
 
     def check_native_root_rename(self, *, add_member):
-        import metadata_context
-        import native_collections
-        import root_registration_edits as registrations
+        from crs_tools.repository import metadata_context
+        from crs_tools.metadata import native_collections
+        from crs_tools.changes import root_registration_edits as registrations
         from test_partial_structure_preparation import packet_objects
 
         life=self.life
@@ -868,13 +873,14 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertEqual(saved['packet']['verification'][0]['owner_id'],root)
         self.assertFalse(declaration.exists())
 
-        import object_commit,packet_builder
-        overlay=object_commit.overlay;module=life.working/modules[0]
+        from crs_tools.build import addressed_content
+        from crs_tools.changes import packet_builder
+        overlay=addressed_content.overlay;module=life.working/modules[0]
         def change_input(*args,**kwargs):
             output=overlay(*args,**kwargs)
             module.write_bytes(module.read_bytes()+b'\n')
             return output
-        with mock.patch.object(object_commit,'overlay',side_effect=change_input), \
+        with mock.patch.object(addressed_content,'overlay',side_effect=change_input), \
                 mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('Changed files must not be sealed')):
             with self.assertRaisesRegex(ValueError,'lifecycle inputs changed'):life.prepare()
 
@@ -893,8 +899,8 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertFalse(declaration.exists())
 
     def test_only_whole_form_module_uses_mcp_and_preserves_native_layout(self):
-        import native_form_reader
-        import partial_form_files
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.changes import partial_form_files
         from test_partial_structure_preparation import packet_objects
 
         life = self.life
@@ -933,7 +939,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
         partial_form_files.verify_module_only(original, compiled[stream], path, first)
 
         life.promote_locally(life.prepare())
-        with mock.patch.object(ibcmd_backend.Compiler, 'execute', side_effect=AssertionError('No compilation for unchanged BSL')):
+        with mock.patch.object(Driver, 'execute', side_effect=AssertionError('No compilation for unchanged BSL')):
             self.assertFalse(life.prepare()['has_changes'])
         for target in (b'Procedure Second()\nEndProcedure\n', b''):
             with self.subTest(target=target):
@@ -1116,9 +1122,9 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertEqual(streams,{forms[0]+'.0'});self.assertEqual(result['plan']['deleted_files'],[module])
 
     def test_existing_form_layout_and_omitted_module_share_one_addressed_stream(self):
-        import export_coverage
-        import object_lifecycle
-        import packet_builder
+        from crs_tools.exports import export_coverage
+        from crs_tools.build import addressed_selection
+        from crs_tools.changes import packet_builder
         from test_partial_structure_preparation import packet_objects
 
         life=self.life
@@ -1130,7 +1136,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
         module=layout[:-4]+'/Module.bsl'
         (life.working/'Configuration.xml').unlink()
         self.select(form)
-        with mock.patch.object(object_lifecycle.Selection,'closure',side_effect=AssertionError('No base-free form build')), \
+        with mock.patch.object(addressed_selection.Selection,'closure',side_effect=AssertionError('No base-free form build')), \
                 mock.patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble:
             result,saved,streams=self.invoke(mcp_call=True)
         assemble.assert_called_once()
@@ -1149,7 +1155,7 @@ class AddressedAgentSourceTests(unittest.TestCase):
         self.assertEqual(export_coverage._form_module(payloads[key]),'')
 
     def test_existing_form_uses_a_local_compiled_cf_through_mcp(self):
-        import repository_cache
+        from crs_tools.cache import repository_cache
         from test_partial_structure_preparation import packet_objects
 
         life=self.life

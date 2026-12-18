@@ -11,19 +11,19 @@ from unittest.mock import Mock, patch
 import uuid
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
-import agent_cli
-import agent_indexed
-import commit_artifacts
-import external_data
-import git_baseline
-import native_metadata as native
-import repository_cache as cache
-import repository_objects
-import shared_native
-import partial_preparation
-import partial_snapshot
-import partial_baseline
-import workspace_index
+from crs_tools.agent import cli as agent_cli
+from crs_tools.agent import indexed as agent_indexed
+from crs_tools.changes import commit_artifacts
+from crs_tools.repository import external_data
+from crs_tools.workspace import git_baseline
+from crs_tools.formats import native_metadata as native
+from crs_tools.cache import repository_cache as cache
+from crs_tools.repository import repository_objects
+from crs_tools.cache import shared_native
+from crs_tools.build import partial_preparation
+from crs_tools.storage import partial_snapshot
+from crs_tools.exports import partial_baseline
+from crs_tools.storage import workspace_index
 import test_partial_dependencies as fixtures
 from test_repository_cache import snapshot
 
@@ -122,8 +122,8 @@ class IndexedPreparationTests(unittest.TestCase):
 
     def test_auto_cli_shared_records_and_warm_packet(self):
         self.config.update(shared_native_directory=str(self.pool),username='reader',password_env='TEST_CRS')
-        with (patch('repository_objects.RepositoryObjects',return_value=self.repo),
-              patch('repository_connection.RepositorySession.authenticate'),
+        with (patch('crs_tools.repository.repository_objects.RepositoryObjects',return_value=self.repo),
+              patch('crs_tools.repository.repository_connection.RepositorySession.authenticate'),
               patch.dict(os.environ,TEST_CRS=''),
               self.fixed_versions()):
             for name in ('cold','warm'):

@@ -1,8 +1,8 @@
 """Pre-compilation capture plans contain existing objects, never new UUIDs."""
 import json,re,shutil,sys,tempfile,unittest,uuid
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import configuration_export as export
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.exports import configuration_export as export
 
 class CapturePlanTests(unittest.TestCase):
  def setUp(self):

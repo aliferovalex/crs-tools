@@ -1,17 +1,52 @@
 """Schema availability is distinct from verified native write coverage."""
-import importlib.util, sys, unittest
+import importlib.util, shutil, subprocess, sys, unittest
 from pathlib import Path
 from xml.etree import ElementTree as ET
 root=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(next((root/'src').rglob('metadata_structure.py')).parent))
-import metadata_structure as structure
-import metadata_identifiers
-import object_view_context
+sys.path.insert(0, str(root / 'src'))
+from crs_tools.metadata import metadata_structure as structure
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.exports import object_view_context
 spec=importlib.util.spec_from_file_location('schema_map_builder',root/'tools'/'build_metadata_structure.py')
 builder=importlib.util.module_from_spec(spec);spec.loader.exec_module(builder)
 
 
 class MetadataStructureTests(unittest.TestCase):
+    def test_builder_uses_the_same_collection_profiles(self):
+        classes = structure.classes()
+        fields = ('xml_name', 'item_type', 'storage')
+        source = {key: {'xml_name': key, 'collections': [
+            {field: row[field] for field in fields} for row in obj['collections']
+        ]} for key, obj in classes.items()}
+        actual = builder.enrich(source, root / 'src' / 'crs_tools' / 'metadata')
+        def collection(items, kind, name):
+            return next(row for row in items[kind]['collections'] if row['xml_name'] == name)
+        expected = collection(classes, 'Enum', 'EnumValue')['native']
+        current = collection(actual, 'Enum', 'EnumValue')['native']
+        for field in ('path', 'status', 'collection_id'):
+            self.assertEqual(current[field], expected[field])
+        for kind in ('Catalog', 'Document'):
+            self.assertEqual(actual[kind]['native_identity_path'], classes[kind]['native_identity_path'])
+            self.assertEqual(actual[kind]['class_id'], classes[kind]['class_id'])
+        tabular = actual['TabularSection']['collections'][0]['owner_native_profiles']
+        from crs_tools.metadata import native_tabular
+        self.assertCountEqual(tabular, native_tabular.kinds())
+        for owner, profile in tabular.items():
+            self.assertEqual(profile['collection_id'], native_tabular.layout(owner)['attribute_collection_id'])
+        for owner, profile in classes['TabularSection']['collections'][0]['owner_native_profiles'].items():
+            self.assertEqual(tabular[owner], profile)
+
+    @unittest.skipUnless(shutil.which('oscript'), 'OneScript is not installed')
+    def test_onescript_and_direct_graph_share_ids_and_form_kinds(self):
+        from crs_tools.changes import direct_packet_graph
+        process = subprocess.run([shutil.which('oscript'), str(root / 'tests/check-metadata-readers.os')],
+                                 cwd=root.parent, capture_output=True, timeout=30)
+        self.assertEqual(process.returncode, 0, (process.stdout + process.stderr).decode('utf-8', 'replace'))
+        identifier, forms, kinds = process.stdout.decode('utf-8-sig').strip().splitlines()
+        self.assertEqual(identifier, metadata_identifiers.class_id('Configuration'))
+        self.assertCountEqual(forms.split(','), direct_packet_graph.form_kinds())
+        self.assertCountEqual(kinds.split(','), direct_packet_graph.object_profiles().keys())
+
     def test_complete_extracted_map_and_references(self):
         classes=structure.classes();self.assertEqual(len(classes),75)
         self.assertEqual(sum(len(v['collections']) for v in classes.values()),173)

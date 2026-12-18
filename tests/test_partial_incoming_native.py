@@ -2,10 +2,20 @@
 import base64,copy,json,os,re,sys,tempfile,unittest,uuid
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import commit_artifacts,external_data,cf_records, ibcmd_backend,native_metadata as native
-import packet_builder,partial_baseline as partial,partial_preparation,partial_receipts
-import repository_baseline as baseline,repository_cache,serialization_context as contexts
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import commit_artifacts
+from crs_tools.repository import external_data
+from crs_tools.formats import cf_records
+from crs_tools.ibcmd import Driver
+from crs_tools.formats import native_metadata as native
+from crs_tools.changes import packet_builder
+from crs_tools.workspace import partial_workspace
+from crs_tools.exports import partial_baseline as partial
+from crs_tools.build import partial_preparation
+from crs_tools.workspace import partial_receipts
+from crs_tools.workspace import repository_baseline as baseline
+from crs_tools.cache import repository_cache
+from crs_tools.changes import serialization_context as contexts
 
 
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
@@ -31,8 +41,8 @@ class NativeIncomingTests(unittest.TestCase):
             coverage=partial.verify(Path(basis['manifest_file']).parent,basis);working=Path(basis['working_directory'])
             owners={kind:next(oid for oid,row in coverage['objects'].items() if row['definition'] and row['definition']['kind']==kind)
                     for kind in ('Catalog','Configuration','CommonForm')}
-            partial.materialize(dict(cache_directory=str(cache.directory),baseline_id=basis['baseline_id'],object_ids=list(owners.values())))
-            with ibcmd_backend.Compiler(dict(compiler=dict(backend='ibcmd',executable=compiler,base_cf=str(target)))) as driver:
+            partial_workspace.materialize(dict(cache_directory=str(cache.directory),baseline_id=basis['baseline_id'],object_ids=list(owners.values())))
+            with Driver(dict(compiler=dict(backend='ibcmd',executable=compiler,base_cf=str(target)))) as driver:
                 driver.execute('cf','export',target,work/'target-xml','--platform',state['platform'])
             catalog=coverage['objects'][owners['Catalog']]['definition']['path']
             (working/catalog).write_bytes((work/'target-xml'/catalog).read_bytes())
@@ -63,7 +73,7 @@ class NativeIncomingTests(unittest.TestCase):
             self.assertTrue(changed!=raw);(working/catalog).write_bytes(changed)
             request=dict(update,mode='advance',generation=generation,packet=dto['data'])
             if resolve_conflict:
-                import partial_refresh
+                from crs_tools.changes import partial_refresh
                 local=working/'Configuration.xml'
                 local.write_bytes(re.sub(b'<Comment(?:\\s*/>|>.*?</Comment>)',b'<Comment>local root edit</Comment>',local.read_bytes(),count=1,flags=re.S))
                 with self.assertRaises(partial_refresh.WorkspaceConflict):baseline.run(request)
@@ -72,10 +82,11 @@ class NativeIncomingTests(unittest.TestCase):
                 config=dict(url='tcp://127.0.0.1:1/native-fixture',platform=state['platform'],repository='native-fixture',cache_directory=str(cache.directory))
                 commit_artifacts.save(dict(directory=str(prepared),binding=dict(url=config['url'],repository='native-fixture',platform=state['platform'],repository_id=state['repository_id']),
                     packet={key:dto[key] for key in fields},sources=dto['source_descriptions'],baseline_update=update))
-                sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'));import agent_cli as cli
+                sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
+                from crs_tools.agent import cli
                 params=dict(prepared_directory=str(prepared))
                 with mock.patch.object(cli,'python_repository_backend',side_effect=AssertionError('Recovery must not contact the repository')), \
-                        mock.patch.object(ibcmd_backend.Compiler,'execute',side_effect=AssertionError('Recovery must not run the compiler')):
+                        mock.patch.object(Driver,'execute',side_effect=AssertionError('Recovery must not run the compiler')):
                     report=cli.backend(dict(action='workspace.conflicts',params=params),config)
                     row=report['files'][0];merged=Path(row['incoming_file']).read_bytes()
                     merged=re.sub(b'<Comment(?:\\s*/>|>.*?</Comment>)',b'<Comment>merged root edit</Comment>',merged,count=1,flags=re.S)

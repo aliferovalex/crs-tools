@@ -12,11 +12,11 @@ import test_partial_structure_compilation as fixtures
 from test_partial_structure_preparation import packet_objects
 from test_web_services import Q, register
 from test_ws_reference import write
-import command_name_projection
-import native_resource_references
-import repository_cache
-import xml_metadata_references
-import xml_namespaces
+from crs_tools.changes import command_name_projection
+from crs_tools.metadata import native_resource_references
+from crs_tools.cache import repository_cache
+from crs_tools.changes import xml_metadata_references
+from crs_tools.formats import xml_namespaces
 
 
 PAGE = 'Ext/MainSectionCommandInterface.xml'

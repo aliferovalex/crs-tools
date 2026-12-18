@@ -11,13 +11,13 @@ import test_configuration_commit as complete
 import test_partial_rename as partial
 from test_partial_structure_preparation import packet_objects
 from test_stored_interface_selector_renames import RENAMED, move_sources
-import configuration_export
-import exchange_content_name_projection as projection
-import native_resource_references
-from partial_exchange_content import CONTENT_PATH, SUFFIX, members
-import repository_cache
-import standalone_exchange
-import xml_namespaces
+from crs_tools.exports import configuration_export
+from crs_tools.changes import exchange_content_name_projection as projection
+from crs_tools.metadata import native_resource_references
+from crs_tools.changes.partial_exchange_content import CONTENT_PATH, SUFFIX, members
+from crs_tools.cache import repository_cache
+from crs_tools.changes import standalone_exchange
+from crs_tools.formats import xml_namespaces
 
 
 class ExchangeContentProofTests(unittest.TestCase):

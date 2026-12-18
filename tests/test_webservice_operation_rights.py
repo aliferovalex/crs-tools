@@ -9,12 +9,12 @@ import test_partial_rename as partial
 from test_partial_structure_preparation import packet_objects
 from test_web_services import SERVICE, SERVICE_PATH, register, write_package, write_service
 from test_ws_reference import write
-import cf_records
-import native_metadata as native
-import native_object_reader
-import repository_cache
-import role_rights_native
-import xml_namespaces
+from crs_tools.formats import cf_records
+from crs_tools.formats import native_metadata as native
+from crs_tools.metadata import native_object_reader
+from crs_tools.cache import repository_cache
+from crs_tools.changes import role_rights_native
+from crs_tools.formats import xml_namespaces
 
 
 OLD = f'WebService.{SERVICE}.Operation.Ping'

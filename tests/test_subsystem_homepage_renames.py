@@ -11,14 +11,14 @@ import test_partial_rename as partial
 from test_partial_structure_preparation import packet_objects
 from test_stored_interface_selector_renames import declaration, move_sources
 from test_web_services import Q, register
-import configuration_export
-import native_object_reader
-from native_resource_references import home_page_rows
-import partial_home_page
-from partial_home_page import PATH as PAGE, Q as PAGE_NS, XR
-from partial_subsystem_content import CONTENT, ITEM
-import repository_cache
-import xml_namespaces
+from crs_tools.exports import configuration_export
+from crs_tools.metadata import native_object_reader
+from crs_tools.metadata.native_resource_references import home_page_rows
+from crs_tools.changes import partial_home_page
+from crs_tools.changes.partial_home_page import PATH as PAGE, Q as PAGE_NS, XR
+from crs_tools.changes.partial_subsystem_content import CONTENT, ITEM
+from crs_tools.cache import repository_cache
+from crs_tools.formats import xml_namespaces
 
 
 ROLE = 'HomePageScopeRole'

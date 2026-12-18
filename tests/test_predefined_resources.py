@@ -5,9 +5,18 @@ from xml.etree import ElementTree as E
 from unittest import mock
 
 import test_predefined_rebinding as fixtures
-import compiled_graph,metadata_identifiers,metadata_structure,native_metadata as native
-import native_form_reader,object_bootstrap,object_resources,packet_builder,xml_namespaces,predefined_rebinding
-import configuration_commit,ibcmd_backend,repository_baseline,repository_cache
+from crs_tools.metadata import compiled_graph, native_identity
+from crs_tools.metadata import metadata_identifiers, metadata_structure
+from crs_tools.formats import native_metadata as native
+from crs_tools.metadata.forms import native_form_reader
+from crs_tools.changes import object_bootstrap, object_resources
+from crs_tools.changes import packet_builder
+from crs_tools.formats import xml_namespaces
+from crs_tools.changes import predefined_rebinding
+from crs_tools.build import configuration_commit
+from crs_tools.build import ibcmd_backend
+from crs_tools.workspace import repository_baseline
+from crs_tools.cache import repository_cache
 from test_partial_structure_preparation import packet_objects
 
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
@@ -65,7 +74,7 @@ class PredefinedResourceTests(unittest.TestCase):
         path=view.data['objects'][self.form_id]['definition']['path'][:-4]+'/Ext/Form.xml';before=(view.frozen/path).read_bytes()
         self.layout.write_bytes(before);self.life.case.sources['snapshots']=list(view.encoded.values())
         result=self.life.prepare();stream=packet_objects(result)[self.form_id][2][self.form_id+'.0']
-        atoms=compiled_graph.atoms(native_form_reader.bundle(stream));self.assertIn(new,atoms);self.assertNotIn(old,atoms)
+        atoms=native_identity.atoms(native_form_reader.bundle(stream));self.assertIn(new,atoms);self.assertNotIn(old,atoms)
         self.assertEqual(result['target_files'][path],before);self.native_preserved={path:before}
 
     def complete_source(self,owner):
@@ -161,7 +170,7 @@ class PredefinedResourceTests(unittest.TestCase):
         self.assertIn(b'Catalog.CycleB.First',self.layout.read_bytes())
 
     def test_partial_predefined_rename_preserves_pair_with_a_form_edit(self):
-        from metadata_references import form_value_pairs
+        from crs_tools.changes.metadata_references import form_value_pairs
         from test_stable_reference_type_rename import set_form_title
 
         self.form_source()
@@ -192,11 +201,11 @@ class PredefinedResourceTests(unittest.TestCase):
 
     def assert_stream(self,result,old,new):
         stream=packet_objects(result)[self.form_id][2][self.form_id+'.0']
-        atoms=compiled_graph.atoms(native_form_reader.bundle(stream));self.assertIn(new,atoms);self.assertNotIn(old,atoms)
+        atoms=native_identity.atoms(native_form_reader.bundle(stream));self.assertIn(new,atoms);self.assertNotIn(old,atoms)
         self.assertEqual(result['review']['retargeted_values']['streams'][self.form_id+'.0'],['Catalog.CycleB.'+self.graph.predefined_name])
 
     def test_addressed_predefined_edit_rebinds_unsubmitted_form_and_keeps_literal(self):
-        from metadata_references import verify_native_substitutions
+        from crs_tools.changes.metadata_references import verify_native_substitutions
 
         self.form_source(parameter_array=True)
         provider,consumer,old,new=self.base.replace_current_value()
@@ -272,8 +281,8 @@ class PredefinedResourceTests(unittest.TestCase):
         self.case.advance(result,compiled)
 
     def test_partial_infers_unsubmitted_choice_parameter_array(self):
-        from metadata_references import verify_native_substitutions
-        import partial_preparation
+        from crs_tools.changes.metadata_references import verify_native_substitutions
+        from crs_tools.build import partial_preparation
 
         self.form_source(parameter_array=True)
         owner,consumer,old,new=self.base.replace_current_value()

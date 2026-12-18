@@ -9,12 +9,13 @@ from xml.etree import ElementTree as E
 
 import test_shared_assignment_renames as shared
 from test_settings_storage import Q
-import cf_records, ibcmd_backend
-import native_collections
-import native_configuration_reader
-import native_metadata as native
-import repository_baseline
-import root_prefix_projection
+from crs_tools.formats.native_metadata import splice
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.metadata import native_configuration_reader
+from crs_tools.formats import native_metadata as native
+from crs_tools.workspace import repository_baseline
+from crs_tools.exports import root_prefix_projection
 
 
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
@@ -34,7 +35,7 @@ class DynamicListSettingsExportTests(unittest.TestCase):
         assignment = native_configuration_reader.dynamic_list_settings_storage_field(docs, root, platform)
         _, prefix, _ = root_prefix_projection.fields(prior, root, platform)
         self.assertEqual(native.val(assignment), native.ZERO)
-        body = native_collections.splice(prior, text,
+        body = splice(prior, text,
             [(assignment.start, assignment.end, identity), (prefix.start, prefix.end, '"Scoped"')])
         image = dict(model.image, **{root: body})
         published = model.cache.publish(image, model.state)
@@ -70,7 +71,7 @@ class DynamicListSettingsExportTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as name:
             foreign = Path(name)/'foreign.cf'
-            wrong = native_collections.splice(prior, text, [(assignment.start, assignment.end, str(uuid4()))])
+            wrong = splice(prior, text, [(assignment.start, assignment.end, str(uuid4()))])
             cf_records.replace_records(source, foreign, {root: wrong}, file_backed=True)
             with self.assertRaisesRegex(ValueError, 'outside the native SettingsStorage collection'):
                 root_prefix_projection.export_body(foreign, platform)

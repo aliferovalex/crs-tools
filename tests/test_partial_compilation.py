@@ -3,10 +3,18 @@ import copy,json,shutil,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import test_partial_baseline as fixture
-import cf_records, ibcmd_backend,partial_baseline as partial,partial_compilation as compilation
-import repository_baseline as baseline,repository_cache,native_metadata as s
+from crs_tools.formats import cf_records
+from crs_tools.changes import compiled_metadata
+from crs_tools.build import ibcmd_backend
+from crs_tools.workspace import partial_workspace
+from crs_tools.exports import partial_baseline as partial
+from crs_tools.build import partial_records as compilation
+from crs_tools.workspace import repository_baseline as baseline
+from crs_tools.cache import repository_cache
+from crs_tools.repository import cf_versions
+from crs_tools.formats import native_metadata as s
 
 
 class PartialCompilationTests(unittest.TestCase):
@@ -23,7 +31,7 @@ class PartialCompilationTests(unittest.TestCase):
             if path in reads:reads[path].append(raw)
             return raw
         with mock.patch.object(Path,'read_bytes',track), mock.patch.object(
-                repository_cache,'digest',wraps=repository_cache.digest) as digest:
+                cf_versions,'digest',wraps=cf_versions.digest) as digest:
             _,_,expected,changed,_=compilation.sources(
                 data,frozen,self.working,[self.case.selected],snapshot=snapshot)
         self.assertEqual(changed,[name])
@@ -60,20 +68,20 @@ class PartialCompilationTests(unittest.TestCase):
 
     def test_identity_guard_includes_names_of_inline_metadata_children(self):
         raw='<Catalog xmlns="http://v8.1c.ru/8.3/MDClasses" uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>CatalogA</Name></Properties><ChildObjects><Attribute uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>OldAttribute</Name></Properties></Attribute></ChildObjects></Catalog>'
-        source=compilation.topology(E.fromstring(raw))
-        self.assertNotEqual(source,compilation.topology(E.fromstring(raw.replace('OldAttribute','NewAttribute'))))
+        source=compiled_metadata.topology(E.fromstring(raw))
+        self.assertNotEqual(source,compiled_metadata.topology(E.fromstring(raw.replace('OldAttribute','NewAttribute'))))
 
     def test_partial_identity_guard_retains_child_positions_within_each_class(self):
-        def topology(content):return compilation.topology(E.fromstring('<Configuration uuid="11111111-1111-4111-8111-111111111111"><ChildObjects>'+content+'</ChildObjects></Configuration>'))
+        def topology(content):return compiled_metadata.topology(E.fromstring('<Configuration uuid="11111111-1111-4111-8111-111111111111"><ChildObjects>'+content+'</ChildObjects></Configuration>'))
         source=topology('<Catalog>A</Catalog><Catalog>B</Catalog><Document>C</Document>')
         self.assertNotEqual(source,topology('<Catalog>B</Catalog><Catalog>A</Catalog><Document>C</Document>'))
         self.assertEqual(source,topology('<Catalog>A</Catalog><Document>C</Document><Catalog>B</Catalog>'))
 
     def test_partial_identity_guard_protects_generated_type_roles_as_well_as_uuids(self):
         text='<Configuration uuid="11111111-1111-4111-8111-111111111111" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"><xr:GeneratedType category="Ref" name="CatalogRef.A"><xr:TypeId>22222222-2222-4222-8222-222222222222</xr:TypeId><xr:ValueId>33333333-3333-4333-8333-333333333333</xr:ValueId></xr:GeneratedType></Configuration>'
-        source=compilation.topology(E.fromstring(text))
-        self.assertNotEqual(source,compilation.topology(E.fromstring(text.replace('category="Ref"','category="Object"'))))
-        self.assertNotEqual(source,compilation.topology(E.fromstring(text.replace('CatalogRef.A','CatalogRef.B'))))
+        source=compiled_metadata.topology(E.fromstring(text))
+        self.assertNotEqual(source,compiled_metadata.topology(E.fromstring(text.replace('category="Ref"','category="Object"'))))
+        self.assertNotEqual(source,compiled_metadata.topology(E.fromstring(text.replace('CatalogRef.A','CatalogRef.B'))))
 
     def setUp(self):
         self.case=fixture.PartialBaselineTests();self.case.setUp();self.addCleanup(self.case.doCleanups)
@@ -82,7 +90,7 @@ class PartialCompilationTests(unittest.TestCase):
     def initialize(self):
         case=self.case;self.basis=case.initialize();self.working=Path(self.basis['working_directory'])
         with mock.patch.object(repository_cache.Cache,'load_state',return_value=(case.state,case.cf)):
-            partial.materialize(dict(cache_directory=str(case.cache),baseline_id=self.basis['baseline_id'],object_ids=[case.selected]))
+            partial_workspace.materialize(dict(cache_directory=str(case.cache),baseline_id=self.basis['baseline_id'],object_ids=[case.selected]))
         data=json.loads(Path(self.basis['coverage_file']).read_text(encoding='utf-8'))
         self.definition=data['objects'][case.selected]['definition']['path']
         self.request=dict(mode='compile_partial',cache_directory=str(case.cache),baseline_id=self.basis['baseline_id'],

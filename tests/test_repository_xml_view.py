@@ -15,13 +15,13 @@ from unittest import mock
 from uuid import UUID
 from xml.etree import ElementTree as E
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/Сериализация'))
-import external_data
-import native_metadata as native
-from native_storage_file import FileStorage
-import repository_xml_view as view
-import repository_metadata
-import resource_limits as limits
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.repository import external_data
+from crs_tools.formats import native_metadata as native
+from crs_tools.formats.native_storage_file import FileStorage
+from crs_tools.build import repository_xml_view as view
+from crs_tools.repository import repository_metadata
+from crs_tools.runtime import resource_limits as limits
 from test_repository_cache import CHILD, ROOT, OLD, NEW, docs, snapshot
 from test_repository_objects import Q, element
 import test_agent_mcp as protocol
@@ -89,8 +89,8 @@ def plan(oid, platform, body, metadata, streams):
 
 class RepositoryXMLViewTests(unittest.TestCase):
     def test_addressed_batches_preserve_owner_projection_and_total_snapshot_budget(self):
-        from repository_connection import RepositorySession
-        from repository_objects import RepositoryObjects, SnapshotBatchTooLarge
+        from crs_tools.repository.repository_connection import RepositorySession
+        from crs_tools.repository.repository_objects import RepositoryObjects, SnapshotBatchTooLarge
         from test_repository_cache import joined_snapshots
         objects={ROOT:docs(ROOT,native.ZERO),CHILD:docs(CHILD,ROOT),REFERENCE:docs(REFERENCE,ROOT)}
         image={oid:b'identical packed body' for oid in objects}
@@ -169,7 +169,7 @@ class RepositoryXMLViewTests(unittest.TestCase):
 
     def test_scoped_form_donor_requests_only_its_managed_stream_and_ancestor_bodies(self):
         repository=Fixture(self.path)
-        import metadata_identifiers
+        from crs_tools.metadata import metadata_identifiers
 
         cls=metadata_identifiers.class_id('CatalogForm')
         repository.metadata[FORM][0][2]=native.atom(cls)
@@ -357,8 +357,8 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
         return json.loads(output.getvalue().splitlines()[-1])['result']['structuredContent']
 
     def test_grouped_and_individual_module_sources_give_identical_packets(self):
-        import agent_cli as cli
-        import packet_builder
+        from crs_tools.agent import cli
+        from crs_tools.changes import packet_builder
         from test_object_lifecycle import ObjectLifecycleTests
 
         life=ObjectLifecycleTests()
@@ -405,7 +405,7 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
             self.assertEqual(*packets)
 
     def test_revision6_module_group_prepares_and_plans_with_full_versions(self):
-        import commit_artifacts
+        from crs_tools.changes import commit_artifacts
         from test_object_lifecycle import ObjectLifecycleTests
         from test_partial_structure_preparation import packet_objects
 
@@ -492,9 +492,9 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
             self.assertEqual(set(written[common][2]),{common+'.0'})
 
     def test_prepare_multiple_form_modules_keeps_full_source_versions(self):
-        import commit_artifacts
-        import native_form_reader
-        import partial_form_files
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.changes import partial_form_files
         from test_object_lifecycle import ObjectLifecycleTests
         from test_partial_structure_preparation import packet_objects
 
@@ -574,14 +574,14 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
             self.assertFalse((failed/'packet.bin').exists())
 
     def test_prepare_form_and_standalone_modules_in_one_packet(self):
-        import commit_artifacts
-        import native_configuration_reader
-        import partial_form_files
-        from module_commit import default_module_companions, module_companions, source_text
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.changes import partial_form_files
+        from crs_tools.changes.module_commit import default_module_companions, module_companions, source_text
         from test_module_commit import native_module
         from test_object_lifecycle import ObjectLifecycleTests
         from test_partial_structure_preparation import packet_objects
-        from xml_compare import file_equal
+        from crs_tools.changes.xml_compare import file_equal
 
         life = ObjectLifecycleTests()
         life.setUp()
@@ -674,13 +674,13 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
             self.assertFalse((failed/'packet.bin').exists())
 
     def test_prepare_inline_command_module_keeps_owner_and_sibling(self):
-        import commit_artifacts
-        import module_commit
-        import partial_form_files
-        import serialization_context
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.changes import module_commit
+        from crs_tools.changes import partial_form_files
+        from crs_tools.changes import serialization_context
         from test_object_lifecycle import ObjectLifecycleTests
         from test_partial_structure_preparation import packet_objects
-        from xml_compare import file_equal
+        from crs_tools.changes.xml_compare import file_equal
 
         life = ObjectLifecycleTests()
         life.setUp()
@@ -760,15 +760,15 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
 
     def test_prepare_first_standalone_modules_with_existing_form(self):
         import copy
-        import commit_artifacts
-        import module_commit
-        import native_configuration_reader
-        import partial_form_files
-        import serialization_context
-        import xml_namespaces
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.changes import module_commit
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.changes import partial_form_files
+        from crs_tools.changes import serialization_context
+        from crs_tools.formats import xml_namespaces
         from test_object_lifecycle import ObjectLifecycleTests
         from test_partial_structure_preparation import packet_objects
-        from xml_compare import file_equal
+        from crs_tools.changes.xml_compare import file_equal
 
         life = ObjectLifecycleTests()
         life.setUp()
@@ -883,10 +883,10 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
             self.assertFalse((failed/'packet.bin').exists())
 
     def test_explicit_module_removal_shares_addressed_packet_with_form_edit(self):
-        import commit_artifacts
-        import partial_form_files
-        import serialization_context
-        from partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.changes import partial_form_files
+        from crs_tools.changes import serialization_context
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
         from test_object_lifecycle import ObjectLifecycleTests
         from test_partial_structure_preparation import packet_objects
 
@@ -998,13 +998,13 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
             self.assertIn('Embedded form module shares its layout stream', response['error']['message'])
 
     def test_addressed_xml_and_module_removals_share_one_verified_plan(self):
-        import commit_artifacts
-        import native_configuration_reader
-        import partial_baseline
-        import root_registration_edits
-        import serialization_context
-        import xml_namespaces
-        from partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.exports import partial_baseline
+        from crs_tools.changes import root_registration_edits
+        from crs_tools.changes import serialization_context
+        from crs_tools.formats import xml_namespaces
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
         from test_object_lifecycle import ObjectLifecycleTests
         from test_partial_structure_preparation import packet_objects, source_docs
 
@@ -1144,10 +1144,10 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
             self.assertFalse((stale/'packet.bin').exists())
 
     def test_mixed_root_and_module_removals_reach_ready_mcp_plan(self):
-        import commit_artifacts
-        import partial_resource_files
-        import serialization_context
-        from standalone_exchange import PATH as standalone
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.changes import partial_resource_files
+        from crs_tools.changes import serialization_context
+        from crs_tools.changes.standalone_exchange import PATH as standalone
         from test_object_lifecycle import ObjectLifecycleTests
         from test_partial_structure_preparation import packet_objects, source_docs
 
@@ -1211,7 +1211,7 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
             self.assertEqual(set(call.get('name') for _, call, _ in calls), set(methods))
 
     def test_mcp_prepares_partial_workspace_with_root_and_module_removals(self):
-        import metadata_context
+        from crs_tools.repository import metadata_context
         from test_partial_structure_preparation import PartialStoredPreparationTests
 
         life = PartialStoredPreparationTests()
@@ -1238,8 +1238,8 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
                                 owner, remove, page, module, {home, stream}, case.working)
 
     def test_mcp_prepares_complete_workspace_with_root_and_module_removals(self):
-        import configuration_export
-        import object_resources
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import object_resources
         from test_configuration_commit import CompleteStandaloneTests
 
         life = CompleteStandaloneTests()
@@ -1261,7 +1261,7 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
                                 life.catalog, remove, page, module_path, {home, life.catalog+'.0'}, life.working)
 
     def check_removal_plan(self, folder, cache, compiler, repository, root, owner, remove, page, module, streams, working):
-        from partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
         methods = ('DevDepot_depotInfo', 'DevDepot_latestVerID', 'UserManager_depotUserByName',
                    'DevDepot_devObjectsStatistic', 'DevDepot_versionObjects', 'DevDepot_updateInfo', 'DevDepot_updateObjects')
         with mock.patch.dict(os.environ, CRS_MCP_EMPTY_PASSWORD=''), \
@@ -1301,9 +1301,9 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
 
     def test_scoped_named_values_are_read_and_feed_addressed_preparation(self):
         import copy
-        import metadata_references
-        import native_resource_references
-        import xml_namespaces
+        from crs_tools.changes import metadata_references
+        from crs_tools.metadata import native_resource_references
+        from crs_tools.formats import xml_namespaces
         from test_business_process_flowchart import BusinessProcessFlowchartTests
         from test_partial_structure_preparation import packet_objects
         from test_predefined_resources import PredefinedResourceTests
@@ -1472,7 +1472,7 @@ class RepositoryVerifiedReadTests(unittest.TestCase):
 
     def assert_rights_only_preparation(self, runner, tmp, role, role_path, reading):
         from test_partial_structure_preparation import packet_objects
-        import role_rights_native
+        from crs_tools.changes import role_rights_native
 
         self.assertTrue(reading['ok'], reading)
         path = role_path + '/Ext/Rights.xml'

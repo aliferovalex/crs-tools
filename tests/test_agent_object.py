@@ -3,8 +3,8 @@ import json,os,sys,tempfile,unittest
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
-sys.path.insert(0,str(next((Path(__file__).resolve().parents[1]/'src').glob('*/native_metadata.py')).parent))
-import agent_cli as cli,agent_object
+from crs_tools.agent import cli
+from crs_tools.agent import objects as agent_object
 
 
 class AgentObjectTests(unittest.TestCase):
@@ -24,7 +24,7 @@ class AgentObjectTests(unittest.TestCase):
         path=self.root/'config.json';runtime=dict(oscript=sys.executable,ibcmd=sys.executable)
         path.write_text(json.dumps(dict(schema=1,runtime=runtime,repositories=dict(test=dict(url='tcp://localhost/Repo',platform='8.5.1.1529',username='reader',password_env='CRS_TEST_OBJECT_PASSWORD')))))
         with mock.patch.dict(os.environ,CRS_TEST_OBJECT_PASSWORD='local test value'), \
-                mock.patch('ibcmd_runtime.require',return_value='0.7.0') as require:
+                mock.patch('crs_tools.compiler.ibcmd_runtime.require',return_value='0.7.0') as require:
             config=cli.configuration(path,'test','changes.prepare',self.params)
         require.assert_called_once_with(sys.executable)
         self.assertNotIn('cache_directory',config)

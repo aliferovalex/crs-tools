@@ -4,14 +4,14 @@ import unittest
 from uuid import UUID, uuid4
 from xml.etree import ElementTree as E
 
-import cf_records
-import metadata_structure
-import native_metadata as native
-import native_object_reader
-import partial_structure
-import repository_cache
+from crs_tools.formats import cf_records
+from crs_tools.metadata import metadata_structure
+from crs_tools.formats import native_metadata as native
+from crs_tools.metadata import native_object_reader
+from crs_tools.changes import partial_structure
+from crs_tools.cache import repository_cache
 import test_partial_structure_preparation as fixtures
-import xml_namespaces
+from crs_tools.formats import xml_namespaces
 
 
 MODULE = 'ProofHandlers'

@@ -6,11 +6,11 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-import agent_sync
-import generation_retention as retention
-import repository_baseline as baseline
-import repository_cache as native
-import workspace_index as index
+from crs_tools.workspace import sync as agent_sync
+from crs_tools.workspace.maintenance import generation_retention as retention
+from crs_tools.cache import baseline_state as baseline
+from crs_tools.cache import repository_cache as native
+from crs_tools.storage import workspace_index as index
 
 
 class GenerationRetentionTests(unittest.TestCase):
@@ -43,7 +43,7 @@ class GenerationRetentionTests(unittest.TestCase):
         self.git = Mock()
         self.git.head.return_value = self.head
         for module, name, result in [(retention.agent_environment, 'local_snapshot',(self.git,self.head,{})),
-                                     (retention.agent_workspace_status, 'local_layers', self.layers)]:
+                                     (retention.workspace_layers, 'local_layers', self.layers)]:
             p = patch.object(module, name, return_value=result)
             p.start()
             self.addCleanup(p.stop)
@@ -57,7 +57,7 @@ class GenerationRetentionTests(unittest.TestCase):
         return result['generation_cleanup']
 
     def test_manual_cleanup_rechecks_the_exact_candidates(self):
-        import agent_storage
+        from crs_tools.workspace.maintenance import storage as agent_storage
         env = dict(self.config['environment_sync'],config_path=self.root/'crs.config.json',
                    environment='demo', components={'src/cf':'demo'},
                    document={'repositories':{'demo':dict(cache_directory=str(self.root),
@@ -185,8 +185,8 @@ class GenerationRetentionTests(unittest.TestCase):
         self.assertTrue(self.path(self.old).exists())
 
     def test_status_opt_in_does_not_read_server_or_change_local_readiness(self):
-        import agent_cli
-        status = retention.agent_workspace_status
+        from crs_tools.agent import cli as agent_cli
+        from crs_tools.workspace import workspace_status as status
         env = dict(self.config['environment_sync'], config_path=self.root/'crs.config.json',
                    environment='lab', components={'src/cf':'lab'}, tasks_directory=self.root/'tasks',
                    task_branch_prefix='task/', document=dict(repositories={'lab':self.config}))
@@ -305,7 +305,7 @@ class GenerationRetentionTests(unittest.TestCase):
 
     def test_prior_cleanup_must_finish_and_pinned_baseline_must_match(self):
         self.config['auto_remove_previous_cf'] = True
-        with patch('cf_retention.finish',return_value=dict(status='deferred')):
+        with patch('crs_tools.cache.cf_retention.finish',return_value=dict(status='deferred')):
             self.assertEqual(self.finish()['status'],'deferred')
         self.assertEqual(retention.finish(self.config,'0'*32)['status'],'deferred')
         self.assertTrue(self.path(self.old).is_file())

@@ -9,13 +9,13 @@ import test_configuration_commit as complete
 import test_object_resources as resources
 from test_partial_structure_preparation import packet_objects
 from test_repository_cache import snapshot
-import metadata_structure
-import module_commit
-import native_metadata as native
-import packet_builder
-import xml_compare
-import xml_namespaces
-import xml_qnames
+from crs_tools.metadata import metadata_structure
+from crs_tools.changes import module_commit
+from crs_tools.formats import native_metadata as native
+from crs_tools.changes import packet_builder
+from crs_tools.changes import xml_compare
+from crs_tools.formats import xml_namespaces
+from crs_tools.formats import xml_qnames
 
 
 Q = '{' + xml_namespaces.MD + '}'
@@ -363,7 +363,7 @@ class WebServicePreparationTests(unittest.TestCase):
 
     def test_partial_and_addressed_package_rename_keeps_selected_reference(self):
         from test_partial_rename import PartialRenameTests
-        import declaration_name_projection as projection
+        from crs_tools.changes import declaration_name_projection as projection
 
         model = PartialRenameTests()
         model.setUp()

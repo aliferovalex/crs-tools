@@ -4,8 +4,14 @@ from pathlib import Path
 from xml.etree import ElementTree as E
 from unittest.mock import patch
 import test_template_resources as fixtures
-import cf_records, ibcmd_backend,metadata_identifiers,metadata_structure,native_metadata as native,object_xml_changes,xml_namespaces
+from crs_tools.formats import cf_records
+from crs_tools.ibcmd import Driver
+from crs_tools.metadata import metadata_identifiers, metadata_structure
+from crs_tools.formats import native_metadata as native
+from crs_tools.exports import object_xml_changes
+from crs_tools.formats import xml_namespaces
 from test_partial_structure_preparation import packet_objects
+from crs_tools.workspace import partial_workspace
 
 
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
@@ -164,7 +170,7 @@ class OwnedTemplateTests(unittest.TestCase):
 
     def test_exporter_must_emit_the_proven_template_declaration(self):
         _,oid,_=self.create();run=object_xml_changes.subprocess.run
-        export=ibcmd_backend.Compiler.export_configuration;omitted=[]
+        export=Driver.export_configuration;omitted=[]
         def compiler(args,**kwargs):
             result=run(args,**kwargs)
             if args[1:3]==['objects','export'] and result.returncode==0:
@@ -185,7 +191,7 @@ class OwnedTemplateTests(unittest.TestCase):
                 omitted.append(True)
             return report
         with patch.object(object_xml_changes.subprocess,'run',side_effect=compiler), \
-             patch.object(ibcmd_backend.Compiler,'export_configuration',fragment):
+             patch.object(Driver,'export_configuration',fragment):
             with self.assertRaisesRegex(object_xml_changes.ExportUnavailable,
                 'omitted a proven owned template declaration|did not support every selected record'):
                 self.resource.source_resource(oid,{oid+'.0'})
@@ -224,9 +230,8 @@ class PartialOwnedTemplateTests(unittest.TestCase):
         dto,compiled=self.case.prepare();self.assertNotIn(catalog,native.metadata_relations(packet_objects(dto)[oid][0][0][14]));self.case.advance(dto,compiled)
 
     def test_owned_template_deletion_promotes_parent_collection_and_removes_stream(self):
-        import partial_baseline as partial
         oid,_=self.source('TextDocument',b'Owned text');parent=self.case.state['objects'][oid]['parent_id']
-        partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[parent]))
+        partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[parent]))
         definition=self.case.coverage['objects'][parent]['definition'];path=self.case.working/definition['path']
         raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw);q=self.life.model.inline.q
         children=tree[0].find(q+'ChildObjects');children.remove(next(node for node in children if node.tag==q+'Template' and node.text=='OwnedTemplate'))
@@ -238,9 +243,8 @@ class PartialOwnedTemplateTests(unittest.TestCase):
         self.case.advance(dto,compiled);self.assertNotIn(oid,self.case.coverage['objects'])
 
     def test_owned_template_rename_promotes_paths_without_resending_its_stream(self):
-        import partial_baseline as partial
         oid,primary=self.source('TextDocument',b'Owned text');parent=self.case.state['objects'][oid]['parent_id']
-        partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[parent]))
+        partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[parent]))
         owner=self.case.working/self.case.coverage['objects'][parent]['definition']['path']
         owner.write_text(owner.read_text(encoding='utf-8-sig').replace('>OwnedTemplate<','>RenamedTemplate<'),encoding='utf-8')
         definition=self.case.working/self.case.coverage['objects'][oid]['definition']['path']

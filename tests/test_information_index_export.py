@@ -20,25 +20,29 @@ from test_repository_cache import context, docs, snapshot
 from test_settings_storage import set_property
 from test_web_services import register
 
-import compiled_graph
-import compiled_image
-import configuration_export
-import agent_partial
-import cf_records, ibcmd_backend
-import projected_index_export
-import metadata_context
-import native_collections
-import native_metadata as native
-import native_resource_references
-import object_xml_changes
-import partial_baseline
-import partial_compilation
-import partial_preparation
-import repository_baseline
-import repository_cache
-import repository_metadata
-import root_registration_edits
-import xml_compare
+from crs_tools.metadata import compiled_graph
+from crs_tools.changes import compiled_image
+from crs_tools.exports import configuration_export
+from crs_tools.agent import partial as agent_partial
+from crs_tools.metadata.metadata_structure import bound_class_id
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.ibcmd import Driver
+from crs_tools.exports import projected_index_export
+from crs_tools.repository import metadata_context
+from crs_tools.metadata import native_collections
+from crs_tools.formats import native_metadata as native
+from crs_tools.metadata import native_resource_references
+from crs_tools.exports import object_xml_changes
+from crs_tools.workspace import partial_workspace
+from crs_tools.exports import partial_baseline
+from crs_tools.build import partial_compilation
+from crs_tools.build import partial_preparation
+from crs_tools.workspace import repository_baseline
+from crs_tools.cache import repository_cache
+from crs_tools.repository import repository_metadata
+from crs_tools.changes import root_registration_edits
+from crs_tools.changes import xml_compare
 import test_configuration_commit as complete_fixtures
 import test_partial_structure_preparation as lifecycle_fixtures
 
@@ -249,7 +253,7 @@ class InformationRegisterIndexTests(unittest.TestCase):
                 basis = repository_baseline.initialize(dict(options,allow_partial=partial,generation=generation,
                                                             working_directory=str(working)))
                 if partial:
-                    partial_baseline.materialize(dict(cache_directory=str(cache.directory),baseline_id=basis['baseline_id'],
+                    partial_workspace.materialize(dict(cache_directory=str(cache.directory),baseline_id=basis['baseline_id'],
                                                       object_ids=[route['owner_id'] for route in routes.values()]))
                 for path, raw in updates.items():
                     (working / path).write_bytes(raw)
@@ -379,7 +383,7 @@ class InformationRegisterIndexTests(unittest.TestCase):
                 basis=repository_baseline.initialize(dict(cache_directory=str(cache.directory),executable=executable,
                     generation=generation,allow_partial=mode!='full',working_directory=str(working)))
                 if mode!='full':
-                    partial_baseline.materialize(dict(cache_directory=str(cache.directory),baseline_id=basis['baseline_id'],
+                    partial_workspace.materialize(dict(cache_directory=str(cache.directory),baseline_id=basis['baseline_id'],
                                                       object_ids=[self.oid]))
                 owner_xml=working/declaration
                 raw=owner_xml.read_bytes()
@@ -511,7 +515,7 @@ class InformationRegisterIndexTests(unittest.TestCase):
                         (working / owner_path).parent.mkdir(parents=True, exist_ok=True)
                         (working / owner_path).write_bytes((target / owner_path).read_bytes())
                     elif partial:
-                        partial_baseline.materialize(dict(cache_directory=str(cache.directory),
+                        partial_workspace.materialize(dict(cache_directory=str(cache.directory),
                                                           baseline_id=basis['baseline_id'], object_ids=[self.oid]))
                         if legacy_index:
                             self.assertFalse((working / self.relative).exists())
@@ -588,7 +592,7 @@ class InformationRegisterIndexTests(unittest.TestCase):
         self.assertEqual(sent[self.oid][2], {self.key: index})
 
     def hide_index_from_baseline(self):
-        export = ibcmd_backend.Compiler.export_configuration
+        export = Driver.export_configuration
 
         def omit(compiler, source, directory, *args, **kwargs):
             report = export(compiler, source, directory, *args, **kwargs)
@@ -602,7 +606,7 @@ class InformationRegisterIndexTests(unittest.TestCase):
             row.update(disposition='opaque', outputs=[])
             return report
 
-        return mock.patch.object(ibcmd_backend.Compiler, 'export_configuration', omit)
+        return mock.patch.object(Driver, 'export_configuration', omit)
 
     def recorder_capture(self):
         fixture = json.loads(RECORDER_FIXTURE.read_text(encoding='utf-8'))
@@ -697,7 +701,7 @@ class InformationRegisterIndexTests(unittest.TestCase):
                     basis = repository_baseline.initialize(dict(options, allow_partial=partial, generation=generation,
                                                                 working_directory=str(working)))
                     if partial:
-                        partial_baseline.materialize(dict(cache_directory=str(cache.directory),
+                        partial_workspace.materialize(dict(cache_directory=str(cache.directory),
                                                           baseline_id=basis['baseline_id'], object_ids=[oid]))
                     (working / relative).write_bytes(xml)
                     if partial:
@@ -746,7 +750,7 @@ class InformationRegisterIndexTests(unittest.TestCase):
                          if '.' in name and name.partition('.')[0] in {oid, *features}}
             descriptor = docs(oid, row['parent_id'], versions[oid], externals)
             header = descriptor[0]
-            header[2] = native.atom(configuration_export.class_id(row, records))
+            header[2] = native.atom(bound_class_id(row, records))
             header[9] = native.atom(row['name'], True)
             header[13] = [native.atom(len(features)), *(native.atom(value) for value in features)]
             if row['parent_id'] != native.ZERO:

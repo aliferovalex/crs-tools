@@ -14,13 +14,13 @@ import threading
 import unittest
 from unittest import mock
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import external_data
-import native_storage_file
-import file_exchange as exchange
-import native_metadata as s
-from native_storage_file import FileStorage,write
-import resource_limits as limits
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.repository import external_data
+from crs_tools.formats import native_storage_file
+from crs_tools.repository import file_exchange as exchange
+from crs_tools.formats import native_metadata as s
+from crs_tools.formats.native_storage_file import FileStorage,write
+from crs_tools.runtime import resource_limits as limits
 from test_repository_cache import CHILD,ROOT,OLD,docs,snapshot
 
 
@@ -32,6 +32,29 @@ class FileExchangeTests(unittest.TestCase):
 
     def xml_bytes(self,data=None,tail=''):
         return ('<crs:call_return xmlns:crs="'+exchange.NS+'"><crs:result><crs:file>'+base64.b64encode(self.binary if data is None else data).decode()+'</crs:file></crs:result>'+tail+'</crs:call_return>').encode()
+
+    def test_onescript_entry_points_match_package_outside_the_project(self):
+        storage = base64.b64encode(self.binary).decode()
+        script = Path(__file__).resolve().parents[1] / 'tools' / 'crs_onescript.py'
+        cases = [
+            ('file_exchange', exchange.run, dict(mode='tcp-parameters', url='tcp://localhost:1542/Test')),
+            ('file_exchange', exchange.run, dict(mode='tcp-header', header='invalid')),
+            ('external_data', external_data.from_request, dict(storage=storage, object_id=CHILD)),
+            ('external_data', external_data.from_request, dict(storage=storage, object_id=ROOT)),
+        ]
+        for number, (name, handler, request) in enumerate(cases):
+            with self.subTest(script=name, case=number):
+                source = self.work / 'params.json'
+                output = self.work / f'result-{number}.json'
+                source.write_text(json.dumps(request), encoding='utf-8-sig')
+                try:
+                    expected = dict(ok=True, **handler(request))
+                except ValueError as error:
+                    expected = dict(ok=False, error=str(error))
+                self.assertEqual(expected['ok'], number in (0, 2))
+                subprocess.run([sys.executable, '-E', '-s', '-B', str(script), name,
+                                str(source), str(output)], cwd=self.work, check=True, timeout=30)
+                self.assertEqual(json.loads(output.read_text(encoding='utf-8')), expected)
 
     def test_rpc_trace_identifies_oversized_response_without_reading_body_or_secrets(self):
         request=self.work/'request.xml';trace=self.work/'trace.jsonl'
@@ -268,7 +291,8 @@ class FileExchangeTests(unittest.TestCase):
             with mock.patch.dict(os.environ,CRS_LIMITS_FILE=str(path)):self.assertEqual(limits.get('message_bytes'),19)
 
     def test_configurable_native_cf_and_export_budgets_are_distinct(self):
-        import cf_records,configuration_export
+        from crs_tools.formats import cf_records
+        from crs_tools.exports import configuration_export
         with limits.scope(dict(storage_bytes=16)),self.assertRaises(ValueError):s.decode_storage(base64.b64encode(self.binary).decode())
         with limits.scope(dict(record_bytes=3)),self.assertRaises(ValueError):s.inflate(s.compress(b'four'))
         cf=self.work/'base.cf'
@@ -313,7 +337,7 @@ class FileExchangeTests(unittest.TestCase):
 
         root=Path(__file__).resolve().parents[1]
         sys.path.insert(0,str(root/'src'))
-        import agent_cli
+        from crs_tools.agent import cli as agent_cli
 
         raw=base64.b64decode(context({ROOT:docs(ROOT,s.ZERO)}))
         q='{'+exchange.NS+'}';requests=[];state=dict(version=OLD,change=False)

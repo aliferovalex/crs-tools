@@ -5,7 +5,15 @@ from xml.etree import ElementTree as E
 import test_owned_templates as fixtures
 import test_template_resources as templates
 import test_partial_resources as partial_fixtures
-import cf_records, ibcmd_backend,metadata_identifiers,metadata_structure,native_metadata as native,object_view_context,object_xml_changes,packet_builder,partial_baseline,xml_namespaces
+from crs_tools.formats import cf_records
+from crs_tools.ibcmd import Driver
+from crs_tools.metadata import metadata_identifiers, metadata_structure
+from crs_tools.formats import native_metadata as native
+from crs_tools.exports import object_view_context
+from crs_tools.exports import object_xml_changes
+from crs_tools.changes import packet_builder
+from crs_tools.exports import partial_baseline
+from crs_tools.formats import xml_namespaces
 from test_partial_structure_preparation import packet_objects
 
 
@@ -119,10 +127,10 @@ class TemplateGraphTests(unittest.TestCase):
         self.assertIn(parent,native.metadata_relations(sent[form][0][0][14]))
 
     def test_report_form_uses_standard_period_and_settings_composer_members(self):
-        import compiled_metadata
-        from native_form_reader import Q,STANDARD_PERIOD_TYPE,VALUE_LIST_TYPE
+        from crs_tools.changes import compiled_metadata
+        from crs_tools.metadata.forms.native_form_reader import Q,STANDARD_PERIOD_TYPE,VALUE_LIST_TYPE
         from test_partial_inline import PartialInlineTests
-        import xml_qnames
+        from crs_tools.formats import xml_qnames
 
         owner_id,_,form_id=self.write_report_with_form()
         owner=self.life.working/'Reports/TemplateOwnerReport.xml'
@@ -243,7 +251,7 @@ class TemplateGraphTests(unittest.TestCase):
                 self.test_new_report_schemas_and_typed_default_form_share_one_package()
 
     def reject_fallback_form(self,alter,message):
-        run=object_xml_changes.subprocess.run;export=ibcmd_backend.Compiler.export_configuration
+        run=object_xml_changes.subprocess.run;export=Driver.export_configuration
         changed=[];report_path='Reports/TemplateOwnerReport.xml'
         form_path='Reports/TemplateOwnerReport/Forms/ReportForm.xml';counts_form=False
         def compiler(args,**kwargs):
@@ -265,7 +273,7 @@ class TemplateGraphTests(unittest.TestCase):
             alter(report['export'],row,target/form_path);changed.append(True)
             return report
         with patch.object(object_xml_changes.subprocess,'run',side_effect=compiler), \
-             patch.object(ibcmd_backend.Compiler,'export_configuration',fragment), \
+             patch.object(Driver,'export_configuration',fragment), \
              patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble:
             with self.assertRaisesRegex(object_xml_changes.ExportUnavailable,message):
                 self.test_new_report_schemas_and_typed_default_form_share_one_package()

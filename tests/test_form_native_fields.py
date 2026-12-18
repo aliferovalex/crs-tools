@@ -8,15 +8,15 @@ import unittest
 from uuid import uuid4
 import zlib
 
-import compiled_graph
-import compiler_type_context
-import metadata_context
-import native_input_context
-import native_metadata as native
+from crs_tools.metadata import compiled_graph
+from crs_tools.changes import compiler_type_context
+from crs_tools.repository import metadata_context
+from crs_tools.changes import native_input_context
+from crs_tools.formats import native_metadata as native
 import test_partial_inline
 import test_partial_rename as partial
 from test_partial_structure_preparation import document_tabular_fields,packet_objects
-import xml_namespaces
+from crs_tools.formats import xml_namespaces
 
 
 def table_control(field):
@@ -115,7 +115,8 @@ class RegisteredFieldTests(unittest.TestCase):
                     self.assertEqual({key:case.image[key] for key in original},original)
 
     def check_linked_proof(self,case,owner,catalog,path,controls):
-        import native_form_reader,native_references
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.changes import native_references
 
         data=case.coverage
         state,_=case.cache.load_state()

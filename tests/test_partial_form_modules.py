@@ -6,17 +6,25 @@ compilation and local packet preparation, not a new placement on a server.
 import base64,copy,hashlib,os,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import external_data,cf_records, ibcmd_backend,native_metadata as native,partial_baseline as partial
-import repository_baseline as baseline,repository_cache,partial_receipts,metadata_context,partial_form_files
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.repository import external_data
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.formats import native_metadata as native
+from crs_tools.exports import partial_baseline as partial
+from crs_tools.workspace import repository_baseline as baseline
+from crs_tools.cache import repository_cache
+from crs_tools.workspace import partial_receipts
+from crs_tools.repository import metadata_context
+from crs_tools.changes import partial_form_files
 from test_repository_cache import context,snapshot
 import test_partial_dependencies as fixtures
 
 
 def prefixed_form_with_boolean_attribute(raw,*,name='SparseFlag',attribute_id=777):
     from xml.etree import ElementTree as E
-    import xml_compare
-    import xml_namespaces
+    from crs_tools.changes import xml_compare
+    from crs_tools.formats import xml_namespaces
 
     text=raw.decode('utf-8-sig')
     tree,scopes=xml_namespaces.parse(text)
@@ -86,8 +94,8 @@ class PartialFormModuleTests(unittest.TestCase):
         for name in (self.form_path,self.module_path):self.assertEqual((submitted/name).read_bytes(),(self.case.working/name).read_bytes())
 
     def test_supplied_form_cf_preserves_the_baseline_outside_proven_form_streams(self):
-        import agent_partial
-        import commit_artifacts
+        from crs_tools.agent import partial as agent_partial
+        from crs_tools.changes import commit_artifacts
 
         self.edit()
         text=self.form.read_text(encoding='utf-8-sig')
@@ -130,8 +138,8 @@ class PartialFormModuleTests(unittest.TestCase):
             self.assertFalse((self.case.work/'rejected-form').exists())
 
     def test_supplied_form_layout_combines_with_overlay_and_bootstrapped_declarations(self):
-        import partial_compilation
-        import partial_preparation
+        from crs_tools.build import partial_records
+        from crs_tools.build import partial_preparation
         from test_partial_inline import append_catalog_table
         from test_partial_structure_preparation import packet_objects
 
@@ -168,7 +176,7 @@ class PartialFormModuleTests(unittest.TestCase):
                     self.assertIn(catalog_id,context['object_ids'])
                     self.assertNotIn(self.oid,context['object_ids'])
 
-        compile_records=partial_compilation.compile_records
+        compile_records=partial_records.compile_records
 
         for field in ('stream','version'):
             def change_form_record(compiler,source,output,*args,**kwargs):
@@ -187,7 +195,7 @@ class PartialFormModuleTests(unittest.TestCase):
                 return context
 
             rejected=self.case.work/('ordinary-changed-'+field)
-            with self.subTest(field=field),mock.patch.object(partial_compilation,'compile_records',change_form_record):
+            with self.subTest(field=field),mock.patch.object(partial_records,'compile_records',change_form_record):
                 with self.assertRaisesRegex(ValueError,'Ordinary compilation changed a supplied form record or version'):
                     baseline.run(dict(options,output_directory=str(rejected)))
                 self.assertFalse(rejected.exists())
@@ -259,12 +267,12 @@ class PartialFormModuleTests(unittest.TestCase):
         self.assertEqual(dto['changed_ids'],[self.oid]);self.assertEqual(compiled['changed_records'],[self.key])
         self.assertNotIn('unmaterialized_form_modules',compiled)
         raw=cf_records.read_records(compiled['compiled_cf'],{self.key})[self.key]
-        import export_coverage
+        from crs_tools.exports import export_coverage
         self.assertEqual(export_coverage._form_module(raw),'')
 
     def test_layout_only_with_a_sparse_module_preserves_original_code(self):
-        import export_coverage
-        import xml_compare
+        from crs_tools.exports import export_coverage
+        from crs_tools.changes import xml_compare
 
         self.module.unlink();self.form.write_bytes(self.form.read_bytes().replace(b'<AutoCommandBar',b'<AutoTitle>false</AutoTitle><AutoCommandBar',1))
         dto,compiled=self.case.prepare()
@@ -276,7 +284,7 @@ class PartialFormModuleTests(unittest.TestCase):
         self.assertFalse(self.module.exists())
 
     def test_prefixed_form_attribute_rebuild_preserves_sparse_module(self):
-        import export_coverage
+        from crs_tools.exports import export_coverage
         from test_partial_structure_preparation import packet_objects
 
         authored=prefixed_form_with_boolean_attribute(self.form.read_bytes())
@@ -356,7 +364,7 @@ class OptionalPartialFormModuleTests(unittest.TestCase):
         update=partial_receipts.register(request,dto,payload)
         state,_=self.case.cache.load_state();state=copy.deepcopy(state)
         image=cf_records.read_cf(directory/'compiled.cf');state['repository_version']=str(uuid.uuid4())
-        from repository_metadata import cached_version
+        from crs_tools.repository.repository_metadata import cached_version
 
         packed=dto.get('source_metadata_revision')==6
         for row in dto['descriptions']:

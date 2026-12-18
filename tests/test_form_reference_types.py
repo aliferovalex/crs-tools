@@ -2,18 +2,19 @@
 import copy,sys,types,unittest,uuid
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import form_attribute_types as forms
-import external_data
-import metadata_type_references as metadata
-import metadata_type_sets as groups
-import native_references
-import metadata_references
-import native_metadata as s
-import metadata_context
-import metadata_identifiers
-import native_object_profiles
-import native_object_reader
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import form_attribute_types as forms
+from crs_tools.metadata.native_object_profiles import common_path
+from crs_tools.metadata.native_inline import at as native_at
+from crs_tools.repository import external_data
+from crs_tools.changes import metadata_type_references as metadata
+from crs_tools.metadata import metadata_type_sets as groups
+from crs_tools.changes import native_references
+from crs_tools.changes import metadata_references
+from crs_tools.formats import native_metadata as s
+from crs_tools.repository import metadata_context
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.metadata import native_object_profiles
 
 
 def form(value,tag='Type'):
@@ -158,7 +159,7 @@ class FormReferenceTypesTests(unittest.TestCase):
             children.setdefault(parent,{}).setdefault(cls,[]).append(oid)
             layout=native_object_profiles.layout(kind)
             body=s.Parser(layout['template']).documents()[0]
-            common=native_object_reader.at(body,native_object_reader.common_path(layout))
+            common=native_at(body,common_path(layout))
             common[1][2]=a(oid);common[2]=a(name,True)
             for index,slot in enumerate(layout['generated_slots']):
                 identity=str(uuid.uuid5(uuid.NAMESPACE_OID,path+':'+str(slot)))
@@ -238,8 +239,8 @@ class FormReferenceTypesTests(unittest.TestCase):
             reader.type_id.assert_called_once_with('Catalog','Test','Object',storage=storage)
 
     def test_accounting_register_shapes_share_versioned_and_main_type_resolution(self):
-        import compiled_metadata
-        import native_form_reader
+        from crs_tools.changes import compiled_metadata
+        from crs_tools.metadata.forms import native_form_reader
         from test_repository_cache import ROOT,context,docs,snapshot
 
         kind='AccountingRegister'
@@ -259,7 +260,7 @@ class FormReferenceTypesTests(unittest.TestCase):
         for revision in ('21','22'):
             with self.subTest(revision=revision):
                 body=s.Parser(layout['template']).documents()[0]
-                common=native_object_reader.at(body,layout['common_path'])
+                common=native_at(body,layout['common_path'])
                 common[1][2]=s.atom(owner_id)
                 common[2]=s.atom(name,True)
                 for slot,value in zip(layout['generated_slots'],generated):
@@ -290,7 +291,7 @@ class FormReferenceTypesTests(unittest.TestCase):
         self.assertEqual(forms.required(xml),{'cfg:CatalogObject.Test'})
 
     def test_constants_set_main_type_and_named_fields_enter_context(self):
-        import xml_metadata_references
+        from crs_tools.changes import xml_metadata_references
 
         value=groups.CONSTANTS_SET
         xml=form(value).replace('</Attribute>','<MainAttribute>true</MainAttribute>'
@@ -303,8 +304,8 @@ class FormReferenceTypesTests(unittest.TestCase):
                          ({('Constant.First','MDObjectRef'),('Constant.Second','MDObjectRef')},{value}))
 
     def test_dynamic_list_context_keeps_virtual_table_owner_and_ignores_query_text(self):
-        import compiled_graph
-        import xml_metadata_references
+        from crs_tools.metadata import compiled_graph
+        from crs_tools.changes import xml_metadata_references
 
         value=groups.DYNAMIC_LIST
         xml=form(value).replace('</Attribute>', '<MainAttribute>true</MainAttribute><Settings>'
@@ -319,8 +320,8 @@ class FormReferenceTypesTests(unittest.TestCase):
         self.assertEqual(index.object_ids_required({value}),set())
 
     def test_any_reference_alias_is_canonical_only_in_the_configuration_type_namespace(self):
-        import xml_compare
-        import xml_metadata_references
+        from crs_tools.changes import xml_compare
+        from crs_tools.changes import xml_metadata_references
 
         for tag in ('Type','TypeSet'):
             alias=form('cfg:AnyRef',tag)
@@ -340,7 +341,7 @@ class FormReferenceTypesTests(unittest.TestCase):
                             xml_compare.document(arbitrary.replace('AnyRef','AnyIBRef')))
 
     def test_compiled_local_type_must_be_present_in_the_native_form_stream(self):
-        import compiled_dependencies
+        from crs_tools.changes import compiled_dependencies
         from test_repository_cache import CHILD,OLD,OTHER,ROOT
         a=s.atom
         declaration=form('cfg:CatalogRef.Test')
@@ -354,7 +355,7 @@ class FormReferenceTypesTests(unittest.TestCase):
         stream=CHILD+'.0'
         native_form=[a(4),[a(59)],a('',True)]
         assets={CHILD:dict(kind='CommonForm',object_id=CHILD)}
-        with mock.patch('native_streams.assets',return_value=assets):
+        with mock.patch('crs_tools.metadata.native_asset_owners.assets',return_value=assets):
             with self.assertRaisesRegex(ValueError,'lacks declared reference type UUIDs'):
                 compiled_dependencies.references(index,record,body,{stream:s.text_bytes([native_form])},declaration)
             graph=compiled_dependencies.references(index,record,body,

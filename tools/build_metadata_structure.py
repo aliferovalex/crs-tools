@@ -40,8 +40,8 @@ def schema_classes(raw):
     return result
 
 
-def enrich(classes,source_dir,upstream_types=None):
-    dictionary=json.loads((source_dir/'metadata_class_names.json').read_text(encoding='utf-8-sig'))
+def enrich(classes,metadata_dir,upstream_types=None):
+    dictionary=json.loads((metadata_dir/'metadata_class_names.json').read_text(encoding='utf-8-sig'))
     names=dictionary['names']
     known={label:identifier for identifier,label in names.items()}
     upstream={}
@@ -52,14 +52,14 @@ def enrich(classes,source_dir,upstream_types=None):
                 for field in node.body:
                     if isinstance(field,ast.Assign) and isinstance(field.value,ast.Constant) and isinstance(field.value.value,str):
                         upstream[field.targets[0].id]=field.value.value
-    registry=json.loads((source_dir/'object_xml_profiles.json').read_text(encoding='utf-8-sig'))
+    registry=json.loads((metadata_dir/'object_xml_profiles.json').read_text(encoding='utf-8-sig'))
     editor_profiles={}
-    form_owners=json.loads((source_dir/'managed_form_owner_profiles_851.json').read_text(encoding='utf-8-sig'))
+    form_owners=json.loads((metadata_dir/'forms'/'managed_form_owner_profiles_851.json').read_text(encoding='utf-8-sig'))
     opaque_owners={}
-    sys.path.insert(0,str(source_dir))
-    import native_metadata as native_text
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+    from crs_tools.formats import native_metadata as native_text
     layouts={}
-    for path in source_dir.glob('*_layout_851.json'):
+    for path in metadata_dir.glob('*_layout_851.json'):
         layouts[path.stem.removesuffix('_layout_851')]=json.loads(path.read_text(encoding='utf-8-sig'))
     for xml_name,record in classes.items():
         kind=ALIASES.get(xml_name,xml_name);record['runtime_name']=kind
@@ -105,7 +105,6 @@ def enrich(classes,source_dir,upstream_types=None):
                 profile=layout.get(category,{}).get(tag)
                 if profile:
                     native.update(status='verified_profile',path=[profile['slot']],collection_id=profile.get('collection_id') or profile.get('class_id') or known.get(profile.get('kind')),serializer=handler)
-            if kind=='Enum' and tag=='EnumValue':native.update(status='verified_profile',path=[layout['values_slot']],serializer='native_features')
             editor_profile=editor_profiles.get(kind,{}).get(tag)
             if editor_profile:
                 if collection['item_class_id']!=editor_profile['class_id']:raise ValueError('Editor and schema collection UUIDs differ')
@@ -155,8 +154,8 @@ def enrich(classes,source_dir,upstream_types=None):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('schema',type=Path);parser.add_argument('output',type=Path)
     parser.add_argument('--source-url',required=True);parser.add_argument('--format',default='2.21');parser.add_argument('--upstream-types',type=Path)
-    args=parser.parse_args();raw=args.schema.read_bytes();source_dir=next((Path(__file__).resolve().parents[1]/'src').rglob('metadata_class_names.json')).parent
-    classes=enrich(schema_classes(raw),source_dir,args.upstream_types)
+    args=parser.parse_args();raw=args.schema.read_bytes();metadata_dir=Path(__file__).resolve().parents[1]/'src'/'crs_tools'/'metadata'
+    classes=enrich(schema_classes(raw),metadata_dir,args.upstream_types)
     data=dict(schema_version=1,xml_format=args.format,source=dict(url=args.source_url,sha256=hashlib.sha256(raw).hexdigest()),native_profile='8.5.1.1529',classes=classes)
     args.output.write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     print('Metadata classes:',len(classes),'collections:',sum(len(v['collections']) for v in classes.values()))

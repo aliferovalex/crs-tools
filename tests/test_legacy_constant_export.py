@@ -10,20 +10,21 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
-import configuration_commit
-import export_coverage
-import cf_records, ibcmd_backend
-import legacy_constant_export
-import metadata_identifiers
-import metadata_targets
-import metadata_type_references
-import module_asset_export
-import native_metadata as native
-import native_references
-import packet_builder
-import repository_baseline
-import xml_compare
-import xml_namespaces
+from crs_tools.build import configuration_commit
+from crs_tools.exports import export_coverage
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.exports import legacy_constant_export
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.changes import metadata_targets
+from crs_tools.changes import metadata_type_references
+from crs_tools.exports import module_asset_export
+from crs_tools.formats import native_metadata as native
+from crs_tools.changes import native_references
+from crs_tools.changes import packet_builder
+from crs_tools.workspace import repository_baseline
+from crs_tools.changes import xml_compare
+from crs_tools.formats import xml_namespaces
 import test_partial_resources as fixtures
 from test_partial_structure_preparation import packet_objects
 from test_repository_cache import context
@@ -61,7 +62,7 @@ class CompositeConstantTests(unittest.TestCase):
                                  reference_kinds=('DefinedType',)):
         from test_defined_types import DefinedTypePreparationTests, TYPE_ALIAS, TYPE_NAME
         from test_web_services import register
-        import native_object_reader
+        from crs_tools.metadata import native_object_reader
 
         with TemporaryDirectory() as temporary:
             folder=Path(temporary)
@@ -149,7 +150,7 @@ class CompositeConstantTests(unittest.TestCase):
                 candidate=folder/'updated.cf'
 
                 def verify(path):
-                    from configuration_export import index_files
+                    from crs_tools.exports.configuration_export import index_files
 
                     directory=folder/'updated-xml'
                     compiler.export_configuration(path,directory,platform)

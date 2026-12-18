@@ -4,11 +4,20 @@ from unittest import mock
 import subprocess
 from pathlib import Path
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import cf_records, ibcmd_backend,metadata_identifiers,native_metadata as native,object_commit,object_lifecycle
-import partial_baseline as partial,metadata_structure,repository_cache,xml_namespaces
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats.native_metadata import splice
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats import native_metadata as native
+from crs_tools.build import addressed_content, addressed_selection
+from crs_tools.build import object_commit, object_lifecycle
+from crs_tools.exports import partial_baseline as partial
+from crs_tools.metadata import metadata_structure
+from crs_tools.cache import repository_cache
+from crs_tools.formats import xml_namespaces
 import test_object_bootstrap as fixtures
-import object_resources
+from crs_tools.changes import object_resources
 from test_partial_structure_preparation import packet_objects,source_docs
 from test_repository_cache import context,snapshot
 
@@ -62,7 +71,7 @@ class ObjectLifecycleTests(unittest.TestCase):
     def prepare(self):return object_commit.prepare(self.request,fetcher=self.model.fetch)
 
     def test_root_owned_catalog_accepts_new_stored_child(self):
-        import metadata_context
+        from crs_tools.repository import metadata_context
 
         catalog=self.oid;root=native.val(self.case.objects[catalog][0][3])
         self.model.set_repository_owner(root)
@@ -101,7 +110,10 @@ class ObjectLifecycleTests(unittest.TestCase):
             self.prepare()
 
     def test_reorders_root_owned_forms_without_touching_streams(self):
-        import metadata_context,object_bootstrap,object_xml_changes,serialization_context
+        from crs_tools.repository import metadata_context
+        from crs_tools.changes import object_bootstrap
+        from crs_tools.exports import object_xml_changes
+        from crs_tools.changes import serialization_context
 
         first,a=self.add_form();second,b=self.add_form('SecondAddressedForm')
         self.promote_locally(self.prepare())
@@ -171,8 +183,8 @@ class ObjectLifecycleTests(unittest.TestCase):
             self.assertEqual(retained,serialization_context.external_versions(self.case.objects[oid][0][11]))
 
     def test_addressed_metadata_overlay_preserves_verified_root_owner(self):
-        import commit_artifacts
-        import serialization_context
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.changes import serialization_context
 
         oid=self.oid;rows=self.case.objects;metadata=rows[oid][0]
         root=native.val(metadata[3])
@@ -220,7 +232,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.request['expected_version']=source['description']['version']
 
     def root_source(self):
-        import object_bootstrap
+        from crs_tools.changes import object_bootstrap
         self.oid=next(key for key,row in self.case.objects.items() if native.val(row[0][3])==native.ZERO)
         m=self.case.objects[self.oid][0]
         self.case.sources=dict(self.case.sources,description=dict(id=self.oid,class_id=native.val(m[2]),parent_id=native.val(m[3]),name=native.val(m[9]),version=int(native.val(m[5])),deleted=False))
@@ -236,8 +248,9 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.make_root_opaque()
 
     def make_root_opaque(self):
-        import native_configuration_reader as reader
-        import object_bootstrap,object_xml_changes
+        from crs_tools.metadata import native_configuration_reader as reader
+        from crs_tools.changes import object_bootstrap
+        from crs_tools.exports import object_xml_changes
 
         root=self.oid;platform=self.request['platform']
         docs=native.Parser(self.model.image[root].decode('utf-8-sig')).documents()
@@ -256,7 +269,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         return self.add_root_member(root,self.case.original[self.model.name],'AddressedCatalog')
 
     def add_root_member(self,root,raw,name):
-        from configuration_export import folder
+        from crs_tools.metadata.metadata_structure import folder
         source=raw.decode('utf-8-sig');q=self.model.inline.q
         tree,scopes=xml_namespaces.parse(source);old=tree[0].findtext(q+'Properties/'+q+'Name')
         kind=tree[0].tag.removeprefix(q)
@@ -320,7 +333,8 @@ class ObjectLifecycleTests(unittest.TestCase):
             self.prepare()
 
     def test_addressed_root_reorders_ordinal_catalogs_and_preserves_root_links(self):
-        import metadata_context,native_collections
+        from crs_tools.repository import metadata_context
+        from crs_tools.metadata import native_collections
 
         first=self.oid
         second,path=self.add_catalog();self.promote_locally(self.prepare())
@@ -357,7 +371,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         tree[0].find(q+'Properties/'+q+'Version').text='9.8.7'
         root.write_text(xml_namespaces.render(tree,text,scopes),encoding='utf-8')
         self.calls.clear()
-        with mock.patch.object(object_lifecycle.Selection,'closure',side_effect=AssertionError('Unrelated declarations must not be compiled')), \
+        with mock.patch.object(addressed_selection.Selection,'closure',side_effect=AssertionError('Unrelated declarations must not be compiled')), \
                 mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('A complete CF must not be read')):
             dto=self.prepare()
         self.assertEqual(dto['changed_ids'],[self.oid])
@@ -372,7 +386,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertEqual(dto['review']['compilation_context']['object_ids'],[self.oid])
 
     def write_standalone_settings(self,raw):
-        import standalone_exchange as exchange
+        from crs_tools.changes import standalone_exchange as exchange
 
         plan_id,=tuple(oid for oid,docs in self.case.objects.items() if native.val(docs[0][2])==metadata_identifiers.class_id('ExchangePlan'))
         name='ExchangePlan.'+native.val(self.case.objects[plan_id][0][9])
@@ -387,8 +401,8 @@ class ObjectLifecycleTests(unittest.TestCase):
         return plan_id,path
 
     def test_addressed_standalone_updates_whole_settings_without_a_root_module(self):
-        from native_resource_references import standalone_layout
-        import standalone_exchange as exchange
+        from crs_tools.metadata.native_resource_references import standalone_layout
+        from crs_tools.changes import standalone_exchange as exchange
 
         self.root_source();root=self.oid
         key,=(name for name in self.root_view.rows[root]['externals'] if name.endswith('.f'))
@@ -412,11 +426,11 @@ class ObjectLifecycleTests(unittest.TestCase):
             self.assertFalse(self.prepare()['has_changes'])
 
     def test_public_root_read_restores_standalone_and_can_prepare_its_files(self):
-        import external_data
-        from native_storage_file import FileStorage
-        import object_xml_changes
-        import repository_xml_view
-        import standalone_exchange as exchange
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.exports import object_xml_changes
+        from crs_tools.build import repository_xml_view
+        from crs_tools.changes import standalone_exchange as exchange
         from test_repository_cache import snapshot_descriptor
 
         self.root_source()
@@ -480,13 +494,13 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertIn(key,{row['name'] for row in result['native']['after']['externals']})
 
     def test_large_root_read_uses_graph_for_names_and_fetches_only_required_bodies(self):
-        import external_data
-        from native_storage_file import FileStorage
-        import native_collections
-        import object_xml_changes
-        import repository_xml_view
-        import resource_limits
-        import standalone_exchange as exchange
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.metadata import native_collections
+        from crs_tools.exports import object_xml_changes
+        from crs_tools.build import repository_xml_view
+        from crs_tools.runtime import resource_limits
+        from crs_tools.changes import standalone_exchange as exchange
         from test_repository_cache import docs, snapshot_descriptor
 
         self.root_source()
@@ -497,7 +511,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         names={str(uuid.uuid5(uuid.UUID(root),f'large-read-{i}')):f'GraphCatalog{i}' for i in range(260)}
         members=[*groups[catalog],*names]
         entry=entries[catalog]
-        body=native_collections.splice(body,text,[(entry.start,entry.end,'{'+','.join((catalog,str(len(members)),*members))+'}')])
+        body=splice(body,text,[(entry.start,entry.end,'{'+','.join((catalog,str(len(members)),*members))+'}')])
         for position,(oid,name) in enumerate(names.items(),start=len(groups[catalog])):
             objects[oid]=docs(oid,root)
             objects[oid][0][9]=native.atom(name,True)
@@ -609,8 +623,8 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertTrue(all(set(ids).isdisjoint(names) for ids,_ in self.calls))
 
     def test_addressed_standalone_creates_free_native_stream_without_requesting_it(self):
-        from native_resource_references import standalone_layout
-        import standalone_exchange as exchange
+        from crs_tools.metadata.native_resource_references import standalone_layout
+        from crs_tools.changes import standalone_exchange as exchange
 
         self.root_source();root=self.oid;metadata=self.case.objects[root][0]
         rows=metadata[11];key,=(native.val(name) for name in rows[1::2] if native.val(name).endswith('.f'))
@@ -630,8 +644,8 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertEqual(exchange.native_settings(standalone_layout(sent[root][2][key])),[plan_id,'0','600','1500','0','30'])
 
     def test_addressed_root_resource_removal_pins_source_version_and_keeps_other_streams(self):
-        from partial_resource_files import ROOT_RESOURCE_PLAN
-        from standalone_exchange import PATH as standalone
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes.standalone_exchange import PATH as standalone
 
         self.root_source();root=self.oid
         versions=self.root_view.rows[root]['externals']
@@ -665,9 +679,9 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertFalse(self.prepare()['has_changes'])
 
     def test_addressed_root_resource_removal_uses_the_addressed_declaration(self):
-        from partial_resource_files import ROOT_RESOURCE_PLAN
-        from standalone_exchange import PATH as standalone
-        import xml_compare
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes.standalone_exchange import PATH as standalone
+        from crs_tools.changes import xml_compare
 
         root_file=self.root_source();root=self.oid;declaration=root_file.read_bytes();root_file.unlink()
         versions=self.root_view.rows[root]['externals']
@@ -712,12 +726,12 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertEqual(partial.scan(self.working),inputs)
 
     def test_addressed_root_resource_removal_and_object_module_share_one_packet(self):
-        import native_configuration_reader
-        import packet_builder
-        import root_registration_edits
-        from partial_resource_files import ROOT_RESOURCE_PLAN
-        from serialization_context import external_versions
-        from standalone_exchange import PATH as standalone
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.changes import packet_builder
+        from crs_tools.changes import root_registration_edits
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes.serialization_context import external_versions
+        from crs_tools.changes.standalone_exchange import PATH as standalone
 
         catalog, module_key, module = self.metadata_module_group(root_edit=False, owner_edit=False, with_common=True)
         root_file = self.root_source()
@@ -795,9 +809,9 @@ class ObjectLifecycleTests(unittest.TestCase):
             self.prepare()
 
     def test_addressed_root_resource_removal_keeps_the_opaque_root_and_versions(self):
-        from partial_resource_files import ROOT_RESOURCE_PLAN
-        from standalone_exchange import PATH
-        import object_xml_changes
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes.standalone_exchange import PATH
+        from crs_tools.exports import object_xml_changes
 
         self.opaque_root_source()
         root=self.oid;versions=self.root_view.rows[root]['externals']
@@ -827,8 +841,8 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertFalse(self.prepare()['has_changes'])
 
     def test_addressed_standalone_changes_on_opaque_root_without_a_module(self):
-        import standalone_exchange as exchange
-        from native_resource_references import standalone_layout
+        from crs_tools.changes import standalone_exchange as exchange
+        from crs_tools.metadata.native_resource_references import standalone_layout
 
         self.root_source().unlink()
         root=self.oid
@@ -849,10 +863,10 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertFalse(self.prepare()['has_changes'])
 
     def test_addressed_native_catalog_registration_and_standalone_settings(self):
-        import native_configuration_reader
-        import root_registration_edits as registrations
-        import standalone_exchange as exchange
-        from native_resource_references import standalone_layout
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.changes import root_registration_edits as registrations
+        from crs_tools.changes import standalone_exchange as exchange
+        from crs_tools.metadata.native_resource_references import standalone_layout
 
         created,_=self.add_catalog()
         root=self.oid
@@ -875,8 +889,8 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertEqual(exchange.native_settings(standalone_layout(streams[key])),[plan_id,'0','600','1500','0','30'])
 
     def test_mixed_root_resource_plan_checks_version_conflict_and_input_race(self):
-        from partial_resource_files import ROOT_RESOURCE_PLAN
-        from standalone_exchange import PATH
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes.standalone_exchange import PATH
 
         self.opaque_root_source()
         root=self.oid
@@ -971,7 +985,8 @@ class ObjectLifecycleTests(unittest.TestCase):
         return forms[0],layouts[0],key,homepage
 
     def test_combined_root_and_form_requires_both_whole_exports(self):
-        import packet_builder,scoped_cf_export
+        from crs_tools.changes import packet_builder
+        from crs_tools.exports import scoped_cf_export
 
         _,_,_,homepage=self.root_home_page_and_form()
         export=scoped_cf_export.selected
@@ -985,8 +1000,8 @@ class ObjectLifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'reverse export differs.*HomePageWorkArea.xml'):self.prepare()
 
     def test_combined_explicit_root_removal_and_existing_object_body(self):
-        from partial_resource_files import ROOT_RESOURCE_PLAN
-        from standalone_exchange import PATH
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes.standalone_exchange import PATH
 
         owner=self.metadata_group(root_edit=False)
         root=self.oid
@@ -1018,10 +1033,10 @@ class ObjectLifecycleTests(unittest.TestCase):
         root=self.root_source();text=root.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(text)
         tree[0].find(self.model.inline.q+'Properties/'+self.model.inline.q+'Comment').text='Atomic overlay'
         root.write_text(xml_namespaces.render(tree,text,scopes),encoding='utf-8')
-        overlay=object_commit.overlay
+        overlay=addressed_content.overlay
         def change(*args,**kwargs):
             result=overlay(*args,**kwargs);root.write_bytes(root.read_bytes()+b'\n');return result
-        with mock.patch.object(object_commit,'overlay',side_effect=change):
+        with mock.patch.object(addressed_content,'overlay',side_effect=change):
             with self.assertRaisesRegex(ValueError,'target files changed'):self.prepare()
 
     def metadata_group(self,*,root_edit=True,owner_edit=True,bootstrap=False):
@@ -1039,11 +1054,11 @@ class ObjectLifecycleTests(unittest.TestCase):
         return self.model.oid
 
     def test_multiple_metadata_files_share_one_overlay_and_one_packet(self):
-        import packet_builder
+        from crs_tools.changes import packet_builder
         owner=self.metadata_group();commands=[];self.calls.clear()
         with record_compiler_changes(commands), \
                 mock.patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble, \
-                mock.patch.object(object_lifecycle.Selection,'closure',side_effect=AssertionError('No full declaration closure')):
+                mock.patch.object(addressed_selection.Selection,'closure',side_effect=AssertionError('No full declaration closure')):
             dto=self.prepare()
         self.assertEqual(commands,[('cf','overlay')]);self.assertEqual(assemble.call_count,1)
         self.assertEqual(dto['changed_ids'],sorted([self.oid,owner]));self.assertEqual(set(packet_objects(dto)),{self.oid,owner})
@@ -1093,11 +1108,11 @@ class ObjectLifecycleTests(unittest.TestCase):
         return owner,key,name
 
     def test_metadata_and_object_module_share_one_overlay_and_packet(self):
-        import packet_builder
+        from crs_tools.changes import packet_builder
         owner,key,name=self.metadata_module_group();commands=[];self.calls.clear()
         with record_compiler_changes(commands), \
                 mock.patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble, \
-                mock.patch.object(object_lifecycle.Selection,'closure',side_effect=AssertionError('No unrelated declarations')):
+                mock.patch.object(addressed_selection.Selection,'closure',side_effect=AssertionError('No unrelated declarations')):
             dto=self.prepare()
         self.assertEqual(commands,[('cf','overlay')]);self.assertEqual(assemble.call_count,1)
         self.assertEqual(dto['review']['compiler'],'ibcmd-overlay-addressed-metadata')
@@ -1117,7 +1132,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertEqual({row['name'] for row in dto['externals'] if row['action']==1},{key})
 
     def test_modules_of_two_owners_share_one_overlay_without_cross_binding(self):
-        import packet_builder
+        from crs_tools.changes import packet_builder
         owner,key,_=self.metadata_module_group(root_edit=False,owner_edit=False,with_common=True)
         commands=[];self.calls.clear()
         with record_compiler_changes(commands), \
@@ -1146,7 +1161,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertFalse(dto['has_changes']);self.assertNotIn('data',dto)
 
     def test_metadata_module_group_rejects_invalid_bsl_before_compiling(self):
-        import resource_limits
+        from crs_tools.runtime import resource_limits
         _,_,name=self.metadata_module_group();path=self.working/name
         for raw,exception,pattern in ((b'\xff',UnicodeDecodeError,''),(b'\0',ValueError,'without NUL'),(b'12345',ValueError,'module_bytes')):
             path.write_bytes(raw)
@@ -1156,16 +1171,16 @@ class ObjectLifecycleTests(unittest.TestCase):
                 self.assertEqual(commands,[])
 
     def test_metadata_module_group_rechecks_module_input_before_assembly(self):
-        import packet_builder
-        _,_,name=self.metadata_module_group();overlay=object_commit.overlay;path=self.working/name
+        from crs_tools.changes import packet_builder
+        _,_,name=self.metadata_module_group();overlay=addressed_content.overlay;path=self.working/name
         def changed(*args,**kwargs):
             result=overlay(*args,**kwargs);path.write_bytes(path.read_bytes()+b'\n');return result
-        with mock.patch.object(object_commit,'overlay',side_effect=changed), \
+        with mock.patch.object(addressed_content,'overlay',side_effect=changed), \
                 mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('Changed input must not be sealed')):
             with self.assertRaisesRegex(ValueError,'target files changed'):self.prepare()
 
     def test_metadata_module_group_rejects_source_epoch_change_during_module_read(self):
-        import packet_builder
+        from crs_tools.changes import packet_builder
         _,key,_=self.metadata_module_group();fetch=self.model.fetch
         def changed(ids,streams):
             result=fetch(ids,streams)
@@ -1176,7 +1191,8 @@ class ObjectLifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Repository changed'):self.prepare()
 
     def test_metadata_module_overlay_cannot_change_non_text_companions(self):
-        import module_commit,packet_builder
+        from crs_tools.changes import module_commit
+        from crs_tools.changes import packet_builder
         _,key,_=self.metadata_module_group()
         original=self.model.image[key];read_companions=module_commit.module_companions
         def companions(raw):
@@ -1186,7 +1202,9 @@ class ObjectLifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'non-text module companions'):self.prepare()
 
     def test_unsupported_metadata_property_recompiles_whole_module_group(self):
-        import packet_builder,export_coverage,xml_compare
+        from crs_tools.changes import packet_builder
+        from crs_tools.exports import export_coverage
+        from crs_tools.changes import xml_compare
         owner,key,name=self.metadata_module_group();path=self.working/self.model.name
         raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
         length=tree[0].find(self.model.inline.q+'Properties/'+self.model.inline.q+'CodeLength')
@@ -1205,14 +1223,17 @@ class ObjectLifecycleTests(unittest.TestCase):
         return owner,command.get('uuid')+'.2',target
 
     def test_readable_inline_module_is_included_in_a_metadata_group_despite_exporter_omission(self):
-        import packet_builder,export_coverage,xml_compare
+        from crs_tools.changes import packet_builder
+        from crs_tools.exports import export_coverage
+        from crs_tools.changes import xml_compare
         owner,key,target=self.embedded_module_group()
         with mock.patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble:dto=self.prepare()
         self.assertEqual(assemble.call_count,1);self.assertEqual([row['name'] for row in dto['externals'] if row['action']==1],[key])
         self.assertTrue(xml_compare.file_equal(target.as_posix(),target.read_bytes(),export_coverage._module(packet_objects(dto)[owner][2][key]).encode('utf-8')))
 
     def test_unexportable_embedded_module_is_not_silently_omitted(self):
-        import packet_builder,export_coverage
+        from crs_tools.changes import packet_builder
+        from crs_tools.exports import export_coverage
         _,key,_=self.embedded_module_group();source=self.model.image[key];read=export_coverage._module
         def unreadable(raw):return None if raw==source else read(raw)
         with mock.patch.object(export_coverage,'_module',side_effect=unreadable), \
@@ -1242,18 +1263,18 @@ class ObjectLifecycleTests(unittest.TestCase):
         return forms,layouts,modules
 
     def test_metadata_and_managed_form_group_uses_one_overlay_and_packet(self):
-        import packet_builder
+        from crs_tools.changes import packet_builder
         forms,layouts,_=self.metadata_form_group(module_edit=False);commands=[];self.calls.clear()
         with record_compiler_changes(commands), \
                 mock.patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble, \
-                mock.patch.object(object_lifecycle.Selection,'closure',side_effect=AssertionError('No full bootstrap for forms')):
+                mock.patch.object(addressed_selection.Selection,'closure',side_effect=AssertionError('No full bootstrap for forms')):
             dto=self.prepare()
         self.assertEqual(commands,[('cf','overlay')]);self.assertEqual(assemble.call_count,1)
         self.assertEqual(dto['changed_ids'],sorted(forms));self.assertEqual(dto['review']['changed_files'],layouts)
         self.assertEqual({row['name'] for _,streams in self.calls for row in streams},{oid+'.0' for oid in forms})
 
     def test_metadata_group_rebuilds_form_attribute_and_keeps_configuration_edit(self):
-        import packet_builder
+        from crs_tools.changes import packet_builder
         from test_settings_storage import set_property
 
         forms,layouts,_=self.metadata_form_group(layout_edit=False,module_edit=False)
@@ -1285,11 +1306,11 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertEqual(set(streams),{form+'.0'})
 
     def test_two_forms_and_embedded_modules_share_one_overlay_and_indexed_load(self):
-        import packet_builder
+        from crs_tools.changes import packet_builder
         forms,layouts,modules=self.metadata_form_group(two_forms=True);commands=[];self.calls.clear()
         with record_compiler_changes(commands), \
                 mock.patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble, \
-                mock.patch.object(object_lifecycle.Selection,'closure',side_effect=AssertionError('No full bootstrap for forms')):
+                mock.patch.object(addressed_selection.Selection,'closure',side_effect=AssertionError('No full bootstrap for forms')):
             dto=self.prepare()
         self.assertEqual(commands,[('cf','overlay'),('cf','load')]);self.assertEqual(assemble.call_count,1)
         self.assertEqual(dto['changed_ids'],sorted(forms));self.assertEqual(dto['review']['changed_files'],sorted(layouts+modules))
@@ -1355,7 +1376,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertNotIn(key,{row['name'] for _,streams in self.calls for row in streams})
 
     def test_layout_edit_retains_an_explicit_unchanged_nonempty_form_module(self):
-        import export_coverage
+        from crs_tools.exports import export_coverage
         self.metadata_form_group(layout_edit=False);self.promote_locally(self.prepare())
         forms,layouts,_=self.metadata_form_group(module_edit=False)
         module=layouts[0][:-4]+'/Module.bsl';raw=(self.root_view.frozen/module).read_bytes()
@@ -1367,7 +1388,7 @@ class ObjectLifecycleTests(unittest.TestCase):
             self.assertEqual(export_coverage._form_module(streams[oid+'.0']),raw.decode('utf-8-sig'))
 
     def test_ignored_form_module_load_falls_back_for_the_whole_group(self):
-        import packet_builder
+        from crs_tools.changes import packet_builder
         forms,_,_=self.metadata_form_group();execute=ibcmd_backend.Compiler.execute
         def ignore_module(driver,*args):
             if args[:2]==('cf','load'):
@@ -1390,7 +1411,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertIn(self.oid,dto['review']['preserved_body_ids'])
 
     def test_metadata_group_noop_does_not_compile_or_build_a_packet(self):
-        import packet_builder
+        from crs_tools.changes import packet_builder
         self.metadata_group(root_edit=False,owner_edit=False)
         commands=[]
         with record_compiler_changes(commands), \
@@ -1400,7 +1421,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertFalse(dto['has_changes']);self.assertNotIn('data',dto)
 
     def test_one_unsupported_overlay_property_recompiles_the_whole_group(self):
-        import packet_builder
+        from crs_tools.changes import packet_builder
         owner=self.metadata_group(bootstrap=True)
         with mock.patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble:dto=self.prepare()
         self.assertEqual(assemble.call_count,1);self.assertEqual(dto['changed_ids'],sorted([self.oid,owner]))
@@ -1408,7 +1429,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertIn('CodeLength',dto['review']['diff'])
 
     def test_metadata_group_rejects_a_version_change_while_reading_another_owner(self):
-        import packet_builder
+        from crs_tools.changes import packet_builder
         owner=self.metadata_group();fetch=self.model.fetch
         def changed(ids,streams):
             result=fetch(ids,streams)
@@ -1419,11 +1440,11 @@ class ObjectLifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Repository changed'):self.prepare()
 
     def test_metadata_group_rechecks_the_other_input_file_before_assembly(self):
-        import packet_builder
-        self.metadata_group();owner=self.working/self.model.name;overlay=object_commit.overlay
+        from crs_tools.changes import packet_builder
+        self.metadata_group();owner=self.working/self.model.name;overlay=addressed_content.overlay
         def changed(*args,**kwargs):
             result=overlay(*args,**kwargs);owner.write_bytes(owner.read_bytes()+b'\n');return result
-        with mock.patch.object(object_commit,'overlay',side_effect=changed), \
+        with mock.patch.object(addressed_content,'overlay',side_effect=changed), \
                 mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('No partial group packet')):
             with self.assertRaisesRegex(ValueError,'target files changed'):self.prepare()
 
@@ -1476,7 +1497,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertIn(self.model.name,dto['source_files']);self.assertIn(self.model.name,dto['review']['deleted_files'])
 
     def test_root_owned_catalog_and_form_keep_binding_after_catalog_rename(self):
-        import commit_artifacts
+        from crs_tools.changes import commit_artifacts
 
         form,name=self.rename_owner_with_form()
         catalog=self.model.oid
@@ -1559,7 +1580,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertEqual(set(streams),{form+'.0'})
 
     def test_existing_form_attribute_rebuilds_after_overlay_drops_the_field(self):
-        import packet_builder
+        from crs_tools.changes import packet_builder
 
         request,form=self.form_reference_request(explicit_layout=False,type_name='xs:boolean')
         relative='CommonForms/CRSAPI_StartPage/Ext/Form.xml'
@@ -1581,13 +1602,13 @@ class ObjectLifecycleTests(unittest.TestCase):
 
     def test_existing_form_overlay_keeps_other_reverse_mismatches_as_errors(self):
         request,_=self.form_reference_request(explicit_layout=False,type_name='xs:boolean')
-        compare=object_commit.matches_addressed_export
+        compare=addressed_content.matches_addressed_export
 
         def nonmatching_definition(path,*args,**kwargs):
             if path.endswith('/CRSAPI_StartPage.xml'):return False
             return compare(path,*args,**kwargs)
 
-        with mock.patch.object(object_commit,'matches_addressed_export',nonmatching_definition), \
+        with mock.patch.object(addressed_content,'matches_addressed_export',nonmatching_definition), \
                 mock.patch.object(object_lifecycle,'prepare',side_effect=AssertionError('Unexpected addressed rebuild')):
             with self.assertRaisesRegex(ValueError,'reverse export differs from whole target files'):
                 object_commit.prepare(request,fetcher=self.model.fetch)
@@ -1644,7 +1665,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         dto=self.prepare();self.assertEqual(dto['removed_ids'],[oid]);self.assertEqual(set(packet_objects(dto)),{self.oid})
 
     def test_delete_root_owned_form_updates_retained_root_owned_catalog(self):
-        import metadata_context
+        from crs_tools.repository import metadata_context
 
         form,path=self.add_form();self.promote_locally(self.prepare())
         owner=self.oid
@@ -1677,7 +1698,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         dto=self.prepare();self.assertEqual(dto['removed_ids'],[oid]);self.assertEqual(set(packet_objects(dto)),{self.oid})
 
     def test_root_creation_through_agent_uses_metadata_graph_and_body_only_sources(self):
-        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'));import agent_object
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'));from crs_tools.agent import objects as agent_object
         oid,_=self.add_catalog();calls=[];output=self.case.work/'prepared-root';output.mkdir()
         check=dict(description=self.case.sources['description'],repository_version=self.case.sources['repository_version'],repository_id=self.case.sources['repository_id'])
         def read(params):
@@ -1685,12 +1706,12 @@ class ObjectLifecycleTests(unittest.TestCase):
             return self.model.fetch(params['snapshot_ids'],params['streams'])
         result=agent_object.prepare(dict(object_id=self.oid,expected_version=self.request['expected_version'],directory=str(self.working),output_directory=str(output)),
             dict(platform=self.request['platform'],ibcmd=self.request['executable'],url='tcp://127.0.0.1:1/fixture'),read,lambda _:check)
-        import commit_artifacts
+        from crs_tools.changes import commit_artifacts
         self.assertEqual(commit_artifacts.artifact(output)['packet']['new_ids'],[oid])
         self.assertTrue(result['addressed']);self.assertTrue(any(row['snapshot_ids']==[] for row in calls))
 
     def test_whole_root_overlay_is_sealed_by_the_common_agent_without_other_bodies(self):
-        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'));import agent_object,commit_artifacts
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'));from crs_tools.agent import objects as agent_object;from crs_tools.changes import commit_artifacts
         root=self.root_source();text=root.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(text)
         tree[0].find(self.model.inline.q+'Properties/'+self.model.inline.q+'Version').text='9.8.7'
         root.write_text(xml_namespaces.render(tree,text,scopes),encoding='utf-8')
@@ -1711,7 +1732,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertFalse(result['captured'] or result['committed']);self.assertEqual(calls[0],dict(snapshot_ids=[],streams=[]))
 
     def test_metadata_group_with_an_unchanged_parent_is_sealed_and_readback_verified(self):
-        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'));import agent_object,commit_artifacts
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'));from crs_tools.agent import objects as agent_object;from crs_tools.changes import commit_artifacts
         owner=self.metadata_group(root_edit=False);output=self.case.work/'prepared-metadata-group';output.mkdir()
         check=dict(description=self.case.sources['description'],repository_version=self.case.sources['repository_version'],repository_id=self.case.sources['repository_id'])
         def read(params):
@@ -1725,7 +1746,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assert_saved_readback(output,saved)
 
     def test_mixed_metadata_module_group_is_sealed_and_readback_verified(self):
-        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'));import agent_object,commit_artifacts
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'));from crs_tools.agent import objects as agent_object;from crs_tools.changes import commit_artifacts
         owner,key,name=self.metadata_module_group(root_edit=False,owner_edit=False)
         output=self.case.work/'prepared-mixed-group';output.mkdir();streams=[]
         check=dict(description=self.case.sources['description'],repository_version=self.case.sources['repository_version'],repository_id=self.case.sources['repository_id'])
@@ -1741,7 +1762,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertFalse(result['captured'] or result['committed']);self.assert_saved_readback(output,saved)
 
     def test_form_group_is_sealed_by_the_public_agent_and_readback_verified(self):
-        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'));import agent_object,commit_artifacts
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'));from crs_tools.agent import objects as agent_object;from crs_tools.changes import commit_artifacts
         forms,layouts,modules=self.metadata_form_group(two_forms=True);output=self.case.work/'prepared-form-group';output.mkdir();streams=[]
         check=dict(description=self.case.sources['description'],repository_version=self.case.sources['repository_version'],repository_id=self.case.sources['repository_id'])
         def read(params):
@@ -1756,7 +1777,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertFalse(result['captured'] or result['committed']);self.assert_saved_readback(output,saved)
 
     def assert_saved_readback(self,output,saved):
-        import commit_artifacts
+        from crs_tools.changes import commit_artifacts
         packet=dict(data=base64.b64encode((output/'packet.bin').read_bytes()).decode())
         for oid,(docs,body,streams) in packet_objects(packet).items():
             source=source_docs(docs)
@@ -1792,7 +1813,7 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.assertEqual(stream['action'],0)
 
     def test_unknown_properties_of_requested_new_form_asset_reject_the_packet(self):
-        import object_xml_changes
+        from crs_tools.exports import object_xml_changes
         oid,_=self.add_form();execute=object_xml_changes.subprocess.run
         def opaque(args,**kwargs):
             result=execute(args,**kwargs)

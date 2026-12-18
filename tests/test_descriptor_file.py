@@ -2,8 +2,9 @@
 import sys,tempfile,unittest,uuid
 from pathlib import Path
 from xml.etree import ElementTree as ET
-sys.path.insert(0,str(next((Path(__file__).resolve().parents[1]/'src').glob('*/file_exchange.py')).parent))
-import file_exchange as exchange,resource_limits as limits
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
+from crs_tools.repository import file_exchange as exchange
+from crs_tools.runtime import resource_limits as limits
 
 
 class DescriptorFileTests(unittest.TestCase):

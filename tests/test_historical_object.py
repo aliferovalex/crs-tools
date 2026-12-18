@@ -17,14 +17,14 @@ from xml.etree import ElementTree as E
 from test_version_labels import ROOT, OSCRIPT, Q, END
 from test_object_changes_api import objects
 from test_repository_cache import docs, joined_snapshots, snapshot, CHILD, ROOT as OWNER, OLD, NEW
-import native_metadata as s
+from crs_tools.formats import native_metadata as s
 sys.path.insert(0, str(ROOT/'src'))
-import agent_cli as cli
+from crs_tools.agent import cli
 
 
 class HistoricalSelectionTests(unittest.TestCase):
     def test_descriptors_resolve_tombstones_in_one_pass(self):
-        from repository_history import History
+        from crs_tools.build.repository_history import History
 
         present = dict(id=CHILD, deleted=False)
         history = History(SimpleNamespace(platform='8.5.1.1529'), Path('.'))
@@ -39,8 +39,8 @@ class HistoricalSelectionTests(unittest.TestCase):
                              {OWNER: tombstone})
 
     def test_restore_rejects_changes_outside_exact_historical_selection(self):
-        import agent_object
-        from agent_preparation import HistoricalRestoreError
+        from crs_tools.agent import objects as agent_object
+        from crs_tools.agent.history_entries import HistoricalRestoreError
 
         body = b'Historical text'
         digest = sha256(body).hexdigest()
@@ -61,8 +61,8 @@ class HistoricalSelectionTests(unittest.TestCase):
                     agent_object.verify_restore(dict(compiled, **extra), directory, source, {OWNER, CHILD})
 
     def test_restore_fails_if_a_historical_inventory_change_was_not_applied(self):
-        import agent_object
-        from agent_preparation import HistoricalRestoreError
+        from crs_tools.agent import objects as agent_object
+        from crs_tools.agent.history_entries import HistoricalRestoreError
 
         raw = b'Historical file'
         source = dict(files={'Added.bsl': sha256(raw).hexdigest()},
@@ -85,8 +85,8 @@ class HistoricalSelectionTests(unittest.TestCase):
                     agent_object.verify_restore(dict(compiled, **invalid), directory, source, {CHILD})
 
     def test_restore_checks_retained_stream_in_the_prepared_packet(self):
-        import agent_object
-        from agent_preparation import HistoricalRestoreError
+        from crs_tools.agent import objects as agent_object
+        from crs_tools.agent.history_entries import HistoricalRestoreError
 
         raw = b'Historical file'
         digest = sha256(raw).hexdigest()
@@ -113,8 +113,8 @@ class HistoricalSelectionTests(unittest.TestCase):
                     agent_object.verify_restore(dict(compiled,verification=[invalid]),directory,source,{CHILD})
 
     def test_subtree_restore_checks_exact_removals_and_native_collection_order(self):
-        import agent_object
-        from agent_preparation import HistoricalRestoreError
+        from crs_tools.agent import objects as agent_object
+        from crs_tools.agent.history_entries import HistoricalRestoreError
 
         raw = b'Historical file'
         cls, remaining = str(uuid.uuid4()), str(uuid.uuid4())
@@ -142,8 +142,8 @@ class HistoricalSelectionTests(unittest.TestCase):
                     agent_object.verify_restore(dict(compiled,**invalid),directory,source,selected)
 
     def test_recreation_requires_exact_new_uuids_and_registration_owners(self):
-        import agent_object
-        from agent_preparation import HistoricalRestoreError
+        from crs_tools.agent import objects as agent_object
+        from crs_tools.agent.history_entries import HistoricalRestoreError
 
         raw = b'Verified file'
         digest = sha256(raw).hexdigest()
@@ -166,10 +166,10 @@ class HistoricalSelectionTests(unittest.TestCase):
                 agent_object.verify_restore(compiled, directory, source, {CHILD})
 
     def test_recreate_adds_only_canonical_named_children(self):
-        from agent_history_recreate import register_children
-        from agent_preparation import HistoricalRestoreError
-        import metadata_identifiers
-        import partial_structure
+        from crs_tools.agent.history_recreate import register_children
+        from crs_tools.agent.history_entries import HistoricalRestoreError
+        from crs_tools.metadata import metadata_identifiers
+        from crs_tools.changes import partial_structure
 
         q = partial_structure.export.Q
         catalog = 'Catalogs/Items.xml'

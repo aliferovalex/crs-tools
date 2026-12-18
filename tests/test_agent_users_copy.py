@@ -7,7 +7,7 @@ from unittest import mock
 from xml.etree import ElementTree as ET
 
 from test_agent_users import ACCOUNT, DEPOT_INFO, FixtureServer, OLD_DIGEST, Q, cli, users
-from repository_connection import password_digest
+from crs_tools.repository.repository_connection import password_digest
 
 
 EXISTING = '22222222-2222-4222-8222-222222222222'
@@ -58,7 +58,7 @@ class CopyUsersTests(unittest.TestCase):
             server.receive(url, method, body, *args, **kwargs)
 
         environment = mock.patch.dict(os.environ, CRS_SOURCE=self.password, CRS_TARGET=self.password)
-        transport = mock.patch('repository_connection.receive_rpc', side_effect=receive)
+        transport = mock.patch('crs_tools.repository.repository_connection.receive_rpc', side_effect=receive)
         child = mock.patch('subprocess.Popen', side_effect=AssertionError('User copy must not start a child process'))
         for patch in (environment, transport, child):
             patch.start()

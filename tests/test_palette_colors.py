@@ -6,8 +6,14 @@ from uuid import uuid4
 from xml.etree import ElementTree as E
 import test_object_resources as fixtures
 import test_partial_resources as partial_fixtures
-import cf_records,metadata_identifiers,native_metadata as native,partial_preparation,repository_cache,xml_namespaces
-import native_object_reader,native_resource_references,partial_baseline
+from crs_tools.formats import cf_records
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats import native_metadata as native
+from crs_tools.build import partial_preparation
+from crs_tools.cache import repository_cache
+from crs_tools.formats import xml_namespaces
+from crs_tools.metadata import native_object_reader, native_resource_references
+from crs_tools.workspace import partial_workspace
 from test_partial_structure_preparation import packet_objects
 
 
@@ -165,7 +171,7 @@ class PartialPaletteColorTests(unittest.TestCase):
         color,palette,style = self.palette.linked_style_and_palette()
         root = next(key for key,docs in self.life.case.objects.items() if native.val(docs[0][3])==native.ZERO)
         self.case.initialize(root)
-        partial_baseline.materialize(dict(cache_directory=str(self.case.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),
                                          baseline_id=self.case.basis['baseline_id'],object_ids=[color]))
         replacement = str(uuid4())
         declaration = self.case.working/self.case.coverage['objects'][color]['definition']['path']

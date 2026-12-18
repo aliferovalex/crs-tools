@@ -8,10 +8,10 @@ from test_label_write import history_response
 from test_object_changes_api import objects
 from test_version_labels import ROOT
 
-sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'src' / 'Сериализация')]
-import agent_queries
-import commit_inspection
-from repository_history import History, HistoryStateError, VERSION_LIST, VERSION_OBJECTS
+sys.path.insert(0, str(ROOT / 'src'))
+from crs_tools.agent import queries as agent_queries
+from crs_tools.changes import commit_inspection
+from crs_tools.changes.native_history import History, HistoryStateError, VERSION_LIST, VERSION_OBJECTS
 
 OID = '11111111-1111-4111-8111-111111111111'
 
@@ -51,9 +51,9 @@ class Fixture(History):
 
 class HistorySelectorTests(unittest.TestCase):
     def test_filter_numbers_only_change_for_8325_reads(self):
-        from repository_connection import _request
-        from repository_history import version_filter
-        from repository_objects import Q, _value
+        from crs_tools.repository.repository_connection import _request
+        from crs_tools.changes.native_history import version_filter
+        from crs_tools.repository.repository_objects import Q, _value
         for platform in ('8.3.25.1445', '8.3.27.1936', '8.5.1.1529'):
             def request(method, build):
                 return ET.fromstring(_request(method, 'test', platform, None, None, None, build))
@@ -68,8 +68,8 @@ class HistorySelectorTests(unittest.TestCase):
             self.assertEqual(label.find('.//'+Q+'verNum').get('value'), '7')
 
     def test_history_and_commit_inspection_share_numeric_fields(self):
-        from repository_history import parse_versions
-        from repository_objects import Q
+        from crs_tools.changes.native_history import parse_versions
+        from crs_tools.repository.repository_objects import Q
         reply = history_response([80], {80: ('release', 'test')})
         expected = parse_versions(reply)
         for node in reply.iter():

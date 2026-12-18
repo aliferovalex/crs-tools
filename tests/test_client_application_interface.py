@@ -5,9 +5,9 @@ import uuid
 from unittest import mock
 
 import test_partial_resources as fixtures
-import native_resource_references
-import packet_builder
-import xml_compare
+from crs_tools.metadata import native_resource_references
+from crs_tools.changes import packet_builder
+from crs_tools.changes import xml_compare
 from test_partial_structure_preparation import packet_objects
 
 

@@ -1,9 +1,9 @@
 """Whole-CF differences identify bodies, arbitrary streams and dependencies."""
 import sys,unittest
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-from compiled_image import Delta
-import native_metadata as s
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes.compiled_image import Delta
+from crs_tools.formats import native_metadata as s
 from unittest import mock
 
 A='11111111-1111-4111-8111-111111111111'

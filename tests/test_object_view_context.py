@@ -4,11 +4,11 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 from xml.etree import ElementTree as E
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import native_metadata as s
-import metadata_identifiers as ids
-import object_view_context as c
-import xml_namespaces
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats import native_metadata as s
+from crs_tools.metadata import metadata_identifiers as ids
+from crs_tools.exports import object_view_context as c
+from crs_tools.formats import xml_namespaces
 
 ROOT='11111111-1111-4111-8111-111111111111'
 A='22222222-2222-4222-8222-222222222222'

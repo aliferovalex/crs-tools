@@ -2,11 +2,11 @@
 import base64,copy,json,sys,unittest,zlib
 from pathlib import Path
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import compiled_metadata as compiled
-import native_form_bindings as bindings
-import native_form_reader as forms
-import native_metadata as s
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import compiled_metadata as compiled
+from crs_tools.metadata.forms import native_form_bindings as bindings
+from crs_tools.metadata.forms import native_form_reader as forms
+from crs_tools.formats import native_metadata as s
 
 Q='{http://v8.1c.ru/8.3/MDClasses}';F='{http://v8.1c.ru/8.3/xcf/logform}'
 FIELDS={'Catalog':{'Ref':-8,'DeletionMark':-7,'Code':-2,'Description':-3,'Parent':-4,'IsFolder':-6,'Owner':-5,'Predefined':-10,'PredefinedDataName':-13},'Document':{'Ref':-5,'DeletionMark':-4,'Posted':-7,'Date':-3,'Number':-2}}

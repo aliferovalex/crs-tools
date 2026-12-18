@@ -1,8 +1,10 @@
 """Typed references in complete native template XML; user text stays opaque."""
 import sys,struct,unittest
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import schema_content as schema,resource_limits as limits,native_streams
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats import schema_content as schema
+from crs_tools.runtime import resource_limits as limits
+from crs_tools.metadata import native_asset_owners
 
 COLOR='11111111-1111-4111-8111-111111111111'
 TYPE='22222222-2222-4222-8222-222222222222'
@@ -31,9 +33,9 @@ class NativeTemplateReferenceTests(unittest.TestCase):
 
     def test_deleted_style_name_is_detectable_and_a_current_replacement_wins(self):
         old={COLOR:dict(kind='StyleItem',name='Accent',object_id=COLOR)}
-        self.assertEqual(native_streams.style_reference_owners(old,{}, {COLOR}),old)
+        self.assertEqual(native_asset_owners.style_reference_owners(old,{}, {COLOR}),old)
         replacement={OTHER:dict(kind='StyleItem',name='Accent',object_id=OTHER)}
-        self.assertEqual(native_streams.style_reference_owners(old,replacement,{COLOR}),replacement)
+        self.assertEqual(native_asset_owners.style_reference_owners(old,replacement,{COLOR}),replacement)
 
     def test_schema_reader_covers_main_settings_and_layout_documents(self):
         main=('<Schema xmlns:v="'+schema.CORE+'"><v:TypeId>'+TYPE+'</v:TypeId><Text>'+OTHER+'</Text></Schema>').encode()

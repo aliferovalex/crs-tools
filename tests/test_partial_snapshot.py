@@ -8,11 +8,11 @@ import tempfile
 import unittest
 from unittest import mock
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import partial_baseline as partial
-import partial_snapshot as snapshot
-import repository_cache as native
-from frozen_inputs import frozen_bytes, frozen_file
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.exports import partial_baseline as partial
+from crs_tools.storage import partial_snapshot as snapshot
+from crs_tools.cache import repository_cache as native
+from crs_tools.storage.frozen_inputs import frozen_bytes, frozen_file
 
 
 class SharedTreeTests(unittest.TestCase):
@@ -109,8 +109,8 @@ class SharedTreeTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('git'),'Git is required')
     def test_git_import_checks_provenance(self):
-        from xml_git import Git
-        import environment_snapshot
+        from crs_tools.workspace.git_repository import Git
+        from crs_tools.workspace import environment_snapshot
         git=Git(self.root/'repo.git','storage/test')
         git.initialize()
         dest,rows,links=self.snapshot()

@@ -354,7 +354,7 @@ CRS проверяет предыдущую привязку индекса, п�
 
 ### Единый план обновления среды
 
-При настройке `source_directory` и привязке основного профиля через `sync_environment` обе команды выполняют один план в `agent_sync`. В ответе `workspace.init` результат синхронизации находится в `sync`, у `workspace.sync` он возвращается напрямую.
+При настройке `source_directory` и привязке основного профиля через `sync_environment` обе команды выполняют один план в `crs_tools.workspace.sync`. В ответе `workspace.init` результат синхронизации находится в `sync`, у `workspace.sync` он возвращается напрямую.
 
 1. CRS читает исходный коммит и версии компонентов. Предпросмотр завершается здесь. При применении несовпадение `expected_commit` или заблокированный компонент останавливает работу до обновления основы.
 2. CRS связывает основу с выбранной версией CF. Явная инициализация проверяет режим XML-покрытия. Прямой вызов синхронизации сохраняет режим существующей основы. Даже когда Git уже актуален, проверяются версия XML и указатель нативного поколения. При совпадении для синхронизации достаточно указателей, содержимое CF повторно не читается. При расхождении поколений сначала повторите инициализацию.
@@ -483,6 +483,14 @@ flowchart LR
 - При адресной подготовке CRS сверяет заголовок и список хешей групп с контрольной суммой снимка из проверенной ссылки. По UUID, имени потока или пути CRS вычисляет группу, распаковывает её и проверяет SHA-256 и распределение ключей. Повторные запросы к той же группе используют данные текущего чтения. Совпадение группы у разных ключей не означает совпадения записи.
 - Для выбора владельцев и классификации правок достаточно адресной выборки. Проверка полного состава, поиск сопутствующих файлов, контроль связей каталогов и аудит по-прежнему обходят соответствующие разделы целиком. Адресный запрос не обнаружит порчу содержимого непрочитанного блока до обращения к нему или полного аудита. Компиляция и сохранение квитанции используют уже проверенную карту своей операции.
 - Очистка предыдущего CF и очистка файловых XML-снимков включаются отдельно. Каждая операция сохраняет индексы, которые нужны другим снимкам. SQLite может повторно использовать освободившиеся страницы без уменьшения размера файла.
+
+### Когда удаляется временный CF
+
+При первой выгрузке в Git-среде с общей SQLite CRS отмечает собранный для экспорта CF в указателе текущего поколения. После успешной публикации Git, исходников и настроенного индекса RLM команды `workspace.init` и `workspace.sync` освобождают этот файл. После сбоя повторите обновление на той же версии. CRS узнает свой временный экземпляр и сможет удалить его, даже если на повторе сборка не потребовалась.
+
+В результате `temporary_cf_cleanup` показывает объём удалённых данных или причину отсрочки. Перед удалением CRS сверяет поколение, файл, контрольные суммы записей SQLite и зависимости незавершённых операций. При подмене файла или наличии дополнительной жёсткой ссылки CF сохраняется.
+
+Явная выгрузка через `workspace.refresh` с `materialize_cf=true` сохраняет файл, даже если он ранее был временным. CF без отметки, включая сборки прежних версий CRS, остаются на месте. Параметр `auto_remove_previous_cf` относится к предыдущим поколениям.
 
 ### Когда удаляется поколение
 
@@ -772,18 +780,22 @@ UUID и детерминированным порядком графа. Пров
 
 | Ответственность | Реализация |
 |---|---|
-| Приём команды, настройки, согласование этапов | `agent_mcp` → `agent_cli` |
-| Реестр, параметры задач, локальный коммит и проверка принадлежности компонента | `agent_environment` |
-| Согласованность локальных слоёв для статуса среды и анализа задачи | `agent_workspace_status` |
-| Адресная сборка минимального CF и недостающие записи | `agent_indexed`, `indexed_cf`, `repository_cache`, `shared_native` |
-| Получение нативной дельты, общие блоки, полнота CF | `repository_cache`, `shared_native`, `cf_records` |
-| Хранение версий обоих индексов | `workspace_index` |
-| Выбор и публикация XML-основы | `repository_baseline`, `partial_baseline`, `partial_delta`, `partial_delta_inventory`, `partial_snapshot` |
-| Выгрузка, возобновление и публикация компонентов | `agent_sync`, `environment_export`, `environment_resume`, `environment_snapshot`, `xml_git` |
-| Исходники и индекс RLM | `environment_sources`, `rlm_workspace`, `rlm_delta` |
-| Рабочие ветки и подготовка | `agent_worktree`, `agent_task_merge`, `agent_task_changes`, `agent_preparation` |
-| Восстановление ранее начатых операций | `partial_receipts`, `partial_refresh`, `workspace_recovery`, `agent_workspace` |
-| Оценка и удаление устаревших данных | `generation_retention`, `cf_retention`, `xml_retention`, `workspace_index` |
+| Приём команды, настройки, согласование этапов | `crs_tools.agent.mcp` → `crs_tools.agent.cli` |
+| Реестр, параметры задач, локальный коммит и проверка принадлежности компонента | `crs_tools.workspace.environment` |
+| Согласованность локальных слоёв для статуса среды и анализа задачи | `crs_tools.workspace.workspace_status` |
+| Адресная сборка минимального CF и недостающие записи | `crs_tools.agent.indexed`, `crs_tools.build.indexed_cf`, `crs_tools.cache.repository_cache`, `crs_tools.cache.shared_native` |
+| Получение нативной дельты, общие блоки, полнота CF | `crs_tools.cache.repository_cache`, `crs_tools.cache.shared_native`, `cf_records` |
+| Хранение версий обоих индексов | `crs_tools.storage.workspace_index` |
+| Выбор и публикация XML-основы | `crs_tools.cache.baseline_state`, `crs_tools.workspace.repository_baseline`, `crs_tools.workspace.baseline_publication`, `crs_tools.workspace.partial_workspace`, `crs_tools.workspace.partial_delta`, `crs_tools.changes.partial_delta_inventory`, `crs_tools.storage.partial_snapshot` |
+| Проверка полной выгрузки и восстановление ресурсов корня | `crs_tools.exports.configuration_export`, `crs_tools.exports.root_asset_export`, `crs_tools.cache.baseline_state` |
+| Адресная выгрузка CF и CFE, восстановление внешних форм | `crs_tools.exports.scoped_cf_export`, `crs_tools.exports.extension_export`, `crs_tools.exports.external_form_export` |
+| Выгрузка и проверка частичной основы | `crs_tools.workspace.sync`, `crs_tools.workspace.environment_export`, `crs_tools.exports.partial_baseline`, `crs_tools.exports.partial_delta_export` |
+| Возобновление и публикация компонентов | `crs_tools.workspace.environment_resume`, `crs_tools.workspace.environment_snapshot` |
+| Чтение закреплённого дерева и операции Git | `crs_tools.workspace.git_baseline`, `crs_tools.workspace.git_repository` |
+| Исходники и индекс RLM | `crs_tools.workspace.environment_sources`, `crs_tools.workspace.rlm_workspace`, `crs_tools.workspace.rlm_delta` |
+| Рабочие ветки и подготовка | `crs_tools.workspace.tasks.worktree`, `crs_tools.workspace.tasks.task_merge`, `crs_tools.workspace.tasks.task_changes`, `crs_tools.agent.preparation` |
+| Восстановление ранее начатых операций | `crs_tools.workspace.partial_receipts`, `crs_tools.workspace.partial_structure_receipts`, `crs_tools.workspace.partial_receipt_store`, `crs_tools.changes.partial_refresh`, `crs_tools.workspace.workspace_recovery`, `crs_tools.agent.workspace` |
+| Оценка и удаление устаревших данных | `crs_tools.workspace.maintenance.generation_retention`, `crs_tools.cache.cf_retention`, `crs_tools.workspace.xml_retention`, `crs_tools.storage.workspace_index` |
 
 ## 7. Схема обновления среды
 

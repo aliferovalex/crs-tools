@@ -2,14 +2,19 @@
 import os,re,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0,str(next((Path(__file__).resolve().parents[1]/'src').glob('*/partial_structure.py')).parent))
-import cf_records, ibcmd_backend,metadata_structure,partial_compilation,repository_baseline as baseline,xml_namespaces
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.metadata import metadata_structure
+from crs_tools.exports import configuration_export
+from crs_tools.workspace import repository_baseline as baseline
+from crs_tools.formats import xml_namespaces
 import test_partial_form_modules as fixtures
 
 
 class SelectionTests(unittest.TestCase):
     def test_only_implicit_consumers_can_be_omitted(self):
-        from partial_structure_compilation import _verify_selection
+        from crs_tools.build.partial_structure_compilation import _verify_selection
         data = {'files': {'removed': {'owner_ids': ['b']}}}
         plan = dict(object_ids=['a','b','c','d'], submitted_files={'edited': {'owner_ids': ['a']}},
                     predefined_body_retargets={'b': {}, 'd': {}})
@@ -35,7 +40,7 @@ class PartialStoredCompilationTests(unittest.TestCase):
     def clone(self,kind,name,*,register=True):
         source_id,source=next((oid,row['definition']['path']) for oid,row in self.case.coverage['objects'].items() if row['definition'] and row['definition']['kind']==kind)
         text=(Path(self.case.basis['baseline_directory'])/source).read_text(encoding='utf-8-sig');root,scopes=xml_namespaces.parse(text);owner=root[0]
-        q=partial_compilation.export.Q;old=owner.findtext(q+'Properties/'+q+'Name');identities={owner.get('uuid')}
+        q=configuration_export.Q;old=owner.findtext(q+'Properties/'+q+'Name');identities={owner.get('uuid')}
         for node in owner.iter():
             if node.get('uuid'):identities.add(node.get('uuid'))
             if node.tag=='{http://v8.1c.ru/8.3/xcf/readable}GeneratedType':
@@ -45,7 +50,7 @@ class PartialStoredCompilationTests(unittest.TestCase):
         stored={row['xml_name'] for row in metadata_structure.profile(kind)['collections'] if row['storage']=='stored_name'}
         children=owner.find(q+'ChildObjects')
         if children is not None:children[:]=[child for child in children if child.tag.removeprefix(q) not in stored]
-        text=xml_namespaces.render(root,text,scopes);path=self.case.working/(partial_compilation.export.folder(kind)+'/'+name+'.xml')
+        text=xml_namespaces.render(root,text,scopes);path=self.case.working/(metadata_structure.folder(kind)+'/'+name+'.xml')
         path.parent.mkdir(parents=True,exist_ok=True);path.write_text(text,encoding='utf-8')
         old_prefix=source[:-4]+'/';new_prefix=path.relative_to(self.case.working).as_posix()[:-4]+'/'
         for item,row in self.case.coverage['files'].items():
@@ -71,7 +76,7 @@ class PartialStoredCompilationTests(unittest.TestCase):
         self.assertEqual(result['kind'],'partial-structure-compilation');self.assert_preserved(result)
 
     def test_root_deletion_removes_the_catalog_record(self):
-        import standalone_exchange as exchange
+        from crs_tools.changes import standalone_exchange as exchange
 
         oid=self.case.ids['Catalog'];name=self.case.coverage['objects'][oid]['definition']['name']
         text=self.root.read_text(encoding='utf-8-sig');self.root.write_text(text.replace('<Catalog>'+name+'</Catalog>',''),encoding='utf-8')

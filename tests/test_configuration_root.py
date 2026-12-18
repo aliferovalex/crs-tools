@@ -3,11 +3,11 @@ import copy,sys,types,unittest,uuid
 from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import native_metadata as s
-import native_configuration_reader as reader
-import compiled_metadata as compiled
-import metadata_identifiers as ids
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats import native_metadata as s
+from crs_tools.metadata import native_configuration_reader as reader
+from crs_tools.changes import compiled_metadata as compiled
+from crs_tools.metadata import metadata_identifiers as ids
 OID='11111111-1111-4111-8111-111111111111'
 CHILD='22222222-2222-4222-8222-222222222222'
 FEATURE='33333333-3333-4333-8333-333333333333'

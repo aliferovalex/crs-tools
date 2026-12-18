@@ -9,19 +9,19 @@ import uuid
 from unittest import mock
 
 from test_embedded_command import ROOT,source_metadata
-sys.path.insert(0,str(ROOT/'src/Сериализация'))
-import compiled_graph
-import compiled_image
-import compiled_metadata
-import configuration_commit
-import configuration_export as export
-import external_data
-import export_snapshot
-import ibcmd_backend
-import cf_records
-import native_metadata as s
-import packet_builder as packets
-import serialization_context
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata import compiled_graph
+from crs_tools.changes import compiled_image
+from crs_tools.changes import compiled_metadata
+from crs_tools.build import configuration_commit
+from crs_tools.exports import configuration_export as export
+from crs_tools.repository import external_data
+from crs_tools.exports import export_snapshot
+from crs_tools.build import ibcmd_backend
+from crs_tools.formats import cf_records
+from crs_tools.formats import native_metadata as s
+from crs_tools.changes import packet_builder as packets
+from crs_tools.changes import serialization_context
 from test_repository_cache import context,snapshot,joined_snapshots
 
 
@@ -95,7 +95,7 @@ class EmbeddedCommandLifecycleTests(unittest.TestCase):
         self.assertEqual(entry.streams,[])
         packets.commit_metadata(entry.docs[0],original,packets.content_version(entry.body))
         kept=dict(objects);kept[self.owner]=entry.docs
-        packet=packets.assemble(configuration_commit.final_graph(objects,kept,[self.owner],set()),
+        packet=packets.assemble(packets.final_graph(objects,kept,[self.owner],set()),
                                 [packets.ObjectRecord(self.owner,s.text_bytes(entry.docs),s.compress(entry.body),entry.streams)])
         envelope=s.inflate(packet[len(s.SERIALIZER):]);_,position=s.read_record(envelope,0)
         storage,_=s.read_record(envelope,position+4);payloads,manifest=external_data.records(storage)

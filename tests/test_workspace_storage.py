@@ -8,12 +8,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import agent_cli
-import agent_mcp
-import shared_native
-import workspace_compact
-import workspace_index
-import workspace_usage
+from crs_tools.agent import cli as agent_cli
+from crs_tools.agent import mcp as agent_mcp
+from crs_tools.cache import shared_native
+from crs_tools.workspace.maintenance import workspace_compact
+from crs_tools.storage import workspace_index
+from crs_tools.workspace.maintenance import usage
 
 
 class StorageTests(unittest.TestCase):
@@ -54,12 +54,12 @@ class StorageTests(unittest.TestCase):
         p = self.cache/'original'
         p.write_bytes(b'a'*12000)
         os.link(p,d/'link')
-        report = workspace_usage.measure([('a',self.cache),('b',d)])
+        report = usage.measure([('a',self.cache),('b',d)])
         self.assertEqual((report['files'],report['unique_files'],report['logical_bytes']),(2,1,24000))
         self.assertGreater(report['allocated_bytes'],0)
         self.assertEqual(report['allocated_bytes'],report['repeated_bytes'])
         self.assertEqual(report['components'][1]['allocated_bytes'],0)
-        self.assertEqual(workspace_usage.measure([('one',p)])['allocated_bytes'],report['allocated_bytes'])
+        self.assertEqual(usage.measure([('one',p)])['allocated_bytes'],report['allocated_bytes'])
 
     def test_linked_directory_is_not_followed(self):
         target = self.root/'outside'
@@ -70,7 +70,7 @@ class StorageTests(unittest.TestCase):
             _winapi.CreateJunction(str(target),str(self.cache/'external'))
         else:
             (self.cache/'external').symlink_to(target, target_is_directory=True)
-        report = workspace_usage.measure([('cache',self.cache)])
+        report = usage.measure([('cache',self.cache)])
         self.assertEqual((report['skipped_links'],report['files']),(1,0))
 
     def database(self, kind):

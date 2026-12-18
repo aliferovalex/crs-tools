@@ -2,8 +2,8 @@
 import base64,copy,json,os,subprocess,sys,tempfile,time,unittest
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import preparation_journal as journal
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import preparation_journal as journal
 
 USER='11111111-1111-4111-8111-111111111111'
 REPO='22222222-2222-4222-8222-222222222222'
@@ -19,9 +19,9 @@ class JournalTests(unittest.TestCase):
   self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.cache=Path(self.temp.name)/'cache'
   self.state=dict(repository_id=REPO,root_id=ROOT,repository_version=VER,platform='8.5.1.1529')
   self.snapshot=dict(state='Подготовка',captures=[],order=[],created=[],version=VER,recovery=None)
-  patch=mock.patch.object(journal.repository_cache.Cache,'load',return_value=(self.state,{},self.cache/'base.cf'));patch.start();self.addCleanup(patch.stop)
+  self.read_state=mock.Mock(return_value=self.state)
  def call(self,request,owner=ONE):
-  with mock.patch.object(journal,'process_identity',return_value=owner):return journal.run(request)
+  with mock.patch.object(journal,'process_identity',return_value=owner):return journal.run(request,load_state=self.read_state)
  def create(self):return self.call(dict(mode='create',cache_directory=str(self.cache),user_id=USER,snapshot=copy.deepcopy(self.snapshot)))
  def save(self,result,phase,packet=None):
   snap=copy.deepcopy(result['snapshot']);snap['state']=phase
@@ -31,6 +31,23 @@ class JournalTests(unittest.TestCase):
  def claim(self,result,owner=TWO,**extra):
   request=dict(mode='claim',directory=result['directory'],user_id=USER,repository_info=info(),platform='8.5.1.1529');request.update(extra)
   return self.call(request,owner)
+ def test_create_and_claim_each_use_one_verified_cache_state(self):
+  initial=self.create()
+  self.read_state.assert_called_once_with(self.cache.resolve())
+  saved=self.save(initial,'Готово',b'packet')
+  self.assertEqual(self.read_state.call_count,1)
+  self.read_state.reset_mock()
+  self.state['root_id']='55555555-5555-4555-8555-555555555555'
+  with self.assertRaisesRegex(ValueError,'another repository/platform/user'):
+   self.claim(saved)
+  self.read_state.assert_called_once_with(str(self.cache.resolve()))
+  self.assertEqual(journal.read(Path(saved['directory']))['binding']['root_id'],ROOT)
+ def test_create_rejects_another_cache_version_before_publication(self):
+  self.state['repository_version']=ROOT
+  with self.assertRaisesRegex(ValueError,'Cache changed'):
+   self.create()
+  self.read_state.assert_called_once_with(self.cache.resolve())
+  self.assertFalse((self.cache/'preparations').exists())
  def test_ready_restart_keeps_packet_but_cannot_resume_sending(self):
   result=self.save(self.create(),'Готово',b'packet')
   claimed=self.claim(result)
@@ -117,8 +134,8 @@ class JournalTests(unittest.TestCase):
   self.assertEqual(self.claim(result)['snapshot']['state'],'Восстановлено')
  def test_writer_process_death_releases_kernel_lock(self):
   result=self.create();folder=Path(result['directory']);marker=folder/'writer-ready'
-  source=Path(journal.__file__).parent
-  code="import sys,time;sys.path.insert(0,sys.argv[1]);from pathlib import Path;import preparation_journal as j\nwith j.locked(Path(sys.argv[2])):\n Path(sys.argv[3]).write_text('ready');time.sleep(30)"
+  source=Path(journal.__file__).resolve().parents[2]
+  code="import sys,time;sys.path.insert(0,sys.argv[1]);from pathlib import Path;from crs_tools.changes import preparation_journal as j\nwith j.locked(Path(sys.argv[2])):\n Path(sys.argv[3]).write_text('ready');time.sleep(30)"
   child=subprocess.Popen([sys.executable,'-I','-S','-c',code,str(source),str(folder),str(marker)],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
   try:
    until=time.monotonic()+10

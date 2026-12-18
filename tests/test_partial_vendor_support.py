@@ -11,24 +11,28 @@ import uuid
 from xml.etree import ElementTree as ET
 
 import test_partial_resources as fixtures
-from native_configuration_reader import ROOT_FEATURE_CLASS
-import configuration_export
-import export_coverage
-import cf_records
-import native_metadata as native
-import object_resources
-import partial_baseline
-import partial_preparation
-import partial_receipts
-import partial_vendor_support as vendor
-import repository_baseline
-import repository_cache
-import repository_metadata
-from repository_cache import digest, inventory, service_versions
-from export_snapshot import expected_versions, verify_complete_versions, version_map
+from crs_tools.metadata.native_configuration_reader import ROOT_FEATURE_CLASS
+from crs_tools.exports import configuration_export
+from crs_tools.exports import export_coverage
+from crs_tools.formats import cf_records
+from crs_tools.formats import native_metadata as native
+from crs_tools.changes import object_resources
+from crs_tools.formats.xml_qnames import DUMP_INFO
+from crs_tools.workspace import partial_workspace
+from crs_tools.exports import partial_baseline
+from crs_tools.build import partial_preparation
+from crs_tools.workspace import partial_receipts
+from crs_tools.exports import partial_vendor_support as vendor
+from crs_tools.workspace import baseline_publication
+from crs_tools.workspace import repository_baseline
+from crs_tools.cache import repository_cache
+from crs_tools.repository import repository_metadata
+from crs_tools.repository.cf_versions import digest, service_versions
+from crs_tools.cache.repository_cache import inventory
+from crs_tools.exports.export_snapshot import expected_versions, verify_complete_versions, version_map
 from test_repository_cache import context
 from test_partial_structure_preparation import packet_objects
-import xml_namespaces
+from crs_tools.formats import xml_namespaces
 
 
 ROOT = '2ef520e2-1d62-4c88-a220-6305e04ad785'
@@ -290,11 +294,11 @@ class VendorBindingTests(unittest.TestCase):
             partial_baseline.check_dump_versions(dict(wanted,**{self.cf_key:'0'*40}),wanted,permitted)
         with self.assertRaisesRegex(ValueError,'extra'):
             partial_baseline.check_dump_versions(dict(old,extra='0'*40),wanted,permitted)
-        info = ET.Element(partial_baseline.export.D+'ConfigDumpInfo',format='Hierarchical')
+        info = ET.Element(DUMP_INFO+'ConfigDumpInfo',format='Hierarchical')
         for key,value in old.items():
-            ET.SubElement(info,partial_baseline.export.D+'Metadata',id=key,configVersion=value)
+            ET.SubElement(info,DUMP_INFO+'Metadata',id=key,configVersion=value)
         state['objects'][ROOT]['local'] = ROOT
-        refreshed = partial_receipts.dump_info(ET.tostring(info),state,permitted=permitted)
+        refreshed = partial_baseline.dump_info(ET.tostring(info),state,permitted=permitted)
         self.assertEqual(version_map({'ConfigDumpInfo.xml':refreshed}),
             {key:value for key,value in expected_versions(state).items() if key!=self.cf_key})
 
@@ -800,9 +804,9 @@ class VendorListOnlyPartialTests(VendorPartialTests):
         marker = dict(schema=1,baseline_id=manifest['baseline_id'],coverage_sha256=manifest['coverage_sha256'])
         for directory in (folder/'xml',self.working):
             partial_baseline.json_file(directory/partial_baseline.MARKER,marker)
-        self.case.basis = repository_baseline.publish(self.case.cache,folder,manifest)
+        self.case.basis = baseline_publication.publish(self.case.cache,folder,manifest)
         self.assertEqual(partial_baseline.verify(folder,self.case.basis)['vendor_support'],self.bindings)
-        partial_baseline.materialize(dict(cache_directory=str(self.case.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),
             baseline_id=self.case.basis['baseline_id'],object_ids=[self.oid]))
         old_list = self.working/vendor.LIST_PATH
         self.assertFalse(old_list.exists())

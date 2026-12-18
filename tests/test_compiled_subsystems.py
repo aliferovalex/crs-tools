@@ -2,17 +2,18 @@
 import json,sys,unittest
 from pathlib import Path
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import compiled_graph as graph
-import metadata_structure
-import native_metadata as s
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata import compiled_graph as graph
+from crs_tools.metadata import metadata_structure
+from crs_tools.formats import native_metadata as s
+from crs_tools.formats.xml_qnames import MD
 
 
 class SubsystemTests(unittest.TestCase):
     def setUp(self):
         self.case=json.loads(Path(__file__).with_name('fixtures').joinpath('compiled_subsystems.json').read_text(encoding='utf-8'))
         self.inventory={row['id']:dict(id=row['id'],parent_id=row['parent_id'],name=row['name'],kind='Subsystem',node=E.fromstring(row['xml'])[0]) for row in self.case['objects']}
-        root=self.case['root_id'];self.inventory[root]=dict(id=root,parent_id=s.ZERO,name='Cfg',kind='Configuration',node=E.Element(graph.export.Q+'Configuration',uuid=root))
+        root=self.case['root_id'];self.inventory[root]=dict(id=root,parent_id=s.ZERO,name='Cfg',kind='Configuration',node=E.Element(MD+'Configuration',uuid=root))
         self.image={row['id']:row['body'].encode('utf-8') for row in self.case['objects']}
 
     def test_recursive_parent_and_child_collections_match_declared_ownership(self):

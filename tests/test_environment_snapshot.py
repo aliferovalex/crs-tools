@@ -10,15 +10,16 @@ import unittest
 from unittest.mock import Mock, patch
 import uuid
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'Сериализация'))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-import agent_cli as cli
-import agent_sync
-import agent_environment
-import agent_worktree
-import environment_snapshot as snapshot
-import environment_sources
-from xml_git import Git
+from crs_tools.agent import cli
+from crs_tools.workspace import sync as agent_sync
+from crs_tools.workspace import environment as agent_environment
+from crs_tools.workspace.tasks import worktree as agent_worktree
+from crs_tools.ibcmd import Driver
+from crs_tools.workspace import environment_snapshot as snapshot
+from crs_tools.workspace import git_baseline
+from crs_tools.workspace import environment_sources
+from crs_tools.workspace.git_repository import Git
 
 
 @unittest.skipUnless(shutil.which('git'), 'Git is required')
@@ -31,6 +32,25 @@ class EnvironmentTests(unittest.TestCase):
         self.git.initialize()
         self.main = self.make('primary', 9)
         self.extra = self.make('extra', 2, 'Расширение')
+
+    def test_git_source_keeps_the_pinned_component_after_branch_advances(self):
+        first = snapshot.publish(self.git, 'test', [self.main, self.extra], expected=None)
+        row = snapshot.read_snapshot(self.git, first, 'test')['src/cf']
+        pin = dict(directory=str(self.git.directory), environment='test', commit=first,
+                   tree=row['tree'], index_sha256=row['index_sha256'])
+        manifest = {key: row[key] for key in ('platform', 'repository_id', 'repository_version', 'root_id')}
+        manifest.update(workspace_layout='git', kind=row['coverage'], file_count=row['files'], git_xml=pin)
+        updated = self.make('primary', 10)
+        head = snapshot.publish(self.git, 'test', [updated, self.extra], expected=first)
+        self.assertEqual(self.git.head(), head)
+        self.assertNotEqual(head, first)
+        source = git_baseline.Source(manifest)
+        self.assertEqual(source.inventory(), self.main[2])
+        name = next(path for path in self.main[2] if path.endswith('.bsl'))
+        self.assertEqual(source.blob(name), (self.main[1] / name).read_bytes())
+        self.assertNotEqual(source.blob(name), (updated[1] / name).read_bytes())
+        with self.assertRaisesRegex(ValueError, 'component differs'):
+            git_baseline.Source(dict(manifest, git_xml=dict(pin, commit=head)))
 
     def make(self, profile, number, extension=None, coverage='complete', keep=True):
         folder = self.work / (profile + str(number))
@@ -49,7 +69,7 @@ class EnvironmentTests(unittest.TestCase):
             path.parent.mkdir(exist_ok=True, parents=True)
             path.write_bytes(value)
             files[name] = dict(bytes=len(value), sha256=sha256(value).hexdigest())
-        return snapshot.component(profile=profile, endpoint='tcp://localhost:1542/' + profile,
+        return git_baseline.component(profile=profile, endpoint='tcp://localhost:1542/' + profile,
                                   number=number, binding=binding, directory=folder, files=files,
                                   extension=extension, coverage=coverage)
 
@@ -65,7 +85,7 @@ class EnvironmentTests(unittest.TestCase):
         return agent_environment.settings(document, config, 'test')
 
     def test_storage_combines_environments_once_without_server_access(self):
-        import agent_mcp
+        from crs_tools.agent import mcp as agent_mcp
         self.publish(self.main, self.extra, expected=None)
         env = self.registry(self.main,self.extra)
         doc = env['document']
@@ -95,9 +115,8 @@ class EnvironmentTests(unittest.TestCase):
         self.assertFalse(any(row['component'].startswith('other/') for row in project['components']))
 
     def test_frozen_selection_reads_one_batch_before_projection(self):
-        import agent_indexed
-        import git_baseline
-        import rlm_workspace
+        from crs_tools.agent import indexed as agent_indexed
+        from crs_tools.workspace import rlm_workspace
         files = {'A[1].xml': b'old', 'A1.xml': b'other', 'Имя с пробелом/Модуль.bsl': b'original'}
         tree = self.git.tree(files)
         source = git_baseline.Tree(self.git, tree)
@@ -170,8 +189,10 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(self.git.head(),end)
 
     def test_bootstrap_publishes_without_rlm_and_reuses_clean_probe(self):
-        import agent_bootstrap as launch
-        import xml_namespaces
+        from crs_tools.onboarding import bootstrap as launch
+        from crs_tools.cache import repository_cache
+        from crs_tools.workspace import baseline_publication
+        from crs_tools.formats import xml_namespaces
         config = self.registry(self.main, self.extra)
         document = config['document']
         entry = document['environments']['test']
@@ -194,10 +215,15 @@ class EnvironmentTests(unittest.TestCase):
         (folder/language).write_bytes(data)
         files[language] = dict(bytes=len(data), sha256=sha256(data).hexdigest())
         key.update(files=len(files), index_sha256=snapshot.index_hash(files))
-        current = dict(key, baseline_id='a'*32, cache_generation='b'*32, working_directory=None)
+        current = dict(key, schema=1, baseline_id='a'*32, cache_generation='b'*32, working_directory=None)
         cache = self.work/'test/cache'
         calls = []
         sources = {'primary': self.main, 'extra': self.extra}
+
+        def publish_basis():
+            local = repository_cache.Cache(cache)
+            with local.locked():
+                baseline_publication.publish(local, cache/'baselines'/current['baseline_id'], current)
 
         def backend(request, settings):
             action = request['action']
@@ -205,7 +231,7 @@ class EnvironmentTests(unittest.TestCase):
             if action == 'workspace.init':
                 (cache/'baselines'/current['baseline_id']).mkdir(parents=True)
                 shutil.copytree(folder, cache/'baselines'/current['baseline_id']/'xml')
-                (cache/'baseline.json').write_bytes(b'{}')
+                publish_basis()
                 return dict(current)
             if action == 'objects.read':
                 self.assertEqual(request['params'], dict(object_id=oid, format='native'))
@@ -223,10 +249,9 @@ class EnvironmentTests(unittest.TestCase):
 
         git = Git(self.work/'first.git', 'storage/test')
         with patch.dict(os.environ, TEST_ENV_SECRET=''), patch.object(cli, 'python_repository_backend', backend), \
-                patch('repository_baseline.header', return_value=current), \
-                patch('agent_workspace_status._cache', return_value=dict(status='ready', generation='b'*32)), \
-                patch('rlm_workspace._inventory', return_value=(files, {})), \
-                patch('rlm_workspace._run', side_effect=AssertionError('unexpected RLM')):
+                patch('crs_tools.workspace.layers._cache', return_value=dict(status='ready', generation='b'*32)), \
+                patch('crs_tools.workspace.rlm_workspace._inventory', return_value=(files, {})), \
+                patch('crs_tools.workspace.rlm_workspace._run', side_effect=AssertionError('unexpected RLM')):
             # A different environment cannot connect. The next one must still finish.
             document['repositories']['other'] = dict(document['repositories']['primary'],
                 sync_environment='other', cache_directory='other/cache', password_env='MISSING_BOOTSTRAP_ENV')
@@ -257,6 +282,7 @@ class EnvironmentTests(unittest.TestCase):
             self.assertEqual(git.execute('show-ref').stdout, refs)
             self.assertEqual((keep/'edit').read_bytes(), b'local')
             current['working_directory'] = str(keep)
+            publish_basis()
             old = run()
             self.assertFalse(old['ready'], old)
             self.assertEqual((old['stage'], old['next_action']), ('migration', 'workspace.init'))
@@ -269,6 +295,7 @@ class EnvironmentTests(unittest.TestCase):
             self.assertEqual(git.execute('show-ref').stdout, refs)
             self.assertEqual((keep/'edit').read_bytes(), b'local')
             current['working_directory'] = None
+            publish_basis()
             self.assertEqual(calls.count('workspace.init'), 1)
             self.assertEqual(calls.count('export'), 2)
             self.assertEqual(calls.count('objects.read'), 2)
@@ -280,7 +307,7 @@ class EnvironmentTests(unittest.TestCase):
             self.assertNotEqual(status['rlm']['status'], 'ready')
 
     def test_init_times_are_exclusive_and_local_even_after_a_failure(self):
-        import workspace_timing as timing
+        from crs_tools.workspace import timing
 
         def run():
             with timing.stage('parent'):
@@ -324,11 +351,11 @@ class EnvironmentTests(unittest.TestCase):
             return cli.run_configured(dict(action='workspace.init', profile='primary', params={}), settings)
 
         with patch.dict(os.environ, TEST_ENV_SECRET=''), patch.object(cli, 'python_repository_backend', backend), \
-                patch('repository_baseline.header', return_value=current), \
-                patch('cf_retention.finish', return_value=dict(status='unchanged')) as cleanup, \
-                patch('xml_retention.finish', return_value=dict(status='unchanged')) as xml_cleanup, \
-                patch('rlm_workspace._inventory', return_value=(self.main[2], {})), \
-                patch('rlm_workspace.refresh', return_value=dict(status='ready')) as indexer:
+                patch('crs_tools.workspace.repository_baseline.header', return_value=current), \
+                patch('crs_tools.cache.cf_retention.finish', return_value=dict(status='unchanged')) as cleanup, \
+                patch('crs_tools.workspace.xml_retention.finish', return_value=dict(status='unchanged')) as xml_cleanup, \
+                patch('crs_tools.workspace.rlm_workspace._inventory', return_value=(self.main[2], {})), \
+                patch('crs_tools.workspace.rlm_workspace.refresh', return_value=dict(status='ready')) as indexer:
             settings = cli.configuration(config['config_path'], 'primary', 'workspace.init', {}, document=document)
             env = settings['environment_sync']
             preview = cli.run_configured(dict(action='workspace.sync', profile='test', params={}), env)
@@ -420,11 +447,11 @@ class EnvironmentTests(unittest.TestCase):
             return cli.run_configured(dict(action='workspace.sync', profile='test', params=params), env)
 
         with patch.dict(os.environ, TEST_ENV_SECRET=''), patch.object(cli, 'python_repository_backend', backend), \
-                patch('repository_baseline.header', return_value=current), \
-                patch('generation_retention.finish',return_value=dict(status='unchanged')) as generations, \
-                patch('rlm_workspace._inventory', return_value=(self.main[2], {})), \
-                patch('rlm_workspace.refresh', side_effect=[dict(status='failed', error='index failed'),
-                       dict(status='ready'), dict(status='ready')]), patch('cf_retention.finish') as cleanup:
+                patch('crs_tools.workspace.repository_baseline.header', return_value=current), \
+                patch('crs_tools.workspace.maintenance.generation_retention.finish',return_value=dict(status='unchanged')) as generations, \
+                patch('crs_tools.workspace.rlm_workspace._inventory', return_value=(self.main[2], {})), \
+                patch('crs_tools.workspace.rlm_workspace.refresh', side_effect=[dict(status='failed', error='index failed'),
+                       dict(status='ready'), dict(status='ready')]), patch('crs_tools.cache.cf_retention.finish') as cleanup:
             main = cli.configuration(config['config_path'], 'primary', 'workspace.init', {}, document=document)
             env = main['environment_sync']
             self.assertTrue(sync()['dry_run'])
@@ -499,13 +526,13 @@ class EnvironmentTests(unittest.TestCase):
             return git.execute('rev-parse', 'storage/test^{tree}').stdout, sync['components'], sync['sources']['path_counts']
 
         with patch.dict(os.environ, TEST_ENV_SECRET=''), patch.object(cli, 'python_repository_backend', backend), \
-                patch('repository_baseline.header', return_value=current), \
-                patch('rlm_workspace._inventory', return_value=(self.main[2], {})), \
-                patch('rlm_workspace.refresh', return_value=dict(status='ready')):
+                patch('crs_tools.workspace.repository_baseline.header', return_value=current), \
+                patch('crs_tools.workspace.rlm_workspace._inventory', return_value=(self.main[2], {})), \
+                patch('crs_tools.workspace.rlm_workspace.refresh', return_value=dict(status='ready')):
             self.assertEqual(publish('workspace.init'), publish('workspace.sync'))
 
     def test_analysis_rejects_another_projection_and_unmanaged_directories(self):
-        with patch('rlm_workspace._inventory', return_value=({'Configuration.xml':
+        with patch('crs_tools.workspace.rlm_workspace._inventory', return_value=({'Configuration.xml':
                     dict(bytes=1, sha256='a'*64)}, {})):
             with self.assertRaisesRegex(ValueError, 'inventory differs'):
                 environment_sources._check_inventory(self.work, dict(baseline_id='new'), self.main[0])
@@ -530,7 +557,7 @@ class EnvironmentTests(unittest.TestCase):
         (self.work/'baseline.json').write_text('{}')
         prior = dict(target, cache_generation=generation, kind='partial', working_directory=None)
         initialize = Mock(return_value='updated')
-        with patch('repository_baseline.header', return_value=prior):
+        with patch('crs_tools.workspace.repository_baseline.header', return_value=prior):
             prior['working_directory'] = str(self.work/'editable')
             for action in ('reuse', 'export'):
                 with self.assertRaisesRegex(ValueError, 'workspace.init'):
@@ -557,7 +584,7 @@ class EnvironmentTests(unittest.TestCase):
         new.parent.mkdir()
         folder.rename(new)
         source = meta, new, files
-        with patch('partial_baseline.verify', return_value=dict(files=initial[2])), \
+        with patch('crs_tools.exports.partial_baseline.verify', return_value=dict(files=initial[2])), \
                 patch.object(snapshot, 'import_tree', side_effect=AssertionError('full import')):
             stage = environment_sources.delta_stage(prior, source)
             result = self.publish(source, expected=head, stage=stage)
@@ -722,12 +749,12 @@ class EnvironmentTests(unittest.TestCase):
     def test_extension_delta_proves_both_snapshots_and_reuses_published_git_tree(self):
         import base64
         from hashlib import sha1
-        import configuration_export as export
-        import environment_export
-        import extension_module_delta as delta
-        import metadata_identifiers
-        import native_metadata as native
-        import partial_baseline
+        from crs_tools.exports import configuration_export as export
+        from crs_tools.workspace import environment_export
+        from crs_tools.workspace import extension_module_delta as delta
+        from crs_tools.metadata import metadata_identifiers
+        from crs_tools.formats import native_metadata as native
+        from crs_tools.exports import partial_baseline
         from test_repository_cache import docs, CHILD
         from test_module_commit import native_module
 
@@ -954,8 +981,8 @@ class EnvironmentTests(unittest.TestCase):
                 agent_environment.settings(document, config['config_path'], name)
 
     def test_file_backed_designer_index_honors_user_limits(self):
-        import partial_baseline
-        import resource_limits
+        from crs_tools.exports import partial_baseline
+        from crs_tools.runtime import resource_limits
         folder = self.main[1]
         self.assertIn('Configuration.xml', partial_baseline.scan(folder, file_backed=True))
         with resource_limits.scope(dict(export_file_bytes=1)):
@@ -963,8 +990,8 @@ class EnvironmentTests(unittest.TestCase):
                 partial_baseline.scan(folder, file_backed=True)
 
     def test_existing_full_cf_is_verified_and_does_not_run_the_compiler(self):
-        import configuration_export
-        import environment_export
+        from crs_tools.exports import configuration_export
+        from crs_tools.workspace import environment_export
         row, xml, _ = self.main
         cache = self.work / 'cache'
         folder = cache / 'baselines' / 'verified'
@@ -975,8 +1002,8 @@ class EnvironmentTests(unittest.TestCase):
         header = dict(binding, root_id=row['root_id'], baseline_id='verified',
                       xml_fingerprint=configuration_export.fingerprint(configuration_export.index_files(xml)))
         config = dict(platform=row['platform'], cache_directory=str(cache), url=row['endpoint'])
-        with patch('repository_cache.repository_binding',return_value=binding), \
-                patch('repository_baseline.header',return_value=header):
+        with patch('crs_tools.cache.repository_cache.repository_binding',return_value=binding), \
+                patch('crs_tools.workspace.repository_baseline.header',return_value=header):
             source, _ = environment_export.export_component(None, row, config, self.work)
             self.assertEqual(source[0], row)
             (folder/'xml/Configuration.xml').write_bytes(b'changed')
@@ -984,15 +1011,15 @@ class EnvironmentTests(unittest.TestCase):
                 environment_export.export_component(None, row, config, self.work)
 
     def test_missing_cf_baseline_uses_workspace_initialization(self):
-        import environment_export
+        from crs_tools.workspace import environment_export
         row, _, _ = self.main
         cache = self.work / 'cache'
         config = dict(platform=row['platform'], cache_directory=str(cache), url=row['endpoint'])
         binding = {key: row[key] for key in ('repository_version', 'repository_id', 'platform')}
         repository = Mock()
-        with patch('repository_cache.repository_binding', return_value=binding), \
-                patch('repository_baseline.initialize_workspace', return_value={'baseline_id': 'verified'}) as init, \
-                patch('environment_snapshot.partial_component', return_value=self.main) as component:
+        with patch('crs_tools.cache.repository_cache.repository_binding', return_value=binding), \
+                patch('crs_tools.workspace.repository_baseline.initialize_workspace', return_value={'baseline_id': 'verified'}) as init, \
+                patch('crs_tools.workspace.environment_export.partial_component', return_value=self.main) as component:
             source, proof = environment_export.export_component(repository, row, config, self.work)
         self.assertEqual((source, proof), (self.main, {}))
         target = cache / 'workspaces' / ('sync-' + row['repository_version'])
@@ -1069,7 +1096,7 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(before, index.read_bytes())
 
     def test_bootstrap_recovers_closed_probe_and_never_touches_an_existing_checkout(self):
-        import agent_bootstrap as launch
+        from crs_tools.onboarding import bootstrap as launch
         head = self.publish(self.main, self.extra, expected=None)
         config = self.registry(self.main, self.extra)
         report = {}
@@ -1211,7 +1238,7 @@ class EnvironmentTests(unittest.TestCase):
             path.write_bytes(b'x')
             files[name] = dict(bytes=1, sha256=sha256(b'x').hexdigest())
         row = self.main[0]
-        main = snapshot.component(profile=row['profile'], endpoint=row['endpoint'], binding=row, number=9,
+        main = git_baseline.component(profile=row['profile'], endpoint=row['endpoint'], binding=row, number=9,
                                   directory=folder, files=files, coverage='partial')
         head = self.publish(main, expected=None)
         name = 'src/cf/Catalogs/A/Forms/Main'
@@ -1369,15 +1396,15 @@ class EnvironmentTests(unittest.TestCase):
     def test_preparation_excludes_other_writers_until_process_exit(self):
         import subprocess
         self.task_checkout(['src/cf/Configuration.xml'])
-        source = Path(cli.__file__).parent
+        source = cli.ROOT / "src"
         program = """import sys
-sys.path[:0] = sys.argv[1:3]
-import agent_worktree
-with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', dict(task=sys.argv[4])):
+sys.path.insert(0, sys.argv[1])
+from crs_tools.workspace.tasks import worktree as agent_worktree
+with agent_worktree.guard(dict(git_directory=sys.argv[2]), 'workspace.prepare', dict(task=sys.argv[3])):
     print('ready',flush=True)
     sys.stdin.read()
 """
-        with subprocess.Popen([sys.executable,'-I','-B','-c',program,str(source),str(cli.SERIALIZATION),
+        with subprocess.Popen([sys.executable,'-I','-B','-c',program,str(source),
                                str(self.git.directory),self.task['task']], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as holder:
             try:
@@ -1715,7 +1742,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
               b'</InputField></ChildItems></BaseForm></Form>')
 
     def test_update_form_independent_properties_and_owners(self):
-        from agent_xml_merge import merge_properties
+        from crs_tools.workspace.tasks.xml_merge import merge_properties
         base = self.layout
         local = base.replace(b'>11<', b'>14<', 1).replace(b'BeforeRun', b'BeforeTask')
         remote = base.replace(b'>12<', b'>17<').replace(b'AfterRun', b'AfterTask')
@@ -1728,7 +1755,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
             merge_properties(base, local, remote)
 
     def test_update_form_optional_properties_and_structure(self):
-        from agent_xml_merge import merge_properties
+        from crs_tools.workspace.tasks.xml_merge import merge_properties
         base = self.layout.replace(b'2.20', b'2.21')
         new = b'\r\n\t<Visible>false</Visible>'
         insert = lambda data: data.replace(b'<Events>', new + b'<Events>')
@@ -1763,7 +1790,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
                 '</ChildItems></BaseForm></Form>').encode('utf-8-sig')
 
     def test_update_form_tree_combinations(self):
-        from agent_xml_merge import merge_properties
+        from crs_tools.workspace.tasks.xml_merge import merge_properties
         make = self.control_tree
         base = make('123', '45')
         for left, right, expected in [
@@ -1781,7 +1808,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
                 self.assertEqual(merge_properties(base, right, left, form=True), expected)
 
     def test_update_form_tree_first_and_last_root_item(self):
-        from agent_xml_merge import merge_properties
+        from crs_tools.workspace.tasks.xml_merge import merge_properties
         base = (b'<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.21">'
                 b'<Width>10</Width>\r\n\t<Attributes/></Form>')
         new = base.replace(b'<Attributes/>', b'<ChildItems><Button id="4" name="New"/></ChildItems>\r\n\t<Attributes/>')
@@ -1790,7 +1817,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
         self.assertEqual(merge_properties(new, base, wider(new), form=True), wider(base))
 
     def test_update_form_tree_cycle_and_disjoint_reorders(self):
-        from agent_xml_merge import merge_properties
+        from crs_tools.workspace.tasks.xml_merge import merge_properties
         make = self.control_tree
         self.assertEqual(merge_properties(make('1234'), make('2134'), make('1243'), form=True),
                          make('2143'))
@@ -1803,8 +1830,8 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
             merge_properties(form(first + second), form(group(b'1', second)), form(group(b'2', first)), form=True)
 
     def test_update_form_tree_nested_move_with_indentation(self):
-        from agent_xml_merge import merge_properties
-        from xml_compare import indent_element_containers
+        from crs_tools.workspace.tasks.xml_merge import merge_properties
+        from crs_tools.changes.xml_compare import indent_element_containers
         from xml.etree import ElementTree as ET
 
         def layout(nested, width):
@@ -1820,7 +1847,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
                                           layout(False, b'11'), form=True), layout(True, b'11'))
 
     def test_update_form_tree_conflicts(self):
-        from agent_xml_merge import merge_properties
+        from crs_tools.workspace.tasks.xml_merge import merge_properties
         make = self.control_tree
         base = make('123', '45')
         for left, right in [
@@ -1841,7 +1868,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
                 merge_properties(base, left, right, form=True)
 
     def test_update_form_tree_empty_destination(self):
-        from agent_xml_merge import merge_properties
+        from crs_tools.workspace.tasks.xml_merge import merge_properties
         make = self.control_tree
         base = make('12', omitted=True)
         moved = make('1', '2', omitted=True)
@@ -1959,7 +1986,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
         self.assertEqual(before, (self.local('write-tree'), local.read_bytes(), module.read_bytes()))
 
     def test_update_xml_nested_owners_and_atomic_properties(self):
-        from agent_xml_merge import merge_properties
+        from crs_tools.workspace.tasks.xml_merge import merge_properties
         _, folder, _ = self.xml_at('primary', 9)
         child = (b'<ChildObjects><Attribute uuid="2a65cb28-3d63-45ab-8b05-4d40e94a3661">'
                  b'<Properties><Name>Key</Name><Comment/></Properties></Attribute></ChildObjects>')
@@ -1973,8 +2000,8 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
             merge_properties(base, base.replace(b'title', b'new'), base.replace(b'second', b'other'))
 
     def test_update_xml_rejects_unproven_declarations(self):
-        from agent_xml_merge import merge_properties
-        from agent_task_merge import supported
+        from crs_tools.workspace.tasks.xml_merge import merge_properties
+        from crs_tools.workspace.tasks.task_merge import supported
         row, folder, _ = self.xml_at('primary', 9)
         base = (folder / 'Configuration.xml').read_bytes()
         mine = base.replace(b'title', b'mine')
@@ -2135,7 +2162,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
         self.assertEqual(self.local('show', ':' + self.path), self.initial)
 
     def test_update_lines_edits_and_rejections(self):
-        from agent_module_merge import merge_lines, Conflict
+        from crs_tools.workspace.tasks.module_merge import merge_lines, Conflict
         merge = lambda a, b, c: merge_lines(self.git, a, b, c)
         base = b'a\nb\nc\n'
         self.assertEqual(merge(base, b'a\nc\n', b'a\nb\nx\n'), b'a\nx\n')
@@ -2236,8 +2263,8 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
         self.assertFalse(overlap({'a/one'},{'a/two'}))
 
     def test_module_delta_requires_unchanged_body_and_non_module_outputs(self):
-        import environment_export
-        import object_changes
+        from crs_tools.workspace import environment_export
+        from crs_tools.changes import object_changes
         oid='owner'
         stream=oid+'.0'
         names=['Meta.xml','Meta/Ext/Module.bsl']
@@ -2280,12 +2307,12 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
             return cli.backend(request, self.config)
 
     def test_analysis_excludes_changed_and_deleted_paths_only(self):
-        from agent_task_changes import _analysis
+        from crs_tools.workspace.tasks.task_changes import _analysis
         edits = {'src/cf': {'old.bsl':(b'old',None), 'new.bsl':(None,b'new'), 'mod.bsl':(b'a',b'b')}}
         binding = dict(commit='1'*40, tree='2'*40, status='ready')
         status = dict(commit=binding['commit'], base_commit=binding['commit'])
         layers = dict(rlm=binding, sources=dict(status='ready'))
-        with patch('agent_workspace_status.local_layers',return_value=layers):
+        with patch('crs_tools.workspace.tasks.task_changes.local_layers',return_value=layers):
             result = _analysis({},status,{},edits,False)
             self.assertTrue(result['usable'])
             self.assertEqual(result['read'], ['mod.bsl','new.bsl'])
@@ -2361,7 +2388,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
             self.task_diff()
 
     def task_prepare(self, digest, invoke, **extra):
-        import agent_task_changes
+        from crs_tools.workspace.tasks import task_changes as agent_task_changes
         params = dict(task=self.task['task'], output_directory=str(self.work/'out'),
                       expected_diff_sha256=digest, **extra)
         request = cli.validate(dict(schema=1, action='workspace.prepare', profile='test', params=params))
@@ -2369,7 +2396,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
             lambda **kwargs:self.preview(self.main, self.extra), invoke)
 
     def test_task_diff_live_refresh_required_prevents_preparation(self):
-        import agent_task_changes
+        from crs_tools.workspace.tasks import task_changes as agent_task_changes
         self.task_checkout()
         (self.directory/self.path).write_bytes(b'local change')
         params = dict(task=self.task['task'])
@@ -2407,7 +2434,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
         self.assertFalse(self.task_prepare(digest,invoke)['has_changes'])
 
     def test_task_prepare_group_anchors_on_an_edited_owner(self):
-        import agent_task_changes
+        from crs_tools.workspace.tasks import task_changes as agent_task_changes
         row = self.main[0]
         edits = {f'Catalogs/{name}/Ext/ObjectModule.bsl':(b'old', b'new') for name in ('A','B')}
         owner = str(uuid.uuid4())
@@ -2440,9 +2467,9 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
 
     def check_cf_membership(self, *, root, registration_only=False, rename=False, nested=False):
         from functools import partial
-        import agent_object
-        import commit_artifacts
-        import packet_builder
+        from crs_tools.agent import objects as agent_object
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.changes import packet_builder
         import test_object_lifecycle
 
         case = test_object_lifecycle.ObjectLifecycleTests()
@@ -2487,7 +2514,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
         elif root:
             path = case.working/owner
             text = path.read_text(encoding='utf-8-sig')
-            import xml_namespaces
+            from crs_tools.formats import xml_namespaces
             tree, scopes = xml_namespaces.parse(text)
             children = tree[0].find(case.model.inline.q+'ChildObjects')
             children.remove(next(node for node in children if node.text=='AddressedCatalog'))
@@ -2538,7 +2565,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
                 return False
             with patch.dict(os.environ, CRS_FAKE_PASSWORD=''), patch.object(cli,'update_environment',return_value=preview), \
                     patch.object(cli,'python_repository_backend',side_effect=backend), \
-                    patch('agent_indexed.available',side_effect=indexed):
+                    patch('crs_tools.agent.indexed.available',side_effect=indexed):
                 if registration_only:
                     with self.assertRaisesRegex(cli.CLIError, 'reviewed UUIDs'):
                         cli.backend(request,self.config)
@@ -2560,8 +2587,8 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
         self.assertEqual((direct/'packet.bin').read_bytes(),(output/'packet.bin').read_bytes())
 
     def test_cf_removals_require_complete_review_and_matching_packet(self):
-        import agent_task_changes as changes
-        import export_xml
+        from crs_tools.workspace.tasks import task_changes as changes
+        from crs_tools.compiler import export_xml
         from types import SimpleNamespace
         root, owner, child = (str(uuid.uuid4()) for _ in range(3))
         def xml(kind, oid, name, children=''):
@@ -2596,7 +2623,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
             changes._verify_packet(None,dict(has_changes=False),row,expected)
         for ids in ([owner], [owner,child,root]):
             proof = dict(binding=row,packet=dict(removed_ids=ids,repository_version=row['repository_version']))
-            with patch('commit_artifacts.artifact', return_value=proof), self.assertRaisesRegex(ValueError,'reviewed UUIDs'):
+            with patch('crs_tools.changes.commit_artifacts.artifact', return_value=proof), self.assertRaisesRegex(ValueError,'reviewed UUIDs'):
                 changes._verify_packet(None,dict(has_changes=True,prepared_sha256='0'*64),row,expected)
 
         # Moving an owner changes descendant paths even when the form's native
@@ -2612,7 +2639,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
                           repository_version=row['repository_version'])
             packet.update(overrides)
             result = dict(has_changes=True,prepared_sha256='0'*64,plan=dict(renamed_paths=mapping))
-            with patch('commit_artifacts.artifact', return_value=dict(binding=row,packet=packet)):
+            with patch('crs_tools.changes.commit_artifacts.artifact', return_value=dict(binding=row,packet=packet)):
                 changes._verify_packet(None,result,row,check(files),edits=files)
         verify_move(moved)
         for missing in (catalog,form,layout):
@@ -2634,7 +2661,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
                                         ([replacement],[owner,child],False), ([],[owner],False)):
             proof = dict(binding=row,packet=dict(removed_ids=removed,new_ids=new_ids,
                                                 repository_version=row['repository_version']))
-            with self.subTest(created=new_ids,removed=removed), patch('commit_artifacts.artifact',return_value=proof):
+            with self.subTest(created=new_ids,removed=removed), patch('crs_tools.changes.commit_artifacts.artifact',return_value=proof):
                 result=dict(has_changes=True,prepared_sha256='0'*64)
                 if valid:
                     changes._verify_packet(None,result,row,edits=revised)
@@ -2654,11 +2681,11 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
     def test_removed_bsl_matches_explicit_stream_plan(self):
         from functools import partial
         import base64
-        import commit_artifacts
-        import native_metadata
-        import packet_builder
-        import repository_metadata
-        from partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.formats import native_metadata
+        from crs_tools.changes import packet_builder
+        from crs_tools.repository import repository_metadata
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
         import test_agent_mcp as protocol
         from test_object_lifecycle import ObjectLifecycleTests
         from test_partial_structure_preparation import packet_objects
@@ -2724,7 +2751,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
             self.assertEqual(commit_artifacts.artifact(output)['packet']['removed_ids'],[])
 
     def test_module_removal_needs_exact_review_and_separate_stream(self):
-        import agent_task_changes as changes
+        from crs_tools.workspace.tasks import task_changes as changes
         row=dict(kind='cf')
         form='Catalogs/Example/Forms/Item/Ext/Form/Module.bsl'
         with self.assertRaisesRegex(ValueError,'layout stream'):
@@ -2753,12 +2780,12 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Set CRS_IBCMD_TEST_EXE')
     def extension_fixture(self):
         import subprocess
-        import configuration_export
-        import extension_commit
-        import extension_image
-        import extension_preparation
-        import external_data
-        from native_storage_file import FileStorage
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_commit
+        from crs_tools.changes import extension_image
+        from crs_tools.build import extension_preparation
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
         from test_extension_repository_base import archive_for_cfe
 
         exe = os.environ['CRS_IBCMD_TEST_EXE']
@@ -2780,7 +2807,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
         repo.descriptions.return_value = {oid:extension_commit.source_description(docs[0])
             for oid,docs,_,_ in external_data.iter_native(external_data.version_index(FileStorage(archive)))}
         index = {name:dict(bytes=len(data), sha256=sha256(data).hexdigest()) for name,data in files.items()}
-        self.extra = snapshot.component(profile='extra', endpoint=row['endpoint'], number=row['number'],
+        self.extra = git_baseline.component(profile='extra', endpoint=row['endpoint'], number=row['number'],
             binding=row, directory=xml, files=index, extension=row['path'].split('/')[-1], coverage='complete')
         paths = [row['path']+'/'+name for name in files if name.endswith('.bsl')]
         self.assertGreaterEqual(len(paths), 2)
@@ -2789,7 +2816,6 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
     def test_task_prepare_rebuilds_cfe_from_one_archive(self):
         source, row, paths, repo, files, xml = self.extension_fixture()
         exe = os.environ['CRS_IBCMD_TEST_EXE']
-        import ibcmd_backend
         case, module, _, invoke = self.module_fixture()
         self.task_checkout(['src/cf/' + module])
         self.lifecycle('edit', paths=paths, expected_task_commit=self.head)
@@ -2803,7 +2829,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
         digest = review['diff_sha256']
         with self.assertRaisesRegex(ValueError, 'exactly one'):
             self.task_prepare(digest, self.fail)
-        with patch.object(ibcmd_backend.Compiler, 'execute', autospec=True, side_effect=case.overlay):
+        with patch.object(Driver, 'execute', autospec=True, side_effect=case.overlay):
             main = self.task_prepare(digest, invoke, component='src/cf')
         self.assertEqual(main['task_files'], [module])
         self.assertEqual(main['other_components'], [row['path']])
@@ -2820,7 +2846,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
             request = cli.validate(dict(schema=1, action='workspace.prepare', profile='test', params=params))
             repo.reset_mock()
             with patch.dict(os.environ, CRS_FAKE_PASSWORD=''), patch.object(cli, 'update_environment', return_value=preview), \
-                    patch('repository_connection.RepositorySession'), patch('repository_objects.RepositoryObjects',return_value=repo):
+                    patch('crs_tools.repository.repository_connection.RepositorySession'), patch('crs_tools.repository.repository_objects.RepositoryObjects',return_value=repo):
                 result = cli.backend(request, self.config)
             self.assertTrue(result['has_changes'])
             self.assertEqual(result['plan']['repository_version'],row['repository_version'])
@@ -2836,13 +2862,13 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
 
         # Only the random object-version UUID varies between preparations.
         from functools import partial
-        import packet_builder
+        from crs_tools.changes import packet_builder
         fixed = partial(packet_builder.content_version, identifier=uuid.uuid4())
         with patch.object(packet_builder, 'content_version', fixed):
             explicit = run('explicit',base_cfe=str(source))
             self.assertEqual(run('automatic'), explicit)
         # A stale Git export must fail even when the version identifiers match.
-        import agent_preparation
+        from crs_tools.agent import preparation as agent_preparation
         prepared = self.work/'mismatch'
         prepared.mkdir()
         original = dict(files)
@@ -2879,7 +2905,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
         self.assertFalse((self.work/'out').exists())
 
     def module_fixture(self):
-        import agent_preparation
+        from crs_tools.agent import preparation as agent_preparation
         import test_module_commit as sample
         case = sample.ModuleCommitTests()
         case.setUp()
@@ -2911,7 +2937,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
         return case, name, repository, invoke
 
     def assert_local_plan(self, result, row):
-        import commit_artifacts
+        from crs_tools.changes import commit_artifacts
         out = Path(result['prepared_directory'])
         packet = commit_artifacts.artifact(out, result['prepared_sha256'])
         self.assertEqual(packet['packet']['repository_version'], row['repository_version'])
@@ -2935,7 +2961,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
         self.task_checkout(['src/cf/'+name])
         (self.directory/'src/cf'/name).write_bytes(case.request['module_text'].encode())
         digest = self.task_diff()['diff_sha256']
-        with mock.patch.object(sample.ibcmd_backend.Compiler, 'execute', autospec=True, side_effect=case.overlay):
+        with mock.patch.object(Driver, 'execute', autospec=True, side_effect=case.overlay):
             repository.repository_id.return_value = str(uuid.uuid4())
             with self.assertRaisesRegex(ValueError, 'another repository'):
                 self.task_prepare(digest, invoke)
@@ -2956,13 +2982,13 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
     def test_export_reviewed_cf_and_cfe_together(self):
         import base64
         from contextlib import nullcontext
-        import cf_records
-        import environment_export
-        import export_coverage
-        import extension_image
-        import shared_native
+        from crs_tools.formats import cf_records
+        from crs_tools.workspace import environment_export
+        from crs_tools.exports import export_coverage
+        from crs_tools.changes import extension_image
+        from crs_tools.cache import shared_native
         import test_repository_cache as fx
-        from native_storage_file import FileStorage
+        from crs_tools.formats.native_storage_file import FileStorage
         source, row, paths, extra, _, _ = self.extension_fixture()
         main = source.with_name('cf_adopted_catalog_main_data_851.cf')
         packed, _ = cf_records.record_fingerprints(main)
@@ -3023,7 +3049,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
         request = cli.validate(dict(schema=1,action='workspace.export_cf',profile='test',params=params))
         check = nullcontext() if designer else patch.object(environment_export,'check_extensions')
         with patch.dict(os.environ, CRS_FAKE_PASSWORD=''), patch.object(cli, 'update_environment', return_value=preview), \
-                patch('repository_connection.RepositorySession'), patch('repository_objects.RepositoryObjects',side_effect=[repo,extra]), \
+                patch('crs_tools.repository.repository_connection.RepositorySession'), patch('crs_tools.repository.repository_objects.RepositoryObjects',side_effect=[repo,extra]), \
                 check as check_call:
             result = cli.backend(request,self.config)
         if not designer:
@@ -3031,7 +3057,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
             rejected = self.work/'not-published'
             failure = dict(request,params=dict(request['params'],output_directory=str(rejected)))
             with patch.dict(os.environ, CRS_FAKE_PASSWORD=''), patch.object(cli, 'update_environment', return_value=preview), \
-                    patch('repository_connection.RepositorySession'), patch('repository_objects.RepositoryObjects',side_effect=[repo,extra]), \
+                    patch('crs_tools.repository.repository_connection.RepositorySession'), patch('crs_tools.repository.repository_objects.RepositoryObjects',side_effect=[repo,extra]), \
                     patch.object(environment_export,'check_extensions',side_effect=ValueError('incompatible')) as refused:
                 with self.assertRaises(cli.CLIError):
                     cli.backend(failure,self.config)
@@ -3052,10 +3078,10 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
         self.assertEqual(set(extension_image.read(Path(cfe['file'])).records),set(extension_image.read(source).records))
 
     def test_export_cf_from_reviewed_module(self):
-        import agent_workspace_export as export
+        from crs_tools.workspace import workspace_export as export
         import test_module_commit as sample
         import test_shared_native
-        import shared_native
+        from crs_tools.cache import shared_native
         case, name, _, invoke = self.module_fixture()
         row, folder, files = self.main
         row.update(root_id=sample.ROOT)
@@ -3088,7 +3114,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[3]), 'workspace.prepare', 
         def sync(**options):
             self.assertTrue(options['dry_run'])
             return preview
-        with patch.object(sample.ibcmd_backend.Compiler, 'execute', autospec=True, side_effect=case.overlay):
+        with patch.object(Driver, 'execute', autospec=True, side_effect=case.overlay):
             with self.assertRaisesRegex(ValueError, 'reviewed'):
                 export.run(self.config, dict(request['params'],expected_diff_sha256='0'*64),sync,self.fail)
             with self.assertRaisesRegex(ValueError, 'outside'):

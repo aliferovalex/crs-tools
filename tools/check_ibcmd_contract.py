@@ -6,10 +6,11 @@ from pathlib import Path
 import sys
 from xml.etree.ElementTree import ParseError
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import compiled_graph
-import configuration_export as export
-import cf_records, ibcmd_backend as backend
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata import compiled_graph
+from crs_tools.exports import configuration_export as export
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend as backend
 
 
 def digest(path):

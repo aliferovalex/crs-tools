@@ -5,9 +5,9 @@ import unittest
 from unittest.mock import patch
 import uuid
 
-import cf_records
-import partial_cf
-import repository_cache as cache
+from crs_tools.formats import cf_records
+from crs_tools.changes import partial_cf
+from crs_tools.cache import repository_cache as cache
 
 
 class PartialFragmentTests(unittest.TestCase):
@@ -48,7 +48,7 @@ class PartialFragmentTests(unittest.TestCase):
         return partial_cf.bind(self.source,self.target,self.data,self.state,review,self.route)
 
     def test_nested_type_provider_uses_qualified_parent_and_preserves_simple_types(self):
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
         def row(parent, kind, name):
             return dict(parent_id=parent, definition=dict(kind=kind, name=name))
         objects = dict(left=row('root','ExternalDataSource','A'),right=row('root','ExternalDataSource','B'),

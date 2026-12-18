@@ -1,8 +1,8 @@
 """Resource omission diagnostics preserve sparse ownership semantics."""
 import copy,sys,unittest,uuid
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import partial_form_files
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import partial_form_files
 
 
 class PartialFormInventoryTests(unittest.TestCase):

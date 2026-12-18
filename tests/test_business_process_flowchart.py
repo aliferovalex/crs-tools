@@ -12,18 +12,20 @@ import test_object_lifecycle as fixtures
 import test_other_standard as metadata_fixtures
 import test_partial_resources as partial_fixtures
 import test_predefined_rebinding as predefined_fixtures
-import configuration_commit
-import cf_records, ibcmd_backend
-import metadata_structure
-import native_metadata as native
-import native_resource_references
-import object_bootstrap
-import object_resources
-import packet_builder
-import partial_baseline
-import repository_baseline
-import repository_cache
-import xml_namespaces
+from crs_tools.build import configuration_commit
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.metadata import metadata_structure
+from crs_tools.formats import native_metadata as native
+from crs_tools.metadata import native_resource_references
+from crs_tools.changes import object_bootstrap
+from crs_tools.changes import object_resources
+from crs_tools.changes import packet_builder
+from crs_tools.workspace import partial_workspace
+from crs_tools.exports import partial_baseline
+from crs_tools.workspace import repository_baseline
+from crs_tools.cache import repository_cache
+from crs_tools.formats import xml_namespaces
 from test_partial_structure_preparation import packet_objects
 
 
@@ -208,7 +210,7 @@ class BusinessProcessFlowchartTests(unittest.TestCase):
         case.life=self.life
         root=native.val(self.life.case.objects[self.process_id][0][3])
         case.initialize(root)
-        partial_baseline.materialize(dict(cache_directory=str(case.cache.directory),baseline_id=case.basis['baseline_id'],object_ids=[color]))
+        partial_workspace.materialize(dict(cache_directory=str(case.cache.directory),baseline_id=case.basis['baseline_id'],object_ids=[color]))
         name=case.coverage['objects'][color]['definition']['path']
         path=case.working/name
         replacement=str(uuid.uuid4())
@@ -378,7 +380,7 @@ class BusinessProcessFlowchartTests(unittest.TestCase):
 
     def test_task_form_binds_its_addressing_attribute_in_the_native_body(self):
         import copy
-        import native_form_reader
+        from crs_tools.metadata.forms import native_form_reader
         from test_form_reference_types import platform_form
 
         predefined=predefined_fixtures.PredefinedRebindingTests()

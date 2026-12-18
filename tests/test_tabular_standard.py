@@ -2,16 +2,16 @@
 import base64,copy,json,sys,unittest,zlib
 from pathlib import Path
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import compiled_metadata as compiled
-import form_attribute_types
-import metadata_identifiers
-import metadata_references
-import metadata_type_references
-import native_form_reader as forms
-import native_form_profiles
-import native_metadata as s
-import native_tabular as tabular
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import compiled_metadata as compiled
+from crs_tools.changes import form_attribute_types
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.changes import metadata_references
+from crs_tools.changes import metadata_type_references
+from crs_tools.metadata.forms import native_form_reader as forms
+from crs_tools.metadata.forms import native_form_profiles
+from crs_tools.formats import native_metadata as s
+from crs_tools.metadata import native_tabular as tabular
 
 
 def lists(value):
@@ -65,9 +65,9 @@ class TabularStandardTests(unittest.TestCase):
                 self.assertEqual(form_attribute_types.resolve(xml,dict(request,reference_snapshots={oid:saved})),aliases)
 
     def test_scoped_section_bindings_share_snapshot_identities_and_exclude_value_ids(self):
-        import native_input_context as inputs
-        import native_object_profiles as profiles
-        import native_references
+        from crs_tools.changes import native_input_context as inputs
+        from crs_tools.metadata import native_object_profiles as profiles
+        from crs_tools.changes import native_references
         from types import SimpleNamespace
 
         for case in self.cases:
@@ -125,8 +125,8 @@ class TabularStandardTests(unittest.TestCase):
                     metadata_type_references.resolve_required({alias},current,storage)
 
     def test_short_tabular_header_preserves_versioned_types_features_and_paths(self):
-        import native_features
-        import native_object_profiles
+        from crs_tools.metadata import native_features
+        from crs_tools.metadata import native_object_profiles
         from test_repository_cache import snapshot
 
         case=next(row for row in self.cases if row['kind']=='Document' and row['phase']=='default')

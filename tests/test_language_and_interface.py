@@ -7,7 +7,7 @@ import test_object_resources as fixtures
 from test_common_commands import remove_registrations
 from test_partial_structure_preparation import packet_objects
 from test_settings_storage import Q, set_property
-import native_metadata as native
+from crs_tools.formats import native_metadata as native
 
 
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')

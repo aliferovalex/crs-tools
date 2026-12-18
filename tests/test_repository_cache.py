@@ -13,19 +13,18 @@ import zlib
 from unittest import mock
 from xml.etree import ElementTree as ET
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
-import repository_cache as cache
-import cf_container
-import cf_records
-import metadata_identifiers
-import native_metadata as s
-import external_data
-from file_exchange import RepositoryHTTPError
-from native_storage_file import FileStorage
-from repository_history import History
-from repository_objects import NS, Q, UPDATE_INFO, RepositoryObjects
-import resource_limits
+from crs_tools.cache import repository_cache as cache
+from crs_tools.formats import cf_container
+from crs_tools.formats import cf_records
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats import native_metadata as s
+from crs_tools.repository import external_data
+from crs_tools.repository.file_exchange import RepositoryHTTPError
+from crs_tools.formats.native_storage_file import FileStorage
+from crs_tools.changes.native_history import History
+from crs_tools.repository.repository_objects import NS, Q, UPDATE_INFO, RepositoryObjects
+from crs_tools.runtime import resource_limits
 
 ROOT='11111111-1111-4111-8111-111111111111'
 CHILD='22222222-2222-4222-8222-222222222222'
@@ -100,7 +99,7 @@ class CacheTests(unittest.TestCase):
         return dict(self.request,storage=source['storage'],repository_version_after=OLD)
 
     def test_partial_and_full_inventory_share_the_root_identity_check(self):
-        import partial_baseline
+        from crs_tools.exports import partial_baseline
 
         state, _ = self.cache.load_state()
         expected = cache.record_versions(state['objects'])
@@ -266,10 +265,10 @@ class CacheTests(unittest.TestCase):
         self.assertFalse(target.exists())
 
     def test_revision6_cache_preserves_packed_streams_through_bootstrap_and_refresh(self):
-        import configuration_export
-        import export_snapshot
-        import partial_baseline
-        import repository_metadata
+        from crs_tools.exports import configuration_export
+        from crs_tools.exports import export_snapshot
+        from crs_tools.exports import partial_baseline
+        from crs_tools.repository import repository_metadata
 
         def pack_uncompressed(raw):
             compressor=zlib.compressobj(0,zlib.DEFLATED,-15)
@@ -305,7 +304,7 @@ class CacheTests(unittest.TestCase):
         with cf_records.open_cf_records(cf) as read:
             for name,packed in original_packed.items():self.assertEqual(read(name),(packed,streams[name]))
 
-        import shared_native
+        from crs_tools.cache import shared_native
         shared = shared_native.SharedCache(self.work/'shared6', self.work/'pool')
         shared.bootstrap(request)
         shared_state = shared.load_metadata()[0]
@@ -377,7 +376,7 @@ class CacheTests(unittest.TestCase):
                 self.fail('Inactive generation accepted')
 
     def test_file_source_and_bootstrap_do_not_exchange_aggregate_base64(self):
-        from native_storage_file import FileStorage
+        from crs_tools.formats.native_storage_file import FileStorage
         path=self.work/'source.bin'
         request=dict(self.request,snapshot_ids=[CHILD])
         with mock.patch.object(cf_records,'read_cf',side_effect=AssertionError('Full decoded CF loaded')):
@@ -444,7 +443,7 @@ class CacheTests(unittest.TestCase):
         self.assertFalse(path.exists())
 
     def test_version_index_reuses_memory_and_file_records_for_repeated_lookups(self):
-        from native_storage_file import FileStorage
+        from crs_tools.formats.native_storage_file import FileStorage
         raw=base64.b64decode(self.bootstrap_request()['storage'])
         path=self.work/'indexed-version.bin';path.write_bytes(raw)
         expected=external_data.extract_many(raw,{ROOT,CHILD})
@@ -797,7 +796,7 @@ class CacheTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'oversized'):s.validate_storage(payload)
 
     def test_large_cached_source_passes_the_same_decoder_as_preparation(self):
-        import serialization_context
+        from crs_tools.changes import serialization_context
         image=dict(self.image)
         # Incompressible streams exceed even the old permissive base64 bound.
         image[CHILD+'.0']=os.urandom(12*1024*1024)
@@ -824,7 +823,7 @@ class CacheTests(unittest.TestCase):
         self.assertFalse((self.cache.directory/'write.lock').exists())
 
     def test_incremental_plan_and_update_do_not_decode_unchanged_oversized_record(self):
-        import resource_limits
+        from crs_tools.runtime import resource_limits
         image=dict(self.image);name=CHILD+'.1';image[name]=b'opaque unchanged content '*2000
         state=self.cache.load_state()[0];self.cache.publish(image,state)
         initial,source=self.cache.load_state();original=source.read_bytes();packed=s.compress(image[name]);inflate=s.inflate
@@ -867,7 +866,7 @@ class CacheTests(unittest.TestCase):
         result=self.cache.source(request)
         self.assertEqual([row['object_id'] for row in result['snapshots']],[CHILD])
         selected=result['snapshots'][0]
-        import serialization_context
+        from crs_tools.changes import serialization_context
         frame=serialization_context.read(dict(context=self.request['context'],snapshot=selected['snapshot']),CHILD)
         self.assertEqual(s.inflate(frame.data),self.image[CHILD])
         records=external_data.extract_many(base64.b64decode(result['storage']))

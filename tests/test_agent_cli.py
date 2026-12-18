@@ -11,7 +11,8 @@ import unittest
 from unittest import mock
 import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'))
-import agent_cli as cli
+from crs_tools.agent import cli
+from crs_tools.runtime import resource_limits
 
 OID=str(uuid.uuid4()); ZERO=str(uuid.UUID(int=0))
 
@@ -29,12 +30,12 @@ class AgentCLITests(unittest.TestCase):
                 cli.validate(self.request('workspace.sync', **params))
 
     def test_sync_reads_version_list_only_for_unknown_revision_and_detects_races(self):
-        import agent_sync
-        from repository_history import HistoryStateError
+        from crs_tools.workspace import sync as agent_sync
+        from crs_tools.changes.native_history import HistoryStateError
         session = mock.Mock()
         newer = str(uuid.uuid4())
         prior = dict(repository_id=str(uuid.uuid4()), number=6, repository_version=OID)
-        with mock.patch('repository_history.History') as history:
+        with mock.patch('crs_tools.changes.native_history.History') as history:
             h = history.return_value
             h.repository.repository_id.return_value = prior['repository_id']
             session.version.return_value = OID
@@ -95,9 +96,8 @@ class AgentCLITests(unittest.TestCase):
                 cli.validate(self.request('workspace.refresh', source_cache=str(source), plan_only='true'))
 
     def test_shared_native_refresh_profile_and_explicit_materialization(self):
-        sys.path.insert(0,str(cli.SERIALIZATION))
-        import shared_native
-        from repository_connection import RepositorySession
+        from crs_tools.cache import shared_native
+        from crs_tools.repository.repository_connection import RepositorySession
         with tempfile.TemporaryDirectory() as temporary, mock.patch.object(RepositorySession,'authenticate'), \
                 mock.patch.dict(os.environ, CRS_PREPARE_TEST_PASSWORD=''):
             path = Path(temporary)/'config.json'
@@ -117,9 +117,8 @@ class AgentCLITests(unittest.TestCase):
                     cli.validate(self.request('workspace.refresh',**params))
 
     def test_historical_object_restore_rejects_changes_outside_the_selected_object(self):
-        sys.path.insert(0,str(cli.SERIALIZATION))
-        import agent_object
-        from agent_preparation import HistoricalRestoreError
+        from crs_tools.agent import objects as agent_object
+        from crs_tools.agent.history_entries import HistoricalRestoreError
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -159,8 +158,8 @@ class AgentCLITests(unittest.TestCase):
                     self.assertEqual(request['params']['class_id'], class_id)
 
     def test_addressed_snapshot_budget_errors_split_by_owner_only(self):
-        sys.path.insert(0,str(cli.SERIALIZATION))
-        import agent_object,object_bootstrap
+        from crs_tools.agent import objects as agent_object
+        from crs_tools.changes import object_bootstrap
 
         for mode,code in [('size','snapshot_batch_too_large'),('timeout','timeout'),('syntax','backend_error')]:
             with self.subTest(mode=mode):
@@ -183,8 +182,7 @@ class AgentCLITests(unittest.TestCase):
                     self.assertEqual(cli.backend(request,{}),{})
 
     def test_preparation_profile_does_not_require_onescript(self):
-        sys.path.insert(0, str(cli.SERIALIZATION))
-        import ibcmd_runtime
+        from crs_tools.compiler import ibcmd_runtime
         with tempfile.TemporaryDirectory() as temporary, mock.patch.dict(os.environ, CRS_PREPARE_TEST_PASSWORD=''), \
                 mock.patch.object(ibcmd_runtime, 'require', return_value=(0, 7, 0)):
             path = Path(temporary) / 'config.json'
@@ -228,7 +226,7 @@ class AgentCLITests(unittest.TestCase):
     def test_local_recovery_dispatch_does_not_require_transport(self):
         with tempfile.TemporaryDirectory() as temporary:
             request=cli.validate(self.request('workspace.conflicts',prepared_directory=temporary),recovery=True)
-            sys.path.insert(0,str(cli.SERIALIZATION));import agent_workspace
+            from crs_tools.agent import workspace as agent_workspace
             with mock.patch.object(agent_workspace,'run',return_value=dict(repository_writes=False)) as run,\
                  mock.patch.object(subprocess,'run',side_effect=AssertionError('No child process/transport')):
                 self.assertFalse(cli.backend(request,{})['repository_writes'])
@@ -253,7 +251,7 @@ class AgentCLITests(unittest.TestCase):
             cfg = dict(schema=1, repositories=dict(lab=profile))
             def configure(action, **params):
                 return cli.configuration('test.json', 'lab', action, params, document=cfg)
-            with mock.patch('ibcmd_runtime.require'):
+            with mock.patch('crs_tools.compiler.ibcmd_runtime.require'):
                 for action in ('connect', 'users.list', 'objects.search', 'modules.read', 'modules.prepare',
                                'changes.prepare','changes.plan','changes.commit','changes.cleanup','changes.status'):
                     self.assertNotIn('environment_sync', configure(action))
@@ -267,18 +265,18 @@ class AgentCLITests(unittest.TestCase):
                         configure(action)
 
     def test_no_git_uses_addressed_reader_for_profile_with_git_index(self):
-        import agent_object
+        from crs_tools.agent import objects as agent_object
         with tempfile.TemporaryDirectory() as temporary, mock.patch.dict(os.environ, {'PATH':temporary}):
             config = dict(cache_directory=temporary,shared_native_directory=temporary)
             req = self.request('changes.prepare',object_id=OID,expected_version=3)
-            with mock.patch('agent_partial.baseline',return_value=dict(workspace_layout='git',git_xml={'commit':'a'*40})), \
+            with mock.patch('crs_tools.agent.partial.baseline',return_value=dict(workspace_layout='git',git_xml={'commit':'a'*40})), \
                     mock.patch.object(agent_object,'prepare',return_value={'addressed':True}) as prepare, \
                     mock.patch.object(cli,'python_repository_backend',side_effect=AssertionError('Git path')):
                 self.assertEqual(cli.backend(req,config),{'addressed':True})
                 prepare.assert_called_once()
 
     def test_full_export_does_not_promote_a_user_directory(self):
-        import agent_preparation as preparation
+        from crs_tools.agent import preparation as preparation
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             baseline = root / 'original'
@@ -305,7 +303,7 @@ class AgentCLITests(unittest.TestCase):
                 repo.check_version.assert_called_once_with(3)
 
     def test_git_only_workspace_catalog_and_isolated_recovery(self):
-        import agent_mcp
+        from crs_tools.agent import mcp as agent_mcp
         tools = agent_mcp.tool_definitions()
         self.assertNotIn('directory', tools['crs_workspace_init']['inputSchema']['properties'])
         self.assertTrue(cli.validate(self.request('workspace.init', allow_partial=True))['params']['allow_partial'])
@@ -327,7 +325,7 @@ class AgentCLITests(unittest.TestCase):
             options=dict(directory=str(working),output_directory=str(root/'review'),native_source='repository')
             with self.assertRaises(cli.CLIError):
                 cli.validate(self.request('changes.prepare',**options))
-            import agent_mcp
+            from crs_tools.agent import mcp as agent_mcp
             properties = agent_mcp.tool_definitions()['crs_changes_prepare']['inputSchema']['properties']
             self.assertNotIn('native_source', properties)
 
@@ -454,8 +452,7 @@ class AgentCLITests(unittest.TestCase):
 
     def test_complete_review_compares_a_swapped_module_to_its_own_source(self):
         import hashlib
-        sys.path.insert(0,str(cli.SERIALIZATION))
-        import configuration_export as export
+        from crs_tools.exports import configuration_export as export
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);left=root/'before';right=root/'after';out=root/'out'
             for directory in (left,right,out):directory.mkdir()
@@ -478,8 +475,7 @@ class AgentCLITests(unittest.TestCase):
             self.assertNotIn(b'Empty file',diff)
 
     def test_complete_review_replaces_a_deleted_binary_with_an_edited_move(self):
-        sys.path.insert(0,str(cli.SERIALIZATION))
-        import agent_reports as reports
+        from crs_tools.agent import reports as reports
         with tempfile.TemporaryDirectory() as temporary:
             folder=Path(temporary)
             before={'a.bin':b'\x00a','b.bin':b'\x00b'}
@@ -495,8 +491,7 @@ class AgentCLITests(unittest.TestCase):
             self.assertNotIn(b'\x00',diff)
 
     def test_complete_review_shows_both_sides_of_an_identical_module_replacement(self):
-        sys.path.insert(0,str(cli.SERIALIZATION))
-        import configuration_export as export
+        from crs_tools.exports import configuration_export as export
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);left=root/'before';right=root/'after';out=root/'out'
             name='Catalogs/Owner/Commands/Example/Ext/CommandModule.bsl'
@@ -513,8 +508,7 @@ class AgentCLITests(unittest.TestCase):
             self.assertIn(b'+// same\n',(out/'plan.diff').read_bytes())
 
     def test_native_notes_follow_complete_stream_outputs_and_actual_move_origins(self):
-        sys.path.insert(0,str(cli.SERIALIZATION))
-        import agent_reports as reports
+        from crs_tools.agent import reports as reports
         with tempfile.TemporaryDirectory() as temporary:
             folder=Path(temporary)
             before={'a.txt':b'first','b.txt':b'second','c.txt':b'stable','d.txt':b'before'}
@@ -528,8 +522,7 @@ class AgentCLITests(unittest.TestCase):
             self.assertNotIn('native_record',report['files'][0])
 
     def test_complete_review_rejects_missing_or_ambiguous_origins(self):
-        sys.path.insert(0,str(cli.SERIALIZATION))
-        import agent_reports as reports
+        from crs_tools.agent import reports as reports
         with tempfile.TemporaryDirectory() as temporary:
             folder=Path(temporary)
             for moves in ({'a':'c','b':'c'},{'missing':'c'}):
@@ -538,9 +531,8 @@ class AgentCLITests(unittest.TestCase):
                 self.assertFalse((folder/'plan.diff').exists())
 
     def test_complete_review_spills_a_large_diff_with_one_shared_preview_budget(self):
-        sys.path.insert(0,str(cli.SERIALIZATION))
-        import agent_reports as reports
-        import configuration_export as export
+        from crs_tools.agent import reports as reports
+        from crs_tools.exports import configuration_export as export
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);left=root/'before';right=root/'after';out=root/'out'
             for directory in (left,right,out):directory.mkdir()
@@ -554,7 +546,7 @@ class AgentCLITests(unittest.TestCase):
                     baseline_fingerprint=export.fingerprint(export.index_files(left)))),{})
             diff=out/'plan.diff'
             self.assertGreater(diff.stat().st_size,cli.MAX_RESULT_BYTES)
-            self.assertEqual(result['diff_sha256'],export.limits.file_digest(diff))
+            self.assertEqual(result['diff_sha256'],resource_limits.file_digest(diff))
             self.assertEqual(sum(len(row.get('diff','')) for row in result['files']),reports.DIFF_PREVIEW_CHARS)
             self.assertTrue(result['files'][-2]['binary'])
             with diff.open('rb') as stream:
@@ -563,9 +555,8 @@ class AgentCLITests(unittest.TestCase):
             self.assertLess((out/'review.json').stat().st_size,reports.INLINE_RESULT_BYTES)
 
     def test_complete_review_seals_one_note_for_a_native_only_compound_record(self):
-        sys.path.insert(0,str(cli.SERIALIZATION))
-        import configuration_export as export
-        import object_changes
+        from crs_tools.exports import configuration_export as export
+        from crs_tools.changes import object_changes
 
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);left=root/'before';right=root/'after';out=root/'out'
@@ -587,7 +578,7 @@ class AgentCLITests(unittest.TestCase):
                      plan=dict(target_fingerprint=export.fingerprint(after),baseline_fingerprint=export.fingerprint(before))),{})
             diff=out/'plan.diff'
             self.assertEqual(diff.read_text(encoding='utf-8'),'Native record changed: '+form+' ['+key+']\n')
-            self.assertEqual(result['diff_sha256'],export.limits.file_digest(diff))
+            self.assertEqual(result['diff_sha256'],resource_limits.file_digest(diff))
             self.assertEqual(result['files'],[dict(path=form,action='modify',native_record=key)])
 
             (right/module).write_bytes(b'// Fixture module edit\r\n')
@@ -595,8 +586,7 @@ class AgentCLITests(unittest.TestCase):
             self.assertFalse(object_changes.native_file_changes(bindings,{key},lambda name:export.file_equal(name,before,after)))
 
     def test_large_status_keeps_readback_and_full_file(self):
-        sys.path.insert(0,str(cli.SERIALIZATION))
-        import agent_reports as reports
+        from crs_tools.agent import reports as reports
         with tempfile.TemporaryDirectory() as temporary:
             row=dict(repository_version='v2',version=2,descriptors_match=True,matched_ids=[OID]*60,
                      missing_ids=[],different_ids=[],remaining_removed_ids=[])
@@ -609,7 +599,7 @@ class AgentCLITests(unittest.TestCase):
             self.assertEqual(json.loads(Path(summary['result_file']).read_text('utf-8')),result)
 
     def test_search_uses_current_descriptors_full_names_and_pagination(self):
-        sys.path.insert(0,str(cli.SERIALIZATION));import metadata_identifiers
+        from crs_tools.metadata import metadata_identifiers
         ids={v:k for k,v in metadata_identifiers.class_labels().items()};root=OID;owner=str(uuid.uuid4());form=str(uuid.uuid4());removed=str(uuid.uuid4())
         def row(oid,kind,name,parent,deleted=False):return dict(id=oid,class_id=ids[kind],name=name,parent_id=parent,owner_id=ZERO,version=5,own_version=1,deleted=deleted)
         data=dict(repository_version='v',objects=[row(root,'Configuration','Config',ZERO),row(owner,'Catalog','Products',root),row(form,'CatalogForm','ItemForm',owner),row(removed,'Catalog','OldProducts',root,True)])
@@ -634,9 +624,8 @@ class AgentCLITests(unittest.TestCase):
                 self.assertEqual(config['operation_timeout_seconds'], 7200)
 
     def test_disk_space_preparation_error_has_a_safe_public_message(self):
-        sys.path.insert(0,str(cli.SERIALIZATION))
-        import repository_baseline
-        from repository_connection import RepositorySession
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.repository.repository_connection import RepositorySession
         with tempfile.TemporaryDirectory() as temporary, mock.patch.object(RepositorySession,'authenticate'), \
                 mock.patch.dict(os.environ, CRS_PREPARE_TEST_PASSWORD=''):
             config=dict(url='tcp://localhost:1542/Test', platform='8.5.1.1529',
@@ -652,9 +641,9 @@ class AgentCLITests(unittest.TestCase):
                     self.assertNotIn('PRIVATE',str(caught.exception))
 
     def test_workspace_init_distinguishes_local_conflict_from_unsupported_delta(self):
-        sys.path.insert(0,str(cli.SERIALIZATION))
-        import repository_baseline, partial_delta, partial_refresh
-        from repository_connection import RepositorySession
+        from crs_tools.workspace import repository_baseline, partial_delta
+        from crs_tools.changes import partial_refresh
+        from crs_tools.repository.repository_connection import RepositorySession
         config=dict(url='tcp://localhost:1542/Test', platform='8.5.1.1529', cache_directory='test',
                     username='reader', password_env='CRS_PREPARE_TEST_PASSWORD')
         errors=[(partial_refresh.WorkspaceConflict(['Ext/Module.bsl']), 'workspace_conflict', 'Ext/Module.bsl'),
@@ -669,9 +658,8 @@ class AgentCLITests(unittest.TestCase):
                 self.assertIn(detail,str(caught.exception))
 
     def test_workspace_init_reuse_skips_graph_and_compiler(self):
-        sys.path.insert(0, str(cli.SERIALIZATION))
-        import repository_baseline
-        import ibcmd_runtime
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.compiler import ibcmd_runtime
 
         repository = mock.Mock()
         version = str(uuid.uuid4())
@@ -690,10 +678,9 @@ class AgentCLITests(unittest.TestCase):
         require.assert_not_called()
 
     def test_workspace_init_uses_existing_export_path_for_new_baseline(self):
-        sys.path.insert(0, str(cli.SERIALIZATION))
-        import repository_baseline
-        import repository_cache
-        import ibcmd_runtime
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.cache import repository_cache
+        from crs_tools.compiler import ibcmd_runtime
 
         repository = mock.Mock()
         version = str(uuid.uuid4())
@@ -717,10 +704,9 @@ class AgentCLITests(unittest.TestCase):
         self.assertEqual(export.call_args.args[0]['generation'], 'b'*32)
 
     def test_workspace_init_refreshes_existing_cache_by_delta_in_both_modes(self):
-        sys.path.insert(0, str(cli.SERIALIZATION))
-        import repository_baseline
-        import repository_cache
-        import ibcmd_runtime
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.cache import repository_cache
+        from crs_tools.compiler import ibcmd_runtime
 
         repository = mock.Mock()
         binding = dict(repository_version=str(uuid.uuid4()), repository_id=str(uuid.uuid4()),
@@ -752,11 +738,15 @@ class AgentCLITests(unittest.TestCase):
                 repository_baseline.initialize_workspace(repository, dict(directory=temporary), config)
             export.assert_not_called()
             full_refresh.assert_not_called()
-            with mock.patch('shared_native.refresh', return_value={'generation':'c'*32}) as shared:
+            with mock.patch('crs_tools.cache.shared_native.refresh', return_value={'generation':'c'*32}) as shared:
                 repository_baseline.initialize_workspace(repository, dict(directory=temporary),
                                                          dict(config, shared_native_directory='pool'))
-                shared.assert_called_once_with(repository,path,'pool',binding=binding,materialize=True)
+                shared.assert_called_once_with(repository,path,'pool',binding=binding,materialize=True,temporary_cf=False)
                 self.assertEqual(export.call_args.args[0]['generation'],'c'*32)
+                sync = dict(environment='dev', source_directory=path/'src', git_directory=path/'xml.git')
+                repository_baseline.initialize_workspace(repository, {},
+                    dict(config, shared_native_directory='pool', environment_sync=sync))
+                shared.assert_called_with(repository,path,'pool',binding=binding,materialize=True,temporary_cf=True)
 
     def test_help_and_invalid_input_are_single_json_from_any_working_directory(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -3,8 +3,11 @@ import copy,sys,tempfile,unittest,uuid
 from unittest.mock import patch
 from pathlib import Path
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(next((Path(__file__).resolve().parents[1]/'src').glob('*/bootstrap_context.py')).parent))
-import bootstrap_context as context,metadata_identifiers as ids,repository_cache,resource_limits
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import bootstrap_context as context
+from crs_tools.metadata import metadata_identifiers as ids
+from crs_tools.cache import repository_cache
+from crs_tools.runtime import resource_limits
 
 MD='http://v8.1c.ru/8.3/MDClasses';XR='http://v8.1c.ru/8.3/xcf/readable';Q='{'+MD+'}'
 
@@ -134,8 +137,8 @@ class BootstrapContextTests(unittest.TestCase):
         feature=ids.group_id('General')
         class_id=ids.class_id('CommonForm')
         collections={ids.class_id('Catalog'):[self.catalog]}
-        with patch('native_configuration_reader.contained_objects',return_value={feature:str(uuid.uuid4())}), \
-             patch('native_configuration_reader.stored_collections',return_value=collections):
+        with patch('crs_tools.metadata.native_configuration_reader.contained_objects',return_value={feature:str(uuid.uuid4())}), \
+             patch('crs_tools.metadata.native_configuration_reader.stored_collections',return_value=collections):
             refused=self.root/'refused'
             with self.assertRaisesRegex(ValueError,'Required context child is not registered'):
                 context.write_root_resource_context(refused,self.data,self.frozen,b'{0}','8.5.1.1529',submitted,with_dependencies=True)

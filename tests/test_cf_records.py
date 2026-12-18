@@ -7,9 +7,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'Сериализация'))
-import cf_records
-import extension_image
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats import cf_records
+from crs_tools.changes import extension_image
 
 
 FIXTURES = Path(__file__).with_name('fixtures')
@@ -19,7 +19,7 @@ CFE = FIXTURES / 'cfe_catalog_predefined_851' / 'with-items.cfe'
 
 class RecordLayerTests(unittest.TestCase):
     def test_real_main_cf_with_service_value_can_supply_an_adopted_object(self):
-        from extension_inherited_fields import MainCF
+        from crs_tools.changes.extension_inherited_fields import MainCF
 
         catalog = 'b4b86818-cac6-4297-91ac-892430772b59'
         with cf_records.open_cf_records(CF) as read, MainCF(CF, '8.5.1.1529') as main:
@@ -33,16 +33,16 @@ class RecordLayerTests(unittest.TestCase):
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-import cf_records
+from crs_tools.formats import cf_records
 source, target = map(Path, sys.argv[2:])
 proofs, service = cf_records.record_fingerprints(source)
 cf_records.replace_records(source, target, {'probe': b'changed'}, expected_source=proofs)
 assert cf_records.read_records(target, {'probe'}) == {'probe': b'changed'}
 assert cf_records.record_fingerprints(target)[1] == service
-assert not {'ibcmd_backend', 'ibcmd_runtime', 'compiled_image', 'repository_cache'} & sys.modules.keys()
+assert not {'ibcmd_backend', 'crs_tools.build.ibcmd_backend', 'ibcmd_runtime', 'crs_tools.compiler.ibcmd_runtime', 'compiled_image', 'repository_cache', 'crs_tools.cache.repository_cache'} & sys.modules.keys()
 """
         with tempfile.TemporaryDirectory() as work:
-            subprocess.run([sys.executable, '-I', '-c', code, str(Path(cf_records.__file__).parent),
+            subprocess.run([sys.executable, '-I', '-c', code, str(Path(cf_records.__file__).resolve().parents[2]),
                             str(CF), str(Path(work) / 'changed.cf')], check=True)
 
     def test_cfe_packed_replacement_keeps_native_manifest_versions(self):

@@ -1,8 +1,9 @@
 """Schema-derived dependency discovery excludes free text and respects namespaces."""
 import sys,unittest
 from pathlib import Path
-sys.path.insert(0,str(next((Path(__file__).resolve().parents[1]/'src').glob('*/xml_metadata_references.py')).parent))
-import xml_metadata_references as refs,metadata_structure
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import xml_metadata_references as refs
+from crs_tools.metadata import metadata_structure
 
 MD='http://v8.1c.ru/8.3/MDClasses';XR='http://v8.1c.ru/8.3/xcf/readable'
 CORE='http://v8.1c.ru/8.1/data/core';CFG='http://v8.1c.ru/8.1/data/enterprise/current-config'

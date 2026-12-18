@@ -12,17 +12,17 @@ from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 from test_extension_repository_base import archive_for_cfe
 from test_repository_cache import context, snapshot, NEW, REPO
-import agent_object
-import commit_artifacts
-from configuration_version import _extract_packet_storage
-import configuration_export
-import extension_image
-import extension_preparation
-import external_data
-import ibcmd_backend
-import native_metadata as native
-import packet_builder
-import repository_metadata
+from crs_tools.agent import objects as agent_object
+from crs_tools.changes import commit_artifacts
+from crs_tools.changes.configuration_version import _extract_packet_storage
+from crs_tools.exports import configuration_export
+from crs_tools.changes import extension_image
+from crs_tools.build import extension_preparation
+from crs_tools.repository import external_data
+from crs_tools.build import ibcmd_backend
+from crs_tools.formats import native_metadata as native
+from crs_tools.changes import packet_builder
+from crs_tools.repository import repository_metadata
 
 
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
@@ -191,7 +191,7 @@ class ExtensionResourceGroupTests(AddressedExtensionCase):
         self.assertEqual(self.reads,{self.form+'.0',self.module+'.0'})
 
     def test_submission_change_after_assembly_blocks_publication(self):
-        import addressed_extension_resources as addressed
+        from crs_tools.build import addressed_extension_resources as addressed
 
         build=addressed.build_contents
         def mutate(*args):
@@ -372,7 +372,7 @@ class PredefinedStreamTests(ResourceFixtures):
         return {path:files[path] for path in files if path.endswith('/Ext/Predefined.xml')}
 
     def test_create_and_edit_across_families(self):
-        import native_predefined_reader
+        from crs_tools.metadata import native_predefined_reader
 
         for family in ('catalog','characteristic','account','calculation'):
             for source,donor in [('base','with-items'),('with-items','edited-items')]:
@@ -453,7 +453,7 @@ class PredefinedStreamTests(ResourceFixtures):
         return catalog,document,path,helper,features
 
     def test_self_and_document_defaults_match_full_preparation(self):
-        import predefined_rebinding
+        from crs_tools.changes import predefined_rebinding
 
         owner,doc,path,helper,features=self.defaults_fixture()
         raw=path.read_bytes()
@@ -476,7 +476,7 @@ class PredefinedStreamTests(ResourceFixtures):
                 self.assertEqual(self.reads,{owner+'.1c'})
 
     def test_unchanged_defaults_are_preserved_or_block_retirement(self):
-        import predefined_rebinding
+        from crs_tools.changes import predefined_rebinding
 
         owner,doc,path,_,_=self.defaults_fixture()
         raw=path.read_bytes()
@@ -491,8 +491,8 @@ class PredefinedStreamTests(ResourceFixtures):
         self.assertFalse((self.output/'packet.bin').exists())
 
     def test_unrelated_body_bytes_are_rejected_after_default_recovery(self):
-        import addressed_extension_resources as addressed
-        import predefined_rebinding
+        from crs_tools.build import addressed_extension_resources as addressed
+        from crs_tools.changes import predefined_rebinding
 
         owner,doc,path,_,_=self.defaults_fixture()
         raw=path.read_bytes()
@@ -514,7 +514,7 @@ class PredefinedStreamTests(ResourceFixtures):
         self.assertFalse((self.output/'packet.bin').exists())
 
     def chart_consumer(self,kind,fixture=None,*,replace=True):
-        import native_predefined_reader
+        from crs_tools.metadata import native_predefined_reader
 
         if kind=='ChartOfAccounts':
             self.open_fixture('cfe_account_predefined_851/with-items.cfe')
@@ -597,7 +597,7 @@ class PredefinedStreamTests(ResourceFixtures):
                 self.assertEqual(self.reads,{source,stream})
 
     def test_replaced_value_and_explicit_bsl_share_a_verified_form_stream(self):
-        import predefined_rebinding
+        from crs_tools.changes import predefined_rebinding
 
         provider,form,path=self.consumer('CommonForm')
         raw=path.read_bytes()
@@ -627,7 +627,7 @@ class PredefinedStreamTests(ResourceFixtures):
                 self.assertEqual((self.output/'submitted'/name).read_bytes(),raw)
 
     def test_rename_cannot_hide_a_bad_projection_or_missing_consumer_write(self):
-        import addressed_extension_resources as addressed
+        from crs_tools.build import addressed_extension_resources as addressed
 
         compile_scope=addressed.compile_scope
         for edit in (False,True):
@@ -664,7 +664,7 @@ class PredefinedStreamTests(ResourceFixtures):
         self.assertIn(stream,self.reads)
 
     def test_chart_rebinding_requires_the_original_relation_and_proof(self):
-        import addressed_extension_resources as addressed
+        from crs_tools.build import addressed_extension_resources as addressed
 
         provider,consumer,_,_,stream=self.chart_consumer('ChartOfAccounts')
         compile_scope=addressed.compile_scope
@@ -699,7 +699,7 @@ class PredefinedStreamTests(ResourceFixtures):
         self.assertFalse((self.output/'packet.bin').exists())
 
     def test_unsubmitted_consumers_follow_replaced_and_swapped_uuids(self):
-        import predefined_rebinding
+        from crs_tools.changes import predefined_rebinding
 
         for kind,suffix in [('BusinessProcess','.7'),('CommonForm','.0')]:
             with self.subTest(kind=kind):
@@ -719,7 +719,7 @@ class PredefinedStreamTests(ResourceFixtures):
 
     def test_explicit_help_and_inferred_layout_share_one_owner(self):
         from test_extension_preparation import ExtensionPreparationTests
-        import predefined_rebinding
+        from crs_tools.changes import predefined_rebinding
 
         owner,form,path=self.consumer('CommonForm')
         raw=path.read_bytes()
@@ -737,7 +737,7 @@ class PredefinedStreamTests(ResourceFixtures):
     @staticmethod
     def without_first(raw):
         from xml.etree import ElementTree
-        import xml_compare
+        from crs_tools.changes import xml_compare
 
         root=ElementTree.fromstring(raw)
         item=next(item for item in root if item.findtext('{*}Name')=='First')
@@ -752,8 +752,8 @@ class PredefinedStreamTests(ResourceFixtures):
         self.assertFalse((self.output/'packet.bin').exists())
 
     def test_incomplete_or_corrupt_rebinding_is_rejected(self):
-        import addressed_extension_resources as addressed
-        import predefined_rebinding
+        from crs_tools.build import addressed_extension_resources as addressed
+        from crs_tools.changes import predefined_rebinding
 
         owner,consumer,path=self.consumer('BusinessProcess')
         key=consumer+'.7'
@@ -783,7 +783,7 @@ class PredefinedStreamTests(ResourceFixtures):
                 self.assertFalse((self.output/'packet.bin').exists())
 
     def test_rebound_form_must_retain_source_relations(self):
-        import predefined_rebinding
+        from crs_tools.changes import predefined_rebinding
 
         owner,consumer,path=self.consumer('CommonForm')
         self.bind(self.source,{consumer:{owner:0}})
@@ -795,7 +795,7 @@ class PredefinedStreamTests(ResourceFixtures):
         self.assertFalse((self.output/'packet.bin').exists())
 
     def test_unused_replacement_reads_consumer_and_rejects_bad_hash(self):
-        import predefined_rebinding
+        from crs_tools.changes import predefined_rebinding
 
         owner,consumer,path=self.consumer('BusinessProcess')
         raw=path.read_bytes()
@@ -884,8 +884,8 @@ class IndependentStreamTests(AddressedExtensionCase):
         self.assertEqual(self.reads,streams)
 
     def test_graph_sensitive_streams_require_separate_proof(self):
-        import addressed_extension_resources as addressed
-        import native_streams
+        from crs_tools.build import addressed_extension_resources as addressed
+        from crs_tools.metadata import native_streams
 
         for kind,codec in [('Role','Rights'),('Catalog','Predefined'),('CommonForm','ManagedForm'),
                            ('Subsystem','CommandInterface'),('BusinessProcess','Flowchart')]:

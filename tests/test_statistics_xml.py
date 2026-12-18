@@ -7,8 +7,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import file_exchange as exchange
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.repository import file_exchange as exchange
 
 TARGET='bfafe7af-773f-43fb-9200-bf73396fd15c'
 NS=exchange.NS

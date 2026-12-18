@@ -5,9 +5,16 @@ import tempfile
 import unittest
 from unittest import mock
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import cf_records, extension_member_types, module_commit, partial_compilation
-import partial_dependencies, partial_preparation, predefined_rebinding, resource_limits, xml_namespaces
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats import cf_records
+from crs_tools.changes import extension_member_types
+from crs_tools.changes import module_commit
+from crs_tools.build import partial_records
+from crs_tools.changes import partial_dependencies
+from crs_tools.build import partial_artifact
+from crs_tools.changes import predefined_rebinding
+from crs_tools.runtime import resource_limits
+from crs_tools.formats import xml_namespaces
 
 
 class PreparationChecks(unittest.TestCase):
@@ -55,7 +62,7 @@ class PreparationChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve()
             cache,working=root/'cache',root/'work'
-            check=partial_compilation.compilation_destination
+            check=partial_records.compilation_destination
             self.assertEqual(check(root/'out',cache,working),root/'out')
             with self.assertRaisesRegex(ValueError,'must be new'):
                 check(root,cache,working)
@@ -66,10 +73,10 @@ class PreparationChecks(unittest.TestCase):
     def test_inventory_returns_checked_fingerprints_and_service_records(self):
         records=({'a':'digest'},{'root':b'raw'})
         with mock.patch.object(cf_records,'record_fingerprints',return_value=records) as scan:
-            self.assertEqual(partial_compilation.source_inventory('source',{'entries':{'a':{}}}),records)
+            self.assertEqual(partial_records.source_inventory('source',{'entries':{'a':{}}}),records)
             scan.assert_called_once_with('source')
             with self.assertRaisesRegex(ValueError,'inventory differs'):
-                partial_compilation.source_inventory('source',{'entries':{'b':{}}})
+                partial_records.source_inventory('source',{'entries':{'b':{}}})
 
     def test_dependent_forms_check_source_version(self):
         state=dict(objects={'a':{'version':1}})
@@ -80,7 +87,7 @@ class PreparationChecks(unittest.TestCase):
             check(watchers,{'a':{'version':2}},state)
 
     def test_review_checks_both_lists(self):
-        check=partial_preparation.reviewed_resources
+        check=partial_artifact.reviewed_resources
         self.assertEqual(check({}),([],[]))
         self.assertEqual(check(dict(supplied_resource_records=['r'],compiled_information_index_records=['i'])),
                          (['r'],['i']))

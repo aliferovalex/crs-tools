@@ -1,9 +1,14 @@
+import base64
+import json
 from pathlib import Path
+import subprocess
+import tempfile
 import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/Сериализация'))
-import metadata_classes as m
+SOURCE = Path(__file__).resolve().parents[1] / 'src'
+sys.path.insert(0, str(SOURCE))
+from crs_tools.metadata import metadata_classes as m
 
 ROOT = '11111111-1111-1111-1111-111111111111'
 CLASS = '22222222-2222-2222-2222-222222222222'
@@ -32,6 +37,23 @@ class ClassDiscovery(unittest.TestCase):
         self.assertFalse(result['complete_platform_registry'])
         identifiers = {entry['class_id'] for entry in result['classes']}
         self.assertTrue({CHILD, GENERAL, m.MAIN_GROUP}.isdisjoint(identifiers))
+
+    def test_onescript_entry_point_matches_package_and_reports_errors(self):
+        header = [m.s.atom(v) for v in (5, ROOT, m.ROOT_CLASS, m.s.ZERO, 0, 18, *([0] * 11))]
+        documents = [header, [m.s.atom(0)], [m.s.atom(0)]]
+        image = m.s.storage([m.s.text_bytes(documents), m.s.compress(m.s.native_body_bytes([root()]))],
+                            m.s.text_bytes([[m.s.atom(0)]]))
+        request = dict(object_id=ROOT, snapshot=base64.b64encode(image).decode(), repository_version=20)
+        script = SOURCE.parent / 'tools' / 'crs_onescript.py'
+        with tempfile.TemporaryDirectory() as tmp:
+            source, result = Path(tmp) / 'request.json', Path(tmp) / 'result.json'
+            for oid, expected in ((ROOT, m.catalog(request)),
+                                  (CHILD, dict(ok=False, error='A Configuration root snapshot is required'))):
+                with self.subTest(object_id=oid):
+                    source.write_text(json.dumps(dict(request, object_id=oid)), encoding='utf-8-sig')
+                    subprocess.run([sys.executable, '-E', '-s', '-B', str(script), 'metadata_classes', str(source), str(result)],
+                                   cwd=tmp, check=True)
+                    self.assertEqual(json.loads(result.read_text(encoding='utf-8')), expected)
 
     def test_wrong_root_is_rejected(self):
         with self.assertRaisesRegex(ValueError, 'UUID mismatch'):

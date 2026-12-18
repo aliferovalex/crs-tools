@@ -9,16 +9,20 @@ from unittest import mock
 import uuid
 
 import test_partial_baseline as fixtures
-import agent_cli
-import cf_retention
-import cf_records
-import configuration_export as export
-import partial_baseline as partial
-import partial_delta
-import partial_refresh
-import partial_snapshot
-import repository_baseline as baseline
-import repository_cache as native
+from crs_tools.agent import cli as agent_cli
+from crs_tools.cache import cf_retention
+from crs_tools.formats import cf_records
+from crs_tools.exports import configuration_export as export
+from crs_tools.build import ibcmd_backend
+from crs_tools.workspace import partial_workspace
+from crs_tools.exports import partial_baseline as partial
+from crs_tools.workspace import partial_delta
+from crs_tools.changes import partial_refresh
+from crs_tools.storage import partial_snapshot
+from crs_tools.workspace import baseline_publication
+from crs_tools.workspace import repository_baseline as baseline
+from crs_tools.workspace.environment_export import partial_component
+from crs_tools.cache import repository_cache as native
 
 
 class WorkspaceDeltaTests(unittest.TestCase):
@@ -93,7 +97,7 @@ class WorkspaceDeltaTests(unittest.TestCase):
     def run_init(self):
         with mock.patch.object(baseline, 'initialize', side_effect=AssertionError('Full XML export')), \
              mock.patch.object(native, 'refresh', side_effect=AssertionError('Full graph')), \
-             mock.patch('ibcmd_runtime.require', side_effect=AssertionError('Compiler')):
+             mock.patch('crs_tools.compiler.ibcmd_runtime.require', side_effect=AssertionError('Compiler')):
             return baseline.initialize_workspace(self.repository, self.params, self.config)
 
     def assert_original(self):
@@ -112,7 +116,7 @@ class WorkspaceDeltaTests(unittest.TestCase):
         self.assertTrue((Path(result['baseline_directory'])/partial.MARKER).exists())
 
     def test_partial_xml_consumes_shared_snapshot_only_when_needed(self):
-        import shared_native
+        from crs_tools.cache import shared_native
         self.start()
         self.config['shared_native_directory'] = str(self.case.cache.parent/'pool')
         store = shared_native.SharedCache(self.case.cache, self.config['shared_native_directory'])
@@ -129,8 +133,11 @@ class WorkspaceDeltaTests(unittest.TestCase):
         self.repository.version_storage.assert_not_called()
 
     def test_shared_git_delta_survives_interrupted_publish_without_baselines_or_cf(self):
-        import git_baseline
-        import shared_native
+        from crs_tools.workspace import sync as agent_sync
+        from crs_tools.workspace import environment_snapshot as snapshot
+        from crs_tools.workspace import git_baseline
+        from crs_tools.cache import shared_native
+        from crs_tools.workspace.git_repository import Git
         c = self.case
         self.start()
         root = c.cache.parent/'isolated'
@@ -148,9 +155,30 @@ class WorkspaceDeltaTests(unittest.TestCase):
         def export(cf, directory, platform, allow_partial):
             shutil.copytree(c.xml,directory,ignore=shutil.ignore_patterns(partial.MARKER))
             return dict(c.report, input=str(cf), output_dir=str(directory))
-        with mock.patch.object(partial.ibcmd_backend,'Compiler') as compiler, mock.patch('ibcmd_runtime.require'):
+        with mock.patch.object(ibcmd_backend,'Compiler') as compiler, mock.patch('crs_tools.compiler.ibcmd_runtime.require'):
+            compiler.return_value.__enter__.return_value.export_configuration.side_effect=ValueError('export interrupted')
+            with self.assertRaisesRegex(ValueError, 'export interrupted'):
+                baseline.initialize_workspace(self.repository,self.params,self.config)
+            cf, = target.rglob('*.cf')
             compiler.return_value.__enter__.return_value.export_configuration.side_effect=export
-            result = baseline.initialize_workspace(self.repository,self.params,self.config)
+            with mock.patch.object(shared_native, '_restore', side_effect=AssertionError('second CF')):
+                result = baseline.initialize_workspace(self.repository,self.params,self.config)
+        git = Git(root/'xml.git','storage/test')
+        folder = target/'baselines'/result['baseline_id']
+        component = partial_component(folder, binding=baseline.header(target), profile='test',
+                                               endpoint='tcp://localhost/test', number=1)
+        commit = snapshot.publish(git,'test',[component],expected=git.head())
+        baseline_publication.pin_git(target, baseline.header(target), git, 'test', commit,
+                         snapshot.read_snapshot(git, commit, 'test')['src/cf'])
+        result['sync'] = dict(ready=True, commit=commit, rlm=dict(status='failed'))
+        agent_sync.finish_initialization(dict(self.config, rlm=True), result)
+        self.assertTrue(cf.is_file())
+        result = self.run_init()
+        self.assertTrue(result['reused'])
+        result['sync'] = dict(ready=True, commit=commit, rlm=dict(status='ready'))
+        agent_sync.finish_initialization(dict(self.config, rlm=True), result)
+        self.assertEqual(result['temporary_cf_cleanup']['removed'], 1)
+        self.assertNotIn('base_cf',result)
         self.assertEqual(result['cf_storage'],'shared')
         self.assertFalse((target/'baselines').exists())
         self.assertFalse(list(target.rglob('*.cf')))
@@ -165,7 +193,7 @@ class WorkspaceDeltaTests(unittest.TestCase):
         entries = dict(state['entries'], **{k:native.digest(v) for k,v in changes.items()})
         store.publish_delta(None, state, entries, changes, [], None)
         with mock.patch.object(shared_native,'_restore',side_effect=AssertionError('unexpected CF')):
-            with mock.patch.object(baseline, 'activate', side_effect=ValueError('interrupted')):
+            with mock.patch.object(baseline_publication, 'activate', side_effect=ValueError('interrupted')):
                 with self.assertRaisesRegex(ValueError, 'interrupted'):
                     self.run_init()
             self.assertEqual(baseline.header(target), old)
@@ -176,32 +204,32 @@ class WorkspaceDeltaTests(unittest.TestCase):
         self.assertFalse(list(target.rglob('*.cf')))
 
     def test_initial_git_export_is_temporary(self):
-        import git_baseline
-        import environment_snapshot as snapshot
+        from crs_tools.workspace import git_baseline
+        from crs_tools.workspace import environment_snapshot as snapshot
         c = self.case
         self.start()
         settings = dict(git_directory=c.cache.parent/'initial.git', environment='test')
         def export(cf, target, platform, allow_partial):
             shutil.copytree(c.xml,target,ignore=shutil.ignore_patterns(partial.MARKER))
             return dict(c.report, input=str(cf), output_dir=str(target))
-        with mock.patch.object(partial.ibcmd_backend,'Compiler') as compiler:
+        with mock.patch.object(ibcmd_backend,'Compiler') as compiler:
             compiler.return_value.__enter__.return_value.export_configuration.side_effect=export
-            result = partial.initialize(dict(cache_directory=c.cache, generation=c.state['generation'],
+            result = partial_workspace.initialize(dict(cache_directory=c.cache, generation=c.state['generation'],
                 workspace_layout='git', git_export=settings, executable='unused'))
         folder=c.cache/'baselines'/result['baseline_id']
         self.assertFalse((folder/'xml').exists())
         manifest=baseline.header(c.cache)
         self.assertEqual(git_baseline.Source(manifest).blob(self.module),b'// original\r\n')
-        component=snapshot.partial_component(folder, profile='test', endpoint='tcp://localhost/test', number=1)
+        component=partial_component(folder, profile='test', endpoint='tcp://localhost/test', number=1)
         self.assertEqual(component[1].oid,manifest['git_xml']['tree'])
         baseline.read(c.cache,verify_all_files=True)
 
     def test_git_commit_delta_and_retry_without_xml_tree(self):
-        import git_baseline
-        import environment_snapshot as snapshot
-        import environment_sources
-        import rlm_workspace as view
-        from xml_git import Git
+        from crs_tools.workspace import git_baseline
+        from crs_tools.workspace import environment_snapshot as snapshot
+        from crs_tools.workspace import environment_sources
+        from crs_tools.workspace import rlm_workspace as view
+        from crs_tools.workspace.git_repository import Git
 
         self.start()
         self.config['environment_sync'] = {'environment':'test'}
@@ -218,7 +246,7 @@ class WorkspaceDeltaTests(unittest.TestCase):
         def publish(number):
             manifest = baseline.header(cache)
             folder = cache/'baselines'/manifest['baseline_id']
-            component = snapshot.partial_component(folder, binding=manifest, profile='test',
+            component = partial_component(folder, binding=manifest, profile='test',
                                                    endpoint='tcp://localhost/test', number=number)
             commit = snapshot.publish(git,'test',[component],expected=git.head())
             return folder, dict(branch=git.source_branch,commit=commit)
@@ -290,7 +318,7 @@ class WorkspaceDeltaTests(unittest.TestCase):
         self.assertFalse(self.working.exists())
         self.assertTrue(self.run_init()['reused'])
         with self.assertRaisesRegex(ValueError, 'workspace.create'):
-            partial.materialize(dict(cache_directory=str(self.case.cache), baseline_id=result['baseline_id'],
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache), baseline_id=result['baseline_id'],
                                      object_ids=[self.case.selected]))
 
     def test_git_switch_preserves_local_changes(self):
@@ -339,7 +367,7 @@ class WorkspaceDeltaTests(unittest.TestCase):
 
     def update_and_clean(self, **config):
         settings = dict(self.config, limits={}, auto_remove_previous_cf=True, **config)
-        import agent_sync
+        from crs_tools.workspace import sync as agent_sync
         with native.verified_generations():
             return agent_sync.finish_initialization(settings, baseline.initialize_workspace(self.repository, self.params, settings))
 
@@ -405,11 +433,11 @@ class WorkspaceDeltaTests(unittest.TestCase):
 
     def test_xml_cleanup_retries_after_failed_projection_and_interrupted_removal(self):
         self.start_shared()
-        with mock.patch('rlm_workspace.refresh', return_value=dict(status='failed')):
+        with mock.patch('crs_tools.workspace.rlm_workspace.refresh', return_value=dict(status='failed')):
             failed = self.xml_update(rlm={'test': True})
         self.assertEqual(failed['xml_cleanup']['status'], 'deferred')
         self.assertTrue(self.first_xml.exists() and self.second_xml.exists())
-        with mock.patch('xml_retention.shutil.rmtree', side_effect=PermissionError()):
+        with mock.patch('crs_tools.workspace.xml_retention.shutil.rmtree', side_effect=PermissionError()):
             result = self.update_and_clean(xml_compact_interval=3)
         self.assertEqual(result['xml_cleanup']['status'], 'deferred')
         baseline.read(self.case.cache, verify_all_files=True)
@@ -434,7 +462,7 @@ class WorkspaceDeltaTests(unittest.TestCase):
     def test_xml_cleanup_preserves_unknown_files_and_cf_pending_manifest(self):
         self.start_shared()
         extra = self.second_xml/'local.bsl'
-        with mock.patch('cf_retention.finish',return_value=dict(status='deferred')):
+        with mock.patch('crs_tools.cache.cf_retention.finish',return_value=dict(status='deferred')):
             result = self.xml_update()
         self.assertTrue(self.second_xml.exists())
         self.assertEqual(result['xml_cleanup']['removed'], 0)
@@ -484,7 +512,7 @@ class WorkspaceDeltaTests(unittest.TestCase):
     def test_automatic_cleanup_waits_for_rlm_and_retries_file_in_use(self):
         self.start()
         self.advance()
-        with mock.patch('rlm_workspace.refresh', return_value=dict(status='failed')):
+        with mock.patch('crs_tools.workspace.rlm_workspace.refresh', return_value=dict(status='failed')):
             result = self.update_and_clean(rlm={'test': True})
         self.assertEqual(result['cf_cleanup']['status'], 'deferred')
         self.assertTrue(self.case.cf.exists())
@@ -494,12 +522,12 @@ class WorkspaceDeltaTests(unittest.TestCase):
                 raise PermissionError('occupied')
             original(path, **kw)
         with mock.patch.object(Path, 'unlink', guarded):
-            with mock.patch('rlm_workspace.refresh', return_value=dict(status='ready')):
+            with mock.patch('crs_tools.workspace.rlm_workspace.refresh', return_value=dict(status='ready')):
                 retry = self.update_and_clean(rlm={'test': True})
         self.assertTrue(retry['reused'])
         self.assertEqual(retry['cf_cleanup']['status'], 'deferred')
         self.assertTrue(self.case.cf.exists())
-        with mock.patch('rlm_workspace.refresh', return_value=dict(status='ready')):
+        with mock.patch('crs_tools.workspace.rlm_workspace.refresh', return_value=dict(status='ready')):
             self.assertEqual(self.update_and_clean(rlm={'test': True})['cf_cleanup']['removed'], 1)
         self.assertFalse(self.case.cf.exists())
 
@@ -541,8 +569,8 @@ class WorkspaceDeltaTests(unittest.TestCase):
             self.assertEqual(cfg['expected_workspace_head'], head)
             return baseline.initialize_workspace(self.repository, self.params, cfg)
         with mock.patch.object(agent_cli, 'python_repository_backend', side_effect=execute), \
-                mock.patch('agent_sync.checked_plan', return_value=dict(components=[head])), \
-                mock.patch('agent_sync.publish_plan', side_effect=[
+                mock.patch('crs_tools.workspace.sync.checked_plan', return_value=dict(components=[head])), \
+                mock.patch('crs_tools.workspace.sync.publish_plan', side_effect=[
                     agent_cli.CLIError('workspace_conflict', 'moved'), dict(ready=True)]):
             result = agent_cli.run_configured(request, settings)
             self.assertEqual(result['sync']['failed_stage'], 'git')
@@ -627,13 +655,13 @@ class WorkspaceDeltaTests(unittest.TestCase):
         name = 'Languages/Русский.xml'
         oid, = data['files'][name]['owner_ids']
         request = dict(cache_directory=str(self.cache.directory),baseline_id=result['baseline_id'],object_ids=[oid])
-        partial.materialize(request)
+        partial_workspace.materialize(request)
         original = (self.case.xml/name).read_bytes()
         self.assertEqual((self.working/name).read_bytes(),original)
         self.assertFalse(os.path.samefile(self.working/name,self.case.xml/name))
         (self.case.xml/name).write_bytes(b'damaged')
         with self.assertRaises(ValueError):
-            partial.materialize(request)
+            partial_workspace.materialize(request)
         with self.assertRaises(ValueError):
             partial.verify(folder,result,all_files=True)
         self.assertEqual((self.working/name).read_bytes(),original)
@@ -642,7 +670,7 @@ class WorkspaceDeltaTests(unittest.TestCase):
         self.start()
         self.advance()
         with mock.patch.object(partial_snapshot,'SCAN_BATCH',1), \
-                mock.patch.object(baseline,'publish',side_effect=OSError('publish failed')), self.assertRaises(OSError):
+                mock.patch.object(baseline_publication, 'publish',side_effect=OSError('publish failed')), self.assertRaises(OSError):
             self.run_init()
         self.assert_original()
         baseline.read(self.cache.directory,verify_all_files=True)
@@ -691,7 +719,7 @@ class WorkspaceDeltaTests(unittest.TestCase):
         work = self.working / self.module
         work.parent.mkdir(parents=True)
         shutil.copyfile(self.case.xml/self.module, work)
-        with mock.patch.object(baseline,'publish',side_effect=OSError('publication failed')), self.assertRaises(OSError):
+        with mock.patch.object(baseline_publication, 'publish',side_effect=OSError('publication failed')), self.assertRaises(OSError):
             self.run_init()
         self.assert_original()
         self.assertEqual(work.read_bytes(), (self.case.xml/self.module).read_bytes())
@@ -716,7 +744,7 @@ class WorkspaceDeltaTests(unittest.TestCase):
             work.write_bytes(b'local edit after update')
             raise OSError('publish failed')
 
-        with mock.patch.object(baseline, 'publish', side_effect=edit), self.assertRaises(OSError):
+        with mock.patch.object(baseline_publication, 'publish', side_effect=edit), self.assertRaises(OSError):
             self.run_init()
         self.assert_original()
         self.assertEqual(work.read_bytes(), b'local edit after update')

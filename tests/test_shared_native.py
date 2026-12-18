@@ -1,15 +1,41 @@
 """Offline shared-cache regressions over the existing CF and updateInfo fixtures."""
 import base64
+import json
 import unittest
 from unittest import mock
 
 import test_repository_cache as fx
-import shared_native as shared
-import repository_cache as cache
+from crs_tools.cache import baseline_state as baseline, shared_native as shared
+from crs_tools.cache import repository_cache as cache
 from test_repository_cache import ROOT, CHILD, OTHER, OLD, NEW, REPO
 
 
 class SharedNativeTests(unittest.TestCase):
+    def test_manifest_and_receipts_protect_only_verified_versions(self):
+        local = self.fixture.cache
+        folder = local.directory
+        folder.mkdir(parents=True, exist_ok=True)
+        identity = dict(schema=1, repository_id='repository', platform='8.5.1.1529', root_id='root')
+        current = dict(identity, baseline_id='a'*32)
+        pointer = baseline.git_pointer(current)
+        baseline.activate(local, pointer)
+        self.assertEqual(baseline.header(folder), current)
+        pending = folder/'pending'/('b'*32)
+        pending.mkdir(parents=True)
+        receipt = dict(identity, baseline_id='c'*32, receipt_id=pending.name, source_version='12')
+        path = pending/'receipt.json'
+        path.write_text(json.dumps(receipt), encoding='utf-8')
+        pins = baseline.retained_inputs(folder, current)
+        self.assertEqual(pins.baselines, {'c'*32})
+        self.assertEqual(pins.versions, {'12'})
+        for invalid in (dict(repository_id='another'), dict(baseline_id='../foreign')):
+            path.write_text(json.dumps(dict(receipt, **invalid)), encoding='utf-8')
+            with self.assertRaises(ValueError):
+                baseline.retained_inputs(folder, current)
+        baseline.activate(local, dict(pointer, manifest=pointer['manifest']+' '))
+        with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+            baseline.header(folder)
+
     def setUp(self):
         self.fixture = fx.CacheTests()
         self.fixture.setUp()
@@ -139,7 +165,6 @@ class SharedNativeTests(unittest.TestCase):
         self.addCleanup(history.stop)
 
     def test_git_delta_pins_native_records_until_xml_is_ready(self):
-        import repository_baseline as baseline
         self.refresh()
         local = self.fixture.cache
         old, cf = local.load_state()
@@ -180,20 +205,106 @@ class SharedNativeTests(unittest.TestCase):
         self.assertFalse(again['assembled'])
         self.assertEqual(again['base_cf'], result['base_cf'])
 
-    def test_restore_and_release_only_our_transient_container(self):
+    def test_unmarked_cf_and_explicit_restore_are_preserved(self):
         self.refresh()
-        original = self.refresh(materialize=True)
-        self.store.discard_assembly(original)
+        original = self.refresh(materialize=True, temporary_cf=True)
+        self.assertFalse(original['assembled'])
+        self.assertNotIn('temporary_cf', self.pointer())
         state, cf = self.fixture.cache.load_state()
         cf.unlink()
         result = self.refresh(materialize=True)
+        self.assertTrue(result['assembled'])
+        self.assertNotIn('temporary_cf', self.pointer())
         self.assertEqual(cache.cf_digest(cf), state['cf_sha256'])
-        self.store.discard_assembly(result)
-        self.assertFalse(cf.exists())
         with shared.database(self.store.path, write=True) as db:
             db.execute("UPDATE chunks SET data=X'00' WHERE blob=(SELECT blob FROM records WHERE name=?)", (CHILD,))
         with self.assertRaisesRegex(ValueError, 'checksum'), self.store.reader(state) as read:
             read(CHILD)
+
+    def pointer(self):
+        return json.loads((self.directory/'current.json').read_bytes())
+
+    def temporary(self):
+        self.refresh()
+        self.delta()
+        info = self.refresh(materialize=True, temporary_cf=True)
+        self.assertTrue(info['assembled'])
+        state, cf = self.fixture.cache.load_state()
+        self.assertEqual(self.pointer()['temporary_cf'], list(cache.cf_stamp(cf)))
+        self.commit = 'e'*40
+        self.bid = 'a'*32
+        manifest = dict(schema=1, baseline_id=self.bid, kind='partial', workspace_layout='git',
+                        git_xml=dict(commit=self.commit), cache_generation=state['generation'],
+                        cf_sha256=state['cf_sha256'], **{k:state[k] for k in shared._IDENTITY})
+        baseline.activate(self.fixture.cache, baseline.git_pointer(manifest))
+        self.settings = dict(cache_directory=self.directory, shared_native_directory=self.pool,
+                             environment_sync=dict(source_directory=self.root/'src'))
+        return cf
+
+    def finish(self, ready=True):
+        from crs_tools.workspace import sync as agent_sync
+        result = dict(commit=self.commit)
+        agent_sync.finish_workspace(self.settings, result, self.bid, ready)
+        return result.get('temporary_cf_cleanup')
+
+    def test_sync_retry_and_explicit_request_during_interruption(self):
+        cf = self.temporary()
+        self.assertIsNone(self.finish(ready=False))
+        self.assertTrue(cf.is_file())
+        self.assertFalse(self.refresh(materialize=True)['assembled'])
+        self.assertNotIn('temporary_cf', self.pointer())
+        self.assertIsNone(self.finish())
+        self.assertTrue(cf.is_file())
+
+    def test_sync_releases_only_marked_instance_and_is_idempotent(self):
+        cf = self.temporary()
+        size = cf.stat().st_size
+        self.assertEqual(self.finish(), dict(status='removed', removed=1, bytes_removed=size))
+        self.assertFalse(cf.exists())
+        self.assertNotIn('temporary_cf', self.pointer())
+        self.assertIsNone(self.finish())
+        self.assertTrue(self.refresh(materialize=True, temporary_cf=True)['assembled'])
+        self.assertIn('temporary_cf', self.pointer())
+        self.assertEqual(self.finish()['removed'], 1)
+
+    def test_no_removal_after_replacement_or_with_another_link(self):
+        cf = self.temporary()
+        link = self.root/'link.cf'
+        link.hardlink_to(cf)
+        self.assertEqual(self.finish()['status'], 'deferred')
+        self.assertTrue(cf.exists())
+        link.unlink()
+        replacement = self.root/'replacement.cf'
+        replacement.write_bytes(cf.read_bytes())
+        replacement.replace(cf)
+        self.assertEqual(self.finish()['reason'], 'cf_replaced')
+        self.assertTrue(cf.exists())
+
+    def test_corrupt_blob_preserves_temporary_cf(self):
+        cf = self.temporary()
+        with shared.database(self.store.path, write=True) as db:
+            db.execute("UPDATE chunks SET data=X'00' WHERE blob=(SELECT blob FROM records WHERE name=?)", (OTHER,))
+        self.assertEqual(self.finish()['status'], 'deferred')
+        self.assertTrue(cf.exists())
+        self.assertIn('temporary_cf', self.pointer())
+
+    def test_interrupted_pointer_cleanup_completes_without_rebuilding_cf(self):
+        cf = self.temporary()
+        with mock.patch.object(cache.Cache, 'write_pointer', side_effect=OSError('interrupted')):
+            self.assertEqual(self.finish()['status'], 'deferred')
+        self.assertFalse(cf.exists())
+        self.assertEqual(self.finish()['bytes_removed'], 0)
+        self.assertNotIn('temporary_cf', self.pointer())
+        self.assertFalse(cf.exists())
+
+    def test_pending_receipt_and_mismatched_commit_keep_the_cf(self):
+        cf = self.temporary()
+        with mock.patch.object(baseline, 'retained_inputs',
+                               return_value=baseline.RetainedInputs({self.bid}, set())):
+            self.assertEqual(self.finish()['reason'], 'pending_receipt')
+        self.commit = 'f'*40
+        self.assertEqual(self.finish()['reason'], 'baseline_changed')
+        self.assertTrue(cf.is_file())
 
     def test_independent_revisions_incremental_update_and_last_owner_collection(self):
         self.refresh()

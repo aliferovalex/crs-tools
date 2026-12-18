@@ -9,14 +9,14 @@ import test_template_resources as style_fixtures
 from test_partial_structure_preparation import packet_objects
 from test_repository_cache import context
 
-import configuration_commit
-import export_coverage
-import ibcmd_backend
-import metadata_identifiers
-import native_metadata as native
-import partial_baseline
-import repository_baseline
-import xml_compare
+from crs_tools.build import configuration_commit
+from crs_tools.exports import export_coverage
+from crs_tools.build import ibcmd_backend
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats import native_metadata as native
+from crs_tools.workspace import partial_workspace
+from crs_tools.workspace import repository_baseline
+from crs_tools.changes import xml_compare
 
 
 ORIGINAL_MODULE=b'Procedure StyleProbeOriginal()\r\nEndProcedure\r\n'
@@ -152,7 +152,7 @@ class ManagedFormStyleTests(unittest.TestCase):
 
     def check_partial_replacement(self,oid,color,name,root,*,edit_module=None):
         self.basis.initialize(root)
-        partial_baseline.materialize(dict(cache_directory=str(self.basis.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(self.basis.cache.directory),
             baseline_id=self.basis.basis['baseline_id'],object_ids=[color]))
         replacement=str(uuid4())
         path=self.basis.working/self.basis.coverage['objects'][color]['definition']['path']

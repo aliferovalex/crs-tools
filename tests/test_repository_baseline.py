@@ -14,12 +14,14 @@ import uuid
 from xml.etree import ElementTree as E
 from unittest import mock
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import configuration_export as export
-from native_content import ObjectContent
-import repository_baseline as baseline
-import repository_cache
-import native_metadata as s
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.exports import configuration_export as export
+from crs_tools.repository.cf_versions import expected_versions
+from crs_tools.changes.native_content import ObjectContent
+from crs_tools.workspace import baseline_publication
+from crs_tools.workspace import repository_baseline as baseline
+from crs_tools.cache import repository_cache
+from crs_tools.formats import native_metadata as s
 
 
 @contextmanager
@@ -34,10 +36,10 @@ def cached_image(state,image,cf):
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
 class PackedBaselinePreparationTests(unittest.TestCase):
     def setUp(self):
-        import cf_records
-        import metadata_context
-        import metadata_identifiers
-        import repository_metadata
+        from crs_tools.formats import cf_records
+        from crs_tools.repository import metadata_context
+        from crs_tools.metadata import metadata_identifiers
+        from crs_tools.repository import repository_metadata
         from test_module_commit import native_module
         from test_partial_structure_preparation import PartialStoredPreparationTests
         from test_repository_cache import context,joined_snapshots,snapshot
@@ -93,8 +95,8 @@ class PackedBaselinePreparationTests(unittest.TestCase):
         return dict(self.context,snapshots=selected)
 
     def check_packet_content(self,folder,packet,oid):
-        from commit_artifacts import PacketContentMismatch, validate_packet_metadata
-        import repository_metadata
+        from crs_tools.changes.commit_artifacts import PacketContentMismatch, validate_packet_metadata
+        from crs_tools.repository import repository_metadata
         from test_partial_structure_preparation import packet_objects
 
         self.assertEqual(packet['source_metadata_revision'],6)
@@ -126,8 +128,8 @@ class PackedBaselinePreparationTests(unittest.TestCase):
         self.assertEqual(expected['local'],next(row['local'] for row in packet['descriptions'] if row['id']==oid))
 
     def test_one_off_cli_without_git_preserves_revision6_and_skips_workspace_receipt(self):
-        import agent_cli
-        import commit_artifacts
+        from crs_tools.agent import cli as agent_cli
+        from crs_tools.changes import commit_artifacts
         from test_module_commit import long_module_text
 
         full = self.basis(False)
@@ -150,8 +152,8 @@ class PackedBaselinePreparationTests(unittest.TestCase):
         repository = mock.Mock(work=self.work)
         repository.session.alias = 'fixture'
         with mock.patch.dict(os.environ,PATH=str(self.work),LOCAL_TEST=''), \
-                mock.patch('repository_connection.RepositorySession.authenticate'), \
-                mock.patch('repository_objects.RepositoryObjects',return_value=repository), \
+                mock.patch('crs_tools.repository.repository_connection.RepositorySession.authenticate'), \
+                mock.patch('crs_tools.repository.repository_objects.RepositoryObjects',return_value=repository), \
                 mock.patch.object(repository_cache,'refresh',return_value=(self.cache,self.state,dict(self.context))):
             self.assertIsNone(shutil.which('git'))
             result = agent_cli.run_configured(req,cfg)
@@ -164,12 +166,13 @@ class PackedBaselinePreparationTests(unittest.TestCase):
         self.assertEqual(module.read_bytes(),long_module_text().encode('utf-8'))
 
     def test_revision6_packets_from_complete_partial_and_structural_xml(self):
-        import agent_partial
-        import commit_artifacts
-        import configuration_commit
-        import metadata_structure
-        import partial_baseline
-        import xml_namespaces
+        from crs_tools.agent import partial as agent_partial
+        from crs_tools.changes import commit_artifacts
+        from crs_tools.build import configuration_commit
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.workspace import partial_workspace
+        from crs_tools.exports import partial_baseline
+        from crs_tools.formats import xml_namespaces
         from test_module_commit import long_module_text
 
         full=self.basis(False)
@@ -189,7 +192,7 @@ class PackedBaselinePreparationTests(unittest.TestCase):
 
         partial=self.basis(True)
         coverage=partial_baseline.verify(Path(partial['manifest_file']).parent,partial)
-        partial_baseline.materialize(dict(cache_directory=str(self.cache.directory),baseline_id=partial['baseline_id'],
+        partial_workspace.materialize(dict(cache_directory=str(self.cache.directory),baseline_id=partial['baseline_id'],
                                          object_ids=[self.catalog,self.document,self.state['root_id']]))
         working=Path(partial['working_directory']);(working/path).write_bytes(code)
         config=dict(platform=partial['platform'],cache_directory=str(self.cache.directory),ibcmd=self.compiler,
@@ -270,10 +273,10 @@ class BaselineTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('git'), 'Git is required')
     def test_managed_complete_git_baseline_pins_without_xml_copy(self):
-        import git_baseline
-        import environment_snapshot as snapshot
-        import rlm_workspace
-        from xml_git import Git
+        from crs_tools.workspace import git_baseline
+        from crs_tools.workspace import environment_snapshot as snapshot
+        from crs_tools.workspace import rlm_workspace
+        from crs_tools.workspace.git_repository import Git
         git = Git(self.work/'xml.git', 'storage/test')
         settings = dict(git_directory=str(git.directory), environment='test')
         result = self.initialize(workspace_layout='git', working_directory=None, git_export=settings)
@@ -283,12 +286,12 @@ class BaselineTests(unittest.TestCase):
         self.assertFalse(folder.exists())
         self.assertEqual(baseline.read(self.cache), baseline.locate(self.cache, result))
         files, _ = rlm_workspace._inventory(folder, result)
-        source = snapshot.component(profile='main', endpoint='tcp://localhost:1542/example', number=1,
+        source = git_baseline.component(profile='main', endpoint='tcp://localhost:1542/example', number=1,
                                     binding=result, directory=git_baseline.Source(result),
                                     files=files, coverage='complete')
         commit = snapshot.publish(git, 'test', [source], expected=None)
         row = snapshot.read_snapshot(git, commit, 'test')['src/cf']
-        git_baseline.pin(self.cache, baseline.header(self.cache), git, 'test', commit, row)
+        baseline_publication.pin_git(self.cache, baseline.header(self.cache), git, 'test', commit, row)
         pinned = baseline.read(self.cache)
         self.assertEqual(pinned['git_xml']['commit'], commit)
         self.assertFalse(folder.exists())
@@ -388,7 +391,7 @@ class PromotionTests(unittest.TestCase):
         def execute(compiler,*args):
             shutil.copytree(self.fixture/'baseline',args[3])
             path=Path(args[3])/'ConfigDumpInfo.xml';tree=E.parse(path)
-            versions=baseline.expected_versions(self.after)
+            versions=expected_versions(self.after)
             for node in tree.getroot().iter(export.D+'Metadata'):
                 if node.get('configVersion') is not None:node.set('configVersion',versions[node.get('id')])
             tree.write(path,encoding='utf-8',xml_declaration=True)
@@ -412,13 +415,13 @@ class PromotionTests(unittest.TestCase):
         self.assertTrue(result['updated']);self.assertNotEqual(result['baseline_id'],self.first['baseline_id'])
         files=export.inventory(result['baseline_directory'])[1]
         self.assertEqual({k:v for k,v in files.items() if k!='ConfigDumpInfo.xml'},{k:v for k,v in self.submitted.items() if k!='ConfigDumpInfo.xml'})
-        self.assertEqual(baseline.version_map(files),baseline.expected_versions(self.after))
+        self.assertEqual(baseline.version_map(files),expected_versions(self.after))
         self.assertEqual(export.inventory(self.working)[1],working)
         self.assertEqual(self.advance()['baseline_id'],result['baseline_id'])
 
     def test_git_records_the_confirmed_put_and_retries_do_not_duplicate_it(self):
         if shutil.which('git') is None:self.skipTest('Git is required')
-        import xml_git
+        from crs_tools.workspace import xml_git
         self.prepare_receipt(use_git=True);result=self.advance()
         git=xml_git.Git(result['git_directory'])
         self.assertEqual(git.head(),result['repository_commit'])
@@ -428,7 +431,7 @@ class PromotionTests(unittest.TestCase):
 
     def test_custom_git_branch_survives_receipt_and_baseline_promotion(self):
         if shutil.which('git') is None:self.skipTest('Git is required')
-        import xml_git
+        from crs_tools.workspace import xml_git
         self.prepare_receipt(use_git=True,source_branch='refs/heads/storage/incoming')
         receipt=json.loads((self.cache/'pending'/self.promote['receipt_id']/'receipt.json').read_text(encoding='utf-8'))
         self.assertEqual(receipt['source_branch'],'storage/incoming')
@@ -440,7 +443,7 @@ class PromotionTests(unittest.TestCase):
 
     def test_git_failure_keeps_old_basis_and_can_be_retried(self):
         if shutil.which('git') is None:self.skipTest('Git is required')
-        import xml_git
+        from crs_tools.workspace import xml_git
         self.prepare_receipt(use_git=True);pointer=(self.cache/'baseline.json').read_bytes()
         with mock.patch.object(xml_git.Git,'commit',side_effect=ValueError('Git unavailable')):
             with self.assertRaisesRegex(ValueError,'Git unavailable'):self.advance()
@@ -449,9 +452,9 @@ class PromotionTests(unittest.TestCase):
 
     def test_interruption_after_git_commit_reuses_it_on_retry(self):
         if shutil.which('git') is None:self.skipTest('Git is required')
-        import xml_git
+        from crs_tools.workspace import xml_git
         self.prepare_receipt(use_git=True);pointer=(self.cache/'baseline.json').read_bytes()
-        with mock.patch.object(baseline,'publish',side_effect=OSError('pointer write failed')):
+        with mock.patch.object(baseline_publication, 'publish',side_effect=OSError('pointer write failed')):
             with self.assertRaisesRegex(OSError,'pointer write failed'):self.advance()
         git=xml_git.Git(self.cache/'xml.git');head=git.head()
         self.assertIsNotNone(head);self.assertEqual((self.cache/'baseline.json').read_bytes(),pointer)

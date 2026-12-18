@@ -2,10 +2,16 @@
 import base64,copy,json,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import test_partial_compilation as fixture
-import export_snapshot,cf_records, ibcmd_backend,partial_baseline as partial,partial_receipts as receipts
-import repository_baseline as baseline,repository_cache
+from crs_tools.exports import export_snapshot
+from crs_tools.formats import cf_records
+from crs_tools.ibcmd import Driver
+from crs_tools.exports import partial_baseline as partial
+from crs_tools.workspace import partial_receipts as receipts
+from crs_tools.workspace import workspace_recovery
+from crs_tools.workspace import repository_baseline as baseline
+from crs_tools.cache import repository_cache
 
 
 class PartialReceiptTests(unittest.TestCase):
@@ -44,7 +50,7 @@ class PartialReceiptTests(unittest.TestCase):
 
     def promote(self):
         with mock.patch.object(repository_cache.Cache,'load',side_effect=AssertionError('Full native image decoded')),\
-             mock.patch.object(ibcmd_backend.Compiler,'execute',side_effect=AssertionError('Promotion invoked compiler')):
+             mock.patch.object(Driver,'execute',side_effect=AssertionError('Promotion invoked compiler')):
             return baseline.run(self.advance)
 
     def test_confirmed_submission_promotes_and_preserves_later_working_edits(self):
@@ -124,11 +130,11 @@ class PartialReceiptTests(unittest.TestCase):
 
     def test_pointer_marker_interruption_recovers_without_second_publication(self):
         self.register();self.received();old=(self.case.working/partial.MARKER).read_bytes()
-        replace=receipts.os.replace
+        replace=workspace_recovery.os.replace
         def interrupt(source,target):
             if Path(target).name==partial.MARKER:raise OSError('interrupted marker update')
             return replace(source,target)
-        with mock.patch.object(receipts.os,'replace',side_effect=interrupt):
+        with mock.patch.object(workspace_recovery.os,'replace',side_effect=interrupt):
             with self.assertRaisesRegex(OSError,'interrupted'):self.promote()
         active=baseline.read(self.cache.directory);self.assertEqual(active['receipt_id'],self.advance['receipt_id'])
         self.assertEqual((self.case.working/partial.MARKER).read_bytes(),old)

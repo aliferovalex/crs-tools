@@ -2,15 +2,15 @@
 import base64,copy,json,sys,unittest,zlib
 from pathlib import Path
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import compiled_dependencies as deps
-import compiled_graph as graph
-import compiled_metadata as compiled
-import native_form_bindings as bindings
-import native_form_reader as forms
-import native_metadata as s
-import xml_compare
-import xml_namespaces
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import compiled_dependencies as deps
+from crs_tools.metadata import compiled_graph as graph
+from crs_tools.changes import compiled_metadata as compiled
+from crs_tools.metadata.forms import native_form_bindings as bindings
+from crs_tools.metadata.forms import native_form_reader as forms
+from crs_tools.formats import native_metadata as s
+from crs_tools.changes import xml_compare
+from crs_tools.formats import xml_namespaces
 
 
 def lists(value):

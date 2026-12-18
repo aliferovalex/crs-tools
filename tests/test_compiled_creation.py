@@ -3,12 +3,12 @@ import base64,copy,json,sys,types,unittest
 from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import compiled_creation as creation
-import native_metadata as s
-import metadata_structure
-import native_form_profiles
-import native_configuration_reader as root_reader
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import compiled_creation as creation
+from crs_tools.formats import native_metadata as s
+from crs_tools.metadata import metadata_structure
+from crs_tools.metadata.forms import native_form_profiles
+from crs_tools.metadata import native_configuration_reader as root_reader
 from test_repository_cache import docs
 OID='11111111-1111-4111-8111-111111111111'
 PARENT='22222222-2222-4222-8222-222222222222'

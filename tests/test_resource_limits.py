@@ -3,14 +3,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import cf_records
-import configuration_export
-import export_xml
-import module_commit
-import native_metadata
-import native_storage_file
-import preparation_journal
-import resource_limits as limits
+from crs_tools.formats import cf_records
+from crs_tools.exports import configuration_export
+from crs_tools.compiler import export_xml
+from crs_tools.changes import module_commit
+from crs_tools.formats import native_metadata
+from crs_tools.formats import native_storage_file
+from crs_tools.changes import preparation_journal
+from crs_tools.runtime import resource_limits as limits
 
 
 class ResourceLimitsTests(unittest.TestCase):

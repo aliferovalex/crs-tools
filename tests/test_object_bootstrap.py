@@ -2,16 +2,24 @@
 import base64,copy,json,os,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import commit_artifacts,cf_records,metadata_identifiers,native_metadata as native,object_commit
-import object_bootstrap,partial_compilation,repository_cache
-import resource_limits
-import xml_namespaces,metadata_structure
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import commit_artifacts
+from crs_tools.formats import cf_records
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats import native_metadata as native
+from crs_tools.build import object_commit
+from crs_tools.changes import bootstrap_context, object_bootstrap
+from crs_tools.exports import configuration_export
+from crs_tools.cache import repository_cache
+from crs_tools.runtime import resource_limits
+from crs_tools.formats import xml_namespaces
+from crs_tools.metadata import metadata_structure
 from xml.etree import ElementTree as E
 import test_object_commit as fixtures
 import test_partial_inline
 from test_repository_cache import snapshot,context
-import object_xml_changes,serialization_context as contexts
+from crs_tools.exports import object_xml_changes
+from crs_tools.changes import serialization_context as contexts
 from test_partial_structure_preparation import packet_objects,source_docs
 
 
@@ -28,7 +36,7 @@ class ObjectBootstrapTests(unittest.TestCase):
         self.name=next(name for name in self.model.original if name.endswith('.xml') and '/Ext/' not in name)
         self.path=self.model.directory/self.name
         self.inline=test_partial_inline.PartialInlineTests();self.inline.case=self.model
-        self.inline.path=self.path;self.inline.q=partial_compilation.export.Q;self.inline.feature=str(uuid.uuid4())
+        self.inline.path=self.path;self.inline.q=configuration_export.Q;self.inline.feature=str(uuid.uuid4())
         self.inline.owner_name=self.model.sources['description']['name']
         def insert(node):
             text=self.path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(text)
@@ -111,7 +119,7 @@ class ObjectBootstrapTests(unittest.TestCase):
 
     def test_missing_context_requests_explicit_coherent_graph(self):
         self.inline.add_attribute();self.model.sources.pop('context')
-        with self.assertRaises(object_bootstrap.ContextRequired):self.prepare()
+        with self.assertRaises(bootstrap_context.ContextRequired):self.prepare()
 
     def reading_context(self,fetcher):
         request=dict(self.model.request,sources=dict(self.model.sources,snapshots=[]))
@@ -241,7 +249,7 @@ class ObjectBootstrapTests(unittest.TestCase):
         self.promote_locally(removed);self.assertFalse(self.prepare()['has_changes'])
 
     def test_agent_entry_fetches_graph_then_only_needed_bodies_and_seals_packet(self):
-        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'));import agent_object
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'));from crs_tools.agent import objects as agent_object
         self.inline.add_attribute();initial=dict(self.model.sources);initial.pop('context');calls=[]
         output=self.model.work/'agent-prepared';output.mkdir()
         def read(params):

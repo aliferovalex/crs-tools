@@ -8,17 +8,34 @@ import unittest
 import uuid
 import zlib
 from pathlib import Path
-sys.path.insert(0,str(next((Path(__file__).resolve().parents[1]/'src').rglob('metadata_references.py')).parent))
-import native_metadata as s
-import metadata_references as refs
-import metadata_identifiers
-import native_object_profiles
-import native_object_reader
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata.native_object_profiles import common_path
+from crs_tools.metadata.native_inline import at as native_at
+from crs_tools.formats import native_metadata as s
+from crs_tools.changes import metadata_references as refs
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.metadata import native_object_profiles
+from crs_tools.metadata import native_identity
 
 
 class ReferenceTests(unittest.TestCase):
+    def test_retarget_preserves_every_unaffected_generated_type(self):
+        from crs_tools.changes.metadata_type_references import verify_type_retarget
+
+        def pattern(*ids):
+            return [s.atom('Pattern', True)] + [[s.atom('#', True), s.atom(value)] for value in ids]
+
+        old, new, kept, extra = (str(uuid.UUID(int=i)) for i in range(1, 5))
+        before = pattern(old, kept)
+        verify_type_retarget('form', {old: new}, before, pattern(kept, new))
+        for ids in ((kept, old), (new,), (kept, new, extra)):
+            with self.subTest(ids=ids), self.assertRaisesRegex(ValueError, 'generated types: form'):
+                verify_type_retarget('form', {old: new}, before, pattern(*ids))
+        with self.assertRaisesRegex(ValueError, 'generated types: form'):
+            verify_type_retarget('form', {extra: new}, before, pattern(old, kept, new))
+
     def test_main_and_local_attributes_declare_reference_dependencies(self):
-        import form_attribute_types as types
+        from crs_tools.changes import form_attribute_types as types
         xml='<Form xmlns="'+types.Q[1:-1]+'" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:v8="'+types.CORE[1:-1]+'"><Attributes><Attribute name="Local" id="1"><Type><v8:Type>cfg:CatalogRef.Other</v8:Type></Type><MainAttribute>false</MainAttribute></Attribute></Attributes></Form>'
         self.assertEqual(types.required(xml),{'cfg:CatalogRef.Other'})
         self.assertEqual(types.required(xml.replace('false','true')),{'cfg:CatalogRef.Other'})
@@ -33,9 +50,9 @@ class ReferenceTests(unittest.TestCase):
         sample=next(case for case in cases if case['kind']=='Catalog' and case['phase']=='default')
         body=s.Parser(sample['body']).documents()[0]
         layout=native_object_profiles.layout('Catalog','8.5.1.1529')
-        common=native_object_reader.at(body,native_object_reader.common_path(layout))
+        common=native_at(body,common_path(layout))
         common[2]=s.atom('CRSAPI_FullCatalog',True)
-        cls.catalog_id=native_object_reader.common_identity_uuid(common)
+        cls.catalog_id=native_identity.common_identity_uuid(common)
         metadata=s.Parser(cls.witness[0]['metadata']).documents()[0]
         metadata[1]=s.atom(cls.catalog_id);metadata[2]=s.atom(metadata_identifiers.class_id('Catalog'))
         metadata[9]=common[2];metadata[13]=[s.atom(0)]

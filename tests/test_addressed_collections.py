@@ -2,9 +2,15 @@
 import os,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import cf_records, ibcmd_backend,metadata_identifiers,native_metadata as native,native_collections
-import object_bootstrap,object_xml_changes,xml_namespaces
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats import native_metadata as native
+from crs_tools.metadata import native_collections
+from crs_tools.changes import object_bootstrap
+from crs_tools.exports import object_xml_changes
+from crs_tools.formats import xml_namespaces
 import test_object_lifecycle as fixture
 from test_partial_structure_preparation import packet_objects,source_docs
 from test_repository_cache import snapshot
@@ -191,7 +197,7 @@ class AddressedCollectionTests(unittest.TestCase):
         self.assertIn(stream,packet_objects(result)[root][2]);self.assertFalse(result['review']['complete_cf_required'])
 
     def test_replacement_cannot_retarget_an_unsubmitted_homepage(self):
-        import packet_builder
+        from crs_tools.changes import packet_builder
         self.common_form_replacement(submit_homepage=False)
         with mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('Dangling source reference reached packet assembly')):
             with self.assertRaisesRegex(ValueError,'references deleted metadata'):self.life.prepare()
@@ -331,7 +337,7 @@ class AddressedCollectionTests(unittest.TestCase):
                 entries,_=cf_records.record_fingerprints(candidate);target=candidate.with_name('bad-groups.cf')
                 cf_records.replace_records(candidate,target,{life.oid:corrupted},expected_source=entries);target.replace(candidate)
             return report
-        import packet_builder
+        from crs_tools.changes import packet_builder
         with mock.patch.object(ibcmd_backend.Compiler,'execute',omit),\
              mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('Invalid collections reached packet assembly')):
             with self.assertRaisesRegex(ValueError,'omitted a source stored collection slot'):life.prepare()

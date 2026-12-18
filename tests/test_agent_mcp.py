@@ -17,8 +17,8 @@ from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
-import agent_cli
-import agent_mcp as mcp
+from crs_tools.agent import cli as agent_cli
+from crs_tools.agent import mcp
 
 
 CRS_NS = 'http://v8.1c.ru/8.2/crs'
@@ -457,7 +457,7 @@ class MCPTests(unittest.TestCase):
 
     def test_workspace_sync_is_read_only_over_tcp(self):
         from test_label_write import history_response
-        from xml_git import Git
+        from crs_tools.workspace.git_repository import Git
         depot = str(uuid.uuid4())
         root = history_response([42], {})
         next(root.iter('{'+CRS_NS+'}versionID')).set('value', VERSION)
@@ -676,8 +676,8 @@ class MCPTests(unittest.TestCase):
         from test_label_write import history_response
         from test_repository_cache import CHILD, ROOT as root_id, OLD, NEW, OTHER, docs, snapshot, snapshot_descriptor
         from test_repository_objects import Fixture, element
-        from repository_objects import FIELDS
-        import native_metadata as native
+        from crs_tools.repository.repository_objects import FIELDS
+        from crs_tools.formats import native_metadata as native
 
         q = '{' + CRS_NS + '}'
         base = Fixture('success')
@@ -1298,9 +1298,9 @@ class MCPTests(unittest.TestCase):
         from test_module_commit import ModuleCommitTests
         from test_repository_cache import CHILD, OLD, NEW, snapshot
         from test_repository_objects import Fixture
-        import metadata_identifiers
-        import module_commit
-        from native_metadata import atom
+        from crs_tools.metadata import metadata_identifiers
+        from crs_tools.changes import module_commit
+        from crs_tools.formats.native_metadata import atom
 
         model = ModuleCommitTests()
         model.setUp()
@@ -1357,9 +1357,9 @@ class MCPTests(unittest.TestCase):
         from test_module_commit import native_module
         from test_repository_cache import CHILD, ROOT as root_id, OLD, NEW, OTHER, docs, snapshot, snapshot_descriptor
         from test_repository_objects import Fixture, element
-        from repository_objects import FIELDS
-        from commit_artifacts import artifact
-        import native_metadata as native
+        from crs_tools.repository.repository_objects import FIELDS
+        from crs_tools.changes.commit_artifacts import artifact
+        from crs_tools.formats import native_metadata as native
 
         q = '{' + CRS_NS + '}'
         stream = CHILD + '.0'
@@ -1452,8 +1452,8 @@ class MCPTests(unittest.TestCase):
     def test_export_historical_cf_checks_version_root_and_destination(self):
         from test_label_write import history_response
         from test_repository_cache import ROOT as root_id, CHILD, OLD, docs, joined_snapshots, snapshot
-        import cf_records
-        from resource_limits import file_digest
+        from crs_tools.formats import cf_records
+        from crs_tools.runtime.resource_limits import file_digest
 
         stream = CHILD + '.0'
         archive = joined_snapshots([

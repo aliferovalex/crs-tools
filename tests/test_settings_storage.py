@@ -7,8 +7,8 @@ from xml.etree import ElementTree as E
 import test_object_resources as fixtures
 import test_owned_templates
 from test_partial_structure_preparation import packet_objects
-import native_metadata as native
-import xml_namespaces
+from crs_tools.formats import native_metadata as native
+from crs_tools.formats import xml_namespaces
 
 
 Q = '{' + xml_namespaces.MD + '}'

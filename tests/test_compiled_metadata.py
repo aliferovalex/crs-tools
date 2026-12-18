@@ -1,4 +1,5 @@
 """External compiler metadata checks without native XML property writers."""
+import base64
 import copy
 import types
 import unittest
@@ -7,14 +8,14 @@ from unittest import mock
 
 import sys
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
-import compiled_metadata as compiled
-import native_metadata as s
+from crs_tools.changes import compiled_metadata as compiled
+from crs_tools.formats import native_metadata as s
 import json
 from pathlib import Path
-import metadata_identifiers
-import native_form_profiles
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.metadata.forms import native_form_profiles
 
 OID = '11111111-1111-4111-8111-111111111111'
 PARENT = '22222222-2222-4222-8222-222222222222'
@@ -30,7 +31,7 @@ def xml(value='AutoFill', extra=''):
 
 class ContractTests(unittest.TestCase):
     def test_extension_and_configuration_project_the_same_paths(self):
-        import extension_identity_projection
+        from crs_tools.changes import extension_identity_projection
         from test_repository_cache import docs
 
         root, owner, child = FEATURE, PARENT, OID
@@ -156,8 +157,8 @@ class ContractTests(unittest.TestCase):
         owner=s.Parser(fixture['Catalog']['before']).documents()[0]
         raw=native_form_profiles.owner_profiles()['Catalog']['external_template'].encode()
         xml='<Form xmlns="'+compiled.FORM[1:-1]+'"><Attributes/></Form>'
-        with mock.patch.object(compiled.serialization_context,'decode',return_value=b'verified storage'),mock.patch.object(compiled.metadata_references,'resolve',return_value={}) as resolve:
-            request=dict(storage='encoded storage')
+        with mock.patch.object(compiled.metadata_references,'resolve',return_value={}) as resolve:
+            request=dict(storage=base64.b64encode(b'verified storage').decode('ascii'))
             compiled.validate_form_interface(xml,owner,'Catalog',raw,request)
             resolve.assert_called_once_with(xml,request,b'verified storage')
 
@@ -262,7 +263,7 @@ class ContractTests(unittest.TestCase):
             compiled.validate_form_paths(form.replace('Object.Field0', 'Object.Removed'), body, 'Document')
 
     def test_main_local_columns_are_bound_to_the_declared_attribute_and_table(self):
-        import native_form_reader
+        from crs_tools.metadata.forms import native_form_reader
         from test_form_reference_types import local_column_form
 
         original='<Form xmlns="'+compiled.FORM[1:-1]+'" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema">\n\t<Attributes/>\n</Form>'
@@ -289,7 +290,7 @@ class ContractTests(unittest.TestCase):
                     compiled.validate_form_paths(xml,None,'Document')
 
     def test_self_reference_paths_require_native_standard_fields_and_a_known_end(self):
-        from native_form_reader import ObjectPaths
+        from crs_tools.metadata.forms.native_form_reader import ObjectPaths
 
         paths=ObjectPaths({'Object.Ref':None,'Object.Parent':None,'Object.Description':None})
         paths.self_references.add('Object.Ref')

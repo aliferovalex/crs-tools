@@ -6,19 +6,19 @@ import unittest
 from unittest import mock
 from uuid import uuid4
 
-import command_name_projection
-import form_layout_properties
-import cf_records
-import native_form_reader
-import native_metadata as native
-import partial_preparation
-import repository_cache
+from crs_tools.changes import command_name_projection
+from crs_tools.changes import form_layout_properties
+from crs_tools.formats import cf_records
+from crs_tools.metadata.forms import native_form_reader
+from crs_tools.formats import native_metadata as native
+from crs_tools.build import partial_preparation
+from crs_tools.cache import repository_cache
 import test_configuration_commit as complete
 from test_partial_structure_preparation import packet_objects
 import test_partial_rename as partial
 import test_stored_interface_selector_renames as shared
-import xml_metadata_references
-import xml_namespaces
+from crs_tools.changes import xml_metadata_references
+from crs_tools.formats import xml_namespaces
 
 
 FIXTURE=Path(__file__).with_name('fixtures')/'native_managed_button_commands.txt'
@@ -57,7 +57,7 @@ def form_buttons(raw):
 
 class FormButtonProofTests(unittest.TestCase):
     def test_type_id_alone_cannot_validate_field_access(self):
-        import native_input_context
+        from crs_tools.changes import native_input_context
         from test_form_reference_types import form
 
         alias='cfg:CatalogRef.Items'
@@ -139,7 +139,8 @@ class FormButtonCommandRenameTests(unittest.TestCase):
         return expected
 
     def test_complete_reconciles_created_and_edited_button_owners(self):
-        import metadata_references,native_references
+        from crs_tools.changes import metadata_references
+        from crs_tools.changes import native_references
 
         model=complete.CompleteStandaloneTests()
         model.setUp()
@@ -211,7 +212,8 @@ class FormButtonCommandRenameTests(unittest.TestCase):
             model.materialize(sorted(selected))
 
     def test_addressed_buttons_use_native_owners_without_exporting_their_declarations(self):
-        import native_owner_paths,native_references
+        from crs_tools.changes import native_owner_paths
+        from crs_tools.changes import native_references
 
         model=partial.PartialRenameTests()
         model.setUp()
@@ -264,7 +266,10 @@ class FormButtonCommandRenameTests(unittest.TestCase):
         self.assertEqual(typed[oid][1:],control[oid][1:])
 
     def test_native_form_type_survives_without_xml_and_downgrades_to_button(self):
-        import copy,compiled_graph,metadata_context,native_input_context
+        import copy
+        from crs_tools.metadata import compiled_graph
+        from crs_tools.repository import metadata_context
+        from crs_tools.changes import native_input_context
         from test_partial_structure_preparation import context
 
         model=partial.PartialRenameTests()
@@ -403,7 +408,8 @@ class FormButtonCommandRenameTests(unittest.TestCase):
                 self.assertEqual(native.metadata_relations(packet[oid][0][0][14]),dict.fromkeys(owners.keys()|{root},1))
 
     def test_stored_selectors_match_readable_build_and_require_current_owners(self):
-        import copy,metadata_context
+        import copy
+        from crs_tools.repository import metadata_context
         import test_managed_form_interface_renames as panels
         from test_partial_structure_preparation import context
 
@@ -481,7 +487,8 @@ class FormButtonCommandRenameTests(unittest.TestCase):
             self.assert_commands(packet[oid][2][oid+'.0'],sources)
 
     def test_native_command_features_share_owner_across_button_and_panel(self):
-        import metadata_context,native_resource_references
+        from crs_tools.repository import metadata_context
+        from crs_tools.metadata import native_resource_references
 
         model=partial.PartialRenameTests()
         model.setUp()

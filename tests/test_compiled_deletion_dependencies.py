@@ -11,12 +11,12 @@ from unittest import mock
 import zlib
 
 from test_plan_predefined_references import plan_stage
-import compiled_dependencies
-import compiled_graph
-import external_dependencies as dependencies
-import cf_records
-import metadata_context
-import native_metadata as s
+from crs_tools.changes import compiled_dependencies
+from crs_tools.metadata import compiled_graph
+from crs_tools.changes import external_dependencies as dependencies
+from crs_tools.formats import cf_records
+from crs_tools.repository import metadata_context
+from crs_tools.formats import native_metadata as s
 
 
 class CompiledDeletionDependenciesTests(unittest.TestCase):
@@ -99,7 +99,7 @@ class CompiledDeletionDependenciesTests(unittest.TestCase):
             dependencies.validate(request,objects,{case['id']},{case['id']},{})
 
     def test_file_version_validates_each_watcher_before_reading_the_next(self):
-        from native_storage_file import write
+        from crs_tools.formats.native_storage_file import write
 
         _,source,_,_,objects=self.setup_case()
         first=self.fixture['form_id']
@@ -141,7 +141,7 @@ class CompiledDeletionDependenciesTests(unittest.TestCase):
             request=dict(_source_types=index,storage_file=str(path),platform='8.5.1.1529')
             with mock.patch.object(dependencies.external_data,'iter_native',side_effect=track_read), \
                  mock.patch.object(dependencies,'stream_references',side_effect=track_examination), \
-                 mock.patch.object(dependencies.native_streams,'style_reference_owners',wraps=dependencies.native_streams.style_reference_owners) as styles:
+                 mock.patch.object(dependencies.native_asset_owners,'style_reference_owners',wraps=dependencies.native_asset_owners.style_reference_owners) as styles:
                 dependencies.validate_streams(request,objects,watchers,set(),{})
                 styles.assert_called_once()
             absent='88888888-8888-4888-8888-888888888888'

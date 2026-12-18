@@ -9,12 +9,12 @@ import test_configuration_commit as complete
 import test_partial_rename as partial
 import test_stored_interface_selector_renames as selectors
 from test_partial_structure_preparation import packet_objects
-import command_name_projection
-import native_metadata as native
-import native_resource_references
-import repository_cache
-import xml_metadata_references
-import xml_namespaces
+from crs_tools.changes import command_name_projection
+from crs_tools.formats import native_metadata as native
+from crs_tools.metadata import native_resource_references
+from crs_tools.cache import repository_cache
+from crs_tools.changes import xml_metadata_references
+from crs_tools.formats import xml_namespaces
 
 
 PANEL='NavigationPanel'

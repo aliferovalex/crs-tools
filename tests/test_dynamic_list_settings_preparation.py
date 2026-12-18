@@ -13,11 +13,11 @@ from test_partial_structure_preparation import packet_objects
 from test_settings_storage import Q, set_property
 from test_web_services import register
 from test_ws_reference import write
-import native_configuration_reader as reader
-import native_metadata as native
-import ibcmd_backend
-import repository_cache
-import xml_namespaces
+from crs_tools.metadata import native_configuration_reader as reader
+from crs_tools.formats import native_metadata as native
+from crs_tools.build import ibcmd_backend
+from crs_tools.cache import repository_cache
+from crs_tools.formats import xml_namespaces
 
 
 PROPERTY = 'DynamicListsUserSettingsStorage'

@@ -1,4 +1,5 @@
 build
+!/src/crs_tools/build/
 out
 oscript_modules
 *.ospx

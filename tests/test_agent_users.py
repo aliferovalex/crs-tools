@@ -10,14 +10,14 @@ from unittest import mock
 from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT/'src'), str(ROOT/'src'/'Сериализация')]
+sys.path.insert(0, str(ROOT / 'src'))
 
-import agent_cli as cli
-import agent_users as users
-from repository_user_rpc import FIND_USER, current_user, find_user
+from crs_tools.agent import cli
+from crs_tools.agent import users
+from crs_tools.repository.repository_user_rpc import FIND_USER, current_user, find_user
 from test_version_labels import OSCRIPT
-from file_exchange import NS
-from repository_connection import DEPOT_INFO, password_digest
+from crs_tools.repository.file_exchange import NS
+from crs_tools.repository.repository_connection import DEPOT_INFO, password_digest
 
 
 Q = '{'+NS+'}'
@@ -174,7 +174,7 @@ class AgentUsersTests(unittest.TestCase):
         self.password = 'Пароль ! $ < > «test»'
         environment = mock.patch.dict(os.environ, CRS_USER_ADMIN='synthetic admin password',
                                       CRS_USER_NEW=self.password)
-        transport = mock.patch('repository_connection.receive_rpc', side_effect=self.server.receive)
+        transport = mock.patch('crs_tools.repository.repository_connection.receive_rpc', side_effect=self.server.receive)
         child = mock.patch.object(subprocess, 'run', side_effect=AssertionError('No OneScript subprocess'))
         for patch in (environment, transport, child):
             patch.start()

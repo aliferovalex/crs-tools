@@ -2,10 +2,10 @@
 import base64,copy,json,sys,unittest
 from pathlib import Path
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import configuration_export as export
-import metadata_context
-import native_metadata as s
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.exports import configuration_export as export
+from crs_tools.repository import metadata_context
+from crs_tools.formats import native_metadata as s
 class ExportPositionTests(unittest.TestCase):
  def test_positions_follow_owner_xml_per_class_not_file_sort(self):
   root=E.fromstring('<Configuration xmlns="'+export.Q[1:-1]+'"><ChildObjects><Language>Russian</Language><Catalog>B</Catalog><Document>A</Document><Catalog>A</Catalog></ChildObjects></Configuration>')

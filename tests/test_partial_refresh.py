@@ -2,10 +2,16 @@
 import copy,re,shutil,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import test_partial_receipts as fixture
-import cf_records, ibcmd_backend,partial_baseline as partial,partial_refresh as refresh,partial_receipts as receipts
-import repository_baseline as baseline,repository_cache
+from crs_tools.formats import cf_records
+from crs_tools.ibcmd import Driver
+from crs_tools.exports import partial_baseline as partial
+from crs_tools.changes import partial_refresh as refresh
+from crs_tools.workspace import partial_receipts as receipts
+from crs_tools.workspace import baseline_publication
+from crs_tools.workspace import repository_baseline as baseline
+from crs_tools.cache import repository_cache
 
 
 class PartialRefreshTests(unittest.TestCase):
@@ -41,14 +47,14 @@ class PartialRefreshTests(unittest.TestCase):
         # A compiler may change formatting even for a native-unchanged module;
         # refresh must retain the verified prior representation in that case.
         module=next(target.rglob('*.bsl'));module.write_bytes(b'// exporter normalized unchanged module\n')
-        dump=target/'ConfigDumpInfo.xml';dump.write_bytes(receipts.dump_info(dump.read_bytes(),self.received_state))
+        dump=target/'ConfigDumpInfo.xml';dump.write_bytes(partial.dump_info(dump.read_bytes(),self.received_state))
         report=copy.deepcopy(self.source.report);report.update(input=str(args[2]),output_dir=str(target))
         if self.mode=='bad-report':report['export']['storage']['logical_entries']+=1
         return report
 
     def promote(self):
         with mock.patch.object(repository_cache.Cache,'load',side_effect=AssertionError('Full image decoded')),\
-             mock.patch.object(ibcmd_backend.Compiler,'execute',autospec=True,side_effect=self.execute):
+             mock.patch.object(Driver,'execute',autospec=True,side_effect=self.execute):
             return baseline.run(self.case.advance)
 
     def test_clean_incoming_file_updates_without_changing_later_submitted_owner_edits(self):
@@ -120,10 +126,10 @@ class PartialRefreshTests(unittest.TestCase):
         self.promote();self.assertEqual((self.working/'Configuration.xml').read_bytes(),b'edit after completed refresh')
 
     def test_late_edit_during_publication_is_not_replaced_on_recovery(self):
-        self.received();publish=baseline.publish
+        self.received();publish=baseline_publication.publish
         def racing(*args):
             result=publish(*args);(self.working/'Configuration.xml').write_bytes(b'late local edit');return result
-        with mock.patch.object(baseline,'publish',side_effect=racing):
+        with mock.patch.object(baseline_publication, 'publish',side_effect=racing):
             with self.assertRaises(refresh.WorkspaceConflict):self.promote()
         with self.assertRaises(refresh.WorkspaceConflict):self.promote()
         self.assertEqual((self.working/'Configuration.xml').read_bytes(),b'late local edit');self.assertEqual(self.exports,1)

@@ -1,6 +1,6 @@
 from unittest import TestCase
 
-from client_preparation import perform
+from crs_tools.direct.client_preparation import perform
 
 
 class ClientPreparationTests(TestCase):

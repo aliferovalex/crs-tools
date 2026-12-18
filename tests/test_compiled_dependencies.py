@@ -2,11 +2,11 @@
 import sys,unittest,json,zlib,base64,types
 from pathlib import Path
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import compiled_graph as graph
-import compiled_dependencies as deps
-import native_metadata as s
-import native_object_reader
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata import compiled_graph as graph
+from crs_tools.changes import compiled_dependencies as deps
+from crs_tools.formats import native_metadata as s
+from crs_tools.metadata import native_object_reader
 
 Q='{http://v8.1c.ru/8.3/MDClasses}'
 ROOT='11111111-1111-4111-8111-111111111111'

@@ -6,9 +6,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/Сериализация"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
-import root_append
+from crs_tools.changes import root_append
 
 
 OLD = "99191419-8056-451c-81da-93410acb4324"
@@ -88,9 +88,9 @@ class RootAppendTests(unittest.TestCase):
                 "DataProcessor": dict(before=[OLD], after=[OLD, NEW]), "Catalog": dict(before=[], after=[NEW])}))
 
     def test_packed_token_root_requires_full_context_before_rebuilding_descriptors(self):
-        import metadata_identifiers
-        import native_metadata as native
-        from object_bootstrap import ContextRequired
+        from crs_tools.metadata import metadata_identifiers
+        from crs_tools.formats import native_metadata as native
+        from crs_tools.changes.bootstrap_context import ContextRequired
         from test_repository_cache import snapshot
 
         token = base64.b64encode(bytes(range(20))).decode()

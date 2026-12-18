@@ -3,10 +3,24 @@ import base64,copy,json,os,re,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree as ET
-sys.path.insert(0,str(next((Path(__file__).resolve().parents[1]/'src').glob('*/partial_structure_preparation.py')).parent))
-import commit_artifacts,external_data,cf_records, ibcmd_backend,metadata_context,native_metadata as native
-import partial_preparation,partial_baseline,partial_receipts,repository_baseline,repository_cache
-import configuration_commit,configuration_export,packet_builder,xml_compare,xml_namespaces
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import commit_artifacts
+from crs_tools.formats.native_metadata import splice
+from crs_tools.repository import external_data
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.ibcmd import Driver
+from crs_tools.repository import metadata_context
+from crs_tools.formats import native_metadata as native
+from crs_tools.build import partial_preparation
+from crs_tools.workspace import partial_workspace
+from crs_tools.exports import partial_baseline
+from crs_tools.workspace import partial_receipts, repository_baseline
+from crs_tools.cache import repository_cache
+from crs_tools.exports import configuration_export
+from crs_tools.changes import packet_builder
+from crs_tools.changes import xml_compare
+from crs_tools.formats import xml_namespaces
 from test_repository_cache import context,snapshot
 import test_partial_structure_compilation as fixture
 
@@ -30,8 +44,8 @@ def source_docs(docs):
 
 
 def set_default_roles(root_path, names, *, create=()):
-    import metadata_structure
-    import xml_qnames
+    from crs_tools.metadata import metadata_structure
+    from crs_tools.formats import xml_qnames
 
     q=configuration_export.Q
     source=root_path.read_text(encoding='utf-8-sig')
@@ -62,7 +76,7 @@ def set_default_roles(root_path, names, *, create=()):
 
 
 def add_information_register(root_path, *, recorder=False):
-    import metadata_structure
+    from crs_tools.metadata import metadata_structure
 
     q=configuration_export.Q
     saved=Path(__file__).with_name('fixtures')/'native_register_collections_851.json'
@@ -93,7 +107,9 @@ def add_information_register(root_path, *, recorder=False):
 
 
 def add_calculation_register(root_path, *, search='Use'):
-    import compiled_graph,metadata_structure,native_object_profiles
+    from crs_tools.metadata import compiled_graph
+    from crs_tools.metadata import metadata_structure
+    from crs_tools.metadata import native_object_profiles
 
     q=configuration_export.Q;xr=compiled_graph.XR
     source=root_path.read_text(encoding='utf-8-sig')
@@ -152,8 +168,8 @@ def add_calculation_register(root_path, *, search='Use'):
 
 
 def document_movement_form(root_path, document_path, add_form):
-    import compiled_graph
-    import xml_qnames
+    from crs_tools.metadata import compiled_graph
+    from crs_tools.formats import xml_qnames
     from test_form_reference_types import local_column_form,platform_form
 
     register_id,name,_=add_information_register(root_path,recorder=True)
@@ -392,7 +408,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         return scalar,references['Document'],references['ExchangePlan']
 
     def test_native_declaration_type_add_retarget_and_remove(self):
-        import compiled_graph,native_input_context
+        from crs_tools.metadata import compiled_graph
+        from crs_tools.changes import native_input_context
 
         owner=self.case.ids['Catalog']
         root=self.case.ids['Configuration']
@@ -462,13 +479,19 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertEqual(packet_objects(dto)[owner][1:],packet_objects(addressed)[owner][1:])
 
     def test_new_catalog_uses_shared_allocation_graph_and_exact_native_streams(self):
-        oid,_=self.fixture.clone('Catalog','NewStoredCatalog');dto,compiled=self.prepare();self.assertEqual(dto['new_ids'],[oid])
+        oid,_=self.fixture.clone('Catalog','NewStoredCatalog')
+        compiled=self.fixture.compile()
+        with mock.patch.object(commit_artifacts,'read_document',wraps=commit_artifacts.read_document) as documents:
+            dto=partial_preparation.prepare(self.request(compiled))
+        review=Path(compiled['review_file']).resolve()
+        self.assertEqual(sum(call.args[0]==review for call in documents.call_args_list),1)
+        self.assertEqual(dto['new_ids'],[oid])
         sent=self.verify_packet(dto,compiled);self.assertIn(oid,dict(metadata_context.children(sent[self.case.ids['Configuration']][0][0])))
         self.assertTrue(dto['review']['packet_ready']);self.assertFalse(dto['review']['committed'])
 
     def test_addressed_and_partial_recalculation_lifecycle_with_dimension_and_module(self):
-        import metadata_structure
-        import repository_metadata
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.repository import repository_metadata
 
         q = configuration_export.Q
         register, _, relative = add_calculation_register(self.fixture.root)
@@ -625,7 +648,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_partial_and_addressed_packets_change_configuration_default_roles(self):
-        import native_configuration_reader
+        from crs_tools.metadata import native_configuration_reader
 
         root=self.case.ids['Configuration']
         config=self.case.working/'Configuration.xml'
@@ -667,10 +690,10 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertEqual(native_configuration_reader.default_roles(docs,root,self.case.data['platform']),(replacement,))
 
     def test_native_root_replaces_assigned_roles_and_preserves_opaque_neighbor(self):
-        import native_collections
-        import native_configuration_reader
-        import partial_incoming
-        import root_registration_edits
+        from crs_tools.metadata import native_collections
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.changes import partial_incoming
+        from crs_tools.changes import root_registration_edits
 
         root=self.case.ids['Configuration']
         config=self.case.working/'Configuration.xml'
@@ -747,16 +770,16 @@ class PartialStoredPreparationTests(unittest.TestCase):
                              for cls,row in compiled['root_collection_proof'].items()}
             self.assertEqual(incoming_proof,dict(native_root_collections=expected_groups,
                 native_root_default_roles=dict(before=before,after=after)))
-            dangling=native_collections.splice(target,new_text,[
+            dangling=splice(target,new_text,[
                 native_collections.scalar_edit(scalar,prior_scalar,old_text),
                 (final_group.start,final_group.end,old_text[prior_group.start:prior_group.end]),
             ])
             with self.assertRaisesRegex(ValueError,'DefaultRoles includes an unregistered role'):
                 partial_incoming.verify_root_body(self.case.coverage,incoming,source_body,dangling)
-            bad_scalar=native_collections.splice(target,new_text,[(scalar.start,scalar.end,before[0])])
+            bad_scalar=splice(target,new_text,[(scalar.start,scalar.end,before[0])])
             with self.assertRaisesRegex(ValueError,'default role scalar differs'):
                 validate(bad_scalar)
-            swapped=native_collections.splice(target,new_text,[
+            swapped=splice(target,new_text,[
                 (final[1].start,final[1].end,new_text[final[2].start:final[2].end]),
                 (final[2].start,final[2].end,new_text[final[1].start:final[1].end]),
             ])
@@ -784,8 +807,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertEqual(new_text[scalar.start:scalar.end],body[retained_scalar.start:retained_scalar.end])
 
     def test_explicit_native_default_roles_prepare_reorder_and_clear(self):
-        import native_configuration_reader
-        import root_registration_edits
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.changes import root_registration_edits
 
         root=self.case.ids['Configuration']
         config=self.case.working/'Configuration.xml'
@@ -844,8 +867,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_explicit_native_default_roles_can_assign_new_role_and_remove_old_role(self):
-        import native_configuration_reader
-        import root_registration_edits
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.changes import root_registration_edits
 
         root=self.case.ids['Configuration']
         config=self.case.working/'Configuration.xml'
@@ -887,8 +910,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_native_root_text_properties_and_packet_version(self):
-        import native_configuration_reader
-        import root_registration_edits
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.changes import root_registration_edits
 
         root=self.case.ids['Configuration']
         language=self.case.ids['Language']
@@ -954,7 +977,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         prepare(cleared)
 
     def test_whole_configuration_xml_keeps_the_native_prefix_in_partial_and_addressed_packets(self):
-        import root_prefix_projection
+        from crs_tools.exports import root_prefix_projection
         from test_settings_storage import set_property
 
         root=self.case.ids['Configuration']
@@ -977,10 +1000,10 @@ class PartialStoredPreparationTests(unittest.TestCase):
                 self.advance(dto,compiled)
 
     def test_explicit_native_default_language_combines_assignments_and_registrations(self):
-        import native_collections
-        import native_configuration_reader
-        import partial_incoming
-        import root_registration_edits
+        from crs_tools.metadata import native_collections
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.changes import partial_incoming
+        from crs_tools.changes import root_registration_edits
 
         root=self.case.ids['Configuration']
         original_language=self.case.ids['Language']
@@ -1069,9 +1092,9 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_incoming_opaque_root_verifies_default_roles_and_receipt(self):
-        import native_collections
-        import native_configuration_reader
-        import partial_incoming
+        from crs_tools.metadata import native_collections
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.changes import partial_incoming
 
         root=self.case.ids['Configuration']
         config=self.case.working/'Configuration.xml'
@@ -1103,7 +1126,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         _,scalar,group=native_configuration_reader.default_role_fields(
             native.Parser(text).documents(),root,state['platform'])
         unknown=self.case.ids['Catalog']
-        foreign=native_collections.splice(target,text,[(scalar.start,scalar.end,unknown),
+        foreign=splice(target,text,[(scalar.start,scalar.end,unknown),
             (group.start,group.end,text[group.start:group.end].replace(role_ids[1],unknown))])
         with self.assertRaisesRegex(ValueError,'DefaultRoles includes an unregistered role'):
             partial_incoming.verify_root_body(reference,received,original,foreign)
@@ -1111,9 +1134,9 @@ class PartialStoredPreparationTests(unittest.TestCase):
             partial_incoming.verify_root_body(reference,received,original,target.replace(b'{',b'{ ',1))
 
     def check_partial_form_constants_set(self, *, opaque_root=False):
-        import metadata_identifiers
-        import native_configuration_reader
-        import compiled_graph
+        from crs_tools.metadata import metadata_identifiers
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.metadata import compiled_graph
         from test_form_reference_types import constants_set_form
 
         form_id=self.case.ids['CommonForm']
@@ -1158,8 +1181,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.check_partial_form_constants_set(opaque_root=True)
 
     def test_frozen_form_rebinds_non_main_constants_data_path_and_use_always(self):
-        import native_form_reader
-        import partial_form_files
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.changes import partial_form_files
         from test_form_reference_types import constants_set_form
 
         name='ReplacementFormConstant'
@@ -1208,8 +1231,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_rebinding_uses_working_module_with_a_frozen_form_layout(self):
-        import native_form_reader
-        import partial_form_files
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.changes import partial_form_files
         from test_form_reference_types import constants_set_form
 
         name='ReplacementFormConstant'
@@ -1254,7 +1277,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
                 previous=replacement
 
     def test_sparse_form_module_can_join_an_unrelated_stored_creation(self):
-        import native_form_reader
+        from crs_tools.metadata.forms import native_form_reader
 
         form=self.case.ids['CommonForm']
         definition=self.case.materialize('CommonForm')
@@ -1296,7 +1319,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertFalse(module.exists() or definition.exists() or self.fixture.compile(True)['has_changes'])
 
     def test_first_native_module_uses_a_frozen_catalog_and_preserves_its_files(self):
-        from export_coverage import _module
+        from crs_tools.exports.export_coverage import _module
 
         owner=self.case.ids['Catalog']
         definition=self.case.materialize('Catalog')
@@ -1377,9 +1400,9 @@ class PartialStoredPreparationTests(unittest.TestCase):
                 self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_partial_form_dynamic_list_and_any_reference_with_an_opaque_root(self):
-        import metadata_identifiers
-        import metadata_type_sets as types
-        import native_configuration_reader
+        from crs_tools.metadata import metadata_identifiers
+        from crs_tools.metadata import metadata_type_sets as types
+        from crs_tools.metadata import native_configuration_reader
         from test_form_reference_types import independent_main_form,platform_form,settings_composer_form
 
         root=self.case.ids['Configuration']
@@ -1396,7 +1419,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
                (independent_main_form(original,'xs:string'),None),
                (settings_composer_form(original),None),
                (platform_form(original,types.ANY_IB_REF).replace(types.ANY_IB_REF,'cfg:AnyRef'),general),(original,None))
-        with self.hide_from_export({root}), mock.patch('native_form_reader.object_paths',
+        with self.hide_from_export({root}), mock.patch('crs_tools.metadata.forms.native_form_reader.object_paths',
                 side_effect=AssertionError('An independent form must not inspect owner fields')):
             for target,dependency in plans:
                 xml.write_text(target,encoding='utf-8')
@@ -1418,8 +1441,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
 
     def assert_dynamic_list_rebinding(self,*,hide_declaration=False):
         from contextlib import nullcontext
-        import metadata_type_sets
-        import native_form_reader
+        from crs_tools.metadata import metadata_type_sets
+        from crs_tools.metadata.forms import native_form_reader
         from test_form_reference_types import platform_form
 
         name='DynamicListReplacementTarget'
@@ -1498,9 +1521,9 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertEqual(native.metadata_relations(sent[form_id][0][0][14]),{doc_id:1})
 
     def test_frozen_document_and_form_rebind_a_same_named_movement_register_replacement(self):
-        import form_register_records
-        import metadata_type_references
-        import native_form_reader
+        from crs_tools.metadata.forms import form_register_records
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata.forms import native_form_reader
 
         self.case.ids['Document']=next(oid for oid,row in self.case.coverage['objects'].items()
                                        if row['definition'] and row['definition']['kind']=='Document')
@@ -1549,7 +1572,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_partial_document_form_reconciles_a_reference_crossing(self):
-        import compiled_metadata
+        from crs_tools.changes import form_reference_paths
 
         self.case.ids['Document']=next(oid for oid,row in self.case.coverage['objects'].items()
                                        if row['definition'] and row['definition']['kind']=='Document')
@@ -1594,8 +1617,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         for target in (field_path,binding+'.Code','PlatformValue.InlineA.Code','PlatformValue.InlineA'):
             common_path.write_text(xml.replace(field_path,target),encoding='utf-8')
             addressed=self.prepare_addressed(common,[common_path],set())
-            verify=compiled_metadata.verify_foreign_paths
-            with mock.patch.object(compiled_metadata,'verify_foreign_paths',wraps=verify) as checked:
+            verify=form_reference_paths.verify_foreign_paths
+            with mock.patch.object(form_reference_paths,'verify_foreign_paths',wraps=verify) as checked:
                 dto,compiled=self.prepare()
             sent=self.verify_packet(dto,compiled)
             expected={root:1,owner:1}
@@ -1646,8 +1669,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_frozen_form_rebinds_direct_indexed_and_aggregate_paths_after_replacing_column(self):
-        import native_form_reader
-        import metadata_type_references
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.changes import metadata_type_references
 
         self.case.ids['Document']=next(oid for oid,row in self.case.coverage['objects'].items()
                                        if row['definition'] and row['definition']['kind']=='Document')
@@ -1745,8 +1768,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_frozen_form_rebinds_column_used_only_by_use_always(self):
-        import native_form_reader
-        import metadata_type_references
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.changes import metadata_type_references
 
         self.case.ids['Document']=next(oid for oid,row in self.case.coverage['objects'].items()
                                        if row['definition'] and row['definition']['kind']=='Document')
@@ -1784,8 +1807,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_frozen_form_rebinds_table_used_only_by_additional_columns(self):
-        import native_form_reader
-        import partial_form_files
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.changes import partial_form_files
 
         self.case.ids['Document']=next(oid for oid,row in self.case.coverage['objects'].items()
                                        if row['definition'] and row['definition']['kind']=='Document')
@@ -1862,7 +1885,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         relative=path.relative_to(self.case.working)
         root=self.case.ids['Configuration']
         self.initialize_opaque_root('common-attribute-opaque-root',{root})
-        partial_baseline.materialize(dict(cache_directory=str(self.case.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),
                                           baseline_id=self.case.basis['baseline_id'],object_ids=[form]))
         (self.case.working/relative).write_text(original,encoding='utf-8')
         dto,compiled=self.prepare()
@@ -1871,8 +1894,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertEqual(native.metadata_relations(self.verify_packet(dto,compiled)[form][0][0][14]),{owner:1,attribute:1})
 
     def test_frozen_form_rebinds_a_same_named_common_attribute_replacement(self):
-        import metadata_type_references
-        import native_form_reader
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata.forms import native_form_reader
 
         self.case.ids['Document']=next(oid for oid,row in self.case.coverage['objects'].items()
                                        if row['definition'] and row['definition']['kind']=='Document')
@@ -1951,7 +1974,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         else:
             with self.hide_from_export({catalog,*hidden_ids}):self.initialize_sparse_copy()
         self.assertIsNone(self.case.coverage['objects'][catalog]['definition'])
-        partial_baseline.materialize(dict(cache_directory=str(self.case.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),
                                           baseline_id=self.case.basis['baseline_id'],object_ids=[attribute]))
         if not add_form:return owner,None,attribute,catalog
         document=self.case.materialize('Document')
@@ -2021,7 +2044,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             exported=compiler.work/'verified'
             compiler.export_configuration(compiled['compiled_cf'],exported,self.case.data['platform'],allow_partial=True)
             self.assertTrue(xml_compare.file_equal(relative,declaration.read_bytes(),(exported/relative).read_bytes()))
-        import partial_structure_preparation
+        from crs_tools.build import partial_structure_preparation
         forged=copy.deepcopy(compiled)
         forged['compilation_context'].pop('common_attribute_references')
         with self.assertRaisesRegex(ValueError,'compilation context changed'):
@@ -2093,7 +2116,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         return oid
 
     def prepare_addressed(self,owner,paths,native_only,*,preloaded=False,**options):
-        import object_commit,object_xml_changes
+        from crs_tools.build import object_commit
+        from crs_tools.exports import object_xml_changes
         working=self.case.work/('addressed-'+uuid.uuid4().hex)
         for path in paths:
             target=working/path.relative_to(self.case.working)
@@ -2234,11 +2258,11 @@ class PartialStoredPreparationTests(unittest.TestCase):
                 self.fixture.compile()
 
     def test_partial_grouped_reference_sets_use_native_groups_without_root_xml(self):
-        import metadata_identifiers
-        import metadata_type_references
-        import metadata_type_sets
-        import native_configuration_reader
-        import native_form_reader
+        from crs_tools.metadata import metadata_identifiers
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata import metadata_type_sets
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.metadata.forms import native_form_reader
         from test_form_reference_types import platform_form
 
         root=self.case.ids['Configuration']
@@ -2309,7 +2333,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertIn(form+'.0',sent[form][2])
 
     def test_catalog_append_preserves_root_owned_pos_in_represented_and_opaque_root(self):
-        import root_registration_edits
+        from crs_tools.changes import root_registration_edits
 
         root=self.case.ids['Configuration'];retained=self.case.ids['Catalog']
         objects=metadata_context.context_objects(self.case.data['context'])
@@ -2464,7 +2488,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.fixture.compile(True)
 
     def test_opaque_root_adds_interface_and_removes_home_page_in_one_packet(self):
-        import partial_resource_files
+        from crs_tools.changes import partial_resource_files
 
         root=self.case.ids['Configuration']
         page='Ext/HomePageWorkArea.xml';interface='Ext/MainSectionCommandInterface.xml'
@@ -2472,7 +2496,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         frozen=Path(self.case.basis['baseline_directory']);page_xml=(frozen/page).read_bytes()
         key=next(key for key,row in self.case.coverage['entries'].items() if row['outputs']==[page])
         version=self.case.coverage['entries'][key]['version'];source=self.case.image.copy()
-        partial_baseline.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
+        partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
                                          object_ids=[root]))
         work=self.case.working;notice=work/partial_resource_files.ROOT_RESOURCE_PLAN
         (work/page).unlink()
@@ -2534,8 +2558,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assert_home_page_uses_native_form_context(opaque_root=True)
 
     def assert_home_page_uses_native_form_context(self,*,opaque_root):
-        from native_resource_references import home_page_forms
-        from partial_home_page import PATH
+        from crs_tools.metadata.native_resource_references import home_page_forms
+        from crs_tools.changes.partial_home_page import PATH
 
         root=self.case.ids['Configuration'];form=self.case.ids['CommonForm']
         original_name=self.case.coverage['objects'][form]['definition']['name']
@@ -2588,8 +2612,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertEqual({key:self.case.image[key] for key in records},records)
 
     def test_form_and_the_home_page_referencing_it_can_be_removed_together(self):
-        from native_resource_references import home_page
-        from partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.metadata.native_resource_references import home_page
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
 
         root=self.case.ids['Configuration'];form=self.case.ids['CommonForm']
         path=self.fixture.root;name=self.case.coverage['objects'][form]['definition']['name']
@@ -2616,8 +2640,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
                          {root,form,form+'.0',key,'versions'})
 
     def test_represented_root_removes_home_page_and_module_with_current_snapshots(self):
-        from partial_resource_files import ROOT_RESOURCE_PLAN
-        from standalone_exchange import PATH as standalone
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes.standalone_exchange import PATH as standalone
 
         root=self.case.ids['Configuration'];work=self.case.working
         self.assertIsNotNone(self.case.coverage['objects'][root]['definition'])
@@ -2679,8 +2703,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertEqual({key for key,raw in source.items() if self.case.image.get(key)!=raw},{module_key,'versions'})
 
     def test_sparse_workspace_retires_root_resource_and_object_module_in_one_receipt(self):
-        from partial_resource_files import ROOT_RESOURCE_PLAN
-        from serialization_context import external_versions
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes.serialization_context import external_versions
 
         work = self.case.working
         root, owner = (self.case.ids[kind] for kind in ('Configuration', 'Catalog'))
@@ -2751,7 +2775,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertEqual({key for key, raw in source.items() if self.case.image.get(key)!=raw}, {root, home, stream, 'versions'})
 
     def test_redundant_module_removal_retires_control_when_the_owner_is_deleted(self):
-        from partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
 
         owner, owner_xml = self.fixture.clone('Catalog', 'DisposableModuleOwner')
         module = owner_xml.with_suffix('')/'Ext/ObjectModule.bsl'
@@ -2779,7 +2803,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_explicit_module_removal_retires_control_at_the_renamed_owner_path(self):
-        from partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
 
         before, after = 'ModuleOwnerBefore', 'ModuleOwnerAfter'
         owner, owner_xml = self.fixture.clone('Catalog', before)
@@ -2814,8 +2838,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_explicit_module_removal_reuses_native_owner_without_exported_xml(self):
-        from partial_resource_files import ROOT_RESOURCE_PLAN
-        from serialization_context import external_versions
+        from crs_tools.changes.partial_resource_files import ROOT_RESOURCE_PLAN
+        from crs_tools.changes.serialization_context import external_versions
 
         root, owner = (self.case.ids[kind] for kind in ('Configuration', 'Catalog'))
         owner_xml = self.case.materialize('Catalog')
@@ -2847,7 +2871,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_opaque_standalone_creates_without_a_sibling_module_and_updates(self):
-        import native_resource_references as refs
+        from crs_tools.metadata import native_resource_references as refs
 
         root=self.case.ids['Configuration'];catalog=self.case.ids['Catalog']
         document=next(oid for oid,row in self.case.coverage['objects'].items()
@@ -2887,7 +2911,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertFalse(any(row['outputs']==[module] for row in self.case.coverage['entries'].values()))
             self.assertFalse(self.fixture.compile(True)['has_changes'])
 
-            import metadata_identifiers,standalone_exchange
+            from crs_tools.metadata import metadata_identifiers
+            from crs_tools.changes import standalone_exchange
             defaults=('<DataExchangeSettings><ExchangePlanUUID/><ExchangeOnChangeData>true</ExchangeOnChangeData>'
                       '<ExchangePeriod>300</ExchangePeriod><TransactionCount>1000</TransactionCount>'
                       '<InactiveNodesCleanupTimeout>0</InactiveNodesCleanupTimeout></DataExchangeSettings>')
@@ -2911,7 +2936,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertEqual((Path(self.case.basis['baseline_directory'])/name).read_bytes(),new_xml)
             self.assertFalse(self.fixture.compile(True)['has_changes'])
 
-            import root_registration_edits as registrations
+            from crs_tools.changes import root_registration_edits as registrations
             second_name='CRSAPI_SecondStandaloneExchangePlan'
             second_plan,_=self.fixture.clone('ExchangePlan',second_name,register=False)
             _,source=self.case.cache.load_state()
@@ -2944,8 +2969,10 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_represented_root_standalone_settings_and_lifecycle(self):
-        import metadata_identifiers,partial_resource_files,standalone_exchange as exchange
-        from native_resource_references import standalone_layout
+        from crs_tools.metadata import metadata_identifiers
+        from crs_tools.changes import partial_resource_files
+        from crs_tools.changes import standalone_exchange as exchange
+        from crs_tools.metadata.native_resource_references import standalone_layout
 
         root=self.case.ids['Configuration']
         state,_=self.case.cache.load_state()
@@ -2955,7 +2982,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.case.basis=basis;self.case.working=work=Path(basis['working_directory'])
         self.case.coverage=partial_baseline.verify(Path(basis['manifest_file']).parent,basis,all_files=True)
         self.assertIsNotNone(self.case.coverage['objects'][root]['definition'])
-        partial_baseline.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=basis['baseline_id'],object_ids=[root]))
+        partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=basis['baseline_id'],object_ids=[root]))
         name=exchange.PATH;path=work/name;definition=work/'Configuration.xml'
         key,=(key for key,row in self.case.coverage['entries'].items() if row['outputs']==[name])
         self.assertNotIn('Ext/SessionModule.bsl',self.case.coverage['files'])
@@ -3030,7 +3057,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_deletion_cannot_drop_an_unrepresented_retained_reference(self):
-        from standalone_exchange import PATH as standalone
+        from crs_tools.changes.standalone_exchange import PATH as standalone
 
         key,=(key for key,row in self.case.coverage['entries'].items() if row['outputs']==[standalone])
         with self.hide_from_export({key}):self.initialize_sparse_copy()
@@ -3038,7 +3065,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         oid=self.case.ids['Catalog'];name=self.case.coverage['objects'][oid]['definition']['name'];path=self.fixture.root
         path.write_text(path.read_text(encoding='utf-8-sig').replace('<Catalog>'+name+'</Catalog>',''),encoding='utf-8')
         exchange=next(oid for oid,row in self.case.coverage['objects'].items() if row['definition'] and row['definition']['kind']=='ExchangePlan')
-        partial_baseline.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[exchange]))
+        partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[exchange]))
         declaration=self.case.coverage['objects'][exchange]['definition']['path'];content=self.case.working/(declaration[:-4]+'/Ext/Content.xml')
         content.write_text(re.sub(r'<Item>\s*<Metadata>Catalog\.'+re.escape(name)+r'</Metadata>.*?</Item>','',content.read_text(encoding='utf-8-sig'),flags=re.S),encoding='utf-8')
         with self.assertRaisesRegex(ValueError,'native content references deleted'):self.prepare()
@@ -3050,8 +3077,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assert_deletion_retains_unchanged_standalone(with_decoder=True)
 
     def assert_deletion_retains_unchanged_standalone(self,*,with_decoder):
-        import standalone_exchange as exchange
-        from native_resource_references import standalone_content
+        from crs_tools.changes import standalone_exchange as exchange
+        from crs_tools.metadata.native_resource_references import standalone_content
 
         referenced=self.case.ids['Catalog']
         catalog_name=self.case.coverage['objects'][referenced]['definition']['name']
@@ -3099,7 +3126,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertEqual((Path(self.case.basis['baseline_directory'])/exchange.PATH).read_bytes(),xml)
 
     def test_deletion_preserves_root_resources_when_declarations_and_outputs_are_omitted(self):
-        import metadata_structure
+        from crs_tools.metadata import metadata_structure
 
         removed,_=self.fixture.clone('Catalog','UnrelatedRootResourceCatalog')
         form=self.case.ids['CommonForm']
@@ -3155,7 +3182,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertEqual({key:self.case.coverage['entries'][key]['version'] for key in streams},versions)
 
     def test_edit_root_interface_with_inline_commands_of_unexported_owner(self):
-        import native_resource_references
+        from crs_tools.metadata import native_resource_references
 
         owner=self.case.ids['Catalog'];q=configuration_export.Q
         catalog=ET.fromstring(self.case.materialize('Catalog').read_bytes())[0]
@@ -3213,7 +3240,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
                 self.prepare()
 
     def test_add_root_interface_when_root_and_command_owner_xml_are_unavailable(self):
-        import native_resource_references
+        from crs_tools.metadata import native_resource_references
 
         root=self.case.ids['Configuration'];owner=self.case.ids['Catalog'];q=configuration_export.Q
         catalog=ET.fromstring(self.case.materialize('Catalog').read_bytes())[0]
@@ -3222,7 +3249,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         name=command.findtext(q+'Properties/'+q+'Name');command_id=command.get('uuid')
         self.initialize_opaque_root('opaque-root-command-interface',{root,owner})
         self.assertIsNone(self.case.coverage['objects'][owner]['definition'])
-        partial_baseline.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
+        partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
                                          object_ids=[root]))
         path='Ext/CommandInterface.xml'
         selector=f'Catalog.{owner_name}.Command.{name}'
@@ -3250,7 +3277,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertEqual(self.case.coverage['entries'][key]['outputs'],[path])
 
     def test_root_interface_resolves_standard_and_common_commands_from_native_owners(self):
-        import native_resource_references,partial_command_interfaces
+        from crs_tools.metadata import native_resource_references
+        from crs_tools.changes import partial_command_interfaces
 
         root=self.case.ids['Configuration'];catalog=self.case.ids['Catalog'];common=str(uuid.uuid4())
         form=self.case.ids['CommonForm']
@@ -3320,7 +3348,9 @@ class PartialStoredPreparationTests(unittest.TestCase):
                 self.prepare()
 
     def test_root_interface_resolves_nested_subsystems_roles_and_groups_without_xml(self):
-        import metadata_structure,native_resource_references,partial_command_interfaces
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.metadata import native_resource_references
+        from crs_tools.changes import partial_command_interfaces
 
         q=configuration_export.Q;root=self.case.ids['Configuration']
         parents=('NativeFirstSection','NativeSecondSection')
@@ -3411,7 +3441,9 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.check_owned_interfaces_with_hidden_catalog()
 
     def test_subsystem_content_resolves_hidden_targets_and_keeps_interface_dependency(self):
-        import metadata_structure,native_object_reader,partial_subsystem_content
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.changes import partial_subsystem_content
 
         q=configuration_export.Q;first=self.case.ids['Catalog']
         first_name=self.case.coverage['objects'][first]['definition']['name']
@@ -3449,7 +3481,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
 
         with self.hide_from_export({first,second}):
             self.initialize_sparse_copy()
-            partial_baseline.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
                                              object_ids=[oid]))
             definition=self.case.working/definition_path
             previous=definition.read_bytes()
@@ -3506,7 +3538,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.check_owned_interfaces_with_hidden_catalog(hide_owners=True)
 
     def check_owned_interfaces_with_hidden_catalog(self,*,hide_owners=False):
-        import metadata_structure,native_resource_references
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.metadata import native_resource_references
 
         q=configuration_export.Q
         catalog=self.case.ids['Catalog']
@@ -3562,7 +3595,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.initialize_sparse_copy()
             self.assertTrue(all(self.case.coverage['objects'][oid]['definition'] is None for oid in hidden))
             if not hide_owners:
-                partial_baseline.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
+                partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
                                                  object_ids=[subsystem,common]))
             else:
                 target=self.case.working/interface_files[subsystem];target.parent.mkdir(parents=True,exist_ok=True)
@@ -3606,7 +3639,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assert_retained_inline_command(with_module=False)
 
     def assert_retained_inline_command(self,*,with_module):
-        import partial_resource_files
+        from crs_tools.changes import partial_resource_files
 
         owner=self.case.ids['Catalog'];q=configuration_export.Q
         catalog=ET.fromstring(self.case.materialize('Catalog').read_bytes())[0]
@@ -3704,7 +3737,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         return form_id
 
     def hide_from_export(self,omitted):
-        execute=ibcmd_backend.Compiler.execute
+        execute=Driver.execute
 
         def omit_entries(driver,*args,**options):
             report=execute(driver,*args,**options)
@@ -3717,7 +3750,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
                     storage['supported']-=1;storage['opaque']+=1
                     row.update(disposition='opaque',outputs=[])
             return report
-        return mock.patch.object(ibcmd_backend.Compiler,'execute',omit_entries)
+        return mock.patch.object(Driver,'execute',omit_entries)
 
     def initialize_sparse_copy(self,working_name='opaque-catalog'):
         state,_=self.case.cache.load_state()
@@ -3875,7 +3908,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertNotIn(name.replace('replacement.bin','example.bin'),self.case.coverage['files'])
 
     def test_opaque_help_combines_with_native_root_registration(self):
-        import root_registration_edits
+        from crs_tools.changes import root_registration_edits
 
         pages=self.create_help_sources('CommonForm')
         oid,name=next(iter(pages.items()))
@@ -4005,7 +4038,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
                     self.fixture.compile(plan=True)
 
     def test_opaque_form_module_can_fill_edit_and_clear_the_native_slot(self):
-        import export_coverage
+        from crs_tools.exports import export_coverage
 
         catalog=self.case.materialize('Catalog')
         parent=self.case.ids['Catalog']
@@ -4099,7 +4132,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertIsNone(self.case.coverage['objects'][oid]['definition'])
 
     def test_opaque_form_layout_compiles_whole_local_attributes_and_combines_with_bsl(self):
-        import export_coverage
+        from crs_tools.exports import export_coverage
         from test_form_reference_types import platform_form
 
         catalog=self.case.materialize('Catalog')
@@ -4152,7 +4185,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertIsNone(self.case.coverage['objects'][oid]['definition'])
 
     def test_opaque_form_layout_preserves_existing_reference(self):
-        import external_dependencies
+        from crs_tools.changes import external_dependencies
         from test_form_reference_types import platform_form
 
         catalog=self.case.materialize('Catalog')
@@ -4215,7 +4248,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_opaque_form_layout_rebuilds_with_available_reference_context(self):
-        import external_dependencies
+        from crs_tools.changes import external_dependencies
         from test_form_reference_types import platform_form
 
         catalog=self.case.materialize('Catalog')
@@ -4363,7 +4396,9 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertNotIn(replaced,self.case.coverage['objects'])
 
     def test_opaque_form_rebinds_without_xml_edit_when_same_named_target_is_replaced(self):
-        import export_coverage,metadata_type_references,native_form_reader
+        from crs_tools.exports import export_coverage
+        from crs_tools.changes import metadata_type_references
+        from crs_tools.metadata.forms import native_form_reader
         from test_form_reference_types import platform_form
 
         catalog=self.case.materialize('Catalog')
@@ -4424,7 +4459,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertEqual(final_layout.read_bytes(),original_layout)
 
     def test_opaque_owned_form_help_uses_native_ancestor_and_preserves_layout(self):
-        import opaque_help
+        from crs_tools.changes import opaque_help
 
         catalog=self.case.materialize('Catalog')
         parent=self.case.ids['Catalog']
@@ -4614,7 +4649,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def working_owner(self,oid):
-        partial_baseline.materialize(dict(cache_directory=str(self.case.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),
             baseline_id=self.case.basis['baseline_id'],object_ids=[oid]))
         return self.case.working/self.case.coverage['objects'][oid]['definition']['path']
 
@@ -4628,7 +4663,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def check_form_move_to_retired_destination(self,edit,*,keep_page_xml=False):
-        from native_resource_references import home_page
+        from crs_tools.metadata.native_resource_references import home_page
 
         kept=self.case.ids['CommonForm']
         original=self.case.coverage['objects'][kept]['definition']
@@ -4684,8 +4719,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.check_form_move_to_retired_destination(True)
 
     def test_same_named_form_replacement_rebinds_the_unchanged_whole_homepage(self):
-        import standalone_exchange as exchange
-        from native_resource_references import standalone_content
+        from crs_tools.changes import standalone_exchange as exchange
+        from crs_tools.metadata.native_resource_references import standalone_content
 
         old=self.case.ids['CommonForm'];name=self.case.coverage['objects'][old]['definition']['name']
         homepage=self.case.working/'Ext/HomePageWorkArea.xml';original=homepage.read_bytes()
@@ -4743,13 +4778,13 @@ class PartialStoredPreparationTests(unittest.TestCase):
         form.write_text(form_text,encoding='utf-8')
         layout=form.with_suffix('')/'Ext/Form.xml';layout.parent.mkdir(parents=True)
         layout.write_bytes((source.with_suffix('')/'Ext/Form.xml').read_bytes())
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
         from xml.etree import ElementTree as E
         raw=catalog.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw);q='{'+xml_namespaces.MD+'}'
         children=tree[0].find(q+'ChildObjects')
         if children is None:children=E.SubElement(tree[0],q+'ChildObjects')
         E.SubElement(children,q+'Form').text='Main'
-        import metadata_structure
+        from crs_tools.metadata import metadata_structure
         order=[row['xml_name'] for row in metadata_structure.profile('Catalog')['collections']]
         children[:]=sorted(children,key=lambda node:order.index(node.tag.removeprefix(q)))
         catalog.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
@@ -4770,7 +4805,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_prefixed_new_owned_form_is_preserved_in_partial_preparation(self):
-        import xml_compare
+        from crs_tools.changes import xml_compare
         from xml.etree import ElementTree as E
 
         oid,new,declaration=self.add_catalog_with_form()
@@ -4804,7 +4839,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
 
     def test_readback_uses_verified_schema_kind_without_a_static_class_uuid_label(self):
         from unittest import mock
-        import metadata_identifiers
+        from crs_tools.metadata import metadata_identifiers
         self.fixture.clone('Catalog','NewStoredCatalog');dto,compiled=self.prepare();sent=packet_objects(dto)
         root=self.case.ids['Configuration'];docs,body,_=sent[root];saved=source_docs(docs);saved[0][12]=[native.atom(0)]
         proof=next(row for row in dto['verification'] if row['id']==root);image=cf_records.read_cf(Path(compiled['compiled_cf']))
@@ -4828,7 +4863,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
             commit_artifacts.verify_contents(native.decode_storage(snapshot(root,saved,body,streams)),root,proof)
 
     def test_common_agent_entry_seals_a_creation_packet_without_requesting_new_source_snapshots(self):
-        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'));import agent_partial
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
+        from crs_tools.agent import partial as agent_partial
         oid,_=self.fixture.clone('Catalog','NewStoredCatalog');output=self.case.work/'agent-creation';output.mkdir()
         config=dict(cache_directory=str(self.case.cache.directory),platform=self.case.data['platform'],repository='fixture',
             ibcmd=self.case.compiler,python=sys.executable,url='tcp://127.0.0.1:1/fixture')
@@ -4889,7 +4925,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.assertEqual(native.val(header[4]),root_id)
 
     def test_reorder_root_owned_common_forms_preserves_relations_and_layout_versions(self):
-        import metadata_identifiers
+        from crs_tools.metadata import metadata_identifiers
 
         new,_=self.fixture.clone('CommonForm','PositionPage')
         third,_=self.fixture.clone('CommonForm','RetainedPositionPage')
@@ -4924,13 +4960,13 @@ class PartialStoredPreparationTests(unittest.TestCase):
         root=self.fixture.root=self.case.materialize('Configuration')
         for name in partial_baseline.scan(self.case.working):
             if name.startswith('CommonForms/'):(self.case.working/name).unlink()
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
         raw=root.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw);q='{'+xml_namespaces.MD+'}'
         children=tree[0].find(q+'ChildObjects');forms=[node for node in children if node.tag==q+'CommonForm'];self.assertEqual(len(forms),4)
         children[:]=[node for node in children if node.tag!=q+'CommonForm']+[forms[1],forms[0],*forms[2:]]
         root.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
         original=metadata_context.context_objects(self.case.data['context'])
-        final_graph=configuration_commit.final_graph
+        final_graph=packet_builder.final_graph
         expected_graphs=[]
         def compare_graph(objects,kept,changed,removed,created):
             self.assertEqual(objects,original)
@@ -4948,7 +4984,7 @@ class PartialStoredPreparationTests(unittest.TestCase):
             expected_graphs.append(final_graph(original,previous,changed,removed,created))
             return final_graph(objects,kept,changed,removed,created)
 
-        with mock.patch.object(configuration_commit,'final_graph',side_effect=compare_graph), \
+        with mock.patch.object(packet_builder,'final_graph',side_effect=compare_graph), \
              mock.patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as pack:
             dto,compiled=self.prepare()
         graph,records=pack.call_args.args
@@ -5013,7 +5049,8 @@ class PartialStoredPreparationTests(unittest.TestCase):
         self.advance(dto,compiled);self.assertFalse(self.fixture.compile(True)['has_changes'])
 
     def test_late_edit_of_a_deleted_file_is_preserved_and_explicit_deletion_resolution_is_retryable(self):
-        import partial_refresh,workspace_recovery
+        from crs_tools.changes import partial_refresh
+        from crs_tools.workspace import workspace_recovery
         oid,path=self.fixture.clone('Catalog','NewStoredCatalog');dto,compiled=self.prepare();self.advance(dto,compiled)
         root=self.fixture.root;root.write_text(root.read_text(encoding='utf-8-sig').replace('<Catalog>NewStoredCatalog</Catalog>',''),encoding='utf-8')
         dto,compiled=self.prepare();late=path.read_bytes()+b'\n<!-- later local edit -->\n';path.write_bytes(late)

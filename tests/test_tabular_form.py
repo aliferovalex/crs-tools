@@ -1,11 +1,11 @@
 """Bindings from independently exported tabular forms survive nested renames."""
 import base64,json,sys,unittest,zlib
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import compiled_metadata as compiled
-import native_form_reader as forms
-import native_metadata as s
-import native_tabular as tabular
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import compiled_metadata as compiled
+from crs_tools.metadata.forms import native_form_reader as forms
+from crs_tools.formats import native_metadata as s
+from crs_tools.metadata import native_tabular as tabular
 
 
 class TabularFormTests(unittest.TestCase):

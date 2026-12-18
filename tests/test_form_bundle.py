@@ -3,9 +3,12 @@ import sys,unittest
 from types import SimpleNamespace
 from unittest import mock
 from pathlib import Path
-sys.path.insert(0,str(next((Path(__file__).resolve().parents[1]/'src').glob('*/native_metadata.py')).parent))
-import native_form_reader as forms,external_dependencies,native_metadata as native
-import metadata_references,native_references
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata.forms import native_form_reader as forms
+from crs_tools.changes import external_dependencies
+from crs_tools.formats import native_metadata as native
+from crs_tools.changes import metadata_references
+from crs_tools.changes import native_references
 
 
 class FormBundleTests(unittest.TestCase):

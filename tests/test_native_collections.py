@@ -1,9 +1,10 @@
 """Preserve verified whole native groups without writing application values."""
 import base64,copy,json,sys,unittest,zlib
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import native_collections as collections,native_metadata as native
-import metadata_identifiers as ids
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata import native_collections as collections
+from crs_tools.formats import native_metadata as native
+from crs_tools.metadata import metadata_identifiers as ids
 from test_configuration_root import body,OID,CHILD,OTHER,CLASS
 
 

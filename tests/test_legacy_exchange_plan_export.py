@@ -4,13 +4,13 @@ import os
 import unittest
 from xml.etree import ElementTree as ET
 
-import legacy_exchange_plan_export
-import metadata_identifiers
-import native_metadata as native
-import owner_presentation_changes
-import serialization_context
+from crs_tools.exports import legacy_exchange_plan_export
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats import native_metadata as native
+from crs_tools.changes import owner_presentation_changes
+from crs_tools.changes import serialization_context
 import test_partial_resources as fixtures
-import xml_namespaces
+from crs_tools.formats import xml_namespaces
 from test_partial_structure_preparation import packet_objects, source_docs
 from test_settings_storage import set_property
 

@@ -10,16 +10,17 @@ from xml.etree import ElementTree as E
 import zlib
 
 from test_predefined_references import reference_request
-import compiled_graph as graph
-import compiled_metadata as compiled
-import external_data
-import cf_records, ibcmd_backend
-import metadata_references as references
-import metadata_type_references
-import metadata_context
-import metadata_identifiers as identifiers
-import native_metadata as s
-import native_predefined_reader as predefined
+from crs_tools.metadata import compiled_graph as graph
+from crs_tools.changes import compiled_metadata as compiled
+from crs_tools.repository import external_data
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.changes import metadata_references as references
+from crs_tools.changes import metadata_type_references
+from crs_tools.repository import metadata_context
+from crs_tools.metadata import metadata_identifiers as identifiers
+from crs_tools.formats import native_metadata as s
+from crs_tools.metadata import native_predefined_reader as predefined
 
 
 def plan_stage(data, case):
@@ -183,9 +184,9 @@ class PlanPredefinedTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_zero_subkonto_prepares_complete_and_addressed_account_changes(self):
-        import configuration_export
-        import xml_compare
-        import zero_subkonto_predefined as zero
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import xml_compare
+        from crs_tools.changes import zero_subkonto_predefined as zero
         from test_configuration_commit import CompleteStandaloneTests
         from test_partial_structure_preparation import packet_objects
         from test_repository_cache import context
@@ -339,8 +340,8 @@ class PlanPredefinedTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_partial_and_addressed_cf_project_retained_subkonto_names(self):
-        import partial_preparation
-        import repository_baseline
+        from crs_tools.build import partial_preparation
+        from crs_tools.workspace import repository_baseline
         from test_partial_structure_preparation import packet_objects
         from test_repository_cache import context,snapshot
 
@@ -390,10 +391,10 @@ class PlanPredefinedTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_partial_cf_infers_unmaterialized_account_subkonto_rebinding(self):
-        import repository_baseline
-        import repository_cache
-        import partial_preparation
-        import xml_namespaces
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.cache import repository_cache
+        from crs_tools.build import partial_preparation
+        from crs_tools.formats import xml_namespaces
         from test_partial_structure_preparation import packet_objects
         from test_repository_cache import context,snapshot
 
@@ -481,7 +482,7 @@ class PlanPredefinedTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_addressed_predefined_edit_includes_unchanged_account_subkonto(self):
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
         from test_partial_structure_preparation import packet_objects
         from test_repository_cache import context
 
@@ -533,9 +534,9 @@ class PlanPredefinedTests(unittest.TestCase):
         self.assertEqual(rows[s.ZERO,chart['value'],'First'],())
 
     def check_account_with_subkonto(self, flag_names=()):
-        import configuration_export
-        import object_xml_changes
-        import xml_compare
+        from crs_tools.exports import configuration_export
+        from crs_tools.exports import object_xml_changes
+        from crs_tools.changes import xml_compare
         from test_account_flag_forms import AccountFlagFormsTests
         from test_configuration_commit import CompleteStandaloneTests
         from test_partial_structure_preparation import packet_objects

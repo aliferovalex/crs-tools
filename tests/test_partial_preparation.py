@@ -2,18 +2,24 @@
 import base64,copy,json,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import test_partial_baseline as fixture
 from test_repository_cache import context,snapshot
-import cf_records,metadata_context,native_metadata as s,partial_preparation as preparation,repository_cache
-import commit_artifacts,external_data,packet_builder
+from crs_tools.formats import cf_records
+from crs_tools.repository import metadata_context
+from crs_tools.formats import native_metadata as s
+from crs_tools.build import partial_preparation as preparation
+from crs_tools.cache import repository_cache
+from crs_tools.changes import commit_artifacts
+from crs_tools.repository import external_data
+from crs_tools.changes import packet_builder
 
 
 class PartialPreparationTests(unittest.TestCase):
     def test_reconciled_relations_reach_object_metadata_service_graph_and_readback_proof(self):
         # The reader itself is checked against native-body fixtures separately.
         # Here a known result exercises both packet representations and review.
-        import partial_dependencies
+        from crs_tools.changes import partial_dependencies
         other=self.case.missing;image=cf_records.read_cf(self.directory/'compiled.cf')
         image[self.oid]=self.target[:-1]+b','+other.encode()+b'}';cf_records.write_cf(self.directory/'compiled.cf',image)
         self.review['compiled_cf_sha256']=repository_cache.digest((self.directory/'compiled.cf').read_bytes());self.save()
@@ -74,7 +80,7 @@ class PartialPreparationTests(unittest.TestCase):
         return s.Parser(graph.decode('utf-8-sig')).documents()[0],external_data.records(storage)
 
     def test_keyed_sqlite_and_full_read_produce_the_same_packet(self):
-        import workspace_index
+        from crs_tools.storage import workspace_index
 
         raw=workspace_index.store(self.case.cf.parent/workspace_index.NATIVE,self.case.state)
         self.review['source_state_sha256']=repository_cache.digest(raw)
@@ -98,6 +104,36 @@ class PartialPreparationTests(unittest.TestCase):
         self.assertLess(keyed.call_count,eager.call_count)
         for field in ('data','review','verification','changed_ids','externals'):
             self.assertEqual(actual[field],expected[field],field)
+
+    def test_dispatch_reads_review_once_and_detects_a_replacement_after_selection(self):
+        request=dict(self.request,repository='isolated')
+        path=self.directory/'review.json'
+        with mock.patch.object(commit_artifacts,'read_document',wraps=commit_artifacts.read_document) as documents:
+            self.assertTrue(preparation.prepare(request)['review']['packet_ready'])
+        self.assertEqual(sum(call.args[0]==path.resolve() for call in documents.call_args_list),1)
+
+        read=commit_artifacts.read_document
+        def substitute(name,*args,**kwargs):
+            result=read(name,*args,**kwargs)
+            if name==path.resolve():
+                path.write_bytes(path.read_bytes()+b' ')
+            return result
+        with mock.patch.object(commit_artifacts,'read_document',side_effect=substitute):
+            with self.assertRaisesRegex(ValueError,'Partial artifacts changed during source binding'):
+                preparation.prepare(request)
+
+    def test_dispatch_authenticates_the_review_before_selecting_a_route(self):
+        from crs_tools.build import partial_structure_preparation
+        path=self.directory/'review.json'
+        path.write_text(json.dumps(dict(self.review,kind='partial-structure-compilation')),encoding='utf-8')
+        with mock.patch.object(partial_structure_preparation,'prepare') as structural:
+            with self.assertRaisesRegex(ValueError,'review changed'):
+                preparation.prepare(self.request)
+        structural.assert_not_called()
+        self.review['kind']='unknown'
+        self.save()
+        with self.assertRaisesRegex(ValueError,'Expected a changed local partial compilation artifact'):
+            preparation.prepare(self.request)
 
     def test_body_only_packet_preserves_every_stream_version_without_payload_reads(self):
         request=dict(self.request,repository='isolated')

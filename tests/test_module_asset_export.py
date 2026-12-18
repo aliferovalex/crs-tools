@@ -7,11 +7,11 @@ import tempfile
 import unittest
 import uuid
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import cf_records
-import module_asset_export
-import native_metadata as native
-import resource_limits as limits
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats import cf_records
+from crs_tools.exports import module_asset_export
+from crs_tools.formats import native_metadata as native
+from crs_tools.runtime import resource_limits as limits
 
 
 FIXTURE = Path(__file__).parent/'fixtures'/'native_recalculation_module.json'

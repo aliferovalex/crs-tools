@@ -2,10 +2,16 @@
 import json,os,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0,str(next((Path(__file__).resolve().parents[1]/'src').glob('*/bootstrap_context.py')).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import test_partial_inline as inline_fixture,test_partial_dependencies as native_fixture
-import bootstrap_context,cf_records, ibcmd_backend,metadata_context,native_metadata as native
-import partial_preparation,repository_baseline as baseline,repository_cache
+from crs_tools.changes import bootstrap_context
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.repository import metadata_context
+from crs_tools.formats import native_metadata as native
+from crs_tools.build import partial_preparation
+from crs_tools.workspace import repository_baseline as baseline
+from crs_tools.cache import repository_cache
 from test_repository_cache import context,snapshot
 
 
@@ -32,7 +38,7 @@ class BootstrapCompilationTests(unittest.TestCase):
             if args[:2]==('cf','export') and Path(args[2])==source:raise AssertionError('Do not export the complete source')
             if args[:2]==('cf','bootstrap'):
                 files=sorted(path.relative_to(args[2]).as_posix() for path in Path(args[2]).rglob('*.xml'))
-                from root_asset_export import DECODER_MODULE
+                from crs_tools.exports.root_asset_export import DECODER_MODULE
 
                 if (Path(args[2])/DECODER_MODULE).is_file():
                     # The inverse root-asset exporter has a separate temporary declaration.

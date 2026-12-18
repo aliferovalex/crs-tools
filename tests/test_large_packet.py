@@ -8,10 +8,10 @@ import unittest
 import uuid
 import zlib
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import native_metadata as s
-import packet_builder
-import external_data
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats import native_metadata as s
+from crs_tools.changes import packet_builder
+from crs_tools.repository import external_data
 
 
 class LargePacketTests(unittest.TestCase):

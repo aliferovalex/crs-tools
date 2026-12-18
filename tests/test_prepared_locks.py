@@ -4,9 +4,9 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, mock
 
 from test_commit_executor import ITEM, NEW, PARENT, REPO, USER, ZERO, row
-import prepared_locks
-import direct_preparation
-import repository_user_rpc
+from crs_tools.direct import prepared_locks
+from crs_tools.direct import preparation as direct_preparation
+from crs_tools.repository import repository_user_rpc
 
 
 class PreparedLocksTests(TestCase):
@@ -78,6 +78,7 @@ class PreparedLocksTests(TestCase):
         self.assertTrue(self.states[ITEM]['captured'])
 
     def test_lost_reply_keeps_unconfirmed_attempt_in_durable_journal(self):
+        from crs_tools.cache import repository_cache
         journal = direct_preparation.preparation_journal
         owner = dict(pid=111, born=2)
         self.repo.repository_id.return_value = REPO
@@ -94,13 +95,13 @@ class PreparedLocksTests(TestCase):
 
         with TemporaryDirectory() as work, \
                 mock.patch.object(journal, 'process_identity', return_value=owner), \
-                mock.patch.object(journal.repository_cache.Cache, 'load', return_value=(
+                mock.patch.object(repository_cache.Cache, 'load', return_value=(
                     dict(repository_id=REPO, root_id=PARENT, platform='8.5.1.1529', repository_version=REPO),
                     {}, Path(work) / 'base.cf')), \
                 mock.patch.object(repository_user_rpc, 'current_user', return_value=(USER, 3)), \
                 mock.patch.object(prepared_locks, 'revise', side_effect=lost) as revise:
             self.snapshot.update(connection=PARENT, recovery=None)
-            created = journal.run(dict(mode='create', cache_directory=work, user_id=USER, snapshot=self.snapshot))
+            created = journal.run(load_state=repository_cache.preparation_state, request=dict(mode='create', cache_directory=work, user_id=USER, snapshot=self.snapshot))
             data = dict(mode='preparation-acquire', user_id=USER, objects=[self.items[ITEM]],
                         journal=dict(directory=created['directory'], revision=created['revision']))
             result = direct_preparation.perform(self.repo, data)

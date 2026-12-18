@@ -10,12 +10,12 @@ import test_partial_rename as partial
 from test_partial_structure_preparation import packet_objects
 from test_web_services import Q, register
 from test_ws_reference import write
-import configuration_export
-import cf_records
-import native_resource_references
-import repository_cache
-import role_rights_native
-import xml_namespaces
+from crs_tools.exports import configuration_export
+from crs_tools.formats import cf_records
+from crs_tools.metadata import native_resource_references
+from crs_tools.cache import repository_cache
+from crs_tools.changes import role_rights_native
+from crs_tools.formats import xml_namespaces
 
 
 ROLE = 'ViewEmbeddedAction'

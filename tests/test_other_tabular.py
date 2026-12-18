@@ -2,13 +2,13 @@
 import base64,copy,json,sys,unittest,zlib
 from pathlib import Path
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import compiled_graph as graph
-import compiled_metadata as compiled
-import native_form_reader as forms
-import native_metadata as s
-import native_tabular as tabular
-import metadata_structure
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata import native_identity
+from crs_tools.changes import compiled_metadata as compiled
+from crs_tools.metadata.forms import native_form_reader as forms
+from crs_tools.formats import native_metadata as s
+from crs_tools.metadata import native_tabular as tabular
+from crs_tools.metadata import metadata_structure
 
 
 class OtherTabularTests(unittest.TestCase):
@@ -45,7 +45,7 @@ class OtherTabularTests(unittest.TestCase):
                 self.assertEqual(tabular.feature_ids(part),expected)
                 self.assertEqual(len(expected),5)
                 for node in xml_part.iter():
-                    if node.get('uuid'):graph.common_identity(body,node.get('uuid'),node.findtext(q+'Properties/'+q+'Name'))
+                    if node.get('uuid'):native_identity.common_identity(body,node.get('uuid'),node.findtext(q+'Properties/'+q+'Name'))
 
     def test_table_binding_rejects_owner_from_before_section_creation(self):
         for case in self.cases:

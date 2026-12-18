@@ -4,10 +4,10 @@ import unittest
 import uuid
 from pathlib import Path
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import metadata_identifiers as ids
-import native_metadata as native
-import opaque_root_removals as removals
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata import metadata_identifiers as ids
+from crs_tools.formats import native_metadata as native
+from crs_tools.changes import opaque_root_removals as removals
 
 
 class OpaqueRootRemovalTests(unittest.TestCase):

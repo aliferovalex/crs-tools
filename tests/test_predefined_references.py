@@ -9,14 +9,14 @@ import unittest
 from xml.etree import ElementTree as E
 import zlib
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'Сериализация'))
-import compiled_graph as graph
-import compiled_metadata as compiled
-import configuration_export as export
-import metadata_identifiers as ids
-import metadata_references as references
-import native_metadata as s
-import native_predefined_reader as predefined
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata import compiled_graph as graph
+from crs_tools.changes import compiled_metadata as compiled
+from crs_tools.metadata.metadata_structure import bound_class_id
+from crs_tools.metadata import metadata_identifiers as ids
+from crs_tools.changes import metadata_references as references
+from crs_tools.formats import native_metadata as s
+from crs_tools.metadata import native_predefined_reader as predefined
 
 
 def reference_request(index, source=None):
@@ -24,7 +24,7 @@ def reference_request(index, source=None):
     a = s.atom; docs = []
     for oid, record in index.inventory.items():
         features = graph.features(record)
-        m = [a(5), a(oid), a(export.class_id(record, index.inventory)), a(record['parent_id']), a(s.ZERO),
+        m = [a(5), a(oid), a(bound_class_id(record, index.inventory)), a(record['parent_id']), a(s.ZERO),
              a(1), a(0), a(s.ZERO), a(s.ZERO), a(record['name'], True), a(0), [a(0)], [a(0)],
              [a(len(features))] + [a(value) for value in features], [a(0)], a('', True), a(0)]
         docs.append(s.text_bytes([m, [a(0)], [a(0)]]))
@@ -132,7 +132,7 @@ class PredefinedReferenceTests(unittest.TestCase):
         self.assertEqual(set(predefined.read(s.native_body_bytes(docs), 'Catalog')), {'First', 'Second'})
 
     def test_current_version_storage_resolves_the_same_values_and_rejects_stale_streams(self):
-        import metadata_context
+        from crs_tools.repository import metadata_context
         objects = metadata_context.context_objects(self.request['context'])
         docs = objects[self.owner]; a = s.atom; name = self.owner + '.1c'
         docs[0][11] = [a(1), a(name, True), a(s.ZERO)]

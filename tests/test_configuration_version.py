@@ -1,9 +1,11 @@
 """Commit history uses the actual root Version, including an intentional empty value."""
 import base64
 import copy
+import json
 import os
 from pathlib import Path
 import struct
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -11,12 +13,12 @@ import unittest
 from unittest import mock
 import uuid
 import zlib
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import configuration_version as version
-import commit_inspection
-import direct_commit
-import native_metadata as s
-import packet_builder
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import configuration_version as version
+from crs_tools.changes import commit_inspection
+from crs_tools.direct import commit as direct_commit
+from crs_tools.formats import native_metadata as s
+from crs_tools.changes import packet_builder
 from test_configuration_root import OID,OTHER,body,frame
 from test_repository_cache import snapshot
 
@@ -58,6 +60,19 @@ class ConfigurationVersionTests(unittest.TestCase):
                 for platform in ('8.3.27.1936','8.5.1.1529'):
                     with self.subTest(mode=mode,code=code,platform=platform):
                         self.assertEqual(version.read(dict(self.request(code,mode),platform=platform))['version_code'],code)
+
+    def test_onescript_entry_point_matches_package_for_snapshot_and_packet(self):
+        script = Path(__file__).resolve().parents[1] / 'tools' / 'crs_onescript.py'
+        with TemporaryDirectory() as tmp:
+            source, result = Path(tmp) / 'request.json', Path(tmp) / 'result.json'
+            for mode in ('snapshot', 'packet'):
+                with self.subTest(mode=mode):
+                    request = self.request('2.0 Тест', mode)
+                    source.write_text(json.dumps(request), encoding='utf-8-sig')
+                    subprocess.run([sys.executable, '-E', '-s', '-B', str(script), 'configuration_version', str(source), str(result)],
+                                   cwd=tmp, check=True)
+                    self.assertEqual(json.loads(result.read_text(encoding='utf-8')),
+                                     dict(ok=True, **version.read(request)))
 
     def test_foreign_or_corrupt_source_is_rejected(self):
         for field,value in [('object_id',OTHER),('local','f'*40),('original','f'*40),('data','invalid')]:
@@ -207,7 +222,7 @@ class ConfigurationVersionTests(unittest.TestCase):
             version.from_body(s.text_bytes(documents),OID,'8.3.27.1936')
 
     def test_old_registered_extension_root_requires_exact_layout_and_designer_for_split_modes(self):
-        import extension_image
+        from crs_tools.changes import extension_image
         platform='8.3.25.1445'
         for marker,length,count in ((62,55,3),(63,56,7)):
             with self.subTest(marker=marker):

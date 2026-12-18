@@ -8,10 +8,10 @@ from unittest import mock
 
 import test_object_resources as addressed
 import test_partial_resources as partial
-import native_resource_references
-import packet_builder
-import xml_compare
-import xml_namespaces
+from crs_tools.metadata import native_resource_references
+from crs_tools.changes import packet_builder
+from crs_tools.changes import xml_compare
+from crs_tools.formats import xml_namespaces
 from test_partial_structure_preparation import packet_objects
 
 
@@ -134,10 +134,10 @@ class RegisterAggregateTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(),submitted)
 
     def test_complete_aggregate_dimension_rename_keeps_stream_and_independent_edit(self):
-        import cf_records
-        import metadata_context
-        import repository_baseline
-        import repository_cache
+        from crs_tools.formats import cf_records
+        from crs_tools.repository import metadata_context
+        from crs_tools.workspace import repository_baseline
+        from crs_tools.cache import repository_cache
         from test_configuration_commit import CompleteStandaloneTests
 
         self.partial_basis(self.create())

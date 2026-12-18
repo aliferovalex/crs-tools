@@ -15,13 +15,16 @@ import uuid
 from xml.etree import ElementTree as ET
 from unittest import mock
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import configuration_export as export
-import cf_records, ibcmd_backend
-import partial_baseline as partial
-import repository_baseline as baseline
-import repository_cache
-import resource_limits
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.exports import configuration_export as export
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.workspace import partial_workspace
+from crs_tools.exports import partial_baseline as partial
+from crs_tools.workspace import baseline_publication
+from crs_tools.workspace import repository_baseline as baseline
+from crs_tools.cache import repository_cache
+from crs_tools.runtime import resource_limits
 
 
 class PartialBaselineTests(unittest.TestCase):
@@ -110,7 +113,7 @@ class PartialBaselineTests(unittest.TestCase):
         self.assertEqual(output.read_bytes(),expected.encode())
 
     def test_preparation_shares_only_verified_coverage_and_rechecks_inputs(self):
-        import workspace_index
+        from crs_tools.storage import workspace_index
         workspace_index.store(self.cf.parent/workspace_index.NATIVE,self.state)
         basis=self.initialize()
         folder=Path(basis['manifest_file']).parent
@@ -146,8 +149,8 @@ class PartialBaselineTests(unittest.TestCase):
                 partial.verify(folder,basis)
 
     def test_revision6_coverage_uses_projected_dump_versions_and_preserves_native_tokens(self):
-        from export_snapshot import expected_versions
-        import native_metadata
+        from crs_tools.exports.export_snapshot import expected_versions
+        from crs_tools.formats import native_metadata
 
         row=self.state['objects'][self.selected]
         stream=self.selected+'.0'
@@ -196,7 +199,7 @@ class PartialBaselineTests(unittest.TestCase):
         shutil.copytree(self.xml, working)
         cache = repository_cache.Cache(self.cache)
         manifest = {key: self.state[key] for key in ('repository_version', 'repository_id', 'platform', 'root_id', 'cf_sha256')}
-        result = baseline.publish(cache, self.folder, dict(manifest, schema=1, baseline_id=self.identity,
+        result = baseline_publication.publish(cache, self.folder, dict(manifest, schema=1, baseline_id=self.identity,
             cache_generation=self.state['generation'], xml_fingerprint=export.fingerprint(export.index_files(self.xml)),
             working_directory=str(working), working_directory_created=True))
         self.publish_current_cache()
@@ -246,7 +249,7 @@ class PartialBaselineTests(unittest.TestCase):
         self.assertFalse((working/'Configuration.xml').exists())
         request=dict(cache_directory=str(self.cache),baseline_id=result['baseline_id'],object_ids=[self.selected])
         with mock.patch.object(repository_cache.Cache,'load_state',return_value=(self.state,self.cf)):
-            self.assertTrue(partial.materialize(request)['copied_files'])
+            self.assertTrue(partial_workspace.materialize(request)['copied_files'])
             plan=dict(mode='plan_partial',cache_directory=str(self.cache),baseline_id=result['baseline_id'])
             self.assertFalse(baseline.run(plan)['has_changes'])
             (working/'Configuration.xml').write_bytes(raw)
@@ -298,7 +301,7 @@ class PartialBaselineTests(unittest.TestCase):
         request=dict(cache_directory=str(self.cache),baseline_id=basis['baseline_id'])
         working=Path(basis['working_directory'])
         with mock.patch.object(repository_cache.Cache,'load_state',return_value=(self.state,self.cf)):
-            partial.materialize(dict(request,object_ids=[root_id]))
+            partial_workspace.materialize(dict(request,object_ids=[root_id]))
             (working/module).write_bytes(b'// revised\n')
             (working/help_page).write_bytes(b'<html><body>Updated</body></html>')
             (working/help_index).write_bytes(help_source.replace(b'</Page>',b'</Page><Page>en</Page>'))
@@ -321,16 +324,16 @@ class PartialBaselineTests(unittest.TestCase):
 
     def test_materialize_copies_owner_and_companions_without_overwrite(self):
         result=self.initialize();req=dict(cache_directory=str(self.cache),baseline_id=result['baseline_id'],object_ids=[self.selected])
-        copied=partial.materialize(req);self.assertTrue(copied['copied_files'])
+        copied=partial_workspace.materialize(req);self.assertTrue(copied['copied_files'])
         self.assertFalse(copied['captured']);self.assertFalse(copied['committed'])
-        self.assertEqual(partial.materialize(req)['copied_files'],[])
+        self.assertEqual(partial_workspace.materialize(req)['copied_files'],[])
         path=Path(result['working_directory'])/copied['copied_files'][0]
         frozen=(self.xml/copied['copied_files'][0]).read_bytes();path.write_bytes(b'local edit')
-        with self.assertRaisesRegex(ValueError,'local changes'):partial.materialize(req)
+        with self.assertRaisesRegex(ValueError,'local changes'):partial_workspace.materialize(req)
         self.assertEqual((self.xml/copied['copied_files'][0]).read_bytes(),frozen)
         self.assertEqual(path.read_bytes(),b'local edit')
         # Unavailable owners remain explicitly unavailable; no guessed XML.
-        copied=partial.materialize(dict(req,object_ids=[self.missing]))
+        copied=partial_workspace.materialize(dict(req,object_ids=[self.missing]))
         self.assertEqual(copied['objects'][self.missing]['representation'],'unavailable')
 
     def test_failed_asset_does_not_turn_its_owner_into_fully_exported(self):
@@ -386,7 +389,7 @@ class PartialBaselineTests(unittest.TestCase):
         path=self.xml/data['objects'][self.selected]['definition']['path'];path.write_bytes(path.read_bytes()+b'\n')
         self.assertEqual(baseline.read(self.cache)['baseline_id'],result['baseline_id'])
         with self.assertRaisesRegex(ValueError,'Frozen source'):
-            partial.materialize(dict(cache_directory=str(self.cache),baseline_id=result['baseline_id'],object_ids=[self.selected]))
+            partial_workspace.materialize(dict(cache_directory=str(self.cache),baseline_id=result['baseline_id'],object_ids=[self.selected]))
         with self.assertRaisesRegex(ValueError,'modified'):baseline.read(self.cache,verify_all_files=True)
 
     def test_path_escape_in_report_or_existing_working_directory_is_rejected(self):
@@ -428,7 +431,7 @@ class PartialBaselineTests(unittest.TestCase):
 
         with mock.patch.object(repository_cache.Cache,'load_state',return_value=(self.state,self.cf)),\
              mock.patch.object(ibcmd_backend.Compiler,'execute',autospec=True,side_effect=execute),\
-             mock.patch('external_form_export.recover') as recover:
+             mock.patch('crs_tools.exports.external_form_export.recover') as recover:
             with self.assertRaisesRegex(ValueError,'Insufficient disk space for XML export'):
                 baseline.initialize(request)
             recover.assert_not_called()

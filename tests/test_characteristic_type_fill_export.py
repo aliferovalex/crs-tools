@@ -6,15 +6,16 @@ from unittest.mock import patch
 from uuid import UUID
 from xml.etree import ElementTree as ET
 
-import characteristic_type_fill_export as fills
-import cf_records, ibcmd_backend
-import metadata_context
-import metadata_structure
-import native_metadata as native
-import repository_cache
+from crs_tools.exports import characteristic_type_fill_export as fills
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.repository import metadata_context
+from crs_tools.metadata import metadata_structure
+from crs_tools.formats import native_metadata as native
+from crs_tools.cache import repository_cache
 import test_object_lifecycle as fixtures
 import test_tabular_standard as samples
-import xml_namespaces
+from crs_tools.formats import xml_namespaces
 from test_partial_structure_preparation import packet_objects, source_docs
 from test_settings_storage import set_property
 

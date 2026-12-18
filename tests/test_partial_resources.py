@@ -3,8 +3,20 @@ import os,unittest,uuid,json
 from pathlib import Path
 import test_partial_dependencies as fixtures
 import test_object_resources as resource_fixtures
-import metadata_identifiers,xml_compare,object_resources
-import cf_records, ibcmd_backend,repository_baseline as baseline,xml_namespaces,metadata_context,native_metadata as native,partial_preparation,repository_cache,partial_baseline as partial
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.changes import xml_compare
+from crs_tools.changes import object_resources
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.workspace import baseline_publication
+from crs_tools.workspace import repository_baseline as baseline
+from crs_tools.formats import xml_namespaces
+from crs_tools.repository import metadata_context
+from crs_tools.formats import native_metadata as native
+from crs_tools.build import partial_preparation
+from crs_tools.cache import repository_cache
+from crs_tools.workspace import partial_workspace
+from crs_tools.exports import partial_baseline as partial
 from test_repository_cache import snapshot
 
 
@@ -105,9 +117,9 @@ class PartialResourceFamilyTests(unittest.TestCase):
             manifest['coverage_sha256']=repository_cache.digest((folder/'coverage.json').read_bytes())
             marker=dict(schema=1,baseline_id=manifest['baseline_id'],coverage_sha256=manifest['coverage_sha256'])
             partial.json_file(folder/'xml'/partial.MARKER,marker);partial.json_file(Path(manifest['working_directory'])/partial.MARKER,marker)
-            self.basis=baseline.publish(self.cache,folder,manifest)
+            self.basis=baseline_publication.publish(self.cache,folder,manifest)
         self.coverage=partial.verify(Path(self.basis['manifest_file']).parent,self.basis);self.working=Path(self.basis['working_directory'])
-        partial.materialize(dict(cache_directory=str(self.cache.directory),baseline_id=self.basis['baseline_id'],object_ids=[oid]))
+        partial_workspace.materialize(dict(cache_directory=str(self.cache.directory),baseline_id=self.basis['baseline_id'],object_ids=[oid]))
         self.snapshots={key:snapshot(key,docs,image[key],{native.val(name):image[native.val(name)] for name in docs[0][11][1::2]})
             for key,docs in metadata_context.context_objects(self.ctx).items()}
 
@@ -173,8 +185,8 @@ class PartialResourceFamilyTests(unittest.TestCase):
         self.verify_sparse_unchanged_files(originals)
 
     def test_partial_module_preserves_info_with_and_without_stored_creation(self):
-        from export_coverage import _module
-        from module_commit import module_companions
+        from crs_tools.exports.export_coverage import _module
+        from crs_tools.changes.module_commit import module_companions
         from test_module_commit import native_module
         from test_partial_structure_preparation import packet_objects
 
@@ -213,7 +225,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
         self.assertFalse(any((self.working/path).exists() for path in sparse))
 
     def test_partial_inline_command_module_can_be_edited_without_the_owner_declaration(self):
-        from export_coverage import _module
+        from crs_tools.exports.export_coverage import _module
         from test_partial_structure_preparation import packet_objects
 
         owner,_,_=self.life.metadata_module_group(root_edit=False,owner_edit=False)
@@ -259,7 +271,8 @@ class PartialResourceFamilyTests(unittest.TestCase):
     def agent_prepare(self,**params):
         import sys
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
-        import agent_partial,commit_artifacts
+        from crs_tools.agent import partial as agent_partial
+        from crs_tools.changes import commit_artifacts
         from unittest import mock
         image=self.cache.load()[1];objects=metadata_context.context_objects(self.ctx)
         def read(request):
@@ -302,7 +315,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
         attachment.unlink()
         request = dict(cache_directory=str(self.cache.directory), baseline_id=self.basis['baseline_id'])
         single = baseline.run(dict(request, mode='plan_partial'))
-        partial.materialize(dict(request, object_ids=[root]))
+        partial_workspace.materialize(dict(request, object_ids=[root]))
         set_property(self.working / 'Configuration.xml', 'Comment', 'another edit')
         mixed = baseline.run(dict(request, mode='plan_partial'))
         self.assertIn(oid, single['external_snapshot_ids'])
@@ -340,7 +353,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
         oid,primary=self.add_help();page=next(primary.with_suffix('').rglob('*.html'));page.unlink()
         empty=b'<Help xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.21"/>';primary.write_bytes(empty)
         path=self.working/self.coverage['objects'][oid]['definition']['path'];raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
-        tree[0].find(partial.export.Q+'Properties/'+partial.export.Q+'Comment').text='Metadata while help is empty'
+        tree[0].find(partial.Q+'Properties/'+partial.Q+'Comment').text='Metadata while help is empty'
         path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
         execute=ibcmd_backend.Compiler.execute
         def late(driver,*args):
@@ -368,7 +381,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
     def test_empty_help_from_a_previous_clear_does_not_block_a_later_metadata_edit(self):
         oid,_=self.clear_help();dto,compiled=self.prepare(stored=True);self.advance(dto,compiled)
         path=self.working/self.coverage['objects'][oid]['definition']['path'];raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
-        tree[0].find(partial.export.Q+'Properties/'+partial.export.Q+'Comment').text='Metadata after help clear'
+        tree[0].find(partial.Q+'Properties/'+partial.Q+'Comment').text='Metadata after help clear'
         path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
         dto,compiled=self.prepare(compiler='ibcmd-overlay')
         self.assertTrue(compiled['has_changes']);self.assertEqual(compiled['changed_records'],[oid])
@@ -409,7 +422,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
     def remove_embedded_command(self,*,remove_files=False,replace=False):
         oid=next(key for key,row in self.life.case.objects.items() if native.val(row[0][2])==metadata_identifiers.class_id('Catalog'))
         self.initialize(oid);path=self.working/self.coverage['objects'][oid]['definition']['path']
-        raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw);q=partial.export.Q
+        raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw);q=partial.Q
         children=tree[0].find(q+'ChildObjects');command=next(row for row in children if row.tag==q+'Command')
         key=command.get('uuid')+'.2';files=list(self.coverage['entries'][key]['outputs'])
         if replace:command.set('uuid',str(uuid.uuid4()))
@@ -422,7 +435,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
     def rename_embedded_command(self,*,keep_old=False,edit=False):
         oid=next(key for key,row in self.life.case.objects.items() if native.val(row[0][2])==metadata_identifiers.class_id('Catalog'))
         self.initialize(oid);path=self.working/self.coverage['objects'][oid]['definition']['path']
-        raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw);q=partial.export.Q
+        raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw);q=partial.Q
         command=next(row for row in tree[0].find(q+'ChildObjects') if row.tag==q+'Command');key=command.get('uuid')+'.2'
         name=command.find(q+'Properties/'+q+'Name');old=name.text;name.text='CRSAPI_RenamedCommand'
         path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
@@ -477,7 +490,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
     def swap_inline_commands(self,*,edit=False,sparse=False):
         oid=next(key for key,row in self.life.case.objects.items() if native.val(row[0][2])==metadata_identifiers.class_id('Catalog'))
         self.initialize(oid);path=self.working/self.coverage['objects'][oid]['definition']['path']
-        raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw);q=partial.export.Q
+        raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw);q=partial.Q
         commands=[row for row in tree[0].find(q+'ChildObjects') if row.tag==q+'Command'][:2]
         self.assertEqual(len(commands),2);names=[row.find(q+'Properties/'+q+'Name') for row in commands]
         keys=[row.get('uuid')+'.2' for row in commands];files=[self.coverage['entries'][key]['outputs'][0] for key in keys]
@@ -510,7 +523,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
     def test_renamed_inline_command_can_release_its_old_name_for_a_new_uuid(self):
         import copy
         oid,key,old,_=self.rename_embedded_command(keep_old=True);path=self.working/self.coverage['objects'][oid]['definition']['path']
-        raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw);q=partial.export.Q
+        raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw);q=partial.Q
         children=tree[0].find(q+'ChildObjects');command=copy.deepcopy(next(row for row in children if row.get('uuid')==key.split('.')[0]))
         fresh=str(uuid.uuid4());command.set('uuid',fresh);command.find(q+'Properties/'+q+'Name').text=old.split('/Commands/')[1].split('/')[0]
         children.append(command);path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
@@ -553,7 +566,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
 
     def check_move_onto_retired_module(self,*,addressed,edited,sparse=False):
         oid=self.life.oid
-        q=partial.export.Q
+        q=partial.Q
         if addressed:
             tree,_=xml_namespaces.parse((self.life.working/self.life.model.name).read_text(encoding='utf-8-sig'))
             keys={row.get('uuid')+'.2' for row in tree[0].find(q+'ChildObjects') if row.tag==q+'Command'}
@@ -619,7 +632,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
 
     def addressed_command(self,*,keep_file=False,replace=False):
         oid=self.life.oid;path=self.life.working/self.life.model.name
-        tree,_=xml_namespaces.parse(path.read_text(encoding='utf-8-sig'));q=partial.export.Q
+        tree,_=xml_namespaces.parse(path.read_text(encoding='utf-8-sig'));q=partial.Q
         key=next(row for row in tree[0].find(q+'ChildObjects') if row.tag==q+'Command').get('uuid')+'.2'
         self.resource.source_resource(oid,{key} if keep_file else set())
         path=self.life.working/self.resource.source_view.data['objects'][oid]['definition']['path']
@@ -646,7 +659,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
         self.assert_replaced_module(dto['review'],dto['review']['diff'],module,key)
 
     def addressed_rename(self,*,with_module=False,edit=False):
-        oid=self.life.oid;path=self.life.working/self.life.model.name;q=partial.export.Q
+        oid=self.life.oid;path=self.life.working/self.life.model.name;q=partial.Q
         tree,_=xml_namespaces.parse(path.read_text(encoding='utf-8-sig'))
         command=next(row for row in tree[0].find(q+'ChildObjects') if row.tag==q+'Command');key=command.get('uuid')+'.2'
         view=self.resource.source_resource(oid,{key} if with_module else set())
@@ -694,7 +707,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
     def clone_catalog(self):
         from types import SimpleNamespace
         import test_partial_structure_compilation as stored_fixtures
-        root=self.state['root_id'];partial.materialize(dict(cache_directory=str(self.cache.directory),baseline_id=self.basis['baseline_id'],object_ids=[root]))
+        root=self.state['root_id'];partial_workspace.materialize(dict(cache_directory=str(self.cache.directory),baseline_id=self.basis['baseline_id'],object_ids=[root]))
         helper=stored_fixtures.PartialStoredCompilationTests();helper.root=self.working/'Configuration.xml'
         helper.case=SimpleNamespace(coverage=self.coverage,basis=self.basis,working=self.working)
         return helper.clone('Catalog','CompoundResourceCatalog')[0]
@@ -768,7 +781,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
     def verify_sparse_renamed_help(self, *, edit):
         from functools import partial as bind
         from unittest.mock import patch
-        import packet_builder
+        from crs_tools.changes import packet_builder
 
         oid, primary = self.rename_help_owner(with_attachment=True)
         key = oid+'.1'
@@ -846,7 +859,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
         root=next(key for key,row in self.life.case.objects.items() if native.val(row[0][3])==native.ZERO)
         view=self.resource.source_resource(root,set());root_xml=(view.frozen/'Configuration.xml').read_bytes()
         view=self.resource.source_resource(oid,{oid+'.1'});name=view.data['objects'][oid]['definition']['path']
-        old=self.life.working/name;raw=old.read_text(encoding='utf-8-sig');q=partial.export.Q
+        old=self.life.working/name;raw=old.read_text(encoding='utf-8-sig');q=partial.Q
         tree,scopes=xml_namespaces.parse(raw);prop=tree[0].find(q+'Properties/'+q+'Name');before=prop.text;prop.text='CRSAPI_RenamedHelpOwner'
         target=old.with_name(prop.text+'.xml');target.write_text(xml_namespaces.render(tree,raw,scopes).replace(before,prop.text),encoding='utf-8')
         source=old.with_suffix('');destination=target.with_suffix('')
@@ -973,7 +986,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
             (self.working/path).unlink()
         page.write_bytes(page.read_bytes().replace(b'</body>',b'<p>Partial edit</p></body>'))
         text=declaration.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(text)
-        tree[0].find(partial.export.Q+'Properties/'+partial.export.Q+'Comment').text='Edited with a help page'
+        tree[0].find(partial.Q+'Properties/'+partial.Q+'Comment').text='Edited with a help page'
         declaration.write_text(xml_namespaces.render(tree,text,scopes),encoding='utf-8')
         dto,compiled=self.prepare()
         self.assertEqual(set(compiled['changed_records']),{oid,oid+'.1'})
@@ -1107,7 +1120,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
 
     def change_template_type(self,oid,new_type,new_contents,*,definition=None):
         path=self.working/(definition or self.coverage['objects'][oid]['definition']['path']);raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
-        tree[0].find(partial.export.Q+'Properties/'+partial.export.Q+'TemplateType').text=new_type
+        tree[0].find(partial.Q+'Properties/'+partial.Q+'TemplateType').text=new_type
         path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
         previous=next(self.working.rglob('Template.txt' if new_type=='BinaryData' else 'Template.bin'))
         target=previous.with_suffix('.bin' if new_type=='BinaryData' else '.txt');previous.unlink();target.write_bytes(new_contents)
@@ -1263,7 +1276,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
             self.assertEqual((Path(self.basis['baseline_directory'])/page).read_bytes(),edited)
             self.verify_sparse_unchanged_files(companions)
 
-            partial.materialize(dict(cache_directory=str(self.cache.directory),
+            partial_workspace.materialize(dict(cache_directory=str(self.cache.directory),
                 baseline_id=self.basis['baseline_id'],object_ids=[oid]))
             files=(self.working/primary).with_suffix('')/'_files'
             (files/'a.xml').unlink()
@@ -1327,7 +1340,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
     def test_empty_predefined_collection_promotes_then_allows_an_owner_metadata_edit(self):
         oid,name=self.clear_xml_collection(self.resource.predefined_source);dto,compiled=self.prepare(stored=True);self.advance(dto,compiled)
         path=self.working/self.coverage['objects'][oid]['definition']['path'];raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
-        tree[0].find(partial.export.Q+'Properties/'+partial.export.Q+'Comment').text='Metadata after predefined clear'
+        tree[0].find(partial.Q+'Properties/'+partial.Q+'Comment').text='Metadata after predefined clear'
         path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8');dto,compiled=self.prepare(compiler='ibcmd-overlay');self.advance(dto,compiled)
         self.assertTrue((self.working/name).is_file())
 
@@ -1336,7 +1349,8 @@ class PartialResourceFamilyTests(unittest.TestCase):
         self.assertTrue((self.working/name).is_file())
 
     def test_empty_file_restoration_cannot_hide_nonempty_native_predefined_data(self):
-        import copy,partial_resource_files
+        import copy
+        from crs_tools.changes import partial_resource_files
         oid,name=self.clear_xml_collection(self.resource.predefined_source);current=copy.deepcopy(self.coverage)
         current['files'].pop(name);current['entries'][oid+'.1c'].update(outputs=[],status='opaque')
         received=self.life.case.work/'empty-received';received.mkdir();definition=current['objects'][oid]['definition']['path']
@@ -1350,7 +1364,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
 
     def test_first_additional_indexes_without_owner_declaration(self):
         from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
-        import native_resource_references
+        from crs_tools.metadata import native_resource_references
 
         empty=b'<AdditionalIndexes xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.21"/>'
         for kind,suffix in (('Catalog','.1d'),('Document','.3'),('AccumulationRegister','.4')):
@@ -1395,7 +1409,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
 
     def test_unrepresented_additional_indexes_require_an_empty_native_source(self):
         from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
-        import native_resource_references
+        from crs_tools.metadata import native_resource_references
 
         oid,path=self.resource.index_source(inline=True)
         relative=path.relative_to(self.life.working)
@@ -1433,7 +1447,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
 
     def test_tabular_additional_indexes_use_native_fields_without_owner_declaration(self):
         from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
-        import native_resource_references
+        from crs_tools.metadata import native_resource_references
 
         oid,path=self.resource.tabular_index_source()
         relative=path.relative_to(self.life.working)
@@ -1475,7 +1489,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
 
     def test_accumulation_additional_indexes_use_native_fields_without_owner_declaration(self):
         from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
-        import native_resource_references
+        from crs_tools.metadata import native_resource_references
 
         oid,path=self.resource.index_source(kind='AccumulationRegister')
         relative=path.relative_to(self.life.working)
@@ -1497,7 +1511,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
 
     def test_catalog_additional_indexes_use_native_fields_without_owner_declaration(self):
         from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
-        import native_resource_references
+        from crs_tools.metadata import native_resource_references
 
         oid,path=self.resource.index_source(kind='Catalog',inline=True)
         relative=path.relative_to(self.life.working)
@@ -1525,7 +1539,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
         self.assertEqual(compiled['compiled_information_index_records'],[oid+'.3'])
         self.advance(dto,compiled)
         path=self.working/self.coverage['objects'][oid]['definition']['path'];raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
-        tree[0].find(partial.export.Q+'Properties/'+partial.export.Q+'Comment').text='Metadata after index clear'
+        tree[0].find(partial.Q+'Properties/'+partial.Q+'Comment').text='Metadata after index clear'
         path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8');dto,compiled=self.prepare(compiler='ibcmd-overlay');self.advance(dto,compiled)
         self.assertTrue((self.working/name).is_file())
 
@@ -1561,7 +1575,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
         result,reads,artifact=self.agent_prepare();self.assertFalse(result['has_changes']);self.assertIsNone(reads);self.assertIsNone(artifact)
 
     def test_unrepresented_source_proof_is_checked_even_if_its_hash_is_updated(self):
-        import resource_limits as limits
+        from crs_tools.runtime import resource_limits as limits
         oid,name,contents,_=self.unrepresented_predefined();target=self.working/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(contents)
         compiled=baseline.run(dict(mode='compile_partial',cache_directory=str(self.cache.directory),baseline_id=self.basis['baseline_id'],
             executable=self.life.request['executable'],output_directory=str(self.life.case.work/'changed-proof')))
@@ -1576,7 +1590,8 @@ class PartialResourceFamilyTests(unittest.TestCase):
                 repository_version=self.state['repository_version'],repository_version_after=self.state['repository_version'],context=self.ctx,snapshots=self.snapshots))
 
     def test_missing_representation_does_not_authorize_overwriting_nonempty_native_data(self):
-        import copy,partial_resource_files
+        import copy
+        from crs_tools.changes import partial_resource_files
         from unittest import mock
         oid,path=self.resource.predefined_source();self.initialize(oid);data=copy.deepcopy(self.coverage)
         data['entries'][oid+'.1c'].update(outputs=[],status='opaque')
@@ -1597,7 +1612,7 @@ class PartialResourceFamilyTests(unittest.TestCase):
         manifest.update(coverage_sha256=repository_cache.digest((folder/'coverage.json').read_bytes()),file_count=len(data['files']),export_counts=data['counts'])
         marker=dict(schema=1,baseline_id=manifest['baseline_id'],coverage_sha256=manifest['coverage_sha256'])
         partial.json_file(folder/'xml'/partial.MARKER,marker);partial.json_file(self.working/partial.MARKER,marker)
-        self.basis=baseline.publish(self.cache,folder,manifest);self.coverage=partial.verify(folder,self.basis,all_files=True)
+        self.basis=baseline_publication.publish(self.cache,folder,manifest);self.coverage=partial.verify(folder,self.basis,all_files=True)
 
     def test_unrepresented_empty_text_template_can_receive_whole_text(self):
         oid,source=self.text_template_source();name=source.relative_to(self.life.working).as_posix();text=source.read_bytes()

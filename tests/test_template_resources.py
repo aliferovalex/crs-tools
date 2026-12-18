@@ -4,14 +4,20 @@ from pathlib import Path
 from uuid import UUID,uuid4
 from xml.etree import ElementTree as ET
 import test_object_resources as fixtures
-import metadata_identifiers,native_metadata as native,object_resources,ibcmd_backend,partial_baseline,xml_namespaces
-import configuration_commit
-import repository_baseline
-import repository_cache
-import schema_content
-import serialization_context
-import spreadsheet_template_export as empty_formats
-import xml_compare
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats import native_metadata as native
+from crs_tools.changes import object_resources
+from crs_tools.build import ibcmd_backend
+from crs_tools.workspace import partial_workspace
+from crs_tools.exports import partial_baseline
+from crs_tools.formats import xml_namespaces
+from crs_tools.build import configuration_commit
+from crs_tools.workspace import repository_baseline
+from crs_tools.cache import repository_cache
+from crs_tools.formats import schema_content
+from crs_tools.changes import serialization_context
+from crs_tools.exports import spreadsheet_template_export as empty_formats
+from crs_tools.changes import xml_compare
 import test_partial_resources as partial_fixtures
 from test_partial_structure_preparation import packet_objects
 
@@ -548,7 +554,7 @@ class PartialTemplateResourceTests(unittest.TestCase):
     def test_template_rename_and_kind_change_do_not_relocate_obsolete_attachments(self):
         from types import SimpleNamespace
         from unittest import mock
-        import partial_refresh
+        from crs_tools.changes import partial_refresh
         import test_partial_rename
 
         oid,source=self.case.resource.html_template_source(with_attachment=True,attachment_name='a.xml')
@@ -613,7 +619,7 @@ class PartialTemplateResourceTests(unittest.TestCase):
     def check_partial_style_replacement(self,oid,color,*,appearance):
         root=next(key for key,docs in self.life.case.objects.items() if native.val(docs[0][3])==native.ZERO)
         self.case.initialize(root)
-        partial_baseline.materialize(dict(cache_directory=str(self.case.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),
             baseline_id=self.case.basis['baseline_id'],object_ids=[color]))
         replacement=str(uuid4())
         definition=self.case.working/self.case.coverage['objects'][color]['definition']['path']

@@ -3,9 +3,9 @@ import json
 from pathlib import Path
 import sys
 import unittest
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / '\u0421\u0435\u0440\u0438\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f'))
-import native_metadata as s
-import role_rights_native as rights
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats import native_metadata as s
+from crs_tools.changes import role_rights_native as rights
 
 READ = '1c87578f-9e09-4ec0-a991-5629c87b1588'
 VIEW = 'aa6448f2-be0f-42ea-ba26-1af7f52b5b65'
@@ -81,7 +81,7 @@ class NativeRoleRightsTests(unittest.TestCase):
             rights.verify_adopted_change(hidden, None)
 
     def test_inverse_equivalence_preserves_same_uuid_order_and_complete_values(self):
-        from object_resources import source_values_equal
+        from crs_tools.changes.object_resources import source_values_equal
 
         def raw(rows,flag=0):
             return ('{10,{'+str(len(rows))+','+','.join(rows)+'},{0},'+str(flag)+',1,0,4294967295}').encode()

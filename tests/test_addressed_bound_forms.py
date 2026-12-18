@@ -12,18 +12,19 @@ from unittest import mock
 from xml.etree import ElementTree as ET
 import zlib
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import cf_records, ibcmd_backend
-import metadata_context
-import native_metadata as native
-import native_form_reader
-import native_object_reader
-import object_bootstrap
-import object_commit
-import object_resources
-import packet_builder
-import repository_cache
-import xml_namespaces
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.repository import metadata_context
+from crs_tools.formats import native_metadata as native
+from crs_tools.metadata.forms import native_form_reader
+from crs_tools.metadata import native_object_reader
+from crs_tools.changes import object_bootstrap
+from crs_tools.build import object_commit
+from crs_tools.changes import object_resources
+from crs_tools.changes import packet_builder
+from crs_tools.cache import repository_cache
+from crs_tools.formats import xml_namespaces
 from test_partial_structure_preparation import packet_objects
 from test_repository_cache import context as encode_context, snapshot
 
@@ -115,7 +116,7 @@ class Fixture:
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
 class AddressedBoundFormTests(unittest.TestCase):
     def test_retained_form_donor_keeps_nested_native_owner(self):
-        import module_commit
+        from crs_tools.changes import module_commit
 
         with tempfile.TemporaryDirectory() as work:
             work=Path(work)

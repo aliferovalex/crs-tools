@@ -2,12 +2,13 @@
 import base64,copy,json,shutil,sys,tempfile,unittest,uuid
 from pathlib import Path
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import configuration_commit as commit
-import configuration_export as export
-import metadata_context
-import metadata_structure
-import native_metadata as s
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.build import configuration_commit as commit
+from crs_tools.changes import packet_builder
+from crs_tools.exports import configuration_export as export
+from crs_tools.repository import metadata_context
+from crs_tools.metadata import metadata_structure
+from crs_tools.formats import native_metadata as s
 FORM='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 VERSION='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 class StoredDeletionTests(unittest.TestCase):
@@ -38,7 +39,7 @@ class StoredDeletionTests(unittest.TestCase):
   self.assertEqual([v['object_id'] for v in changes],[self.owner]);self.assertIn(FORM,changes[0]['_removed_children'])
  def test_final_graph_excludes_deleted_object_but_carries_source_relations(self):
   kept=copy.deepcopy(self.objects);kept.pop(FORM);kept[self.owner][0][12]=[s.atom(0)]
-  graph=commit.final_graph(self.objects,kept,[self.owner],{FORM})
+  graph=packet_builder.final_graph(self.objects,kept,[self.owner],{FORM})
   self.assertEqual(int(s.val(graph[0][0])),len(kept));self.assertNotIn(FORM,[s.val(v) for v in graph[0][1::2]])
   existence={s.val(graph[4][i]):s.val(graph[4][i+1]) for i in range(1,len(graph[4]),2)}
   self.assertEqual(existence[FORM],'0');self.assertEqual(existence[self.owner],'1');self.assertEqual(s.val(graph[10]),'1')

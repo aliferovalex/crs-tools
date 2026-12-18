@@ -3,16 +3,25 @@ import base64,copy,json,os,re,sys,unittest,uuid
 from pathlib import Path
 import tempfile
 from unittest import mock
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import cf_records, ibcmd_backend,metadata_context,partial_baseline as partial,partial_receipts as receipts
-import partial_refresh as refresh,repository_baseline as baseline,repository_cache,workspace_recovery
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats.native_metadata import splice
+from crs_tools.formats import cf_records
+from crs_tools.ibcmd import Driver
+from crs_tools.repository import metadata_context
+from crs_tools.workspace import partial_workspace
+from crs_tools.exports import partial_baseline as partial
+from crs_tools.workspace import partial_receipts as receipts
+from crs_tools.changes import partial_refresh as refresh
+from crs_tools.workspace import repository_baseline as baseline
+from crs_tools.cache import repository_cache
+from crs_tools.workspace import workspace_recovery
 import test_partial_structure_preparation as fixtures
 from test_repository_cache import context
 
 
 class IncomingNativeRegistrationTests(unittest.TestCase):
     def test_root_help_accepts_only_a_proven_empty_unrepresented_stream(self):
-        import partial_incoming
+        from crs_tools.changes import partial_incoming
         from test_configuration_root import OID
 
         key=OID+'.3';name='Ext/Help.xml'
@@ -34,7 +43,7 @@ class IncomingNativeRegistrationTests(unittest.TestCase):
                                 partial_incoming.verify_root_exports(current,Path(directory),proof,cf='confirmed')
 
     def test_incoming_picture_checks_payload_transparency_and_removed_companions(self):
-        import partial_incoming
+        from crs_tools.changes import partial_incoming
         from test_configuration_root import OID
 
         key=OID+'.2';name='Ext/Splash.xml';asset='Ext/Splash/Picture.png'
@@ -60,7 +69,7 @@ class IncomingNativeRegistrationTests(unittest.TestCase):
                 partial_incoming.verify_root_exports(current,received,{key:dict(path=name,codec='Picture',action='delete')})
 
     def test_root_module_output_must_match_its_native_text(self):
-        import partial_incoming
+        from crs_tools.changes import partial_incoming
         from test_configuration_root import OID
         stream=OID+'.6';name='Ext/ManagedApplicationModule.bsl'
         expected=b'// expected BSL\r\n';actual=b'// changed by exporter\r\n'
@@ -89,8 +98,8 @@ class IncomingNativeRegistrationTests(unittest.TestCase):
             partial_incoming.verify_root_exports(current,Path(directory),removed)
 
     def test_native_root_change_requires_exactly_a_collection_change_and_preserved_streams(self):
-        import native_metadata as native
-        import partial_incoming
+        from crs_tools.formats import native_metadata as native
+        from crs_tools.changes import partial_incoming
         from test_configuration_root import body,CHILD,CLASS,OID,OTHER
 
         stream=OID+'.4';stream_version='source version'
@@ -120,9 +129,9 @@ class IncomingNativeRegistrationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'without a proven collection'):verify()
 
     def test_nested_native_owner_proves_canonical_path_and_a_deleted_registration(self):
-        import metadata_identifiers
-        import native_metadata as native
-        import partial_incoming
+        from crs_tools.metadata import metadata_identifiers
+        from crs_tools.formats import native_metadata as native
+        from crs_tools.changes import partial_incoming
         from test_configuration_root import body,CHILD,CLASS,OID,OTHER
 
         form_class=metadata_identifiers.class_id('CatalogForm')
@@ -175,7 +184,7 @@ class IncomingStructureTests(unittest.TestCase):
 
     def own_submission(self):
         oid=self.case.ids['Catalog']
-        partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[oid]))
+        partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[oid]))
         name=self.case.coverage['objects'][oid]['definition']['path'];path=self.case.working/name
         raw=path.read_bytes();edited,count=re.subn(rb'<Comment(?:\s*/>|>.*?</Comment>)',b'<Comment>own submitted change</Comment>',raw,count=1,flags=re.S)
         self.assertEqual(count,1);path.write_bytes(edited)
@@ -210,7 +219,7 @@ class IncomingStructureTests(unittest.TestCase):
         self.incoming=dto,compiled
 
     def receive_root_streams_only(self,selected,removed=()):
-        import native_metadata as native
+        from crs_tools.formats import native_metadata as native
 
         root=self.case.ids['Configuration'];incoming,compiled=self.incoming
         changed=fixtures.source_docs(fixtures.packet_objects(incoming)[root][0])[0][11]
@@ -261,8 +270,8 @@ class IncomingStructureTests(unittest.TestCase):
 
     def test_initialize_complete_and_partial_baselines_preserves_native_exchange_settings(self):
         from contextlib import nullcontext
-        import standalone_exchange as exchange
-        import xml_namespaces
+        from crs_tools.changes import standalone_exchange as exchange
+        from crs_tools.formats import xml_namespaces
 
         root=self.case.ids['Configuration'];name=exchange.PATH
         path=self.case.working/name;old=path.read_bytes()
@@ -272,7 +281,7 @@ class IncomingStructureTests(unittest.TestCase):
         state,cf=self.case.cache.load_state()
         key,=(key for key,row in self.case.coverage['entries'].items() if name in row['outputs'])
         self.assertEqual(exchange.contents(cf_records.read_records(cf,{key})[key])[-1][2],'663')
-        exporter=ibcmd_backend.Compiler.export_configuration
+        exporter=Driver.export_configuration
         for allow_partial in (False,True):
             with self.subTest(allow_partial=allow_partial):
                 request=dict(mode='initialize',allow_partial=allow_partial,executable=self.case.compiler,
@@ -291,7 +300,7 @@ class IncomingStructureTests(unittest.TestCase):
                         output.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
                         return report
                     pointer=self.case.cache.directory/'baseline.json';prior=pointer.read_bytes()
-                    with mock.patch.object(ibcmd_backend.Compiler,'export_configuration',wrong_lists):
+                    with mock.patch.object(Driver,'export_configuration',wrong_lists):
                         with self.assertRaisesRegex(ValueError,'differs from native standalone content'):baseline.run(request)
                     self.assertEqual(pointer.read_bytes(),prior)
                     self.assertFalse(Path(request['working_directory']).exists())
@@ -299,7 +308,7 @@ class IncomingStructureTests(unittest.TestCase):
                 working=Path(result['working_directory'])
                 if allow_partial:
                     self.assertFalse((working/name).exists())
-                    partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=result['baseline_id'],object_ids=[root]))
+                    partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=result['baseline_id'],object_ids=[root]))
                     partial.verify(Path(result['manifest_file']).parent,result,all_files=True)
                 else:self.assertEqual(baseline.read(self.case.cache.directory,verify_all_files=True),result)
                 for directory in (working,Path(result['baseline_directory'])):
@@ -313,16 +322,16 @@ class IncomingStructureTests(unittest.TestCase):
 
     def test_git_source_and_merge_keep_native_standalone_settings(self):
         import shutil
-        import configuration_export as export
-        import standalone_exchange as exchange
-        import xml_git
+        from crs_tools.exports import configuration_export as export
+        from crs_tools.changes import standalone_exchange as exchange
+        from crs_tools.workspace import xml_git
 
         if shutil.which('git') is None:self.skipTest('Git is required')
         name=exchange.PATH;source=self.case.working/name;before=source.read_bytes()
         def export_snapshot(directory):
             state,cf=self.case.cache.load_state()
             options=dict(compiler=dict(backend='ibcmd',executable=self.case.compiler,base_cf=str(cf)))
-            with ibcmd_backend.Compiler(options) as compiler:compiler.export_configuration(cf,directory,state['platform'])
+            with Driver(options) as compiler:compiler.export_configuration(cf,directory,state['platform'])
             return state
         base=self.case.work/'git-original';base_state=export_snapshot(base)
         local=self.case.work/'git-working';shutil.copytree(base,local)
@@ -381,13 +390,13 @@ class IncomingStructureTests(unittest.TestCase):
         self.assertEqual(exchange.settings(legacy.files(legacy.head())[name])[-1][1],'733')
 
     def test_incoming_standalone_restores_the_period_and_rejects_changed_membership(self):
-        import standalone_exchange as exchange
-        import xml_namespaces
+        from crs_tools.changes import standalone_exchange as exchange
+        from crs_tools.formats import xml_namespaces
 
         root=self.case.ids['Configuration'];name=exchange.PATH
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
-            partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
             file=self.case.working/name;old=file.read_bytes()
             key,=(key for key,row in self.case.coverage['entries'].items() if name in row['outputs'])
             settings=b'<ExchangePeriod>300</ExchangePeriod>';self.assertIn(settings,old)
@@ -399,7 +408,7 @@ class IncomingStructureTests(unittest.TestCase):
             self.assertEqual(confirmed['entries'][root],source['entries'][root])
             self.assertEqual(exchange.contents(cf_records.read_records(cf,{key})[key])[-1][2],'612')
             marker=self.case.working/partial.MARKER;prior_marker=marker.read_bytes()
-            exporter=ibcmd_backend.Compiler.export_configuration
+            exporter=Driver.export_configuration
             def swap_memberships(driver,source,target,platform,**kwargs):
                 report=exporter(driver,source,target,platform,**kwargs)
                 if target.name=='received':
@@ -409,7 +418,7 @@ class IncomingStructureTests(unittest.TestCase):
                     used.text,unused.text=unused.text,used.text
                     path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
                 return report
-            with mock.patch.object(ibcmd_backend.Compiler,'export_configuration',swap_memberships):
+            with mock.patch.object(Driver,'export_configuration',swap_memberships):
                 with self.assertRaisesRegex(ValueError,'differs from native standalone content'):self.promote()
             self.assertEqual(marker.read_bytes(),prior_marker)
             self.assertEqual(file.read_bytes(),old)
@@ -427,12 +436,12 @@ class IncomingStructureTests(unittest.TestCase):
             self.assertEqual(exchange.contents(cf_records.read_records(compiled['compiled_cf'],{key})[key])[-1][2],'720')
 
     def test_incoming_standalone_restores_selector_without_an_extra_priority(self):
-        import standalone_exchange as exchange
+        from crs_tools.changes import standalone_exchange as exchange
 
         root=self.case.ids['Configuration'];name=exchange.PATH
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
-            partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
             plan,row=next((oid,row) for oid,row in self.case.coverage['objects'].items()
                           if row['definition'] and row['definition']['kind']=='ExchangePlan')
             selector='ExchangePlan.'+row['definition']['name']
@@ -449,9 +458,9 @@ class IncomingStructureTests(unittest.TestCase):
                 self.assertFalse(any(item.findtext(exchange.Q+'Metadata')==selector for item in tree.findall(exchange.Q+'PriorityItem')))
 
     def test_incoming_standalone_and_the_represented_root_advance_together(self):
-        import configuration_export as export
-        import standalone_exchange as exchange
-        import xml_namespaces
+        from crs_tools.exports import configuration_export as export
+        from crs_tools.changes import standalone_exchange as exchange
+        from crs_tools.formats import xml_namespaces
 
         root=self.case.ids['Configuration'];name=exchange.PATH
         self.assertIsNotNone(self.case.coverage['objects'][root]['definition'])
@@ -481,8 +490,8 @@ class IncomingStructureTests(unittest.TestCase):
         self.assertNotIn('native_root_collections',structure)
 
     def test_incoming_client_interface_checks_panel_order_without_a_new_root_version(self):
-        import xml_compare
-        import xml_namespaces
+        from crs_tools.changes import xml_compare
+        from crs_tools.formats import xml_namespaces
         from xml.etree import ElementTree as ET
         from test_client_application_interface import PATH,PANELS,layout
 
@@ -498,7 +507,7 @@ class IncomingStructureTests(unittest.TestCase):
         self.model.advance(*self.model.prepare())
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
-            partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
             file=self.case.working/PATH;previous=file.read_bytes()
             key,=(key for key,row in self.case.coverage['entries'].items() if PATH in row['outputs'])
             self.own_submission();state,_=self.case.cache.load_state()
@@ -507,12 +516,12 @@ class IncomingStructureTests(unittest.TestCase):
             self.assertEqual(confirmed['objects'][root]['local'],state['objects'][root]['local'])
             self.assertEqual(confirmed['entries'][root],state['entries'][root])
             marker=self.case.working/partial.MARKER;original_marker=marker.read_bytes()
-            exporter=ibcmd_backend.Compiler.export_configuration
+            exporter=Driver.export_configuration
             def old_order(driver,cf,target,platform,**kwargs):
                 report=exporter(driver,cf,target,platform,**kwargs)
                 if target.name=='received':(target/PATH).write_bytes(previous)
                 return report
-            with mock.patch.object(ibcmd_backend.Compiler,'export_configuration',old_order):
+            with mock.patch.object(Driver,'export_configuration',old_order):
                 with self.assertRaisesRegex(ValueError,'differs from native client application interface'):self.promote()
             self.assertEqual(marker.read_bytes(),original_marker)
             self.assertEqual(file.read_bytes(),previous)
@@ -522,7 +531,7 @@ class IncomingStructureTests(unittest.TestCase):
                 self.assertTrue(xml_compare.file_equal(PATH,changed,(directory/PATH).read_bytes()))
 
     def test_incoming_first_client_interface_uses_the_canonical_export(self):
-        import xml_compare
+        from crs_tools.changes import xml_compare
         from test_client_application_interface import PATH,layout
 
         root=self.case.ids['Configuration'];raw=layout('PictureOnLeftAndText')
@@ -530,7 +539,7 @@ class IncomingStructureTests(unittest.TestCase):
         dto,compiled=self.model.prepare();key,=compiled['added_records']
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
-            partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
             self.own_submission();(self.case.working/self.own_file[0]).write_bytes(self.own_file[1])
             self.receive_packet(dto,compiled);result=self.promote()
             proof=self.current['refresh']['structure']['native_root_streams'][key]
@@ -539,14 +548,14 @@ class IncomingStructureTests(unittest.TestCase):
                 self.assertTrue(xml_compare.file_equal(PATH,raw,(directory/PATH).read_bytes()))
 
     def test_incoming_deleted_client_interface_removes_the_stream_and_file(self):
-        import native_metadata as native
+        from crs_tools.formats import native_metadata as native
         from test_client_application_interface import PATH,layout
 
         root=self.case.ids['Configuration'];(self.case.working/PATH).write_bytes(layout())
         self.model.advance(*self.model.prepare())
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
-            partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
             key,=(key for key,row in self.case.coverage['entries'].items() if PATH in row['outputs'])
             self.own_submission();(self.case.working/self.own_file[0]).write_bytes(self.own_file[1])
             image,objects=self.own_confirmed();image.pop(key)
@@ -560,7 +569,7 @@ class IncomingStructureTests(unittest.TestCase):
                 self.assertFalse((directory/PATH).exists())
 
     def root_catalog_plan(self,edit):
-        import root_registration_edits
+        from crs_tools.changes import root_registration_edits
         _,cf=self.case.cache.load_state()
         catalog=root_registration_edits.template(self.case.coverage,cf,self.case.data['platform'])['collections']['Catalog']
         catalog['after']=edit(catalog['before'])
@@ -579,7 +588,7 @@ class IncomingStructureTests(unittest.TestCase):
         stream=next(key for key,row in compiled['new_entries'].items() if row['outputs']==[name])
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
-            partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
                                      object_ids=[root]))
             self.own_submission()
             source=self.case.working/self.own_file[0];source.write_bytes(self.own_file[1])
@@ -594,7 +603,7 @@ class IncomingStructureTests(unittest.TestCase):
             self.assertIsNone(self.current['objects'][root]['definition'])
 
     def test_incoming_root_module_edits_match_native_text_without_a_new_root_version(self):
-        import export_coverage
+        from crs_tools.exports import export_coverage
 
         root=self.case.ids['Configuration'];name='Ext/SessionModule.bsl';cleared='Ext/ExternalConnectionModule.bsl'
         original=b'// Original text of the session fixture\r\n'
@@ -605,7 +614,7 @@ class IncomingStructureTests(unittest.TestCase):
         self.model.advance(*self.model.prepare())
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
-            partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
             files={path:self.case.working/path for path in (name,cleared)}
             keys={path:key for key,row in self.case.coverage['entries'].items() for path in row['outputs'] if path in files}
             self.assertEqual(keys.keys(),files.keys())
@@ -617,7 +626,7 @@ class IncomingStructureTests(unittest.TestCase):
             self.assertEqual(confirmed['objects'][root]['local'],source['objects'][root]['local'])
             self.assertEqual(confirmed['entries'][root],source['entries'][root])
             marker=self.case.working/partial.MARKER;old_marker=marker.read_bytes()
-            exporter=ibcmd_backend.Compiler.export_configuration
+            exporter=Driver.export_configuration
 
             def omit(target,report,path):
                 exports=report['export'];storage=exports['storage']
@@ -637,7 +646,7 @@ class IncomingStructureTests(unittest.TestCase):
                         if defect=='altered':(target/name).write_bytes(original)
                         else:omit(target,report,name)
                     return report
-                with mock.patch.object(ibcmd_backend.Compiler,'export_configuration',damaged):
+                with mock.patch.object(Driver,'export_configuration',damaged):
                     with self.assertRaisesRegex(ValueError,message):self.promote()
                 self.assertEqual(marker.read_bytes(),old_marker)
                 self.assertEqual({path:file.read_bytes() for path,file in files.items()},working_before)
@@ -646,7 +655,7 @@ class IncomingStructureTests(unittest.TestCase):
                 report=exporter(driver,cf,target,platform,**kwargs)
                 if target.name=='received':omit(target,report,cleared)
                 return report
-            with mock.patch.object(ibcmd_backend.Compiler,'export_configuration',omit_empty):result=self.promote()
+            with mock.patch.object(Driver,'export_configuration',omit_empty):result=self.promote()
             changes=self.current['refresh']['structure']['native_root_streams']
             self.assertEqual({key:proof['action'] for key,proof in changes.items()},dict.fromkeys(keys.values(),'modify'))
             self.assertIn(keys[cleared],self.current['entries'])
@@ -671,7 +680,7 @@ class IncomingStructureTests(unittest.TestCase):
             path=folder/'_files'/name;path.parent.mkdir(exist_ok=True);path.write_bytes(content)
 
     def test_incoming_root_help_materializes_index_page_and_attachment(self):
-        import xml_compare
+        from crs_tools.changes import xml_compare
 
         root=self.case.ids['Configuration'];name='Ext/Help.xml'
         page=xml_compare.HELP_DOCTYPE+b'<html><body>Incoming root help</body></html>'
@@ -681,7 +690,7 @@ class IncomingStructureTests(unittest.TestCase):
         stream,=(key for key,row in compiled['new_entries'].items() if name in row['outputs'])
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
-            partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
             self.own_submission()
             (self.case.working/self.own_file[0]).write_bytes(self.own_file[1])
             self.receive_packet(dto,compiled)
@@ -695,7 +704,7 @@ class IncomingStructureTests(unittest.TestCase):
                 self.assertEqual((directory/'Ext/Help/_files/resource.bin').read_bytes(),attachment)
 
     def test_incoming_root_help_replaces_page_and_attachment_with_unchanged_root_version(self):
-        import xml_compare
+        from crs_tools.changes import xml_compare
 
         root=self.case.ids['Configuration'];index='Ext/Help.xml';page_path='Ext/Help/ru.html'
         first='Ext/Help/_files/old.bin';last='Ext/Help/_files/new.bin'
@@ -704,7 +713,7 @@ class IncomingStructureTests(unittest.TestCase):
         self.write_root_help(old_page,{'old.bin':b'original'});self.model.advance(*self.model.prepare())
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
-            partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
             self.own_submission()
             source,_=self.case.cache.load_state()
             key,=(key for key,row in self.case.coverage['entries'].items() if index in row['outputs'])
@@ -716,12 +725,12 @@ class IncomingStructureTests(unittest.TestCase):
             self.assertEqual(received['objects'][root]['local'],source['objects'][root]['local'])
             self.assertEqual(received['entries'][root],source['entries'][root])
             marker=self.case.working/partial.MARKER;original_marker=marker.read_bytes()
-            exporter=ibcmd_backend.Compiler.export_configuration
+            exporter=Driver.export_configuration
             def corrupt_attachment(driver,cf,target,platform,**kwargs):
                 report=exporter(driver,cf,target,platform,**kwargs)
                 if target.name=='received':(target/last).write_bytes(b'foreign attachment')
                 return report
-            with mock.patch.object(ibcmd_backend.Compiler,'export_configuration',corrupt_attachment):
+            with mock.patch.object(Driver,'export_configuration',corrupt_attachment):
                 with self.assertRaisesRegex(ValueError,'changed native help content'):self.promote()
             self.assertEqual(marker.read_bytes(),original_marker)
             self.assertEqual((self.case.working/first).read_bytes(),b'original')
@@ -733,15 +742,15 @@ class IncomingStructureTests(unittest.TestCase):
                 self.assertFalse((directory/first).exists())
 
     def check_incoming_root_help_clear(self,*,keep_stream):
-        import native_metadata as native
-        import xml_compare
+        from crs_tools.formats import native_metadata as native
+        from crs_tools.changes import xml_compare
 
         root=self.case.ids['Configuration'];index='Ext/Help.xml'
         self.write_root_help(xml_compare.HELP_DOCTYPE+b'<html><body>Old help</body></html>',{'old.bin':b'attachment'})
         self.model.advance(*self.model.prepare())
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
-            partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
             key,=(key for key,row in self.case.coverage['entries'].items() if index in row['outputs'])
             files=self.case.coverage['entries'][key]['outputs']
             self.own_submission();(self.case.working/self.own_file[0]).write_bytes(self.own_file[1])
@@ -782,8 +791,8 @@ class IncomingStructureTests(unittest.TestCase):
         return result
 
     def test_incoming_first_root_command_interfaces_match_their_native_streams(self):
-        import xml_compare
-        import xml_namespaces
+        from crs_tools.changes import xml_compare
+        from crs_tools.formats import xml_namespaces
         from xml.etree import ElementTree as ET
 
         root=self.case.ids['Configuration'];interfaces=self.write_root_interfaces()
@@ -797,17 +806,17 @@ class IncomingStructureTests(unittest.TestCase):
         self.assertEqual(set(compiled['added_records']),set(interfaces))
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
-            partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
             self.own_submission();(self.case.working/self.own_file[0]).write_bytes(self.own_file[1])
             self.receive_packet(dto,compiled)
             expected_files={name for name,_ in interfaces.values()}|{page}
-            compiler=ibcmd_backend.Compiler.execute;contexts=[]
+            compiler=Driver.execute;contexts=[]
             def observe(driver,*args,**options):
                 if args[:2]==('cf','bootstrap'):
                     inputs=Path(args[2]);matched={name for name in expected_files if (inputs/name).exists()}
                     if matched:contexts.append(matched)
                 return compiler(driver,*args,**options)
-            with mock.patch.object(ibcmd_backend.Compiler,'execute',observe):result=self.promote()
+            with mock.patch.object(Driver,'execute',observe):result=self.promote()
             self.assertEqual(contexts,[expected_files])
             changes=self.current['refresh']['structure']['native_root_streams']
             self.assertEqual({key:row['action'] for key,row in changes.items()},{**dict.fromkeys(interfaces,'create'),page_key:'modify'})
@@ -816,7 +825,7 @@ class IncomingStructureTests(unittest.TestCase):
                     self.assertTrue(xml_compare.file_equal(name,raw,(directory/name).read_bytes()))
 
     def test_incoming_command_interfaces_reject_changed_visibility_and_clear_empty_interface(self):
-        import xml_compare
+        from crs_tools.changes import xml_compare
 
         root=self.case.ids['Configuration'];interfaces=self.write_root_interfaces()
         changed,cleared=interfaces
@@ -825,7 +834,7 @@ class IncomingStructureTests(unittest.TestCase):
         self.model.advance(*self.model.prepare())
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
-            partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
             self.own_submission();source,_=self.case.cache.load_state()
             def modify():
                 (self.case.working/name).write_bytes(desired)
@@ -836,7 +845,7 @@ class IncomingStructureTests(unittest.TestCase):
             self.assertEqual(confirmed['objects'][root]['local'],source['objects'][root]['local'])
             self.assertEqual(confirmed['entries'][root],source['entries'][root])
             old=(self.case.working/name).read_bytes();marker=self.case.working/partial.MARKER;old_marker=marker.read_bytes()
-            exporter=ibcmd_backend.Compiler.export_configuration
+            exporter=Driver.export_configuration
             def wrong_visibility(target,report):
                 (target/name).write_bytes(original)
             def omit_nonempty(target,report):
@@ -850,7 +859,7 @@ class IncomingStructureTests(unittest.TestCase):
                     report=exporter(driver,cf,target,platform,**kwargs)
                     if target.name=='received':damage(target,report)
                     return report
-                with mock.patch.object(ibcmd_backend.Compiler,'export_configuration',damaged_export):
+                with mock.patch.object(Driver,'export_configuration',damaged_export):
                     with self.assertRaisesRegex(ValueError,message):self.promote()
                 self.assertEqual(marker.read_bytes(),old_marker)
                 self.assertEqual((self.case.working/name).read_bytes(),old)
@@ -880,7 +889,7 @@ class IncomingStructureTests(unittest.TestCase):
         self.assertEqual(fixtures.packet_objects(dto)[root][1],original)
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
-            partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
                                      object_ids=[root]))
             self.own_submission()
             source=self.case.working/self.own_file[0];source.write_bytes(self.own_file[1])
@@ -905,7 +914,7 @@ class IncomingStructureTests(unittest.TestCase):
         self.model.advance(*self.model.prepare())
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
-            partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
                                      object_ids=[root]))
             self.own_submission()
             state,_=self.case.cache.load_state()
@@ -922,12 +931,12 @@ class IncomingStructureTests(unittest.TestCase):
             self.assertEqual(received['entries'][root],state['entries'][root])
 
             marker=self.case.working/partial.MARKER;original_marker=marker.read_bytes()
-            export=ibcmd_backend.Compiler.export_configuration
+            export=Driver.export_configuration
             def foreign_picture(driver,source,target,platform,**kwargs):
                 report=export(driver,source,target,platform,**kwargs)
                 if target.name=='received':(target/new_picture).write_bytes(png)
                 return report
-            with mock.patch.object(ibcmd_backend.Compiler,'export_configuration',foreign_picture):
+            with mock.patch.object(Driver,'export_configuration',foreign_picture):
                 with self.assertRaisesRegex(ValueError,'differs from native payload or transparency'):self.promote()
             self.assertEqual(marker.read_bytes(),original_marker)
             self.assertEqual((self.case.working/old_picture).read_bytes(),png)
@@ -939,15 +948,15 @@ class IncomingStructureTests(unittest.TestCase):
                 self.assertTrue(all(not (location/name).exists() for name in removed|{old_picture}))
 
     def test_incoming_home_page_checks_layout_without_a_change_to_root_or_links(self):
-        import xml_compare
-        import xml_metadata_references
-        import xml_namespaces
+        from crs_tools.changes import xml_compare
+        from crs_tools.changes import xml_metadata_references
+        from crs_tools.formats import xml_namespaces
         from xml.etree import ElementTree as ET
 
         root=self.case.ids['Configuration'];name='Ext/HomePageWorkArea.xml'
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
-            partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],object_ids=[root]))
             file=self.case.working/name;original=file.read_bytes()
             tree,scopes=xml_namespaces.parse(original.decode('utf-8-sig'));q=tree.tag.split('}')[0]+'}'
             tree.find(q+'WorkingAreaTemplate').text='TwoColumnsEqualWidth'
@@ -964,7 +973,7 @@ class IncomingStructureTests(unittest.TestCase):
             self.assertEqual(confirmed['entries'][root],source['entries'][root])
 
             marker=self.case.working/partial.MARKER;old_marker=marker.read_bytes()
-            exporter=ibcmd_backend.Compiler.export_configuration
+            exporter=Driver.export_configuration
             for property_name in ('height','column'):
                 def tampered(driver,cf,target,platform,**kwargs):
                     report=exporter(driver,cf,target,platform,**kwargs)
@@ -976,7 +985,7 @@ class IncomingStructureTests(unittest.TestCase):
                             right.remove(item);layout.find(q+'LeftColumn').append(item)
                         output.write_text(xml_namespaces.render(layout,raw,ns),encoding='utf-8')
                     return report
-                with mock.patch.object(ibcmd_backend.Compiler,'export_configuration',tampered):
+                with mock.patch.object(Driver,'export_configuration',tampered):
                     with self.assertRaisesRegex(ValueError,'differs from native home page'):self.promote()
                 self.assertEqual(marker.read_bytes(),old_marker)
                 self.assertEqual(file.read_bytes(),original)
@@ -987,11 +996,11 @@ class IncomingStructureTests(unittest.TestCase):
                 self.assertTrue(xml_compare.file_equal(name,edited,path.read_bytes()))
 
     def test_incoming_deleted_root_home_page_loses_its_native_key_and_clean_file(self):
-        import native_metadata as native
+        from crs_tools.formats import native_metadata as native
         root=self.case.ids['Configuration'];name='Ext/HomePageWorkArea.xml'
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
-            partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
                                      object_ids=[root]))
             file=self.case.working/name;self.assertTrue(file.is_file())
             key=next(key for key,row in self.case.coverage['entries'].items() if row['outputs']==[name])
@@ -1025,10 +1034,10 @@ class IncomingStructureTests(unittest.TestCase):
                                                baseline_id=result['baseline_id']))['has_changes'])
 
     def test_incoming_root_text_advances_opaque_baseline_with_own_catalog_edit(self):
-        import native_configuration_reader
-        import native_metadata as native
-        import partial_incoming
-        import root_registration_edits
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.formats import native_metadata as native
+        from crs_tools.changes import partial_incoming
+        from crs_tools.changes import root_registration_edits
 
         root=self.case.ids['Configuration']
         original=self.case.image[root]
@@ -1062,11 +1071,10 @@ class IncomingStructureTests(unittest.TestCase):
                                                baseline_id=result['baseline_id']))['has_changes'])
 
     def test_incoming_default_language_advances_opaque_root_with_own_catalog_change(self):
-        import native_collections
-        import native_configuration_reader
-        import native_metadata as native
-        import partial_incoming
-        import root_registration_edits
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.formats import native_metadata as native
+        from crs_tools.changes import partial_incoming
+        from crs_tools.changes import root_registration_edits
 
         root=self.case.ids['Configuration']
         language=self.case.ids['Language']
@@ -1084,7 +1092,7 @@ class IncomingStructureTests(unittest.TestCase):
             platform=state['platform']
             text=body.decode('utf-8-sig')
             _,slot=native_configuration_reader.default_language_field(native.Parser(text).documents(),root,platform)
-            foreign=native_collections.splice(body,text,[(slot.start,slot.end,catalog)])
+            foreign=splice(body,text,[(slot.start,slot.end,catalog)])
             with self.assertRaisesRegex(ValueError,'DefaultLanguage is not a registered language'):
                 partial_incoming.verify_root_body(self.case.coverage,state,source,foreign)
             with self.assertRaisesRegex(ValueError,'outside verified registrations and root properties'):
@@ -1135,11 +1143,11 @@ class IncomingStructureTests(unittest.TestCase):
                                                baseline_id=result['baseline_id']))['has_changes'])
 
     def test_incoming_creation_can_change_the_opaque_roots_home_page(self):
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
         root=self.case.ids['Configuration'];page='Ext/HomePageWorkArea.xml'
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
-            partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
                                      object_ids=[root]))
             file=self.case.working/page;old_page=file.read_text(encoding='utf-8-sig')
             self.own_submission()
@@ -1152,7 +1160,7 @@ class IncomingStructureTests(unittest.TestCase):
                 file.write_text(xml_namespaces.render(tree,old_page,scopes),encoding='utf-8')
                 return ids
             oid,form,_=self.concurrent(add)
-            execute=ibcmd_backend.Compiler.execute
+            execute=Driver.execute
             pointer=(self.case.cache.directory/'baseline.json').read_bytes()
             for defect,message in (('link','home page export differs from native links'),
                                    ('order','differs from native home page')):
@@ -1169,7 +1177,7 @@ class IncomingStructureTests(unittest.TestCase):
                             xml=xml_namespaces.render(tree,xml,scopes)
                         output.write_text(xml,encoding='utf-8')
                     return report
-                with mock.patch.object(ibcmd_backend.Compiler,'execute',damaged):
+                with mock.patch.object(Driver,'execute',damaged):
                     with self.assertRaisesRegex(ValueError,message):self.promote()
                 self.assertEqual((self.case.cache.directory/'baseline.json').read_bytes(),pointer)
             result=self.promote()
@@ -1189,7 +1197,7 @@ class IncomingStructureTests(unittest.TestCase):
         root=self.case.ids['Configuration']
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
-            partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
+            partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=self.case.basis['baseline_id'],
                                      object_ids=[oid,form]))
             self.own_submission()
             old,new=self.concurrent(lambda:self.rename(oid,'ConcurrentNativeRename'))
@@ -1203,7 +1211,7 @@ class IncomingStructureTests(unittest.TestCase):
                                                baseline_id=result['baseline_id']))['has_changes'])
 
     def test_incoming_deletion_verifies_native_collection_without_configuration_xml(self):
-        import root_registration_edits
+        from crs_tools.changes import root_registration_edits
         root=self.case.ids['Configuration']
         with self.model.hide_from_export({root}):
             self.adopt_opaque_root()
@@ -1224,7 +1232,7 @@ class IncomingStructureTests(unittest.TestCase):
         self.assertIn(b'<Catalog>ConcurrentCatalog</Catalog>',(self.case.working/'Configuration.xml').read_bytes())
         self.assertEqual(self.current['refresh']['structure']['added_ids'],[oid])
         self.assertFalse(baseline.run(dict(mode='plan_partial',cache_directory=str(self.case.cache.directory),baseline_id=result['baseline_id']))['has_changes'])
-        partial.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=result['baseline_id'],object_ids=[oid]))
+        partial_workspace.materialize(dict(cache_directory=str(self.case.cache.directory),baseline_id=result['baseline_id'],object_ids=[oid]))
         self.assertTrue(path.is_file());self.assertEqual(self.promote()['baseline_id'],result['baseline_id'])
 
     def test_incoming_deletion_removes_clean_materialized_files(self):
@@ -1286,20 +1294,20 @@ class IncomingStructureTests(unittest.TestCase):
 
     def test_export_cannot_omit_a_registered_native_child(self):
         self.own_submission();self.concurrent(lambda:self.model.fixture.clone('Catalog','ConcurrentCatalog'))
-        execute=ibcmd_backend.Compiler.execute;pointer=(self.case.cache.directory/'baseline.json').read_bytes()
+        execute=Driver.execute;pointer=(self.case.cache.directory/'baseline.json').read_bytes()
         def incomplete(driver,*args):
             result=execute(driver,*args)
             if args[:2]==('cf','export'):
                 path=Path(args[3])/'Configuration.xml'
                 path.write_text(path.read_text(encoding='utf-8-sig').replace('<Catalog>ConcurrentCatalog</Catalog>',''),encoding='utf-8')
             return result
-        with mock.patch.object(ibcmd_backend.Compiler,'execute',incomplete):
+        with mock.patch.object(Driver,'execute',incomplete):
             with self.assertRaisesRegex(ValueError,'parent registration|child map|collection count'):self.promote()
         self.assertEqual((self.case.cache.directory/'baseline.json').read_bytes(),pointer)
 
     def test_entry_export_failure_cannot_be_interpreted_as_incoming_deletion(self):
         self.own_submission();self.concurrent(lambda:self.model.fixture.clone('Catalog','ConcurrentCatalog'))
-        execute=ibcmd_backend.Compiler.execute;pointer=(self.case.cache.directory/'baseline.json').read_bytes()
+        execute=Driver.execute;pointer=(self.case.cache.directory/'baseline.json').read_bytes()
         oid=self.case.ids['CommonForm'];name=self.case.coverage['objects'][oid]['definition']['path']
         def lost(driver,*args):
             result=execute(driver,*args)
@@ -1311,7 +1319,7 @@ class IncomingStructureTests(unittest.TestCase):
                 row=next(row for row in storage['entries'] if row['logical_key']==oid)
                 row.update(disposition='failed',outputs=[])
             return result
-        with mock.patch.object(ibcmd_backend.Compiler,'execute',lost):
+        with mock.patch.object(Driver,'execute',lost):
             with self.assertRaisesRegex(ValueError,'lost a represented|lost supported'):self.promote()
         self.assertEqual((self.case.cache.directory/'baseline.json').read_bytes(),pointer)
 

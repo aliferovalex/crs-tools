@@ -2,11 +2,25 @@
 import base64,copy,json,os,sys,tempfile,types,unittest,uuid,zlib
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import commit_artifacts,compiled_graph,external_data,cf_records, ibcmd_backend,metadata_context,native_metadata as native
-import partial_baseline as partial,partial_preparation,repository_baseline as baseline,repository_cache
-import compiled_dependencies,configuration_export as export,partial_dependencies,native_object_reader
-import xml_namespaces
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import commit_artifacts
+from crs_tools.metadata import compiled_graph
+from crs_tools.metadata.metadata_structure import bound_class_id
+from crs_tools.repository import external_data
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.repository import metadata_context
+from crs_tools.formats import native_metadata as native
+from crs_tools.workspace import partial_workspace
+from crs_tools.exports import partial_baseline as partial
+from crs_tools.build import partial_preparation
+from crs_tools.workspace import repository_baseline as baseline
+from crs_tools.cache import repository_cache
+from crs_tools.changes import compiled_dependencies
+from crs_tools.exports import configuration_export as export
+from crs_tools.changes import partial_dependencies
+from crs_tools.metadata import native_object_reader
+from crs_tools.formats import xml_namespaces
 from xml.etree import ElementTree as ET
 
 
@@ -42,7 +56,7 @@ class NativePartialDependencyTests(unittest.TestCase):
                   for kind in ('Configuration','CommonForm','Catalog','Language')}
 
     def materialize(self,kind):
-        oid=self.ids[kind];partial.materialize(dict(cache_directory=str(self.cache.directory),baseline_id=self.basis['baseline_id'],object_ids=[oid]))
+        oid=self.ids[kind];partial_workspace.materialize(dict(cache_directory=str(self.cache.directory),baseline_id=self.basis['baseline_id'],object_ids=[oid]))
         return self.working/self.coverage['objects'][oid]['definition']['path']
 
     def prepare(self,*,minimal_cf=False,**request_updates):
@@ -135,7 +149,7 @@ class NativePartialDependencyTests(unittest.TestCase):
 
     def test_changed_source_between_compilation_and_binding_blocks_packet_publication(self):
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
-        import agent_partial
+        from crs_tools.agent import partial as agent_partial
         form=self.materialize('CommonForm').with_suffix('')/'Ext/Form.xml'
         raw=form.read_text(encoding='utf-8-sig')
         form.write_text(raw.replace('<AutoCommandBar','<AutoTitle>false</AutoTitle><AutoCommandBar',1),encoding='utf-8')
@@ -160,8 +174,8 @@ class NativePartialDependencyTests(unittest.TestCase):
 
     def test_agent_preparation_requests_only_the_actual_compilation_context(self):
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
-        import agent_partial
-        import partial_form_files as forms
+        from crs_tools.agent import partial as agent_partial
+        from crs_tools.changes import partial_form_files as forms
         root=self.materialize('Configuration');raw=root.read_text(encoding='utf-8-sig')
         import re
         root.write_text(re.sub(r'<DefaultLanguage>.*?</DefaultLanguage>','<DefaultLanguage/>',raw,count=1,flags=re.S),encoding='utf-8')
@@ -178,7 +192,7 @@ class NativePartialDependencyTests(unittest.TestCase):
         (self.cache.directory/repository_cache.cf_integrity.PROOF).unlink(missing_ok=True)
         with mock.patch.object(repository_cache.limits,'file_digest',wraps=repository_cache.limits.file_digest) as digest:
             basis=agent_partial.baseline(config)
-            with mock.patch.object(forms,'_build_modules',wraps=forms._build_modules) as build:
+            with mock.patch.object(forms.native_owner_paths, '_build_form_modules',wraps=forms.native_owner_paths._build_form_modules) as build:
                 result=agent_partial.prepare(dict(directory=str(self.working),output_directory=str(output)),config,basis,reader)
                 self.assertEqual(build.call_count,1)
             self.assertEqual(sum(Path(call.args[0])==Path(basis['base_cf']) for call in digest.call_args_list),1)
@@ -203,7 +217,7 @@ class OpaqueRootDependencyTests(unittest.TestCase):
                 {},{},set(),{OTHER},Path('frozen'),read_source=reader,verify_all_bodies=True)
 
     def test_root_reference_delta_rejects_a_retired_identity_in_the_result(self):
-        from partial_resource_files import root_reference_delta
+        from crs_tools.changes.partial_resource_files import root_reference_delta
         from test_repository_cache import CHILD,OTHER,ROOT
         key=ROOT+'.8';proof={key:[CHILD]}
         self.assertEqual(root_reference_delta(proof,{key:({CHILD},{OTHER})},retired={CHILD}),
@@ -274,8 +288,8 @@ class OpaqueRootDependencyTests(unittest.TestCase):
         read.assert_not_called()
 
     def test_structural_root_resources_verify_only_requested_snapshot_streams(self):
-        from native_configuration_reader import ROOT_FEATURE_CLASS
-        from partial_structure_preparation import opaque_root_links
+        from crs_tools.metadata.native_configuration_reader import ROOT_FEATURE_CLASS
+        from crs_tools.build.partial_structure_preparation import opaque_root_links
         from test_repository_cache import CHILD,OTHER,ROOT,OLD,docs,snapshot
         stream=OTHER+'.8';untouched=OTHER+'.9';root_body=b'{0}'
         descriptor=docs(ROOT,native.ZERO,streams={stream:OLD,untouched:OLD})
@@ -288,7 +302,7 @@ class OpaqueRootDependencyTests(unittest.TestCase):
             saved=snapshot(ROOT,descriptor,root_body,streams)
             return opaque_root_links(ROOT,frame,saved,before,after,{stream},'8.5.1.1529')
 
-        with mock.patch('native_configuration_reader.contained_objects',return_value={ROOT_FEATURE_CLASS:OTHER}):
+        with mock.patch('crs_tools.metadata.native_configuration_reader.contained_objects',return_value={ROOT_FEATURE_CLASS:OTHER}):
             self.assertEqual(bind({stream:before[stream]}),{stream:(set(),{CHILD})})
             for streams in ({},{stream:after[stream]}):
                 with self.subTest(streams=streams),self.assertRaisesRegex(ValueError,'matching current snapshot payloads'):
@@ -312,7 +326,7 @@ class OpaqueRootDependencyTests(unittest.TestCase):
             final_links(CHILD)
 
     def test_deletion_checks_retained_feature_stream_without_root_xml(self):
-        from native_configuration_reader import ROOT_FEATURE_CLASS
+        from crs_tools.metadata.native_configuration_reader import ROOT_FEATURE_CLASS
         from test_repository_cache import CHILD,OTHER,ROOT,OLD,context,docs
         stream=OTHER+'.8'
         descriptor=docs(ROOT,native.ZERO,streams={stream:OLD})
@@ -327,7 +341,7 @@ class OpaqueRootDependencyTests(unittest.TestCase):
             partial_dependencies.check_inline_deletions(
                 Path('base.cf'),coverage,state,rows,objects,{}, {},set(),{CHILD},Path('frozen'),read_source=read)
 
-        with mock.patch('native_configuration_reader.contained_objects',return_value={ROOT_FEATURE_CLASS:OTHER}):
+        with mock.patch('crs_tools.metadata.native_configuration_reader.contained_objects',return_value={ROOT_FEATURE_CLASS:OTHER}):
             with self.assertRaisesRegex(ValueError,'Final partial native content references deleted metadata: '+ROOT):
                 check()
             self.assertEqual(read.call_args_list,[mock.call({ROOT}),mock.call({stream})])
@@ -394,7 +408,7 @@ class NativeGraphClosureTests(unittest.TestCase):
         bindings=xml_namespaces.namespace_bindings((Path(__file__).parent/'fixtures/ibcmd_document/baseline/Configuration.xml').read_text(encoding='utf-8-sig'))
         namespaces=' '.join(('xmlns:'+key if key else 'xmlns')+'="'+value+'"' for key,value in bindings.items())
         def whole(text):return ('<MetaDataObject '+namespaces+'>'+text+'</MetaDataObject>').encode('utf-8')
-        classes={key:export.class_id(row,source_records) for key,row in source_records.items()}
+        classes={key:bound_class_id(row,source_records) for key,row in source_records.items()}
         for key,record in source_records.items():
             groups={}
             for child,row in source_records.items():

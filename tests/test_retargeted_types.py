@@ -2,8 +2,14 @@
 import json,os,sys,unittest,uuid
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import compiled_graph,cf_records,object_bootstrap,partial_baseline,partial_preparation,repository_cache,xml_namespaces
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata import compiled_graph
+from crs_tools.formats import cf_records
+from crs_tools.changes import object_bootstrap
+from crs_tools.exports import partial_baseline
+from crs_tools.build import partial_preparation
+from crs_tools.cache import repository_cache
+from crs_tools.formats import xml_namespaces
 import test_template_resources as fixtures
 import test_partial_resources as partial_fixture
 from test_partial_structure_preparation import packet_objects
@@ -91,7 +97,7 @@ class ReplacedTypeTests(unittest.TestCase):
         self.assertTrue(set(result['plan']['retargeted_streams'][owner+'.0'])&generated)
 
     def test_partial_replacement_does_not_retarget_an_unsubmitted_dcs(self):
-        import packet_builder
+        from crs_tools.changes import packet_builder
         catalog=self.catalog();self.template.source('DataCompositionSchema',fixtures.schema_xml(parameter_type='CatalogRef.AddressedCatalog'))
         self.replacement(catalog);self.partial_working(omit='/Ext/Template.xml')
         with mock.patch.object(packet_builder,'assemble',side_effect=AssertionError('Unsubmitted reference reached a packet')):

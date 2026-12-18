@@ -12,29 +12,31 @@ import uuid
 from xml.etree import ElementTree as ET
 import zlib
 
-import compiled_graph
-from calculation_form_export import rows as native_rows
-import export_coverage
-import form_visual_settings as charts
-import form_conditional_appearance as conditional
-import form_layout_properties
-import form_standard_pictures as pictures
-import cf_records, ibcmd_backend
-import legacy_form_visual_export as legacy
-import module_asset_export
-import native_collections
-import native_form_reader as forms
-import native_metadata as native
-import object_commit
-import partial_baseline
-import partial_compilation
-import partial_preparation
-import repository_baseline
-import repository_cache
-import object_xml_changes
-import xml_compare
-import xml_namespaces
-import xml_qnames
+from crs_tools.metadata import compiled_graph
+from crs_tools.exports.calculation_form_export import rows as native_rows
+from crs_tools.exports import export_coverage
+from crs_tools.compiler import form_visual_settings as charts
+from crs_tools.changes import form_conditional_appearance as conditional
+from crs_tools.changes import form_layout_properties
+from crs_tools.compiler import form_standard_pictures as pictures
+from crs_tools.formats.native_metadata import splice
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.exports import legacy_form_visual_export as legacy
+from crs_tools.exports import module_asset_export
+from crs_tools.metadata.forms import native_form_reader as forms
+from crs_tools.formats import native_metadata as native
+from crs_tools.build import object_commit
+from crs_tools.workspace import partial_workspace
+from crs_tools.exports import partial_baseline
+from crs_tools.build import partial_compilation
+from crs_tools.build import partial_preparation
+from crs_tools.workspace import repository_baseline
+from crs_tools.cache import repository_cache
+from crs_tools.exports import object_xml_changes
+from crs_tools.changes import xml_compare
+from crs_tools.formats import xml_namespaces
+from crs_tools.formats import xml_qnames
 
 import test_configuration_commit as complete_tests
 from test_partial_structure_preparation import packet_objects
@@ -441,7 +443,7 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         self.prepare_layout(TABLE59_FIXTURE,edit,clear)
 
     def test_cf_routes_project_rules_with_the_layout_attributes_and_module(self):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         model = complete_tests.CompleteStandaloneTests()
         self.addCleanup(model.doCleanups)
@@ -506,7 +508,7 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         self.verify_appearance_routes(compiled_field='Options.Flag')
 
     def verify_appearance_routes(self, *, compiled_field=None):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         model = complete_tests.CompleteStandaloneTests()
         self.addCleanup(model.doCleanups)
@@ -542,13 +544,13 @@ class LegacyFormVisualExportTests(unittest.TestCase):
             self.assertEqual(proof(edit.restore(candidate)),expected)
             entries = forms.attribute_entries(forms.bundle(candidate))
             field_id = entries[1][1][0] if compiled_field=='EnabledRule' else forms.counted_rows(entries[0],13,'columns')[1][1]
-            incorrect = native_collections.splice(candidate,candidate.decode('utf-8-sig'),
+            incorrect = splice(candidate,candidate.decode('utf-8-sig'),
                 [(field_id.start,field_id.end,'9')])
             with self.assertRaisesRegex(ValueError,'field ID differs'):
                 edit.restore(incorrect)
             if compiled_field=='Options.Flag':
                 retained_id = forms.counted_rows(entries[0],13,'columns')[0][1]
-                changed = native_collections.splice(candidate,candidate.decode('utf-8-sig'),
+                changed = splice(candidate,candidate.decode('utf-8-sig'),
                     [(retained_id.start,retained_id.end,'9')])
                 with self.assertRaisesRegex(ValueError,'changed native attribute bindings'):
                     edit.restore(changed)
@@ -615,7 +617,7 @@ class LegacyFormVisualExportTests(unittest.TestCase):
                 conditional.edit_rules(original_stream,original,incorrect)
 
     def verify_cf_appearance_variants(self, fixture_name, final_variant):
-        import configuration_export
+        from crs_tools.exports import configuration_export
 
         model = complete_tests.CompleteStandaloneTests()
         self.addCleanup(model.doCleanups)
@@ -665,8 +667,8 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         return original_stream,original,variants
 
     def test_cf_routes_retarget_conditional_style_color(self):
-        import configuration_export
-        import external_dependencies
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import external_dependencies
 
         model = complete_tests.CompleteStandaloneTests()
         self.addCleanup(model.doCleanups)
@@ -764,7 +766,7 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         self.prepare_layout(GROUP_FIXTURE,edit,clear)
 
     def test_filled_rules_read_and_prepare_addressed_packages(self):
-        import object_lifecycle
+        from crs_tools.build import object_lifecycle
 
         previous = 'КоличествоДней'
         selected = 'ИнтервалПроверкиИнтервалПроверкиЗаказов'
@@ -816,7 +818,7 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         self.assertEqual(prepared['changed_ids'],[oid])
 
     def test_equal_boolean_rule_preserves_original_binding_in_addressed_package(self):
-        import object_lifecycle
+        from crs_tools.build import object_lifecycle
 
         previous = 'КоличествоДней'
         selected = 'ИнтервалПроверкиИнтервалПроверкиЗаказов'
@@ -971,7 +973,7 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         storage = forms.bundle(changed)[3][-1]
         empty = f'<Settings xmlns="{conditional.SETTINGS[1:-1]}"/>'.encode()
         regenerated = '{#base64:'+base64.b64encode(empty).decode()+'}'
-        supplied = native_collections.splice(changed,changed.decode('utf-8-sig'),[(storage.start,storage.end,regenerated)])
+        supplied = splice(changed,changed.decode('utf-8-sig'),[(storage.start,storage.end,regenerated)])
         self.assertNotEqual(supplied,changed)
         cf_records.replace_records(source_cf,donor,{key:supplied,'versions':repository_cache.version_bytes(versions)})
         self.prepare_other_routes(model,state,oid,path,rendered,target,self.work/'group-change',form_cf=donor)
@@ -1314,11 +1316,11 @@ class LegacyFormVisualExportTests(unittest.TestCase):
 
         cache = repository_cache.Cache(work/'partial-cache')
         generation = cache.publish(model.image,state)['generation']
-        partial = partial_baseline.initialize(dict(cache_directory=str(cache.directory),
+        partial = partial_workspace.initialize(dict(cache_directory=str(cache.directory),
             generation=generation,executable=EXE,working_directory=str(work/'partial-work')))
         common = dict(cache_directory=str(cache.directory),baseline_id=partial['baseline_id'],object_ids=[oid])
         materialized = [oid,model.root] if with_new_constant else [oid]
-        partial_baseline.materialize(dict(common,object_ids=materialized))
+        partial_workspace.materialize(dict(common,object_ids=materialized))
         layout = Path(partial['working_directory'])/path
         layout.write_bytes(changed)
         if module_text is not None:
@@ -1341,7 +1343,7 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         if with_new_constant:
             from types import SimpleNamespace
 
-            import metadata_context
+            from crs_tools.repository import metadata_context
             from test_partial_structure_compilation import PartialStoredCompilationTests
 
             working = Path(partial['working_directory'])

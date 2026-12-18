@@ -9,8 +9,8 @@ import unittest
 from unittest.mock import patch
 
 from test_agent_mcp import AUTH, LATEST, ROOT, VERSION, crs_reply, repository_socket
-import agent_setup
-import agent_mcp
+from crs_tools.onboarding import setup as agent_setup
+from crs_tools.agent import mcp as agent_mcp
 
 
 class SetupTests(unittest.TestCase):
@@ -37,6 +37,15 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(proc.stderr,b'')
         self.assertEqual(proc.returncode,expected,proc.stdout)
         return json.loads(proc.stdout)
+
+    def test_interactive_setup_needs_no_environment_secret(self):
+        self.profile.pop('password_env')
+        self.profile['authentication'] = 'interactive'
+        self.save()
+        self.assertTrue(self.launch('--offline', client='codex')['ok'])
+        data = self.client.read_text(encoding='utf-8')
+        self.assertNotIn('CRS_SETUP_TEST_SECRET', data)
+        self.assertNotIn('private-value', data)
 
     def clean_install(self):
         import shutil
@@ -79,7 +88,7 @@ class SetupTests(unittest.TestCase):
         from xml.etree import ElementTree as ET
         import test_configuration_commit
         import threading
-        from shared_native import SharedCache
+        from crs_tools.cache.shared_native import SharedCache
         from test_repository_xml_view import ReadRepository, Q
         from test_repository_cache import context
 

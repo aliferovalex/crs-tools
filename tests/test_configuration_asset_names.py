@@ -2,8 +2,12 @@
 import sys,tempfile,unittest,uuid
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import cf_records, ibcmd_backend as backend,native_configuration_reader as reader,repository_cache,native_metadata as native
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats import cf_records
+from crs_tools import ibcmd
+from crs_tools.metadata import native_configuration_reader as reader
+from crs_tools.cache import repository_cache
+from crs_tools.formats import native_metadata as native
 
 ROOT='11111111-1111-4111-8111-111111111111';FEATURE='22222222-2222-4222-8222-222222222222'
 
@@ -24,7 +28,7 @@ class ConfigurationAssetNamesTests(unittest.TestCase):
         self.image['versions']=repository_cache.service_versions(self.image,{ROOT:dict(local=str(uuid.uuid4()),externals=streams)})
         cf_records.write_cf(self.cf,self.image)
 
-    def normalize(self):return backend.normalize_configuration_assets(self.source,self.cf,'8.5.1.1529')
+    def normalize(self):return ibcmd.normalize_configuration_assets(self.source,self.cf,'8.5.1.1529')
 
     def test_move_only_known_asset_keys_and_service_versions_without_reading_a_whole_image(self):
         before,_=cf_records.record_fingerprints(self.cf);versions=repository_cache.versions(self.image['versions'])

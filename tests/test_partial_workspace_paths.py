@@ -1,8 +1,10 @@
 """Windows path aliases must not turn a case-only rename into deletion."""
 import os,sys,tempfile,unittest
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import partial_baseline as partial,partial_refresh as refresh,repository_cache
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.exports import partial_baseline as partial
+from crs_tools.changes import partial_refresh as refresh
+from crs_tools.cache import repository_cache
 
 
 @unittest.skipUnless(os.name=='nt','Windows filename aliases')

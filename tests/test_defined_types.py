@@ -17,9 +17,9 @@ import test_object_resources as fixtures
 from test_partial_structure_preparation import packet_objects
 from test_repository_xml_view import ReadRepository
 from test_web_services import register
-import metadata_type_references
-import native_metadata as native
-import xml_namespaces
+from crs_tools.changes import metadata_type_references
+from crs_tools.formats import native_metadata as native
+from crs_tools.formats import xml_namespaces
 
 
 Q = '{' + xml_namespaces.MD + '}'

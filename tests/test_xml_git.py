@@ -11,10 +11,11 @@ import uuid
 from unittest import mock
 from xml.etree import ElementTree as E
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import configuration_export as export
-import repository_cache
-import xml_git
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.exports import configuration_export as export
+from crs_tools.cache import repository_cache
+from crs_tools.workspace import xml_git
+from crs_tools.workspace import git_repository
 
 NEW='55555555-5555-4555-8555-555555555555'
 NEXT='66666666-6666-4666-8666-666666666666'
@@ -56,7 +57,7 @@ class XmlGitTests(unittest.TestCase):
             self.assertEqual(args[:2],('cf','export'));shutil.copytree(self.remote,Path(args[3]))
             return dict(ok=True)
         with mock.patch.object(repository_cache.Cache,'load',return_value=(copy.deepcopy(self.state),{},self.cf)), \
-                mock.patch.object(xml_git.ibcmd_backend.Compiler,'execute',autospec=True,side_effect=execute):
+                mock.patch.object(xml_git.Driver,'execute',autospec=True,side_effect=execute):
             return xml_git.reconcile(self.request)
 
     def source_count(self):
@@ -78,7 +79,7 @@ class XmlGitTests(unittest.TestCase):
     def test_repeated_version_reuses_commit_and_does_not_export_again(self):
         first=self.reconcile()
         with mock.patch.object(repository_cache.Cache,'load',return_value=(copy.deepcopy(self.state),{},self.cf)), \
-                mock.patch.object(xml_git.ibcmd_backend.Compiler,'execute',side_effect=AssertionError('Unnecessary export')):
+                mock.patch.object(xml_git.Driver,'execute',side_effect=AssertionError('Unnecessary export')):
             second=xml_git.reconcile(self.request)
         self.assertEqual(first['repository_commit'],second['repository_commit']);self.assertEqual(self.source_count(),1)
 
@@ -146,7 +147,7 @@ class XmlGitTests(unittest.TestCase):
         record = oid + b' blob 2\nab\n'
         for raw in (b'', record[1:], record.replace(b'blob', b'tree'), record.replace(b'2', b'-1'),
                     record[:-2], record[:-1], record + record, oid + b' missing\n'):
-            with self.subTest(raw=raw), mock.patch.object(xml_git.subprocess, 'Popen') as spawn:
+            with self.subTest(raw=raw), mock.patch.object(git_repository.subprocess, 'Popen') as spawn:
                 proc = spawn.return_value.__enter__.return_value
                 proc.stdout = BytesIO(raw)
                 proc.wait.return_value = 0

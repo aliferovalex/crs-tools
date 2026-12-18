@@ -2,9 +2,12 @@
 import base64,copy,hashlib,sys,tempfile,unittest,uuid
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import commit_artifacts,external_data,native_content,native_metadata as s
-from native_storage_file import FileStorage
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import commit_artifacts
+from crs_tools.repository import external_data
+from crs_tools.changes import native_content
+from crs_tools.formats import native_metadata as s
+from crs_tools.formats.native_storage_file import FileStorage
 from test_repository_cache import CHILD,ROOT,OLD,NEW,docs,snapshot
 
 

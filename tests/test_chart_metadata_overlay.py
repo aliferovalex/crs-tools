@@ -13,19 +13,21 @@ import test_configuration_commit as complete_tests
 from test_module_commit import native_module
 from test_repository_cache import context, snapshot
 
-import configuration_export
-import compiled_graph
-import export_coverage
-import ibcmd_backend
-import module_commit
-import native_metadata as native
-import native_tabular
-import partial_baseline
-import repository_baseline
-import repository_cache
-import serialization_context
-import xml_compare
-import xml_namespaces
+from crs_tools.exports import configuration_export
+from crs_tools.metadata import metadata_structure
+from crs_tools.metadata import compiled_graph
+from crs_tools.exports import export_coverage
+from crs_tools.build import ibcmd_backend
+from crs_tools.changes import module_commit
+from crs_tools.formats import native_metadata as native
+from crs_tools.metadata import native_tabular
+from crs_tools.workspace import partial_workspace
+from crs_tools.exports import partial_baseline
+from crs_tools.workspace import repository_baseline
+from crs_tools.cache import repository_cache
+from crs_tools.changes import serialization_context
+from crs_tools.changes import xml_compare
+from crs_tools.formats import xml_namespaces
 
 Q = configuration_export.Q
 KIND = 'ChartOfAccounts'
@@ -57,7 +59,7 @@ class CompleteChartMetadataOverlayTests(unittest.TestCase):
         for child in properties:
             if (child.text or '').startswith(KIND + '.' + name + '.Form.'):
                 child.text = None
-        self.relative = Path(configuration_export.folder(KIND)) / (name + '.xml')
+        self.relative = Path(metadata_structure.folder(KIND)) / (name + '.xml')
         declaration = model.working / self.relative
         declaration.parent.mkdir(exist_ok=True)
         declaration.write_text(xml_namespaces.render(tree, raw, scopes), encoding='utf-8')
@@ -143,7 +145,7 @@ class CompleteChartMetadataOverlayTests(unittest.TestCase):
             key:case.image[key] for key in serialization_context.external_versions(docs[0][11])
         }) for oid,docs in model.objects.items()}
         partial.fixture.root = case.working/'Configuration.xml'
-        partial_baseline.materialize(dict(cache_directory=str(case.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(case.cache.directory),
             baseline_id=case.basis['baseline_id'],object_ids=[self.owner]))
         self.declaration = case.working/self.relative
         self.change(self.edit_sections)

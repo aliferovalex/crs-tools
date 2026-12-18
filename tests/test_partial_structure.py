@@ -1,8 +1,10 @@
 """Stored lifecycle plans require a complete changed parent, not file absence."""
 import sys,unittest,uuid
 from pathlib import Path
-sys.path.insert(0,str(next((Path(__file__).resolve().parents[1]/'src').glob('*/partial_structure.py')).parent))
-import partial_baseline,partial_structure
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata import metadata_structure
+from crs_tools.exports import partial_baseline
+from crs_tools.changes import partial_structure
 import test_bootstrap_context as fixtures
 MD=fixtures.MD
 
@@ -31,7 +33,7 @@ class PartialStructureTests(unittest.TestCase):
         path.write_bytes((self.frozen/name).read_bytes());return path
 
     def test_preserving_moved_bundles_requires_all_members_and_single_ownership(self):
-        from partial_structure_compilation import preserved_resource_moves
+        from crs_tools.build.partial_structure_compilation import preserved_resource_moves
 
         oid = self.fixture.catalog
         key = oid + '.1'
@@ -60,7 +62,7 @@ class PartialStructureTests(unittest.TestCase):
 
     def test_declaration_reuse_is_local_to_one_verified_selection(self):
         from unittest.mock import patch
-        import partial_resource_files as resources
+        from crs_tools.changes import partial_resource_files as resources
 
         oid = self.fixture.catalog
         path = self.materialize(oid)
@@ -98,7 +100,7 @@ class PartialStructureTests(unittest.TestCase):
         path=self.materialize(parent);raw=path.read_text(encoding='utf-8')
         path.write_text(raw.replace('</ChildObjects>','<'+kind+'>'+name+'</'+kind+'></ChildObjects>'),encoding='utf-8')
         prefix='' if parent==self.fixture.root_id else str(path.relative_to(self.working).with_suffix('')).replace('\\','/')+'/'
-        target=self.working/(prefix+partial_structure.export.folder(kind)+'/'+name+'.xml');target.parent.mkdir(parents=True,exist_ok=True)
+        target=self.working/(prefix+metadata_structure.folder(kind)+'/'+name+'.xml');target.parent.mkdir(parents=True,exist_ok=True)
         oid=oid or str(uuid.uuid4())
         target.write_text('<MetaDataObject xmlns="'+MD+'"><'+kind+' uuid="'+oid+'"><Properties><Name>'+name+'</Name></Properties><ChildObjects/></'+kind+'></MetaDataObject>',encoding='utf-8')
         return oid,target
@@ -261,7 +263,7 @@ class PartialStructureTests(unittest.TestCase):
                     self.discover()
 
     def test_explicit_root_registration_can_replace_a_same_named_catalog_without_root_xml(self):
-        from root_registration_edits import PLAN_FILE,RootEdit
+        from crs_tools.changes.root_registration_edits import PLAN_FILE,RootEdit
         root=self.fixture.root_id;old=self.fixture.catalog;new=str(uuid.uuid4())
         self.data.update(root_id=root)
         self.data['objects'][root].update(definition=None,entries=[root])
@@ -279,7 +281,7 @@ class PartialStructureTests(unittest.TestCase):
         self.assertEqual(partial_structure.compilation_bodies(self.data,self.frozen,result),{new})
 
     def test_explicit_root_registration_carries_an_opaque_catalog_at_its_new_position(self):
-        from root_registration_edits import PLAN_FILE,RootEdit,classes
+        from crs_tools.changes.root_registration_edits import PLAN_FILE,RootEdit,classes
         root=self.fixture.root_id;old=self.fixture.catalog;new,path=self.register(root,'Catalog','NewCatalog')
         (self.working/'Configuration.xml').unlink()
         self.data.update(root_id=root)
@@ -304,7 +306,7 @@ class PartialStructureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'cannot be recreated or moved'):self.discover()
 
     def test_explicit_root_registration_selects_only_the_changed_root_stream(self):
-        from root_registration_edits import RootEdit
+        from crs_tools.changes.root_registration_edits import RootEdit
 
         root=self.fixture.root_id;old=self.fixture.catalog;new,_=self.register(root,'Catalog','NewCatalog')
         (self.working/'Configuration.xml').unlink()
@@ -349,7 +351,7 @@ class PartialStructureTests(unittest.TestCase):
 
     def test_unchanged_root_source_is_selected_only_with_materialized_reference_proof(self):
         from unittest import mock
-        import partial_resource_files
+        from crs_tools.changes import partial_resource_files
         root=self.fixture.root_id;owner=self.fixture.catalog
         old=self.fixture.define('Form','Main','Catalogs/Items/Forms/Main.xml',owner,runtime='CatalogForm')
         self.data['entries'][old]=dict(owner_id=old,status='supported',outputs=['Catalogs/Items/Forms/Main.xml'],version=None)
@@ -366,7 +368,7 @@ class PartialStructureTests(unittest.TestCase):
         self.fixture.put(path,page,root);local=self.working/path;local.parent.mkdir(parents=True)
         local.write_bytes(page)
         with mock.patch.object(partial_resource_files,'opaque_root_references',return_value={key:{old}}) as references, \
-             mock.patch('cf_records.read_records',side_effect=lambda _,names:{oid:b'{0}' for oid in names}):
+             mock.patch('crs_tools.formats.cf_records.read_records',side_effect=lambda _,names:{oid:b'{0}' for oid in names}):
             snapshot=partial_baseline.scan(self.working)
             initial=self.discover()
             _,proof=partial_resource_files.retargeted_owners(self.data,self.frozen,self.working,snapshot,initial,Path('source.cf'),'8.5.1.1529')
@@ -383,7 +385,7 @@ class PartialStructureTests(unittest.TestCase):
 
     def test_removed_opaque_form_is_bound_to_the_whole_source_collection(self):
         from unittest import mock
-        import metadata_identifiers
+        from crs_tools.metadata import metadata_identifiers
         owner=self.fixture.catalog;path='Catalogs/Items/Forms/Main.xml'
         child=self.fixture.define('Form','Main',path,owner,runtime='CatalogForm')
         cls=metadata_identifiers.class_id('CatalogForm')
@@ -393,10 +395,10 @@ class PartialStructureTests(unittest.TestCase):
         self.data['entries'][child+'.0']=dict(owner_id=child,status='opaque',outputs=[],version=None)
         parent=self.materialize(owner)
         parent.write_bytes(parent.read_bytes().replace(b'<Form>Main</Form>',b''))
-        with mock.patch('cf_records.read_records',side_effect=lambda _,ids:{oid:b'body' for oid in ids}), \
-             mock.patch('native_collections.groups',return_value=('',{cls:[child]},{})), \
-             mock.patch('reference_name_projection.project_partial',return_value={}), \
-             mock.patch('opaque_root_removals.prove',return_value={child:dict(name='Main')}) as proof:
+        with mock.patch('crs_tools.formats.cf_records.read_records',side_effect=lambda _,ids:{oid:b'body' for oid in ids}), \
+             mock.patch('crs_tools.metadata.native_collections.groups',return_value=('',{cls:[child]},{})), \
+             mock.patch('crs_tools.changes.reference_name_projection.project_partial',return_value={}), \
+             mock.patch('crs_tools.changes.opaque_root_removals.prove',return_value={child:dict(name='Main')}) as proof:
             result=partial_structure.discover(self.data,self.frozen,self.working,partial_baseline.scan(self.working),
                 source=Path('source.cf'),platform='8.5.1.1529')['plan']
             self.assertEqual(result['opaque_root_removal_ids'],[child])
@@ -408,7 +410,7 @@ class PartialStructureTests(unittest.TestCase):
 
     def test_root_deletion_uses_native_catalog_order_and_includes_opaque_descendants(self):
         from unittest import mock
-        import metadata_identifiers
+        from crs_tools.metadata import metadata_identifiers
         root=self.fixture.root_id;catalog=self.fixture.catalog
         child=self.fixture.define('Form','Main','Catalogs/Items/Forms/Main.xml',catalog,runtime='CatalogForm')
         sibling=self.fixture.define('Catalog','Sibling','Catalogs/Sibling.xml',root)
@@ -421,10 +423,10 @@ class PartialStructureTests(unittest.TestCase):
         path=self.materialize(root)
         path.write_bytes(path.read_bytes().replace(b'<Catalog>Items</Catalog>',b''))
         cls=metadata_identifiers.class_id('Catalog')
-        with mock.patch('cf_records.read_records',return_value={root:b'root',catalog:b'catalog'}), \
-             mock.patch('native_collections.groups',return_value=('',{cls:[catalog,sibling]},{})) as groups, \
-             mock.patch('reference_name_projection.project_partial',return_value={}), \
-             mock.patch('opaque_root_removals.prove',return_value={catalog:dict(name='Items')}):
+        with mock.patch('crs_tools.formats.cf_records.read_records',return_value={root:b'root',catalog:b'catalog'}), \
+             mock.patch('crs_tools.metadata.native_collections.groups',return_value=('',{cls:[catalog,sibling]},{})) as groups, \
+             mock.patch('crs_tools.changes.reference_name_projection.project_partial',return_value={}), \
+             mock.patch('crs_tools.changes.opaque_root_removals.prove',return_value={catalog:dict(name='Items')}):
             def discover():
                 return partial_structure.discover(self.data,self.frozen,self.working,partial_baseline.scan(self.working),
                     source=Path('source.cf'),platform='8.5.1.1529')

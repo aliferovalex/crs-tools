@@ -12,20 +12,19 @@ import uuid
 import zlib
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'src/Сериализация'))
-import compiled_graph
-import compiled_image
-import compiled_metadata
-import configuration_commit
-import configuration_export as export
-import export_coverage
-import extension_resource_relations
-import external_data
-import ibcmd_backend
-import native_content
-import native_metadata as s
-import packet_builder as packets
-import repository_metadata
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata import compiled_graph
+from crs_tools.changes import compiled_image
+from crs_tools.changes import compiled_metadata
+from crs_tools.exports import configuration_export as export
+from crs_tools.exports import export_coverage
+from crs_tools.changes import extension_resource_relations
+from crs_tools.repository import external_data
+from crs_tools.build import ibcmd_backend
+from crs_tools.changes import native_content
+from crs_tools.formats import native_metadata as s
+from crs_tools.changes import packet_builder as packets
+from crs_tools.repository import repository_metadata
 from test_repository_cache import context,snapshot
 
 
@@ -83,7 +82,7 @@ class EmbeddedCommandTests(unittest.TestCase):
         self.assertIn(self.command,{s.val(v) for v in entry.docs[0][13][1:]})
         packets.commit_metadata(entry.docs[0],original,packets.content_version(entry.body))
         kept=dict(self.objects);kept[self.owner]=entry.docs
-        packet=packets.assemble(configuration_commit.final_graph(self.objects,kept,[self.owner],set()),
+        packet=packets.assemble(packets.final_graph(self.objects,kept,[self.owner],set()),
                                 [packets.ObjectRecord(self.owner,s.text_bytes(entry.docs),s.compress(entry.body),entry.streams)])
         envelope=s.inflate(packet[len(s.SERIALIZER):]);_,position=s.read_record(envelope,0)
         storage,end=s.read_record(envelope,position+4);self.assertEqual(end,len(envelope))

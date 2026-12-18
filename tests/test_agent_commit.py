@@ -18,35 +18,34 @@ from unittest import mock
 from xml.etree import ElementTree as E
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path[:0]=[str(ROOT/'src'),str(ROOT/'src'/'Сериализация')]
-import cf_records
-import agent_cli as cli
-from agent_mcp import PROTOCOL
-from agent_preparation import publish_packet
-import commit_artifacts as api
-import commit_execution
-import commit_graph_check
-import repository_user_rpc
-import commit_inspection
-import commit_journal
-import compiled_metadata
-import configuration_commit
-import metadata_context
-from metadata_identifiers import class_id
-import metadata_structure
-import native_metadata as s
-import object_commit
-import packet_builder
-import repository_commit_rpc as rpc
+sys.path.insert(0, str(ROOT / 'src'))
+from crs_tools.formats import cf_records
+from crs_tools.agent import cli
+from crs_tools.agent.mcp import PROTOCOL
+from crs_tools.agent.reports import publish_packet
+from crs_tools.changes import commit_artifacts as api
+from crs_tools.agent import commit_execution
+from crs_tools.changes import commit_graph_check
+from crs_tools.repository import repository_user_rpc
+from crs_tools.changes import commit_inspection
+from crs_tools.changes import commit_journal
+from crs_tools.changes import compiled_metadata
+from crs_tools.repository import metadata_context
+from crs_tools.metadata.metadata_identifiers import class_id
+from crs_tools.metadata import metadata_structure
+from crs_tools.formats import native_metadata as s
+from crs_tools.build import addressed_content
+from crs_tools.changes import packet_builder
+from crs_tools.repository import repository_commit_rpc as rpc
 import test_module_commit as module_tests
 from test_repository_cache import docs, joined_snapshots, snapshot, CHILD, OLD, REPO, NEW, OTHER
 from test_version_labels import Q,END
 from test_label_write import history_response
 from test_agent_mcp import crs_reply, repository_socket
-from repository_connection import RepositorySession
-from repository_objects import RepositoryObjects
-import file_exchange
-import resource_limits
+from crs_tools.repository.repository_connection import RepositorySession
+from crs_tools.repository.repository_objects import RepositoryObjects
+from crs_tools.repository import file_exchange
+from crs_tools.runtime import resource_limits
 
 USER='77777777-7777-4777-8777-777777777777'
 ZERO=str(uuid.UUID(int=0))
@@ -124,7 +123,7 @@ def group_artifact(folder, parent, saved, body, streams):
         external=next(row for row in packet['externals'] if row['name']==s.val(name))
         parent_docs[0][11][2+2*index]=s.atom(base64.b64encode(bytes.fromhex(external['version'])).decode('ascii'))
     parent_docs[0][12]=metadata_context.children_row({s.val(new_docs[0][2]):[ADDED]})
-    graph=configuration_commit.final_graph({CHILD:saved,OTHER:removed},{CHILD:parent_docs,ADDED:new_docs},
+    graph=packet_builder.final_graph({CHILD:saved,OTHER:removed},{CHILD:parent_docs,ADDED:new_docs},
                                            [CHILD,ADDED],{OTHER},[ADDED])
     supplied=tuple((row['name'],s.compress(streams[row['name']])) for row in packet['externals'] if row['action'])
     payload=packet_builder.assemble(graph,[packet_builder.ObjectRecord(CHILD,s.text_bytes(parent_docs),s.compress(body),supplied),
@@ -355,7 +354,7 @@ class ArtifactTests(unittest.TestCase):
                 else:
                     proof[field] = {OTHER:0}
                 sealed = api.seal(path, data)
-                with mock.patch('repository_connection.RepositorySession') as session:
+                with mock.patch('crs_tools.repository.repository_connection.RepositorySession') as session:
                     request = dict(action='commit.inspect', profile='lab',
                                    params=dict(prepared_directory=self.prepared, prepared_sha256=sealed))
                     with self.assertRaisesRegex(cli.CLIError, f'{field} .*prepared packet: {CHILD}') as raised:
@@ -383,7 +382,7 @@ class ArtifactTests(unittest.TestCase):
                                params=dict(prepared_directory=self.prepared, prepared_sha256=sealed))
                 config = dict(self.config, password_env='CRS_CONTENT_PROOF_TEST_PASSWORD')
                 with mock.patch.dict(os.environ, CRS_CONTENT_PROOF_TEST_PASSWORD=''), \
-                        mock.patch('repository_connection.RepositorySession') as session:
+                        mock.patch('crs_tools.repository.repository_connection.RepositorySession') as session:
                     with self.assertRaisesRegex(cli.CLIError, f'{field} .*prepared packet: {where}') as raised:
                         cli.backend(request, config)
                     self.assertEqual(raised.exception.code, 'commit_conflict')
@@ -521,7 +520,7 @@ class ArtifactTests(unittest.TestCase):
         case.setUp()
         self.addCleanup(case.doCleanups)
         saved, _, _, _, _ = case.revision6_source()
-        from repository_metadata import stream_versions
+        from crs_tools.repository.repository_metadata import stream_versions
         name, version = next(iter(stream_versions(saved[0]).items()))
         packet = dict(descriptions=[], verification=[dict(id=CHILD, streams=[dict(name=name, version=version)])],
                       externals=[dict(object_id=CHILD, action=0, name=name, version=version)])
@@ -543,9 +542,9 @@ class ArtifactTests(unittest.TestCase):
             verify()
 
     def test_strict_preflight_rejects_extra_and_missing_object_payloads(self):
-        from configuration_version import _extract_packet_storage
-        import external_data
-        from native_storage_file import FileStorage
+        from crs_tools.changes.configuration_version import _extract_packet_storage
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
 
         packet = api.artifact(self.prepared)['packet']
         binary = self.prepared/'packet.bin'
@@ -655,8 +654,8 @@ class ArtifactTests(unittest.TestCase):
             api.validate_packet_metadata(self.prepared,packet,self.folder)
 
     def test_readback_refuses_matching_unpacked_content_with_bad_native_version(self):
-        from configuration_version import _extract_packet_storage
-        from native_storage_file import FileStorage
+        from crs_tools.changes.configuration_version import _extract_packet_storage
+        from crs_tools.formats.native_storage_file import FileStorage
 
         packet=api.artifact(self.prepared)['packet']
         storage=self.folder/'readback-storage.bin'
@@ -916,7 +915,7 @@ class ArtifactTests(unittest.TestCase):
             self.plan()
 
     def test_streamed_json_preserves_the_legacy_canonical_hash_and_rejects_bad_json(self):
-        import commit_json
+        from crs_tools.formats import commit_json
         path=self.folder/'local.json'
         value=dict(choices=[True,False,None,1,1.5,-21.0,'A]\tЖ\n"'],empty={},rows=[{'id':i} for i in range(20)])
         expected=api.digest(api.encoded(value))
@@ -1025,12 +1024,12 @@ class ArtifactTests(unittest.TestCase):
         cls=s.val(source[2])
         expected={cls:[ADDED,OTHER]}
         source[12]=metadata_context.children_row({cls:[ADDED]})
-        with mock.patch('native_object_reader.stored_collections',return_value=expected) as body:
+        with mock.patch('crs_tools.metadata.native_object_reader.stored_collections',return_value=expected) as body:
             self.assertTrue(api.verified_children(source,b'{0}',expected,descriptor_scope={CHILD,ADDED}))
             self.assertFalse(api.verified_children(source,b'{0}',expected,descriptor_scope={CHILD,OTHER}))
             self.assertFalse(api.verified_children(source,b'{0}',expected))
             self.assertEqual(body.call_count,1)
-        with mock.patch('native_object_reader.stored_collections',return_value={cls:[ADDED]}):
+        with mock.patch('crs_tools.metadata.native_object_reader.stored_collections',return_value={cls:[ADDED]}):
             self.assertFalse(api.verified_children(source,b'{0}',expected,descriptor_scope={CHILD,ADDED}))
 
     def test_addressed_packet_proves_stored_collections_with_an_empty_header(self):
@@ -1042,14 +1041,14 @@ class ArtifactTests(unittest.TestCase):
                 cls=next(row['item_class_id'] for row in metadata_structure.profile(kind)['collections']
                          if row['storage']=='stored_name')
                 body=s.text_bytes([[s.atom(cls),s.atom(2),s.atom(ADDED),s.atom(OTHER)]])
-                fields=object_commit.addressed_child_group_proof(header,body)
+                fields=addressed_content.addressed_child_group_proof(header,body)
                 self.assertEqual(fields,dict(metadata_kind=kind,children={},
                                              native_children={cls:[ADDED,OTHER]},partial_children=True))
                 proof=dict(id=CHILD,class_id=class_id(kind),body_sha256=api.digest(body),streams=[],**fields)
                 api.validate_metadata_proof(proof)
                 self.assertIsNone(api.child_proof_mismatch(header,body,proof))
                 record=packet_builder.ObjectRecord(CHILD,s.text_bytes(docs_),s.compress(body))
-                graph=configuration_commit.final_graph({CHILD:docs_},{CHILD:docs_},[CHILD],set())
+                graph=packet_builder.final_graph({CHILD:docs_},{CHILD:docs_},[CHILD],set())
                 packet=packet_builder.assemble(graph,[record])
                 (self.prepared/'packet.bin').write_bytes(packet)
                 descriptions=[packet_builder.describe_header(header)]
@@ -1132,8 +1131,8 @@ class ReceiptRefreshTests(unittest.TestCase):
         settings = dict(cache_directory='receipt-cache', receipt_id='a'*32)
         operation = SimpleNamespace(repo=object(), config=dict(cache_directory='other-cache'),
                                     data=dict(baseline_update=settings, packet_sha256='b'*64), result={})
-        with mock.patch('repository_cache.refresh', return_value=(None, {'generation': 'c'*32}, None)) as refresh, \
-                mock.patch('repository_baseline.advance', return_value={'updated': True}) as advance:
+        with mock.patch('crs_tools.cache.repository_cache.refresh', return_value=(None, {'generation': 'c'*32}, None)) as refresh, \
+                mock.patch('crs_tools.workspace.repository_baseline.advance', return_value={'updated': True}) as advance:
             commit_execution.Execution._advance(operation)
         refresh.assert_called_once_with(operation.repo, 'receipt-cache')
         advance.assert_called_once_with(dict(settings, generation='c'*32), packet_sha256='b'*64)

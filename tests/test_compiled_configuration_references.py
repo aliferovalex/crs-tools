@@ -11,12 +11,12 @@ from unittest import mock
 from xml.etree import ElementTree as E
 import zlib
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / '\u0421\u0435\u0440\u0438\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f'))
-import compiled_dependencies as dependencies
-import compiled_graph as graph
-import compiled_metadata as compiled
-import configuration_export as export
-import native_metadata as s
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import compiled_dependencies as dependencies
+from crs_tools.metadata import compiled_graph as graph
+from crs_tools.changes import compiled_metadata as compiled
+from crs_tools.metadata.metadata_structure import bound_class_id
+from crs_tools.formats import native_metadata as s
 
 UNKNOWN = '99999999-9999-4999-8999-999999999999'
 VERSION = '88888888-8888-4888-8888-888888888888'
@@ -40,7 +40,7 @@ class ConfigurationReferenceTests(unittest.TestCase):
             facts = source.facts(oid) if oid == self.oid else None
             groups = facts.children if facts else {}
             features = facts.features if facts else ()
-            m = [a(5), a(oid), a(export.class_id(record, source.inventory)), a(record['parent_id']), a(s.ZERO),
+            m = [a(5), a(oid), a(bound_class_id(record, source.inventory)), a(record['parent_id']), a(s.ZERO),
                  a(1), a(0), a(VERSION), a(VERSION), a(record['name'], True), a(0), [a(0)],
                  [a(len(groups))] + [[a(cls), a(len(children))] + [a(child) for child in children] for cls, children in groups.items()],
                  [a(len(features))] + [a(value) for value in features], [a(0)], a('', True), a(0)]

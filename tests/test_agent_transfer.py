@@ -6,17 +6,18 @@ import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-import agent_cli
-import agent_environment
-import agent_transfer as transfer
-import configuration_export
-import environment_snapshot as snapshot
-import metadata_identifiers
-import native_metadata
-import partial_baseline
+from crs_tools.agent import cli as agent_cli
+from crs_tools.workspace import environment as agent_environment
+from crs_tools.workspace.tasks import transfer
+from crs_tools.exports import configuration_export
+from crs_tools.workspace import environment_snapshot as snapshot
+from crs_tools.workspace import git_baseline
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats import native_metadata
+from crs_tools.exports import partial_baseline
 import test_repository_cache as fx
 from test_module_commit import native_module
-from xml_git import Git
+from crs_tools.workspace.git_repository import Git
 
 
 def change(oid, path, before, after):
@@ -45,7 +46,7 @@ class TransferTests(unittest.TestCase):
         self.git.initialize()
         binding = dict(root_id=fx.ROOT, platform='8.5.1.1529', repository_id=fx.REPO, repository_version=fx.OLD)
         url = 'tcp://localhost:1542/Test'
-        tree = snapshot.component(profile='target', endpoint=url, binding=binding, number=10,
+        tree = git_baseline.component(profile='target', endpoint=url, binding=binding, number=10,
                                   directory=folder, files=partial_baseline.scan(folder), coverage='complete')
         self.head = snapshot.publish(self.git, 'test', [tree], expected=None)
         document = dict(schema=1, repositories=dict(target=dict(url=url,platform=binding['platform'])),

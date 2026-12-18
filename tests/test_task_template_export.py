@@ -5,16 +5,17 @@ import unittest
 from uuid import UUID
 from xml.etree import ElementTree as ET
 
-import cf_records, ibcmd_backend
-import metadata_structure
-import native_metadata as native
-import object_view_context
-import repository_cache
-import serialization_context
-import task_template_export
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.metadata import metadata_structure
+from crs_tools.formats import native_metadata as native
+from crs_tools.exports import object_view_context
+from crs_tools.cache import repository_cache
+from crs_tools.changes import serialization_context
+from crs_tools.exports import task_template_export
 import test_other_standard as task_fixtures
 import test_owned_templates as fixtures
-import xml_namespaces
+from crs_tools.formats import xml_namespaces
 from test_partial_structure_preparation import packet_objects, source_docs
 from test_settings_storage import set_property
 

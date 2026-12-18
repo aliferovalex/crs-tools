@@ -14,24 +14,25 @@ import uuid
 import zlib
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import module_commit as module
-import cf_records, ibcmd_backend
-import metadata_identifiers
-import native_content
-import native_metadata as s
-import object_commit
-import packet_builder
-import external_data
-from native_storage_file import FileStorage
-import resource_limits
-import cf_container
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import module_commit as module
+from crs_tools.formats import cf_records
+from crs_tools.ibcmd import Driver
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.changes import native_content
+from crs_tools.formats import native_metadata as s
+from crs_tools.build import addressed_modules, addressed_content
+from crs_tools.changes import packet_builder
+from crs_tools.repository import external_data
+from crs_tools.formats.native_storage_file import FileStorage
+from crs_tools.runtime import resource_limits
+from crs_tools.formats import cf_container
 from test_repository_cache import docs, snapshot, snapshot_descriptor, CHILD, ROOT, OLD, REPO
-import agent_preparation
-import direct_workspace
-import commit_artifacts
-import commit_inspection
-import repository_metadata
+from crs_tools.agent import preparation as agent_preparation
+from crs_tools.direct import workspace as direct_workspace
+from crs_tools.changes import commit_artifacts
+from crs_tools.changes import commit_inspection
+from crs_tools.repository import repository_metadata
 
 
 def native_module(text, info=b'\xef\xbb\xbf{3,1,0,"",0}'):
@@ -87,7 +88,7 @@ class ModuleCommitTests(unittest.TestCase):
         return dict(ok=True)
 
     def prepare(self, request=None, overlay=None):
-        with mock.patch.object(ibcmd_backend.Compiler, 'execute', autospec=True, side_effect=overlay or self.overlay):
+        with mock.patch.object(Driver, 'execute', autospec=True, side_effect=overlay or self.overlay):
             return module.prepare(request or self.request)
 
     def test_default_companions_reject_non_default_module_info_and_other_files(self):
@@ -245,10 +246,10 @@ class ModuleCommitTests(unittest.TestCase):
         self.assertEqual(stream, self.name)
         self.assertNotEqual(expected, s.compress(raw))
 
-        with mock.patch.object(object_commit,'bind_module_paths',return_value=bindings), \
-             mock.patch.object(object_commit,'compile_module_edits',return_value={CHILD:self.body,self.name:raw}), \
-             mock.patch.object(object_commit,'finalize') as finalize:
-            object_commit.prepare_module_group(request,context,working,object_commit.partial_baseline.scan(working),
+        with mock.patch.object(addressed_modules,'bind_module_paths',return_value=bindings), \
+             mock.patch.object(addressed_modules,'compile_module_edits',return_value={CHILD:self.body,self.name:raw}), \
+             mock.patch.object(addressed_content,'finalize') as finalize:
+            addressed_modules.prepare_module_group(request,context,working,addressed_modules.partial_baseline.scan(working),
                                                {path},working,{})
         content = finalize.call_args.args[1][CHILD]
         (name, payload), = content.streams
@@ -260,8 +261,8 @@ class ModuleCommitTests(unittest.TestCase):
         self.assertEqual([(row['name'],row['action']) for row in content.externals], [(self.name,1),(self.other,0)])
 
     def test_existing_cfe_module_is_repacked_before_writing_the_native_packet(self):
-        import extension_commit
-        import extension_image
+        from crs_tools.changes import extension_commit
+        from crs_tools.changes import extension_image
         from test_extension_preparation import build
 
         saved, _, _, _, kept = self.revision6_source()
@@ -306,7 +307,7 @@ class ModuleCommitTests(unittest.TestCase):
                 packed_versions=True,packed_updates=dict(packed,**{self.name:packed_asset}),platform=platform)
 
     def test_addressed_root_module_uses_the_verified_feature_and_keeps_sibling_versions(self):
-        import object_lifecycle
+        from crs_tools.build import addressed_root_resources
         from test_configuration_root import FEATURE, OID, OTHER, body, frame
 
         platform = '8.3.27.2342'
@@ -327,8 +328,8 @@ class ModuleCommitTests(unittest.TestCase):
         default = s.compress(raw)
         self.assertNotEqual(default, expected)
 
-        with mock.patch.object(object_lifecycle.lifecycle, 'opaque_root_links', return_value={}):
-            bound = object_lifecycle.bind_root_resources(
+        with mock.patch.object(addressed_root_resources.lifecycle, 'opaque_root_links', return_value={}):
+            bound = addressed_root_resources.bind_root_resources(
                 dict(platform=platform), context, {OID: root_body}, dict.fromkeys(edited | {other}, raw),
                 {}, {}, {}, native_snapshot=None)
         content = bound.contents[OID]
@@ -405,13 +406,13 @@ class ModuleCommitTests(unittest.TestCase):
                     expected_source_sha256=hashlib.sha256(self.source_text.encode('utf-8')).hexdigest(),
                     output_directory=output)
         config=dict(ibcmd=str(self.exe),url='tcp://127.0.0.1:1/test')
-        with mock.patch.object(ibcmd_backend.Compiler,'execute',autospec=True,side_effect=self.overlay), \
+        with mock.patch.object(Driver,'execute',autospec=True,side_effect=self.overlay), \
                 mock.patch.object(s,'decode_storage',side_effect=AssertionError('Unexpected base64 snapshot')):
             prepared=agent_preparation.prepare_module(repository,params,config)
         repository.read_snapshot.assert_called_once_with(descriptor,OLD,with_streams=False,stream_names={self.name})
         self.assertEqual(prepared['plan']['preserved_streams'],[self.other])
         self.assertEqual(prepared['plan']['source_snapshot_sha256'],resource_limits.file_digest(index.payloads.path))
-        import commit_artifacts
+        from crs_tools.changes import commit_artifacts
         saved=commit_artifacts.artifact(output)
         externals=saved['packet']['externals']
         self.assertEqual([(row['name'],row['action']) for row in externals],[(self.name,1),(self.other,0)])
@@ -429,7 +430,7 @@ class ModuleCommitTests(unittest.TestCase):
         output = Path(self.tmp.name) / 'direct-packet.bin'
         data = dict(object=descriptor, module_path=self.request['module_path'],
                     module_text=self.request['module_text'], compiler=self.request['compiler'], packet_output=output)
-        with mock.patch.object(ibcmd_backend.Compiler, 'execute', autospec=True, side_effect=self.overlay):
+        with mock.patch.object(Driver, 'execute', autospec=True, side_effect=self.overlay):
             result = direct_workspace.prepare_module(repository, data)
         self.assertTrue(result['has_changes'])
         self.assertNotIn('data', result)
@@ -443,7 +444,7 @@ class ModuleCommitTests(unittest.TestCase):
             direct_workspace.prepare_module(repository, dict(data, object=dict(descriptor, version=2)))
 
         unchanged = output.with_name('unchanged.bin')
-        with mock.patch.object(ibcmd_backend.Compiler, 'execute') as compile:
+        with mock.patch.object(Driver, 'execute') as compile:
             result = direct_workspace.prepare_module(repository,dict(data,module_text=self.source_text,packet_output=unchanged))
         compile.assert_not_called()
         self.assertFalse(result['has_changes'])
@@ -451,7 +452,7 @@ class ModuleCommitTests(unittest.TestCase):
 
         rejected = output.with_name('rejected.bin')
         repository.check_version.side_effect = ValueError('Repository changed')
-        with mock.patch.object(ibcmd_backend.Compiler, 'execute', autospec=True, side_effect=self.overlay):
+        with mock.patch.object(Driver, 'execute', autospec=True, side_effect=self.overlay):
             with self.assertRaisesRegex(ValueError,'Repository changed'):
                 direct_workspace.prepare_module(repository,dict(data,packet_output=rejected))
         self.assertFalse(rejected.exists())
@@ -496,14 +497,14 @@ class ModuleCommitTests(unittest.TestCase):
         request=dict(self.request)
         request.pop('snapshot')
         for streams in ({self.other:self.streams[self.other]},self.streams):
-            with self.subTest(streams=streams.keys()),mock.patch.object(ibcmd_backend.Compiler,'execute') as execute:
+            with self.subTest(streams=streams.keys()),mock.patch.object(Driver,'execute') as execute:
                 with self.assertRaisesRegex(ValueError,'exactly the selected module'):
                     module.prepare(request,snapshot_index=self.file_index(streams))
                 execute.assert_not_called()
 
     def test_noop_returns_no_packet_and_does_not_invoke_compiler(self):
         request = dict(self.request, module_text=self.source_text)
-        with mock.patch.object(ibcmd_backend.Compiler, 'execute') as execute:
+        with mock.patch.object(Driver, 'execute') as execute:
             result = module.prepare(request)
         execute.assert_not_called()
         self.assertFalse(result['has_changes'])
@@ -512,7 +513,7 @@ class ModuleCommitTests(unittest.TestCase):
 
     def test_source_hash_is_checked_before_compilation_even_for_noop(self):
         for target in (self.request['module_text'], self.source_text):
-            with mock.patch.object(ibcmd_backend.Compiler, 'execute') as execute:
+            with mock.patch.object(Driver, 'execute') as execute:
                 with self.assertRaisesRegex(ValueError, 'hash differs'):
                     module.prepare(dict(self.request, expected_source_sha256='0'*64, module_text=target))
             execute.assert_not_called()
@@ -588,7 +589,7 @@ class ModuleCommitTests(unittest.TestCase):
         params=dict(object_id=CHILD,module_path=module.FORM_MODULE_PATH,version=2,
                     output_directory=Path(self.tmp.name)/'restore')
         row=dict(id=OLD,number=2)
-        with mock.patch('repository_history.History') as history, \
+        with mock.patch('crs_tools.changes.native_history.History') as history, \
                 mock.patch.object(agent_preparation,'prepare_module',return_value={}) as prepare:
             history.return_value.versions.return_value=[row]
             history.return_value.description_at.return_value=source
@@ -600,7 +601,7 @@ class ModuleCommitTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_embedded_module_uses_only_the_native_snapshot_and_preserves_the_layout(self):
-        from partial_form_files import verify_module_only
+        from crs_tools.changes.partial_form_files import verify_module_only
 
         request,native=self.managed_form_request()
         request['compiler']=dict(backend='ibcmd',executable=os.environ['CRS_IBCMD_TEST_EXE'])

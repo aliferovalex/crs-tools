@@ -2,9 +2,18 @@
 import base64,copy,hashlib,json,os,re,sys,tempfile,unittest
 from unittest import mock
 from pathlib import Path
-sys.path.insert(0,str(next((Path(__file__).resolve().parents[1]/'src').glob('*/native_metadata.py')).parent))
-import commit_artifacts,metadata_context,native_metadata as native,object_commit
-import object_bootstrap,object_xml_changes,packet_builder,metadata_identifiers,cf_records, ibcmd_backend
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import commit_artifacts
+from crs_tools.repository import metadata_context
+from crs_tools.formats import native_metadata as native
+from crs_tools.build import addressed_content
+from crs_tools.build import object_commit
+from crs_tools.changes import bootstrap_context, object_bootstrap
+from crs_tools.exports import object_xml_changes
+from crs_tools.changes import packet_builder
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
 from test_repository_cache import snapshot
 
 
@@ -13,15 +22,15 @@ class AddressedCfeTemplateTests(unittest.TestCase):
     def test_resolves_new_registered_template_providers(self):
         from contextlib import nullcontext
         from itertools import count
-        import agent_object
-        import configuration_export
-        import extension_image
-        import extension_preparation
-        import external_data
-        from configuration_version import _extract_packet_storage
-        from native_storage_file import FileStorage
-        import repository_metadata
-        from repository_xml_view import RepositoryXMLView
+        from crs_tools.agent import objects as agent_object
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_image
+        from crs_tools.build import extension_preparation
+        from crs_tools.repository import external_data
+        from crs_tools.changes.configuration_version import _extract_packet_storage
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository import repository_metadata
+        from crs_tools.build.repository_xml_view import RepositoryXMLView
         from test_extension_repository_base import archive_for_cfe
         from test_repository_cache import NEW, REPO
 
@@ -141,7 +150,7 @@ class AddressedCfeTemplateTests(unittest.TestCase):
                         self.assertTrue(any(call.kwargs['with_streams'] for call in picture_reads))
                         self.assertEqual(commit_artifacts.artifact(output)['packet']['changed_ids'],[oid])
                     if case=='type':
-                        import xml_metadata_references
+                        from crs_tools.changes import xml_metadata_references
 
                         missing=raw.decode('utf-8-sig').replace(inventory[provider]['name'],'MissingTemplateCatalog')
                         selection=dict(object_id=oid,scoped=True,
@@ -150,13 +159,13 @@ class AddressedCfeTemplateTests(unittest.TestCase):
                             RepositoryXMLView(repository,selection,sources_only=True)
 
     def test_prepares_whole_adopted_resources_from_addressed_sources(self):
-        import agent_object
-        import configuration_export
-        import extension_image
-        import extension_preparation
-        import external_data
-        from configuration_version import _extract_packet_storage
-        import repository_metadata
+        from crs_tools.agent import objects as agent_object
+        from crs_tools.exports import configuration_export
+        from crs_tools.changes import extension_image
+        from crs_tools.build import extension_preparation
+        from crs_tools.repository import external_data
+        from crs_tools.changes.configuration_version import _extract_packet_storage
+        from crs_tools.repository import repository_metadata
         from test_extension_repository_base import archive_for_cfe
         from test_repository_cache import NEW, REPO
 
@@ -280,15 +289,15 @@ class AddressedCfeTemplateTests(unittest.TestCase):
     def test_reads_whole_adopted_resources_from_addressed_sources(self):
         from contextlib import nullcontext
         from itertools import count
-        import configuration_export
-        import extension_preparation
-        import external_data
-        from native_storage_file import FileStorage
-        import repository_metadata
-        from repository_xml_view import RepositoryXMLView
+        from crs_tools.exports import configuration_export
+        from crs_tools.build import extension_preparation
+        from crs_tools.repository import external_data
+        from crs_tools.formats.native_storage_file import FileStorage
+        from crs_tools.repository import repository_metadata
+        from crs_tools.build.repository_xml_view import RepositoryXMLView
         from test_extension_repository_base import archive_for_cfe
         from test_repository_cache import NEW, REPO
-        import xml_compare
+        from crs_tools.changes import xml_compare
 
         executable=os.environ['CRS_IBCMD_TEST_EXE']
         platform='8.5.1.1529'
@@ -365,7 +374,7 @@ class AddressedCfeTemplateTests(unittest.TestCase):
                             self.assertTrue(xml_compare.file_equal(path,raw,(tree/path).read_bytes()),path)
                         repository.context_graph.assert_not_called()
                         if (family,state) in (('templates','active'),('xdto','with_schema')):
-                            import native_collections
+                            from crs_tools.metadata import native_collections
 
                             body_only=work/(oid+'-declaration')
                             body_only.mkdir()
@@ -391,13 +400,13 @@ class AddressedCfeTemplateTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
 class AddressedCfeFormTests(unittest.TestCase):
     def test_scoped_adopted_forms_keep_inherited_layout_and_registration(self):
-        import configuration_export
-        import extension_preparation
-        import external_data
-        import native_collections
-        import native_form_reader
-        import repository_metadata
-        from configuration_version import _extract_packet_storage
+        from crs_tools.exports import configuration_export
+        from crs_tools.build import extension_preparation
+        from crs_tools.repository import external_data
+        from crs_tools.metadata import native_collections
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.repository import repository_metadata
+        from crs_tools.changes.configuration_version import _extract_packet_storage
         from test_extension_repository_base import archive_for_cfe
         from test_repository_cache import NEW, REPO
 
@@ -487,9 +496,9 @@ class AddressedCfeFormTests(unittest.TestCase):
                     self.assertFalse(rejected.exists())
 
     def test_scoped_form_files_preserve_body_and_hash_the_packed_stream(self):
-        import external_data
-        import repository_metadata
-        from configuration_version import _extract_packet_storage
+        from crs_tools.repository import external_data
+        from crs_tools.repository import repository_metadata
+        from crs_tools.changes.configuration_version import _extract_packet_storage
 
         fixture=json.loads((Path(__file__).parent/'fixtures/native_addressed_cfe_form.json').read_text(encoding='utf-8'))
         files=fixture.pop('files')
@@ -537,21 +546,21 @@ class AddressedCfeFormTests(unittest.TestCase):
             self.assertFalse(rejected.exists())
 
     def test_descriptor_revision_six_checks_the_last_four_bytes(self):
-        import repository_metadata
+        from crs_tools.repository import repository_metadata
 
         fixture=json.loads((Path(__file__).parent/'fixtures/native_addressed_cfe_form.json').read_text(encoding='utf-8'))
         description=fixture['sources']['description']
-        _,saved,_,_=object_commit.source(fixture,complete=False)
+        _,saved,_,_=addressed_content.source(fixture,complete=False)
         expected=description['local']
         self.assertEqual(repository_metadata.version_bytes(saved[0],8).hex(),expected)
         description['local']=expected[:32]+('ffffffff' if expected.endswith('00000000') else '00000000')
         with self.assertRaisesRegex(ValueError,'local version differs from snapshot'):
-            object_commit.source(fixture,complete=False)
+            addressed_content.source(fixture,complete=False)
 
     def test_scoped_module_only_matches_preparation_with_original_layout(self):
-        import agent_object
-        import external_data
-        from configuration_version import _extract_packet_storage
+        from crs_tools.agent import objects as agent_object
+        from crs_tools.repository import external_data
+        from crs_tools.changes.configuration_version import _extract_packet_storage
 
         fixture=json.loads((Path(__file__).parent/'fixtures/native_addressed_cfe_form.json').read_text(encoding='utf-8'))
         files=fixture['files']
@@ -702,10 +711,10 @@ class ObjectCommitTests(unittest.TestCase):
 
     def test_scoped_form_donor_uses_the_repository_registration_and_stream(self):
         import uuid
-        import agent_object
-        import external_data
-        import native_form_reader
-        from configuration_version import _extract_packet_storage
+        from crs_tools.agent import objects as agent_object
+        from crs_tools.repository import external_data
+        from crs_tools.metadata.forms import native_form_reader
+        from crs_tools.changes.configuration_version import _extract_packet_storage
 
         layout=next(name for name in self.original if name.endswith('/Ext/Form.xml'))
         module=layout.removesuffix('.xml')+'/Module.bsl'
@@ -756,7 +765,7 @@ class ObjectCommitTests(unittest.TestCase):
         self.assertEqual(published['plan']['supplied_form_records'],[stream])
         self.assertFalse(published['captured'] or published['committed'])
 
-        import native_collections
+        from crs_tools.metadata import native_collections
         parent=self.sources['description']['parent_id']
         body=cf_records.read_records(donor,{parent})[parent]
         registration=native_collections.project_members(body,parent,'Configuration',self.fixture['platform'],set())
@@ -781,15 +790,15 @@ class ObjectCommitTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'whole selected object'):object_commit.prepare(self.request)
         extra.unlink();definition=next(name for name in self.original if name.endswith('.xml') and '/Ext/' not in name)
         (self.directory/definition).unlink()
-        with self.assertRaises(object_bootstrap.ContextRequired):object_commit.prepare(self.request)
+        with self.assertRaises(bootstrap_context.ContextRequired):object_commit.prepare(self.request)
 
     def test_lost_layout_edit_requires_fallback_context(self):
         name=next(name for name in self.original if name.endswith('/Ext/Form.xml'))
         raw=self.original[name].decode('utf-8-sig');(self.directory/name).write_text(raw.replace('<AutoCommandBar','<AutoTitle>false</AutoTitle><AutoCommandBar'),encoding='utf-8')
         def ignored(request,platform,oid,source_objects,before,*args):
             return before
-        with mock.patch.object(object_commit,'overlay',side_effect=ignored) as overlay:
-            with self.assertRaises(object_bootstrap.ContextRequired):object_commit.prepare(self.request)
+        with mock.patch.object(addressed_content,'overlay',side_effect=ignored) as overlay:
+            with self.assertRaises(bootstrap_context.ContextRequired):object_commit.prepare(self.request)
         overlay.assert_called_once()
 
     def test_source_owner_child_map_must_prove_form_owner(self):
@@ -808,7 +817,7 @@ class ObjectCommitTests(unittest.TestCase):
         self.assertTrue(saved['prepared_sha256'])
 
     def test_root_context_does_not_require_root_external_payloads(self):
-        import external_data
+        from crs_tools.repository import external_data
         parent=native.val(self.objects[self.oid][0][3])
         encoded=self.fixture['snapshots'][parent]
         row=external_data.extract_many(native.decode_storage(encoded),{parent},partial_externals=True)[parent]

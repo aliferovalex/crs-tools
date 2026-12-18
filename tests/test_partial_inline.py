@@ -3,16 +3,22 @@ import base64,copy,json,os,re,sys,unittest,uuid,zlib
 from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree as ET
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import commit_artifacts,compiled_graph,external_data,cf_records,native_metadata as native
-import partial_compilation,partial_dependencies,repository_baseline as baseline,repository_cache
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import commit_artifacts
+from crs_tools.metadata import compiled_graph
+from crs_tools.repository import external_data
+from crs_tools.formats import cf_records, native_metadata as native
+from crs_tools.exports import configuration_export
+from crs_tools.changes import partial_dependencies
+from crs_tools.workspace import repository_baseline as baseline
+from crs_tools.cache import repository_cache
 import test_partial_form_modules as forms_fixture
-import metadata_context
+from crs_tools.repository import metadata_context
 from test_repository_cache import context,snapshot
 
 
 def catalog_attribute(identity):
-    q=partial_compilation.export.Q
+    q=configuration_export.Q
     data=json.loads((Path(__file__).parent/'fixtures/compiled_attribute_types.json').read_text())
     stage=json.loads(zlib.decompress(base64.b64decode(data['zlib'])))['stages']['before']
     node=ET.fromstring(stage['owner_xml']).find('.//'+q+'Attribute')
@@ -42,7 +48,7 @@ def tabular_section(kind, owner_name):
 
 
 def append_catalog_table(path):
-    import xml_namespaces
+    from crs_tools.formats import xml_namespaces
 
     q='{http://v8.1c.ru/8.3/MDClasses}'
     raw=path.read_text(encoding='utf-8-sig')
@@ -154,7 +160,8 @@ class PartialInlineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'whole partial parent|whole parent registration'):self.plan()
 
     def test_tabular_section_addition_and_deletion_use_compiled_generated_types(self):
-        import compiled_dependencies,xml_namespaces
+        from crs_tools.changes import compiled_dependencies
+        from crs_tools.formats import xml_namespaces
 
         added=self.add_tabular();dto,compiled=self.case.prepare()
         self.assertEqual(set(self.packet_features(dto)),self.original_features|added)
@@ -190,7 +197,7 @@ class PartialInlineTests(unittest.TestCase):
 
     def test_common_agent_prepare_seals_feature_proof_and_representation_refresh(self):
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
-        import agent_partial
+        from crs_tools.agent import partial as agent_partial
         self.add_attribute();output=self.case.work/'agent-prepared';output.mkdir()
         config=dict(cache_directory=str(self.case.cache.directory),platform=self.case.data['platform'],ibcmd=self.case.compiler,
                     python=sys.executable,url='tcp://127.0.0.1:1/fixture',repository='fixture')
@@ -215,7 +222,7 @@ class RetainedInlineReferenceTests(unittest.TestCase):
         self.docs[0][11]=[native.atom(1),native.atom(self.key,True),native.atom(version)]
         self.objects={self.oid:self.docs};self.data=dict(objects={self.oid:dict(definition=None)})
         row=dict(local=version,externals={self.key:version});self.state=dict(root_id=native.val(self.docs[0][3]),objects={self.oid:row});self.rows=copy.deepcopy(self.state['objects'])
-        import external_dependencies
+        from crs_tools.changes import external_dependencies
         present=external_dependencies.stream_ids('CommonForm',source.image[self.oid],target.image[self.key])
         self.removed=set(source.facts(case['id']).generated)&present;self.assertTrue(self.removed)
         self.body=source.image[self.oid];self.before=source.image[self.key];self.target=target.image[self.key]

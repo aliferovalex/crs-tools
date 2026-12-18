@@ -4,8 +4,16 @@ from pathlib import Path
 from unittest import mock
 import test_object_graph_lifecycle as fixtures
 import test_partial_resources as partial_fixture
-import compiled_graph,native_metadata as native,object_bootstrap,object_resources,partial_baseline,partial_preparation,repository_baseline,xml_namespaces
-import predefined_rebinding,packet_builder,repository_cache
+from crs_tools.metadata import native_identity
+from crs_tools.formats import native_metadata as native
+from crs_tools.changes import object_bootstrap, object_resources
+from crs_tools.exports import partial_baseline
+from crs_tools.build import partial_preparation
+from crs_tools.workspace import repository_baseline
+from crs_tools.formats import xml_namespaces
+from crs_tools.changes import predefined_rebinding
+from crs_tools.changes import packet_builder
+from crs_tools.cache import repository_cache
 from test_partial_structure_preparation import packet_objects
 
 
@@ -30,7 +38,7 @@ class PredefinedRebindingTests(unittest.TestCase):
 
     def assert_default(self,result,consumer,old,new):
         body=packet_objects(result)[consumer][1]
-        values=compiled_graph.atoms(native.Parser(body.decode('utf-8-sig')).documents())
+        values=native_identity.atoms(native.Parser(body.decode('utf-8-sig')).documents())
         self.assertIn(new,values);self.assertNotIn(old,values)
 
     def test_changed_predefined_uuid_rebinds_an_unchanged_whole_default_value(self):
@@ -78,7 +86,7 @@ class PredefinedRebindingTests(unittest.TestCase):
         cleared=self.life.prepare()
         self.assertCountEqual(cleared['changed_ids'],(provider,consumer))
         body=packet_objects(cleared)[consumer][1]
-        self.assertNotIn(old,compiled_graph.atoms(native.Parser(body.decode('utf-8-sig')).documents()))
+        self.assertNotIn(old,native_identity.atoms(native.Parser(body.decode('utf-8-sig')).documents()))
 
     def partial_working(self,owner,consumer,*,omit_consumer=False):
         self.case=partial_fixture.PartialResourceFamilyTests();self.case.life=self.life
@@ -91,7 +99,7 @@ class PredefinedRebindingTests(unittest.TestCase):
         if not omit_consumer:(self.case.working/name).write_bytes((Path(self.case.basis['baseline_directory'])/name).read_bytes())
 
     def test_partial_replacement_infers_unmaterialized_consumer_declaration(self):
-        import cf_records
+        from crs_tools.formats import cf_records
 
         provider,consumer,old,new=self.replace_value()
         self.partial_working(provider,consumer,omit_consumer=True)
@@ -147,7 +155,7 @@ class PredefinedRebindingTests(unittest.TestCase):
                                                review_sha256=cleared['review_sha256']))
         self.assertCountEqual(result['changed_ids'],(provider,consumer))
         body=packet_objects(result)[consumer][1]
-        self.assertNotIn(old,compiled_graph.atoms(native.Parser(body.decode('utf-8-sig')).documents()))
+        self.assertNotIn(old,native_identity.atoms(native.Parser(body.decode('utf-8-sig')).documents()))
 
     def test_partial_changed_predefined_uuid_rebinds_the_unchanged_default_value(self):
         owner,consumer,old,new=self.replace_value();self.partial_working(owner,consumer)
@@ -209,7 +217,7 @@ class ScopedValueReaderTests(unittest.TestCase):
             predefined_rebinding.check_retained(values,{consumer:docs},{consumer:('{0,'+typ+','+value+'}').encode()})
 
     def test_retired_subkonto_uses_its_native_provider_scope(self):
-        import extension_image
+        from crs_tools.changes import extension_image
 
         fixture=Path(__file__).with_name('fixtures')/'cfe_account_predefined_851'/'with-items.cfe'
         provider='e337c69a-8c44-4e1e-b0e0-d00ccedc4a50'

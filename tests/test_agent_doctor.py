@@ -9,8 +9,8 @@ import unittest
 from unittest.mock import patch
 
 from test_agent_mcp import AUTH, LATEST, ROOT, VERSION, crs_reply, repository_socket
-import agent_cli
-import agent_doctor as doctor
+from crs_tools.agent import cli as agent_cli
+from crs_tools.onboarding import doctor
 
 
 class DoctorTests(unittest.TestCase):
@@ -35,16 +35,16 @@ class DoctorTests(unittest.TestCase):
         return result.stdout.decode('utf-8')
 
     def test_task_git_requirement_is_scoped_to_workspace(self):
-        import agent_worktree
-        import xml_git
+        from crs_tools.workspace.tasks import worktree as agent_worktree
+        from crs_tools.workspace import git_repository
         self.save()
-        self.assertTrue(xml_git.supports_task_creation('2.46.0'))
+        self.assertTrue(git_repository.supports_task_creation('2.46.0'))
         with patch.object(doctor, 'git_version', return_value='2.45.3'):
             for mode, expected in [('native', 'ok'), ('workspace', 'unsupported')]:
                 result = doctor.diagnose(self.path, mode=mode, offline=True)
                 git = next(row for row in result['checks'] if row['check'] == 'git')
                 self.assertEqual(git['status'], expected)
-        with patch.object(xml_git, 'git_version', return_value='2.45.3'), self.assertRaisesRegex(agent_worktree.WorktreeError,'Git 2.46'):
+        with patch.object(git_repository, 'git_version', return_value='2.45.3'), self.assertRaisesRegex(agent_worktree.WorktreeError,'Git 2.46'):
             agent_worktree.create({}, dict(task='probe', paths=['src/cf/Configuration.xml']))
 
     def test_clean_start_without_git_compiler_or_config(self):
@@ -115,7 +115,7 @@ class DoctorTests(unittest.TestCase):
         def usage(directory):
             return type('Usage', (), {'free': 9 if directory==shared else 20})
         with patch.dict(os.environ,CRS_DOCTOR_PASSWORD=''),patch.object(doctor,'git_version',return_value='2.55'), \
-                patch('ibcmd_runtime.require',return_value=(0,9,0)),patch.object(doctor.shutil,'disk_usage',side_effect=usage) as read:
+                patch('crs_tools.compiler.ibcmd_runtime.require',return_value=(0,9,0)),patch.object(doctor.shutil,'disk_usage',side_effect=usage) as read:
             self.assertTrue(doctor.diagnose(self.path,offline=True,minimum_free=10)['ok'])
             report = doctor.diagnose(self.path,offline=True,mode='workspace',minimum_free=10)
         self.assertFalse(report['ok'])
@@ -142,7 +142,7 @@ class DoctorTests(unittest.TestCase):
         selection.write_text(json.dumps(dict(dev=['Extra'], test=['Extra'])))
         original = self.save()
         with patch.dict(os.environ,CRS_DOCTOR_PASSWORD=''), patch.object(doctor,'git_version',return_value='2.55'), \
-                patch('ibcmd_runtime.require',return_value=(0,9,0)), patch.object(agent_cli,'run_configured') as run:
+                patch('crs_tools.compiler.ibcmd_runtime.require',return_value=(0,9,0)), patch.object(agent_cli,'run_configured') as run:
             def check(**kw):
                 return doctor.diagnose(self.path,mode='workspace',components=selection,**kw)
             report = check()
@@ -181,7 +181,7 @@ class DoctorTests(unittest.TestCase):
                         runtime=dict(ibcmd='tools/compiler.exe'))
         self.save()
         with patch.dict(os.environ,CRS_DOCTOR_PASSWORD=''),patch.object(doctor,'git_version',return_value='2.55'), \
-                patch('ibcmd_runtime.require',return_value=(0,9,0)) as compiler:
+                patch('crs_tools.compiler.ibcmd_runtime.require',return_value=(0,9,0)) as compiler:
             result = doctor.diagnose(self.path,offline=True,mode='workspace')
             compiler.assert_called_with(str((self.root/'tools/compiler.exe').resolve()))
             self.assertTrue(result['ok'])

@@ -6,11 +6,11 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/Сериализация'))
-import partial_baseline as baseline
-import partial_form_files as forms
-import partial_resource_files as resources
-import repository_cache
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.exports import partial_baseline as baseline
+from crs_tools.changes import partial_form_files as forms
+from crs_tools.changes import partial_resource_files as resources
+from crs_tools.cache import repository_cache
 
 
 class FormMapTests(unittest.TestCase):
@@ -41,7 +41,7 @@ class FormMapTests(unittest.TestCase):
 
     def test_only_verified_view_is_shared_and_submitted_paths_are_checked_each_time(self):
         with baseline.preparation_coverage(), mock.patch.object(
-                forms, '_build_modules', wraps=forms._build_modules) as build:
+                forms.native_owner_paths, '_build_form_modules', wraps=forms.native_owner_paths._build_form_modules) as build:
             data = baseline.verify(self.folder, self.manifest)
             forms.modules(data).clear()
             view = resources.resolve(data, self.xml, {}, target_routes={}, allow_unknown=True)
@@ -74,7 +74,7 @@ class FormMapTests(unittest.TestCase):
             self.assertEqual(forms.modules(data)[self.module][1], self.record)
 
     def test_nested_and_successive_preparations_have_private_maps(self):
-        with mock.patch.object(forms, '_build_modules', wraps=forms._build_modules) as build:
+        with mock.patch.object(forms.native_owner_paths, '_build_form_modules', wraps=forms.native_owner_paths._build_form_modules) as build:
             with baseline.preparation_coverage():
                 outer = baseline.verify(self.folder, self.manifest)
                 forms.modules(outer)

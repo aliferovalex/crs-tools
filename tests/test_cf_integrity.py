@@ -6,8 +6,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-import cf_integrity
-import repository_cache as cache
+from crs_tools.storage import cf_integrity
+from crs_tools.cache import repository_cache as cache
 
 
 class CFIntegrityTests(unittest.TestCase):

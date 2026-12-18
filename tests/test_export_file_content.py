@@ -1,8 +1,8 @@
 """Shared equality cannot erase application values or namespace bindings."""
 import sys,unittest
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import xml_compare as compare
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import xml_compare as compare
 
 
 class ExportFileContentTests(unittest.TestCase):

@@ -11,12 +11,12 @@ from test_repository_cache import snapshot
 from test_settings_storage import set_property
 from test_web_services import register
 from test_ws_reference import write
-import configuration_export
-import module_commit
-import native_metadata as native
-import packet_builder
-import xml_compare
-import xml_namespaces
+from crs_tools.metadata import metadata_structure
+from crs_tools.changes import module_commit
+from crs_tools.formats import native_metadata as native
+from crs_tools.changes import packet_builder
+from crs_tools.changes import xml_compare
+from crs_tools.formats import xml_namespaces
 
 
 MODULE = 'Ext/Module.bsl'
@@ -62,7 +62,7 @@ def write_integrations(directory, service_ids, source_channels):
     objects = {}
     for kind, name, suffix in SPECS:
         oid = str(uuid4())
-        path = f'{configuration_export.folder(kind)}/{name}.xml'
+        path = f'{metadata_structure.folder(kind)}/{name}.xml'
         if kind == 'WebSocketClient':
             raw = declaration(kind, name, oid,
                 '<Predefined>true</Predefined><AutoConnect>false</AutoConnect><ServerURL>wss://example.invalid/socket</ServerURL>'

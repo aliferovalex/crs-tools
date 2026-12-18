@@ -12,23 +12,23 @@ import zlib
 
 from test_extension_preparation import ROOT, MODULE, build
 from test_repository_cache import NEW, REPO, context, docs, joined_snapshots, snapshot
-import cf_container
-import extension_image
-import extension_commit
-import extension_properties
-import extension_repository_base
-import extension_refresh
-import external_data
-import cf_records
-import metadata_context
-import metadata_identifiers
-import metadata_structure
-import native_commands
-import native_metadata as native
-import native_object_reader
-from native_storage_file import FileStorage
-import native_streams
-import repository_metadata
+from crs_tools.formats import cf_container
+from crs_tools.changes import extension_image
+from crs_tools.changes import extension_commit
+from crs_tools.changes import extension_properties
+from crs_tools.changes import extension_repository_base
+from crs_tools.build import extension_refresh
+from crs_tools.repository import external_data
+from crs_tools.formats import cf_records
+from crs_tools.repository import metadata_context
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.metadata import metadata_structure
+from crs_tools.metadata import native_commands
+from crs_tools.formats import native_metadata as native
+from crs_tools.metadata import native_object_reader
+from crs_tools.formats.native_storage_file import FileStorage
+from crs_tools.metadata import native_streams
+from crs_tools.repository import repository_metadata
 
 
 MODULE_OWNER=MODULE.split('.')[0]
@@ -117,7 +117,7 @@ def archive_for_cfe(source, destination, *, kinds=None, names=None, incoming=Non
                     stamp=hashlib.sha1(f'{key}:{slot}'.encode('ascii')).digest()
                     docs[0][slot]=native.atom(base64.b64encode(stamp).decode('ascii'))
             if kind in extension_properties.DATA_OWNERS|{'Enum'}:
-                import native_features
+                from crs_tools.metadata import native_features
                 documents=native.Parser(native.inflate(packed_body).decode('utf-8-sig')).documents()
                 if kind in extension_properties.DOCUMENT_DATA_OWNERS:
                     _,_,values=native_object_reader.document_collection_rows(documents,key,metadata_structure.xml_name(kind))
@@ -141,8 +141,8 @@ def archive_for_cfe(source, destination, *, kinds=None, names=None, incoming=Non
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Set CRS_IBCMD_TEST_EXE to ibcmd-rs')
 class ResourcePreparationTests(unittest.TestCase):
     def test_equivalent_archive_cannot_replace_the_original_during_template_adoption(self):
-        import extension_preparation as preparation
-        import ibcmd_backend
+        from crs_tools.build import extension_preparation as preparation
+        from crs_tools.build import ibcmd_backend
 
         fixtures = Path(__file__).with_name('fixtures')
         source = fixtures / 'cfe_adopted_templates_base_851.cfe'
@@ -185,7 +185,7 @@ class ExtensionRefreshTests(unittest.TestCase):
         platform='8.3.27.1936'
         with extension_image.open_records(source,image) as records:
             docs=extension_image.validate_root(records[root],root)
-        import native_configuration_reader
+        from crs_tools.metadata import native_configuration_reader
         props=native_configuration_reader.reference_properties(docs,root,platform,include_extension=True)
         props[26],props[43]=native.atom(80312),native.atom(80324)
         with self.assertRaisesRegex(ValueError,'compatibility fields disagree'):
@@ -193,7 +193,7 @@ class ExtensionRefreshTests(unittest.TestCase):
         self.assertEqual(extension_image.root_storage_format(docs,root,platform,designer_export=True),80324)
 
     def test_large_packed_members_are_verified_in_blocks_with_explicit_limits(self):
-        import resource_limits
+        from crs_tools.runtime import resource_limits
         raw = b'x' * (17 * 1024 * 1024)
         member = native.compress(raw)
         owners = {'large': (ROOT, hashlib.sha1(member).hexdigest())}
@@ -285,7 +285,7 @@ class ExtensionRefreshTests(unittest.TestCase):
             self.assertEqual(compiler_image.records,original.records)
             repo.version_storage.assert_called_once_with(NEW)
             self.assertEqual(fresh_image.records,original.records)
-            import environment_export
+            from crs_tools.workspace import environment_export
             proof=environment_export.verify_extension(fresh,fresh_image,source)
             self.assertEqual(proof['records'],len(original.records))
             with self.assertRaisesRegex(ValueError,'changed native'):
@@ -327,8 +327,8 @@ class ExtensionRepositoryBaseTests(unittest.TestCase):
         build(self.source,**{MODULE_OWNER:b'owner',MODULE:b'Module'})
 
     def test_generated_donor_keeps_the_original_cfe_and_target(self):
-        import extension_preparation as preparation
-        import xml_namespaces
+        from crs_tools.build import extension_preparation as preparation
+        from crs_tools.formats import xml_namespaces
 
         working = self.folder / 'xml'
         working.mkdir()

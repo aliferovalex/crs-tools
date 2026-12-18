@@ -2,11 +2,12 @@
 import json,shutil,sys,tempfile,unittest,uuid
 from pathlib import Path
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(next((Path(__file__).resolve().parents[1]/'src').rglob('configuration_export.py')).parent))
-import configuration_export as export
-import metadata_context
-import native_metadata as s
-import metadata_identifiers as ids
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.exports import configuration_export as export
+from crs_tools.metadata import metadata_structure
+from crs_tools.repository import metadata_context
+from crs_tools.formats import native_metadata as s
+from crs_tools.metadata import metadata_identifiers as ids
 
 
 class ConfigurationExportTests(unittest.TestCase):
@@ -28,7 +29,8 @@ class ConfigurationExportTests(unittest.TestCase):
             doc=E.Element(export.Q+'MetaDataObject',version='2.21');obj=E.SubElement(doc,export.Q+tag,uuid=oid);props=E.SubElement(obj,export.Q+'Properties')
             E.SubElement(props,export.Q+'Name').text=s.val(m[9]);E.SubElement(props,export.Q+'Comment').text='Original'
             if oid==fixture['request']['parent_id']:
-                import native_form_profiles,xml_compare
+                from crs_tools.metadata.forms import native_form_profiles
+                from crs_tools.changes import xml_compare
                 props.clear()
                 body=s.Parser(fixture['owner_before']).documents()[0]
                 common=native_form_profiles.owner_common(body,kind)
@@ -39,7 +41,7 @@ class ConfigurationExportTests(unittest.TestCase):
                 label=ids.class_labels()[cls];ct='Form' if label.endswith('Form') else label
                 name=s.val(self.objects[child][0][9]);E.SubElement(children,export.Q+ct).text=name
                 prefix=Path('') if oid==root_id else path.with_suffix('')
-                write(child,prefix/export.folder(ct)/(name+'.xml'))
+                write(child,prefix/metadata_structure.folder(ct)/(name+'.xml'))
             file=self.old/path;file.parent.mkdir(parents=True,exist_ok=True);file.write_bytes(E.tostring(doc,encoding='utf-8'));self.paths[oid]=path
             if tag=='Form':
                 companion=file.with_suffix('')/'Ext';companion.mkdir(parents=True);(companion/'Form.xml').write_text('<Form/>',encoding='utf-8')
@@ -87,7 +89,7 @@ class ConfigurationExportTests(unittest.TestCase):
         self.assertNotEqual(result['target_fingerprint'],result['baseline_fingerprint'])
 
     def test_inventory_keeps_original_xml_for_namespace_qualified_type_values(self):
-        import metadata_type_references as references
+        from crs_tools.changes import metadata_type_references as references
         path=self.new/'Configuration.xml';tree=E.parse(path);root=tree.getroot()
         root.set('xmlns:project',references.CONFIG_NAMESPACE)
         props=root[0].find(export.Q+'Properties');node=E.SubElement(props,export.Q+'Type')

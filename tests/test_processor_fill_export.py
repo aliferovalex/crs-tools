@@ -6,20 +6,21 @@ import unittest
 from uuid import UUID
 from xml.etree import ElementTree as ET
 
-import cf_records, ibcmd_backend
-import metadata_identifiers
-import native_metadata as native
-import native_tabular
-import owner_presentation_changes
-import partial_baseline
-import partial_preparation
-import processor_fill_export as fills
-import repository_baseline
-import repository_cache
-import serialization_context
+from crs_tools.formats import cf_records
+from crs_tools.build import ibcmd_backend
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats import native_metadata as native
+from crs_tools.metadata import native_tabular
+from crs_tools.changes import owner_presentation_changes
+from crs_tools.workspace import partial_workspace
+from crs_tools.build import partial_preparation
+from crs_tools.exports import processor_fill_export as fills
+from crs_tools.workspace import repository_baseline
+from crs_tools.cache import repository_cache
+from crs_tools.changes import serialization_context
 import test_owned_templates as fixtures
-import xml_namespaces
-from native_collections import splice
+from crs_tools.formats import xml_namespaces
+from crs_tools.formats.native_metadata import splice
 from test_legacy_exchange_plan_export import revision33
 import test_partial_resources
 from test_partial_inline import tabular_section
@@ -109,7 +110,7 @@ class ProcessorFillExportTests(unittest.TestCase):
         partial = test_partial_resources.PartialResourceFamilyTests()
         partial.life = self.life
         partial.initialize(self.oid)
-        partial_baseline.materialize(dict(cache_directory=str(partial.cache.directory),
+        partial_workspace.materialize(dict(cache_directory=str(partial.cache.directory),
             baseline_id=partial.basis['baseline_id'], object_ids=[plan_id]))
         definitions = {oid: partial.coverage['objects'][oid]['definition'] for oid in (self.oid, plan_id)}
         frozen = Path(partial.basis['manifest_file']).parent / 'xml'

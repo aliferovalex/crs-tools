@@ -9,13 +9,13 @@ import unittest
 import xml.etree.ElementTree as ET
 import zlib
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import cf_container
-import export_coverage as coverage
-import ibcmd_backend
-import native_metadata as s
-import native_streams
-import native_configuration_reader
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.formats import cf_container
+from crs_tools.exports import export_coverage as coverage
+from crs_tools.build import ibcmd_backend
+from crs_tools.formats import native_metadata as s
+from crs_tools.metadata import native_streams
+from crs_tools.metadata import native_configuration_reader
 
 OID='11111111-1111-4111-8111-111111111111'
 
@@ -33,9 +33,9 @@ class ExportCoverageTests(unittest.TestCase):
         coverage.require_complete_export(image,{OID:dict(kind=kind,path=path,node=node)},files)
 
     def test_opaque_recalculation_removal_identifies_native_generated_pairs(self):
-        import compiled_graph
-        import metadata_identifiers
-        import opaque_root_removals
+        from crs_tools.metadata import compiled_graph
+        from crs_tools.metadata import metadata_identifiers
+        from crs_tools.changes import opaque_root_removals
 
         fixture=json.loads((Path(__file__).parent/'fixtures'/'native_recalculation_module.json').read_text(encoding='utf-8'))
         oid=fixture['object_id']
@@ -53,8 +53,8 @@ class ExportCoverageTests(unittest.TestCase):
             opaque_root_removals.prove(data,{oid:invalid},{oid},'8.5.1.1529')
 
     def test_opaque_template_removal_requires_the_measured_header(self):
-        import metadata_identifiers
-        import opaque_root_removals
+        from crs_tools.metadata import metadata_identifiers
+        from crs_tools.changes import opaque_root_removals
 
         identity=f'{{3,{{1,0,{OID}}},"TextDocument",{{0}},"",0,0,{s.ZERO},0}}'
         headers={'CommonTemplate':f'{{4,{identity},4}}','Template':f'{{2,4,{identity}}}'}
@@ -70,7 +70,7 @@ class ExportCoverageTests(unittest.TestCase):
                     opaque_root_removals.prove(data,{OID:unexpected},{OID},'8.5.1.1529')
 
     def test_root_picture_decoder_requires_the_exact_binary_inventory(self):
-        import root_asset_export
+        from crs_tools.exports import root_asset_export
 
         route=native_streams.routes('Configuration')['.2'];name=route['path']
         raw=b'<ExtPicture xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.21"><Picture><xr:Abs>Picture.png</xr:Abs></Picture></ExtPicture>'

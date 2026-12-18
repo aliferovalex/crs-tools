@@ -11,14 +11,14 @@ import uuid
 from unittest import mock
 import zlib
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import compiled_dependencies
-import compiled_metadata
-import external_dependencies as dependencies
-import metadata_identifiers as identifiers
-import native_metadata as s
-import native_streams
-import native_content
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import compiled_dependencies
+from crs_tools.changes import compiled_metadata
+from crs_tools.changes import external_dependencies as dependencies
+from crs_tools.metadata import metadata_identifiers as identifiers
+from crs_tools.formats import native_metadata as s
+from crs_tools.metadata import native_streams, native_asset_owners
+from crs_tools.changes import native_content
 from test_repository_cache import docs as cache_docs
 
 TARGET='22222222-2222-4222-8222-222222222222'
@@ -96,12 +96,12 @@ class MultistreamTests(unittest.TestCase):
         })
         index=types.SimpleNamespace(image=image)
 
-        self.assertEqual(list(native_streams.owned_records(index,image,oid,owners)),[feature+'.2',oid+'.0'])
-        self.assertEqual(native_streams.owned_records(index,image,foreign,owners),{foreign+'.0':b'foreign stream'})
+        self.assertEqual(list(native_asset_owners.owned_records(index,image,oid,owners)),[feature+'.2',oid+'.0'])
+        self.assertEqual(native_asset_owners.owned_records(index,image,foreign,owners),{foreign+'.0':b'foreign stream'})
         self.assertEqual(image.iterations,1)
         subset={feature+'.2':b'changed feature module',foreign+'.0':b'foreign stream'}
-        self.assertEqual(native_streams.owned_records(index,subset,oid,owners),{feature+'.2':b'changed feature module'})
-        self.assertEqual(native_streams.owned_records(index,image,oid,owners)[feature+'.2'],b'feature module')
+        self.assertEqual(native_asset_owners.owned_records(index,subset,oid,owners),{feature+'.2':b'changed feature module'})
+        self.assertEqual(native_asset_owners.owned_records(index,image,oid,owners)[feature+'.2'],b'feature module')
 
     def test_schema_keeps_type_checks_with_other_template_streams(self):
         oid,_=self.form();main=('<Schema xmlns:c="http://v8.1c.ru/8.1/data/core"><c:TypeId>'+TARGET+'</c:TypeId></Schema>').encode()
@@ -129,11 +129,11 @@ class MultistreamTests(unittest.TestCase):
 
     def change_form(self,after):
         oid,before=self.form();body=base64.b64decode(self.fixture['body']);kind=self.fixture['kind'];frame=self.frame(oid,kind)
-        request=dict(platform='8.5.1.1529',snapshots={oid:'snapshot'},originals={oid:uuid.UUID(VERSION).bytes_le.hex()+'00000000'},storage='storage')
+        request=dict(platform='8.5.1.1529',snapshots={oid:'snapshot'},originals={oid:uuid.UUID(VERSION).bytes_le.hex()+'00000000'},
+                     storage=base64.b64encode(b'storage').decode('ascii'))
         images=dict(before,**{oid:body,PARENT:b'{0}'})
         result=dict(after,**{oid:body,PARENT:b'{0}'})
         with mock.patch.object(compiled_metadata.serialization_context,'read',return_value=frame), \
-             mock.patch.object(compiled_metadata.serialization_context,'decode',return_value=b'storage'), \
              mock.patch.object(compiled_metadata,'validate_form_interface') as verify, \
              mock.patch.object(compiled_metadata.metadata_references,'form_relations',return_value=frame.metadata[14]):
             entry=compiled_metadata.content(request,dict(object_id=oid,kind=kind,form_xml='<Form/>'),

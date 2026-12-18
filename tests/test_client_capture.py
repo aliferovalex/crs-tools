@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socketserver
 import subprocess
 import sys
@@ -106,4 +107,17 @@ class ClientCaptureTests(unittest.TestCase):
     def test_release_confirmation_requires_free_state(self):self.run_case('release','release_retained')
     def test_lost_capture_reply_is_never_retried(self):self.run_case('capture','lost')
     def test_lost_release_reply_is_never_retried(self):self.run_case('release','lost')
+    def test_onescript_works_without_legacy_python_launchers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder) / 'Проект OneScript'
+            shutil.copytree(ROOT / 'src', project / 'src',
+                            ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+            shutil.copyfile(ROOT / 'lib.config', project / 'lib.config')
+            for name in ('tools/crs_onescript.py', 'tests/check-client-capture.os', 'tests/oscript.cfg'):
+                target = project / name
+                target.parent.mkdir(exist_ok=True)
+                shutil.copyfile(ROOT / name, target)
+            self.assertFalse((project / 'src' / 'Сериализация').exists())
+            self.run_case('release', 'free', driver_root=project)
+
     def test_free_object_release_is_read_only(self):self.run_case('release','free')

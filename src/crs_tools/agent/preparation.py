@@ -1,0 +1,580 @@
+"""Подготовка CLI/MCP на Python. Все операции с хранилищем выполняют чтение."""
+import hashlib
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from crs_tools.agent.history_entries import HistoricalRestoreError, restore_entry
+from crs_tools.agent.reports import publish_packet
+from crs_tools.build import configuration_commit
+from crs_tools.exports import configuration_export
+from crs_tools.changes import module_commit
+from crs_tools.formats.native_storage_file import publish_new
+from crs_tools.cache import repository_cache
+
+
+def module_request(repository, source, version, path):
+    return module_commit.request_for_descriptor(source, path, repository=repository.session.alias,
+                                                platform=repository.session.platform, version=version)
+
+
+def current_module_snapshot(repository, oid, path, *, expected_class=None, version=None):
+    if version is None:
+        version = repository.session.version()
+    source = repository.descriptions({oid}).get(oid)
+    if source is None or source['deleted']:
+        raise ValueError('Current object is missing')
+    if expected_class is not None and source['class_id'] != expected_class:
+        raise ValueError('Current object class differs from the historical class')
+    request = module_request(repository, source, version, path)
+    _, stream = module_commit.module_stream(oid, source['class_id'], path)
+    snapshot = repository.read_snapshot(source, version, with_streams=False, stream_names={stream})
+    repository.check_version(version)
+    return request, source, snapshot
+
+
+def read_module(repository, params):
+    oid, path = params['object_id'], params['module_path']
+    target = None
+    if 'output_file' in params:
+        supplied = Path(params['output_file'])
+        target = supplied.parent.resolve() / supplied.name
+        if target.exists() or target.is_symlink() or not target.parent.is_dir():
+            raise ValueError('Module output must be a new file in an existing directory')
+    request, source, snapshot = current_module_snapshot(repository, oid, path)
+    try:
+        _, kind, _, _, raw, stream, versions, _ = module_commit.read_source(request, snapshot_index=snapshot)
+        bsl = module_commit.snapshot_module_text(raw, path)
+    finally:
+        snapshot.payloads.path.unlink(missing_ok=True)
+    if repository.descriptions({oid}).get(oid) != source:
+        raise ValueError('Module descriptor changed during reading')
+    version = request['repository_version']
+    repository.check_version(version)
+    data = bsl.encode('utf-8')
+    result = dict(object_id=oid, kind=kind, object_version=source['version'], repository_version=version,
+                  module_path=path, stream=stream, stream_version=versions[stream],
+                  source_sha256=hashlib.sha256(data).hexdigest(), bytes=len(data))
+    if target is None:
+        return dict(result, module_text=bsl)
+    with TemporaryDirectory(prefix='crs-module-source-', dir=target.parent) as stage:
+        candidate = Path(stage) / 'source.bsl'
+        candidate.write_bytes(data)
+        publish_new(candidate, target)
+    return dict(result, source_file=str(target))
+
+
+def prepare_module(repository, params, config, *, expected_class=None, version=None):
+    oid = params['object_id']
+    request, source, snapshot = current_module_snapshot(repository, oid, params['module_path'],
+                                                        expected_class=expected_class, version=version)
+    version = request['repository_version']
+    output = params['output_directory']
+    with TemporaryDirectory(prefix='crs-packet-', dir=output) as stage:
+        dto = module_commit.prepare(dict(request, module_text=params['module_text'],
+            expected_source_sha256=params.get('expected_source_sha256'),
+            compiler=dict(backend='ibcmd', executable=config['ibcmd']),
+            compiler_timeout_seconds=config.get('compiler_timeout_seconds'), packet_output=Path(stage) / 'packet.bin'),
+            snapshot_index=snapshot)
+        if repository.descriptions({oid})[oid] != source:
+            raise ValueError('Module descriptor changed during preparation')
+        repository_id = repository.repository_id() if dto['has_changes'] else None
+        repository.check_version(version)
+        path = publish_packet(output, dto, repository_id, [source], config) if dto['has_changes'] else None
+    return dict(plan=dto['review'], packet_file=path, has_changes=dto['has_changes'], captured=False, committed=False)
+
+
+def restore_module(repository, params, config):
+    from crs_tools.changes.direct_packet_graph import guid
+    from crs_tools.changes.native_history import History
+
+    history = History(repository.session, repository.work)
+    oid, path, number = (params[key] for key in ('object_id', 'module_path', 'version'))
+    head = repository.session.version()
+    versions = history.versions(include_file=False)
+    requested = [row for row in versions if row['number'] == number]
+    if len(requested) != 1:
+        raise ValueError('Historical repository version was not found or is ambiguous')
+    version = guid(requested[0]['id'])
+    numbers = sorted({row['number'] for row in versions if row['number'] <= number}, reverse=True)
+    source = history.description_at(oid, number, numbers, required=False, cache=False)
+    if source is None:
+        raise ValueError('Object is missing in the selected historical version')
+    _, stream = module_commit.module_stream(oid, source['class_id'], path)
+    # clientVerID describes the current client context. The historical object
+    # version and hashes travel in the snapshot descriptor.
+    snapshot = repository.read_snapshot(source, head, with_streams=False, stream_names={stream})
+    try:
+        request = module_request(repository, source, version, path)
+        details = module_commit.read_source(request, snapshot_index=snapshot)
+        historical_text = module_commit.snapshot_module_text(details[4], path)
+    finally:
+        snapshot.payloads.path.unlink(missing_ok=True)
+    observed = history.versions(number, include_file=False)
+    if len(observed) != 1 or guid(observed[0]['id']) != version:
+        raise ValueError('Historical version changed during preparation')
+    repository.check_version(head)
+    result = prepare_module(repository, dict(params, module_text=historical_text), config,
+                            expected_class=source['class_id'], version=head)
+    result['restored_from'] = dict(version=number, repository_version=version, object_version=source['version'],
+                                   sha256=hashlib.sha256(historical_text.encode('utf-8')).hexdigest())
+    return result
+
+
+class HistoricalPreparation:
+    def __init__(self, repository, number, config):
+        from crs_tools.changes.direct_packet_graph import guid
+        from crs_tools.build.repository_history import History
+
+        self.repository = repository
+        self.config = config
+        self.history = History(repository.session, repository.work)
+        self.number = number
+        self.repository_id = repository.repository_id()
+        self.head = repository.session.version()
+        versions = self.history.versions(include_file=False)
+        selected = [row for row in versions if row['number'] == number]
+        current = [row for row in versions if guid(row['id']) == self.head]
+        if len(selected) != 1 or len(current) != 1 or number > current[0]['number']:
+            raise HistoricalRestoreError('Historical restore requires an existing version at or before the current head')
+        self.version_id = guid(selected[0]['id'])
+        self.current_number = current[0]['number']
+        self.numbers = sorted({row['number'] for row in versions if row['number'] <= self.current_number}, reverse=True)
+
+    def context_at(self, row, boundary):
+        return self.history.view_context(row, boundary, self.numbers, client_version=self.head)
+
+    def files_at(self, row, boundary, side, *, declaration_only=False, context=None,
+                 owned_assets_only=False, exclude_owned_assets=(), verify_inverse=False):
+        from crs_tools.formats import native_metadata
+        from crs_tools.exports import object_xml_changes
+
+        oid = row['id']
+        try:
+            if context is None:
+                context = self.context_at(row, boundary)
+            executable = Path(self.config['ibcmd'])
+            work = self.repository.work / side / oid
+
+            def verify(files, names):
+                from crs_tools.changes import object_resources
+
+                try:
+                    inverse_context=self.history.view_context(row,boundary,self.numbers,client_version=self.head,
+                                                              declaration_children=True)
+                    object_resources.verify_snapshot_source(executable, self.history.platform, inverse_context, oid,
+                        work/'inverse-proof', files, names, timeout=self.config.get('compiler_timeout_seconds'))
+                except ValueError as error:
+                    raise object_xml_changes.ExportUnavailable('Historical resource inverse did not verify: '+str(error)) from error
+
+            files = object_xml_changes.export(executable, self.history.platform, context, oid, work,
+                declaration_only=declaration_only, verify_form_owner=not declaration_only,
+                owned_assets_only=owned_assets_only, exclude_owned_assets=exclude_owned_assets,
+                current_read=owned_assets_only and row['parent_id']==native_metadata.ZERO,
+                diagnostic_verifier=verify if verify_inverse else None)
+            return object_xml_changes.owned_files(files, oid)
+        except object_xml_changes.ExportUnavailable as error:
+            raise HistoricalRestoreError(f'Verified XML export is unavailable for the {side} object {oid}') from error
+
+    def restore_files(self, historical, current, *, current_context=None):
+        from crs_tools.exports import object_xml_changes
+
+        historical_context = self.context_at(historical,self.number)
+        if current_context is None:
+            current_context = self.context_at(current,self.current_number)
+        endpoints = ((historical, self.number, 'historical', historical_context),
+                     (current, self.current_number, 'current', current_context))
+        files, blocked = {}, set()
+        for row, number, side, context in endpoints:
+            try:
+                files[side] = self.files_at(row, number, side, context=context, owned_assets_only=True)
+            except HistoricalRestoreError as error:
+                if not isinstance(error.__cause__, object_xml_changes.UnexportableAssets):
+                    raise
+                try:
+                    files[side] = self.files_at(row, number, side+'-inverse', context=context,
+                                                owned_assets_only=True, verify_inverse=True)
+                except HistoricalRestoreError:
+                    blocked.update(error.__cause__.names)
+        retained = {}
+        if blocked:
+            retained = self.retained_stream_proofs(historical, current, blocked)
+            files = {side: self.files_at(row, number, side+'-retained', context=context, owned_assets_only=True,
+                                        exclude_owned_assets=retained)
+                     for row, number, side, context in endpoints}
+        return files['historical'], files['current'], retained
+
+    def retained_stream_proofs(self, historical, current, keys):
+        from crs_tools.metadata import metadata_identifiers
+        from crs_tools.formats import native_metadata
+        from crs_tools.metadata import native_streams
+        from crs_tools.changes import serialization_context
+
+        oid = current['id']
+        kind = metadata_identifiers.class_labels().get(current['class_id'])
+        identity = ('id', 'class_id', 'parent_id', 'owner_id', 'name')
+        if any(historical[key] != current[key] for key in identity):
+            raise HistoricalRestoreError('An unexportable historical resource requires the same owner identity')
+        routes = native_streams.routes(kind) if kind is not None else {}
+        for key in keys:
+            prefix, sep, suffix = key.partition('.')
+            route = routes.get('.'+suffix)
+            if (not sep or prefix != oid or route is None
+                    or native_streams.route_role(route) in native_streams.STRUCTURED_ROLES | {'opaque'}):
+                raise HistoricalRestoreError('Cannot preserve an unexportable stream with an unverified route: '+key)
+        old_meta, old_body, old_streams = self.native_snapshot(historical, keys)
+        new_meta, new_body, new_streams = self.native_snapshot(current, keys)
+        old_versions = serialization_context.external_versions(old_meta[11])
+        new_versions = serialization_context.external_versions(new_meta[11])
+        body_sha256 = hashlib.sha256(native_metadata.inflate(new_body)).hexdigest()
+        if body_sha256 != hashlib.sha256(native_metadata.inflate(old_body)).hexdigest():
+            raise HistoricalRestoreError('An unexportable historical stream requires an unchanged owner body: '+oid)
+        retained = {}
+        for key in sorted(keys):
+            if key not in old_streams or key not in new_streams or old_versions[key] != new_versions[key]:
+                raise HistoricalRestoreError('An unexportable historical stream has a different native version: '+key)
+            digest = hashlib.sha256(native_metadata.inflate(new_streams[key])).hexdigest()
+            if digest != hashlib.sha256(native_metadata.inflate(old_streams[key])).hexdigest():
+                raise HistoricalRestoreError('An unexportable historical stream has different native contents: '+key)
+            retained[key] = dict(owner_id=oid, version=new_versions[key], sha256=digest, owner_body_sha256=body_sha256)
+        return retained
+
+    def collections(self, row):
+        return self.history.plans[self.history.key(row)]['collections']
+
+    def native_root_collections(self, row):
+        from crs_tools.repository import external_data
+        from crs_tools.metadata import native_configuration_reader
+        from crs_tools.formats import native_metadata
+
+        payload = self.history.snapshot(row, self.head, with_streams=False)['snapshot']
+        (_, _, packed, _), = external_data.iter_native(native_metadata.decode_storage(payload),
+                                                       {row['id']}, partial_externals=True)
+        body = native_metadata.Parser(native_metadata.inflate(packed).decode('utf-8-sig')).documents()
+        return native_configuration_reader.stored_collections(body, row['id'], self.history.platform)
+
+    def native_snapshot(self, row, keys=()):
+        from crs_tools.repository import external_data
+        from crs_tools.formats import native_metadata
+
+        oid = row['id']
+        raw = self.history.cached(row, self.head)
+        (_, docs, body, streams), = external_data.iter_native(native_metadata.decode_storage(raw), {oid},
+            stream_filter=lambda _, key: key in keys)
+        return docs[0], body, streams
+
+    def external_versions(self, row):
+        from crs_tools.changes import serialization_context
+
+        metadata, _, _ = self.native_snapshot(row)
+        return serialization_context.external_versions(metadata[11])
+
+    def source(self):
+        return dict(version=self.number, repository_version=self.version_id)
+
+    def current(self, ids):
+        rows = self.repository.descriptions(ids, allow_missing=True)
+        if self.repository.session.version() != self.head:
+            raise HistoricalRestoreError('Current repository version changed during historical preparation')
+        return rows
+
+    def prepare(self, params, anchor, current, expected_current_ids, files, source, restored_ids):
+        from crs_tools.agent import history_values
+        from crs_tools.agent import objects as agent_object
+        from crs_tools.exports import export_snapshot
+        from crs_tools.changes import object_bootstrap
+        from crs_tools.changes.direct_packet_graph import guid
+        from crs_tools.repository.repository_objects import SnapshotBatchTooLarge, public_description
+
+        repository = self.repository
+
+        def reader(selection):
+            try:
+                return repository.sources(dict(selection, expected_repository_version=self.head))
+            except SnapshotBatchTooLarge as error:
+                if len(selection.get('snapshot_ids', ())) > 1:
+                    raise object_bootstrap.SnapshotBatchLimit(str(error)) from error
+                raise
+
+        def checker(object_id):
+            fresh = self.current(expected_current_ids)
+            observed = self.history.versions(self.number, include_file=False)
+            if len(observed) != 1 or guid(observed[0]['id']) != self.version_id:
+                raise HistoricalRestoreError('Historical version changed during preparation')
+            if (fresh != current or repository.repository_id() != self.repository_id
+                    or repository.session.version() != self.head):
+                raise HistoricalRestoreError('Current repository or object selection changed during restore preparation')
+            return dict(repository_version=self.head, repository_id=self.repository_id,
+                        description=public_description(fresh[object_id]))
+
+        directory = repository.work / 'historical-files'
+        try:
+            references = history_values.verify(self,files,restored_ids)
+            if references:
+                source=dict(source,predefined_references=references)
+            export_snapshot.write_files(directory, files, exclusive=True)
+            return agent_object.prepare(dict(params, object_id=anchor, directory=str(directory),
+                                             expected_version=current[anchor]['version']),
+                                        self.config, reader, checker, restored_from=source, restore_ids=restored_ids)
+        except HistoricalRestoreError:
+            raise
+        except ValueError as error:
+            raise HistoricalRestoreError(str(error)) from error
+
+
+def restore_object(repository, params, config):
+    from crs_tools.metadata import metadata_identifiers
+    from crs_tools.exports import object_xml_changes
+
+    multiple = 'object_ids' in params
+    object_ids = params['object_ids'] if multiple else [params['object_id']]
+    boundary = HistoricalPreparation(repository, params['version'], config)
+    historical = boundary.history.descriptions_at(object_ids, boundary.number, boundary.numbers, cache=False)
+    selected_ids = set(object_ids)
+    current = boundary.current(selected_ids)
+    if params.get('restore_children'):
+        from crs_tools.agent import history_subtree
+        return history_subtree.prepare(boundary, params, historical, current, selected_ids)
+    if params.get('restore_names'):
+        from crs_tools.agent import history_rename
+        return history_rename.prepare(boundary, params, historical, current, selected_ids)
+    historical_files = {}
+    restored_objects = []
+    identity = ('class_id', 'parent_id', 'owner_id', 'name', 'pos')
+    root_class = metadata_identifiers.class_id('Configuration')
+    for oid in object_ids:
+        old, now = historical.get(oid), current.get(oid)
+        if old is None or now is None or now['deleted']:
+            raise HistoricalRestoreError(f'Historical restore requires object {oid} to be present in both versions')
+        if any(old[key] != now[key] for key in identity):
+            raise HistoricalRestoreError(f'Class, name or location of object {oid} has changed since the selected version')
+        if now['class_id'] == root_class:
+            raise HistoricalRestoreError('Historical restore requires objects below the configuration root')
+        files, original, retained = boundary.restore_files(old, now)
+        target_path,_ = object_xml_changes.metadata_declaration(files, oid)
+        original_path,_ = object_xml_changes.metadata_declaration(original, oid)
+        if target_path != original_path:
+            raise HistoricalRestoreError('Historical declaration path differs for '+oid)
+        if boundary.collections(old) != boundary.collections(now):
+            raise HistoricalRestoreError(f'Historical and current stored child collections differ for {oid}')
+        if files.keys() & historical_files.keys():
+            raise HistoricalRestoreError('Selected objects claim the same historical file')
+        historical_files.update(files)
+        restored_objects.append(restore_entry(boundary, old, now, files, original, target_path, original_path, retained))
+    restored_from = boundary.source()
+    if multiple:
+        restored_from['objects'] = restored_objects
+    else:
+        restored_from.update({key: value for key, value in restored_objects[0].items() if key != 'object_id'})
+    return boundary.prepare(params, object_ids[0], current, selected_ids, historical_files, restored_from, selected_ids)
+
+
+def prepare_extension(repository, params, config):
+    from crs_tools.agent import reports
+    from crs_tools.changes import extension_body_relations
+    from crs_tools.changes import extension_commit
+    from crs_tools.changes import extension_form_relations
+    from crs_tools.changes import extension_identity_projection
+    from crs_tools.changes import extension_image
+    from crs_tools.changes import extension_lifecycle
+    from crs_tools.build import extension_preparation
+    from crs_tools.exports import extension_export
+    from crs_tools.changes import extension_resource_relations
+
+    current=repository_cache.repository_binding(repository)
+    version=current['repository_version']
+    platform=current['platform']
+    repository_id=current['repository_id']
+    component,originals=config.get('workspace_extension',(None,None))
+    if component is not None and any(component[key]!=value for key,value in current.items()):
+        raise ValueError('Extension changed after workspace.diff')
+    if component is None and 'base_cfe' not in params:
+        raise ValueError('Standalone extension preparation requires base_cfe')
+    archive=repository.version_storage(version)
+    output=Path(params['output_directory'])
+    working=configuration_export.complete_directory(params['directory'])
+    request=dict(platform=platform,executable=config['ibcmd'],base_version_storage=archive,
+                 compiler_timeout_seconds=config.get('compiler_timeout_seconds'))
+    request.update({name:params[name] for name in ('resource_cf','main_cf') if name in params})
+    with TemporaryDirectory(prefix='crs-extension-',dir=output) as stage:
+        work=Path(stage)
+        if 'base_cfe' in params:
+            source=Path(params['base_cfe'])
+        else:
+            from crs_tools.build import extension_refresh
+            source=work/'source.cfe'
+            extension_refresh.from_archive(repository,source,current,archive,
+                                           expected_root=component['root_id'],compiler_scope=True)
+        candidate,original_xml=work/'candidate.cfe',work/'original'
+        rename_projection=work/'projected-names.cfe'
+        plan,image,binding=extension_preparation.compile_verified(
+            request,source,working,candidate,original_xml=original_xml,rename_projection=rename_projection)
+        plan['compiled_cfe_sha256']=plan.pop('output_sha256')
+        before=extension_export.extension_files(original_xml)
+        if component is not None:
+            if binding.image.manifest.root_id!=component['root_id']:
+                raise ValueError('Extension root differs from the workspace component')
+            expected={name:originals[name] for name in extension_export.source_paths(originals)}
+            extension_preparation.verify_export(before,expected,reference='Git baseline')
+        after=extension_export.extension_files(working)
+        after,value_comparison=extension_identity_projection.verified_target(
+            source,binding.image,before,after,plan,platform)
+        changes=plan['native_records']
+        verified_predefined=plan.get('verified_predefined_streams',())
+        verified_flowcharts=set(plan.get('verified_flowchart_streams',()))
+        verified_resources=extension_preparation.verified_streams(plan)
+        lifecycle=extension_lifecycle.prepare(binding,before,after,changes,plan['record_outputs'],verified_resources=verified_resources)
+        object_records=lifecycle.records if lifecycle is not None else ()
+        rebound=set(plan.get('rebound_form_records',()))
+        rebound_flowcharts=set(plan.get('rebound_flowchart_records',()))
+        rebound_bodies=set(plan.get('rebound_data_records',()))
+        renames={**plan.get('renamed_declarations',{}),**plan.get('renamed_forms',{})}
+        replacements={**plan.get('replaced_declarations',{}),**plan.get('replaced_forms',{})}
+        outputs=plan['record_outputs']
+        ordered_types=set(plan.get('projected_type_order_files',()))
+        reference_bodies=extension_body_relations.replacement_dependents(binding,changes['changed']) if replacements else set()
+        reference_bodies.update(key for key in changes['changed'] if '.' not in key and ordered_types.intersection(outputs[key]))
+        original_objects=lifecycle.objects if lifecycle is not None else None
+        verification_source,verification_binding,verification_before=source,binding,before
+        graph_objects=original_objects
+        paths={}
+        if renames:
+            projected_image=extension_image.read(rename_projection)
+            projection_delta=extension_image.delta(binding.image,projected_image)
+            displaced=plan.get('displaced_declarations',{})
+            if (not displaced.keys()<=set(changes['removed']) or not set(displaced.values())<=renames.keys()
+                    or projection_delta!=dict(added=[],removed=[],changed=sorted(renames.keys()|displaced.keys()))):
+                raise ValueError('Projected rename changed unrelated native records')
+            verification_before=extension_export.extension_files(rename_projection.with_suffix(''))
+            paths=extension_identity_projection.relocated_paths(before,verification_before)
+            original_objects=original_objects if original_objects is not None else binding.documents()
+            graph_objects=extension_identity_projection.project_descriptors(original_objects,renames)
+            verification_source=rename_projection
+            verification_binding=replace(binding,image=projected_image)
+            outputs={**outputs,**{key:sorted(paths.get(path,path) for path in outputs[key]) for key in changes['removed']}}
+            if displaced:
+                # The verification export parks removed objects under temporary names.
+                # Their original files are deletions, not moves to those names.
+                for key in changes['removed']:
+                    for path in plan['record_outputs'][key]:
+                        paths.pop(path,None)
+        form_relations,retargeted_forms,form_commands,graph_objects=extension_form_relations.prepare(
+            verification_binding,verification_source,candidate,image,verification_before,after,
+            changes['changed'],outputs,platform,objects=graph_objects,rebound=rebound,replacements=replacements)
+        if retargeted_forms:
+            plan['retargeted_form_types']=retargeted_forms
+        resource_relations,structured_streams,retargeted_streams,graph_objects=extension_resource_relations.prepare(
+            verification_binding,verification_source,candidate,image,verification_before,after,
+            changes,outputs,platform,
+            objects=graph_objects,object_records=object_records,replacements=replacements,
+            reference_origin=(source,binding.image,before) if renames else None,
+            verified_predefined=verified_predefined,verified_flowcharts=verified_flowcharts-rebound_flowcharts)
+        retargeted_streams.update(form_commands)
+        if retargeted_streams:
+            plan['retargeted_resource_streams']=retargeted_streams
+        projected_selectors=extension_resource_relations.projected_selector_paths(
+            verification_binding,verification_source,image,verification_before,after,changes['changed'],platform)
+        implicit_values=extension_identity_projection.implicit_value_files(verification_before,after,value_comparison)
+        if projected_selectors:
+            plan['projected_reference_files']=projected_selectors
+        derived_streams=extension_resource_relations.verify_predefined_changes(
+            verification_binding,verification_source,candidate,image,verification_before,after,verified_predefined,
+            platform=platform,replacements=replacements,flowcharts=rebound_flowcharts)
+        resource_streams={**structured_streams,**verified_resources}
+        unchanged_source_streams=rebound|retargeted_streams.keys()|retargeted_forms.keys()|derived_streams
+        body_files,module_inventory=extension_commit.changed_files(verification_before,after,changes,outputs,
+            object_records=object_records,resource_streams=resource_streams,rebound_bodies=rebound_bodies,
+            renamed_command_modules=plan.get('renamed_command_modules'),
+            reused_command_modules=plan.get('reused_command_modules'),
+            lifecycle_owners=lifecycle.collections if lifecycle is not None else (),
+            projected_reference_files=set(projected_selectors)|implicit_values,renames=renames,reference_bodies=reference_bodies,
+            unchanged_source_streams=unchanged_source_streams)
+        body_edits,graph_objects=extension_body_relations.prepare(
+            verification_binding,verification_source,candidate,image,verification_before,after,
+            body_files,platform,objects=graph_objects,rebound=rebound_bodies,reference_bodies=reference_bodies,
+            replacements=replacements,ordered_type_paths=ordered_types)
+        retargeted={oid:list(edit.retargeted_fields) for oid,edit in body_edits.items() if edit.retargeted_fields}
+        if retargeted:
+            plan['retargeted_body_fields']=retargeted
+        if command_moves:=plan.get('renamed_command_modules'):
+            # The command compiler sees names after projecting the owner.
+            origins={new:old for old,new in paths.items()}
+            paths.update((origins.get(old,old),new) for old,new in command_moves.values())
+        replacements=set(plan.get('replaced_paths',()))
+        if replacements:
+            paths={old:new for old,new in paths.items() if new not in replacements}
+        changed_outputs={key:outputs[key] for key in changes['changed']}
+        diff=reports.complete_diff(output,before,after,moves=paths,replacements=replacements & before.keys(),
+                                         native_outputs=changed_outputs)
+        if configuration_export.fingerprint(extension_export.extension_files(working))!=plan['target_fingerprint']:
+            raise ValueError('Extension XML changed while generating the review')
+        path=None
+        changed=changes['changed']+changes['added']+changes['removed']
+        if changed:
+            dto,sources=extension_commit.prepare(binding,candidate,image,changed,
+                repository=repository.session.alias,version=version,platform=platform,
+                configuration_version=plan['configuration_version'],output=work/'packet.bin',
+                body_files=body_files,module_inventory=module_inventory,lifecycle=lifecycle,
+                stream_relations={**form_relations,**resource_relations},body_edits=body_edits,
+                graph_objects=graph_objects,resource_streams=resource_streams,renames=renames)
+            current=repository.descriptions(set(dto['changed_ids']+dto['removed_ids']))
+            if any(current.get(row['id'])!=row for row in sources):
+                raise ValueError('Extension source descriptor differs from the current repository')
+            repository.check_version(version)
+            path=publish_packet(output,dto,repository_id,sources,config)
+            if config.get('workspace_export'):
+                import shutil
+                from crs_tools.runtime.resource_limits import file_digest
+                with candidate.open('rb') as src, config['workspace_export'].open('xb') as dest:
+                    shutil.copyfileobj(src, dest)
+                if file_digest(config['workspace_export']) != plan['compiled_cfe_sha256']:
+                    raise ValueError('Compiled extension changed during export')
+            plan.update((key,dto[key]) for key in ('changed_ids','new_ids','removed_ids'))
+        else:
+            repository.check_version(version)
+            plan['changed_ids']=[]
+        plan['repository_version']=version
+    result=dict(baseline_kind='extension',plan=plan,packet_file=path,has_changes=bool(path),
+                captured=False,committed=False,**diff)
+    reports.publish_review(output,result)
+    return result
+
+
+def prepare_complete(repository, params, config):
+    baseline_directory = params['baseline_directory']
+    if not (Path(baseline_directory) / 'ConfigDumpInfo.xml').is_file():
+        raise ValueError('Original XML export needs ConfigDumpInfo.xml')
+    cache, state, request = repository_cache.refresh(repository, repository.work / 'verified-base')
+    version = request['repository_version']
+    request.update(directory=params['directory'], baseline_directory=baseline_directory)
+    request.update({name:params[name] for name in ('form_cf','resource_cf') if name in params})
+    plan = configuration_export.plan(request)
+    plan['repository_version'] = version
+    result = dict(plan=plan, baseline_directory=baseline_directory, packet_file=None, has_changes=False,
+                  captured=False, committed=False)
+    if not plan['operations'] and not plan.get('vendor_support_delta'):
+        if 'resource_cf' in request:
+            raise ValueError('resource_cf needs changed calculation data, indexes, external functions or table declarations')
+        repository.check_version(version)
+        return result
+    request.update(repository=repository.session.alias,
+                   target_fingerprint=plan['target_fingerprint'], baseline_fingerprint=plan['baseline_fingerprint'],
+                   compiler=dict(backend='ibcmd', executable=config['ibcmd'], base_cf=state['base_cf']),
+                   compiler_timeout_seconds=config.get('compiler_timeout_seconds'))
+    output = params['output_directory']
+    with TemporaryDirectory(prefix='crs-packet-', dir=output) as stage:
+        dto = configuration_commit.serialize(dict(request, packet_output=Path(stage) / 'packet.bin'),
+                                             cache_source=(cache,state['generation']))
+        sources = []
+        for row in dto['source_descriptions']:
+            source = dict(row)
+            source.update(version=source.pop('version_number'), own_version=source.pop('self_version_number'), deleted=False)
+            sources.append(source)
+        repository.check_version(version)
+        path = publish_packet(output, dto, request['repository_id'], sources, config)
+    result.update(packet_file=path, has_changes=True)
+    for field in ('supplied_form_records','supplied_resource_records','supplied_external_bodies','supplied_external_tables','created_external_branches','compiled_information_index_records',
+                  'supplied_external_functions','compiled_external_functions','projected_reference_files'):
+        if dto.get(field):plan[field]=dto[field]
+    if dto.get('native_file_changes'):result['native_file_changes']=dto['native_file_changes']
+    return result

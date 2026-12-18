@@ -5,19 +5,19 @@ from pathlib import Path
 import unittest
 from xml.etree import ElementTree as ET
 
-import configuration_commit
-import export_coverage
-import ibcmd_backend
-import metadata_identifiers
-from native_collections import splice
-import native_metadata as native
-import owner_presentation_changes
-import owner_declaration_export as presentations
-import repository_baseline
+from crs_tools.build import configuration_commit
+from crs_tools.exports import export_coverage
+from crs_tools.build import ibcmd_backend
+from crs_tools.metadata import metadata_identifiers
+from crs_tools.formats.native_metadata import splice
+from crs_tools.formats import native_metadata as native
+from crs_tools.changes import owner_presentation_changes
+from crs_tools.exports import owner_declaration_export as presentations
+from crs_tools.workspace import repository_baseline
 import test_object_bootstrap
 import test_partial_inline
 import test_partial_resources as fixtures
-import xml_namespaces
+from crs_tools.formats import xml_namespaces
 from test_partial_structure_preparation import packet_objects
 
 

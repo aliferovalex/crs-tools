@@ -2,11 +2,11 @@
 import base64,copy,json,os,sys,unittest,uuid,zlib
 from pathlib import Path
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import compiled_graph as graph
-import compiled_metadata as compiled
-import native_form_reader as forms
-import native_metadata as s
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata import compiled_graph as graph
+from crs_tools.changes import compiled_metadata as compiled
+from crs_tools.metadata.forms import native_form_reader as forms
+from crs_tools.formats import native_metadata as s
 
 
 Q='{http://v8.1c.ru/8.3/MDClasses}'
@@ -19,8 +19,8 @@ def lists(value):
 
 
 def linked_register(chart_name,name,*,flags=True):
-    import native_object_profiles
-    import xml_namespaces
+    from crs_tools.metadata import native_object_profiles
+    from crs_tools.formats import xml_namespaces
 
     q=Q
     path=Path(__file__).with_name('fixtures')/'ibcmd_indexes/AccumulationRegisterAggregatesOwner.xml'
@@ -135,9 +135,10 @@ class AccountFlagFormsTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_recovery_preserves_chart_flags_and_other_exported_files(self):
-        import cf_records, ibcmd_backend
-        import resource_limits
-        import xml_compare
+        from crs_tools.formats import cf_records
+        from crs_tools.build import ibcmd_backend
+        from crs_tools.runtime import resource_limits
+        from crs_tools.changes import xml_compare
 
         executable=os.environ['CRS_IBCMD_TEST_EXE']
         config=dict(compiler=dict(backend='ibcmd',executable=executable))
@@ -171,10 +172,10 @@ class AccountFlagFormsTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
 class AddressedFlagReplacementTests(unittest.TestCase):
     def test_retired_accounting_flags_rebind_an_unchanged_addressed_register(self):
-        import metadata_structure
-        import native_object_reader
-        import partial_structure
-        import xml_namespaces
+        from crs_tools.metadata import metadata_structure
+        from crs_tools.metadata import native_object_reader
+        from crs_tools.changes import partial_structure
+        from crs_tools.formats import xml_namespaces
         from test_partial_structure_preparation import PartialStoredPreparationTests,packet_objects
 
         model=PartialStoredPreparationTests()
@@ -259,9 +260,10 @@ class AddressedFlagReplacementTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
 class TypedAccountingFlagPlacementTests(unittest.TestCase):
     def test_complete_packet_creates_typed_flags_and_renames_one_form_field(self):
-        import cf_records, ibcmd_backend
+        from crs_tools.formats import cf_records
+        from crs_tools.build import ibcmd_backend
         import shutil
-        import xml_namespaces
+        from crs_tools.formats import xml_namespaces
         from test_configuration_commit import CompleteStandaloneTests
 
         model=CompleteStandaloneTests()

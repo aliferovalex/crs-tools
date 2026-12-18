@@ -4,16 +4,18 @@ from contextlib import closing
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
-import agent_cli
-import configuration_export
-import partial_snapshot
-import repository_baseline
-import repository_cache
-import rlm_workspace as rlm
+from crs_tools.agent import cli as agent_cli
+from crs_tools.exports import configuration_export
+from crs_tools.storage import partial_snapshot
+from crs_tools.workspace import repository_baseline
+from crs_tools.cache import repository_cache
+from crs_tools.workspace import rlm_workspace as rlm
 
 
 class RlmWorkspaceTests(unittest.TestCase):
@@ -92,7 +94,7 @@ class RlmWorkspaceTests(unittest.TestCase):
         self.result = repository_baseline.header(self.cache)
 
     def invoke(self):
-        import agent_sync
+        from crs_tools.workspace import sync as agent_sync
         return agent_sync.finish_initialization(self.cfg, self.result.copy())
 
     def test_create_change_delete_reuse_and_recover_missing_index(self):
@@ -272,7 +274,7 @@ class RlmWorkspaceTests(unittest.TestCase):
                 config()
 
     def test_workspace_index_follows_mirror_and_protects_tasks(self):
-        import agent_environment
+        from crs_tools.workspace import environment as agent_environment
         path = self.base/'profiles.json'
         document = dict(schema=1, repositories={}, environments={})
         for name, space in [('dev','first'), ('test','first'), ('other','second')]:
@@ -455,6 +457,11 @@ class RlmWorkspaceTests(unittest.TestCase):
         run.assert_called_once()
         plan = json.loads(run.call_args.kwargs['input'])
         self.assertEqual(plan['paths'], [self.module])
+        from crs_tools.workspace import rlm_delta
+        self.assertEqual(run.call_args.args[0][1:], ['-I', '-B', rlm_delta.__file__])
+        declined = subprocess.run([sys.executable, *run.call_args.args[0][1:]],
+                                  input=b'{"release":"incompatible"}', capture_output=True, cwd=self.base)
+        self.assertEqual(declined.returncode, 78, declined.stderr)
         self.assertEqual(plan['listing']['modules'], 1)
         self.assertEqual(report['delta'], dict(format_source='git', sqlite='optimize'))
         self.assertEqual(plan['counts'], dict(added=0, changed=1, removed=0))
@@ -475,7 +482,7 @@ class RlmWorkspaceTests(unittest.TestCase):
         self.assertEqual(json.loads(run.call_args.kwargs['input'])['head'], '3'*40)
 
     def test_worker_checks_snapshot_under_lock_before_any_write(self):
-        import rlm_delta
+        from crs_tools.workspace import rlm_delta
         plan = dict(root=str(self.root), database=str(self.db), compact=True, head='1'*40, dirty='[]')
         meta = dict(base_path=str(self.root), version='19', builder_version='19', git_dirty_paths='[]',
                     git_head_commit='1'*40, git_dirty_unreliable='0',
@@ -523,7 +530,7 @@ class RlmWorkspaceTests(unittest.TestCase):
         self.assertEqual((self.root/self.module).read_bytes(), b'abc')
 
     def test_mcp_waits_only_for_commands_that_run_the_indexer(self):
-        from agent_mcp import CLIRunner
+        from crs_tools.agent.mcp import CLIRunner
         path = self.base/'config.json'
         env = dict(configuration='ka', source_directory='src')
         settings = dict(repositories=dict(ka=self.cfg, slow=dict(rlm={}), plain={}),
@@ -540,12 +547,12 @@ class RlmWorkspaceTests(unittest.TestCase):
                 ('workspace.update','test',dict(dry_run=True),100),('workspace.diff','test',{},100),
                 ('workspace.prepare','test',{},100),('workspace.sync','missing',apply,100)]:
             with self.subTest(action=action, profile=profile, params=params):
-                with mock.patch('agent_mcp.subprocess.run',side_effect=OSError()) as run:
+                with mock.patch('crs_tools.agent.mcp.subprocess.run',side_effect=OSError()) as run:
                     runner(dict(action=action, profile=profile, params=params))
                     self.assertEqual(run.call_args.kwargs['timeout'],timeout)
 
     def test_mcp_waits_for_configured_indexer_on_init(self):
-        from agent_mcp import CLIRunner
+        from crs_tools.agent.mcp import CLIRunner
         path = self.base/'config.json'
         path.write_text(json.dumps(dict(repositories={'ka':self.cfg})))
         runner = CLIRunner(path, self.base, timeout=100)
@@ -556,7 +563,7 @@ class RlmWorkspaceTests(unittest.TestCase):
 
 class FormatAndStatisticsTests(unittest.TestCase):
     def setUp(self):
-        import rlm_delta
+        from crs_tools.workspace import rlm_delta
         self.delta = rlm_delta
         self.plan = dict(root='main', paths=['Module.bsl'], counts=dict(changed=1),
                          listing=dict(modules=3, directories=['Ext', 'Catalogs', 'Ignored']))
@@ -685,7 +692,7 @@ class OverrideScanTests(unittest.TestCase):
                          extensions={'one':'first', 'two':'second'})
 
     def scan(self, *, complete=True):
-        import rlm_delta
+        from crs_tools.workspace import rlm_delta
         def original(path, diagnostics, *, main_root):
             self.assertEqual(main_root, 'main')
             diagnostics['complete'] = complete
@@ -721,7 +728,7 @@ class OverrideScanTests(unittest.TestCase):
         self.assertEqual(self.scan()['stats']['scanned'], 2)
 
     def test_replace_only_complete_overrides_and_rollback_on_error(self):
-        import rlm_delta
+        from crs_tools.workspace import rlm_delta
         bsl = mock.Mock(_EXTENSION_OVERRIDES_INSERT='INSERT INTO extension_overrides VALUES (?)')
         bsl._collect_extension_overrides.return_value = [(2,)]
         self.plan['commit'] = 'c'*40
@@ -749,7 +756,7 @@ class OverrideScanTests(unittest.TestCase):
             self.assertEqual(dict(db.execute('SELECT * FROM index_meta'))['has_extension_overrides'], '0')
 
     def test_mixed_override_refresh_requires_all_scans_and_keeps_git_proof(self):
-        import rlm_delta
+        from crs_tools.workspace import rlm_delta
         self.plan.update(paths=['Picture.png'], commit='new')
         bsl = mock.Mock(_EXTENSION_OVERRIDES_INSERT='INSERT INTO extension_overrides VALUES (?)')
         report = dict(scans={}, stats=dict(scanned=0, reused=0))
@@ -775,7 +782,7 @@ class OverrideScanTests(unittest.TestCase):
             bsl._collect_extension_overrides.assert_called_once()
 
     def test_restore_scanner_on_failure(self):
-        import rlm_delta
+        from crs_tools.workspace import rlm_delta
         detector = mock.Mock()
         original = detector.find_extension_overrides
         with self.assertRaises(RuntimeError):
@@ -799,7 +806,7 @@ class IndexerVersionTests(unittest.TestCase):
                         rlm.tool_version.require('indexer', 'rlm-bsl-index', rlm.MINIMUM_VERSION)
 
     def test_changed_internal_api_declines_before_opening_database(self):
-        import rlm_delta
+        from crs_tools.workspace import rlm_delta
         for schema in (19, 20):
             with self.subTest(schema=schema):
                 bsl = mock.Mock(BUILDER_VERSION=schema)

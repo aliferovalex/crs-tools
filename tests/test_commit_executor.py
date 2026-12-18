@@ -11,9 +11,9 @@ import unittest
 from xml.etree import ElementTree as E
 from test_version_labels import OSCRIPT, ROOT, Q, END
 import sys
-sys.path.insert(0,str(ROOT/'src'/'Сериализация'))
-import metadata_identifiers as ids
-import native_metadata as native
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata import metadata_identifiers as ids
+from crs_tools.formats import native_metadata as native
 from test_configuration_root import frame as root_frame
 from test_configuration_version import root_body,root_packet
 from test_repository_cache import snapshot as native_snapshot

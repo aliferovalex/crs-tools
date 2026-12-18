@@ -1,10 +1,10 @@
 """Inline names resolve through the final owner while form UUID bindings survive."""
 import base64,json,sys,unittest,zlib
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'/'Сериализация'))
-import compiled_graph
-import compiled_metadata as compiled
-import native_metadata as s
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.metadata import native_identity
+from crs_tools.changes import compiled_metadata as compiled
+from crs_tools.formats import native_metadata as s
 
 
 class InlineRenameTests(unittest.TestCase):
@@ -29,10 +29,10 @@ class InlineRenameTests(unittest.TestCase):
     def test_uuid_inventory_is_preserved_while_common_feature_name_changes(self):
         before=self.body('before');after=self.body('after');oid=self.case['feature_id']
         self.assertEqual(compiled.guid_counts(before),compiled.guid_counts(after))
-        compiled_graph.common_identity(before,oid,'CRSAPI_TestAttribute')
-        compiled_graph.common_identity(after,oid,'CRSAPI_RenamedAttribute')
+        native_identity.common_identity(before,oid,'CRSAPI_TestAttribute')
+        native_identity.common_identity(after,oid,'CRSAPI_RenamedAttribute')
         with self.assertRaisesRegex(ValueError,'common metadata name differs'):
-            compiled_graph.common_identity(after,oid,'CRSAPI_TestAttribute')
+            native_identity.common_identity(after,oid,'CRSAPI_TestAttribute')
 
 
 if __name__=='__main__':unittest.main()

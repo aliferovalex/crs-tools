@@ -3,10 +3,13 @@ import base64,copy,json,sys,types,unittest
 from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree as E
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import compiled_dependencies,external_dependencies as dependencies,metadata_identifiers as ids
-import native_metadata as s,native_resource_references as refs,native_streams
-import standalone_exchange
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import compiled_dependencies, external_dependencies as dependencies
+from crs_tools.metadata import metadata_identifiers as ids
+from crs_tools.formats import native_metadata as s
+from crs_tools.metadata import native_resource_references as refs
+from crs_tools.metadata import native_streams, native_asset_owners
+from crs_tools.changes import standalone_exchange
 from test_command_interface_dependencies import ROOT,FEATURE,COMMAND,ROLE,GROUP,root_record
 from test_repository_cache import docs,snapshot
 
@@ -154,7 +157,7 @@ class ResourceReferencesTests(unittest.TestCase):
         self.assertEqual(refs.home_page(page()[:-3]+b'}'),{COMMAND,ROLE})
 
     def test_home_page_legacy_slot_is_equal_only_to_the_default_display(self):
-        from object_resources import source_values_equal
+        from crs_tools.changes.object_resources import source_values_equal
 
         route=dict(codec='HomePageWorkArea',path='Ext/HomePageWorkArea.xml')
         default=page();legacy=default[:-3]+b'}'
@@ -241,7 +244,7 @@ class ResourceReferencesTests(unittest.TestCase):
     def test_resource_roles_feed_the_general_dependency_reader(self):
         for kind,role,name,raw,empty in self.cases():
             with self.subTest(kind=kind):
-                owners=native_streams.asset_owners({ROOT:self.record(kind)})
+                owners=native_asset_owners.asset_owners({ROOT:self.record(kind)})
                 self.assertEqual(native_streams.roles(kind,ROOT,[name],owners),{name:role})
                 self.assertEqual(dependencies.stream_references(kind,ROOT,b'{0}',{name:raw},owners),{COMMAND,ROLE})
                 self.assertEqual(dependencies.stream_references(kind,ROOT,b'{0}',{name:empty},owners),set())

@@ -14,6 +14,7 @@
         .ВключитьФайл("docs")
         .ВключитьФайл("tools/crs.py")
         .ВключитьФайл("tools/crs_mcp.py")
+        .ВключитьФайл("tools/crs_onescript.py")
         .ВключитьФайл("examples/cli.config.json")
         .ВключитьФайл("examples/limits.large.json")
         .ВключитьФайл("skills")

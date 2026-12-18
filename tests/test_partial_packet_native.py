@@ -6,9 +6,17 @@ its verified native inputs, and packets are checked against server readback.
 import base64,copy,json,sys,tempfile,unittest
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/Сериализация'))
-import commit_artifacts,external_data,cf_records,metadata_context,native_metadata as s
-import native_streams,packet_builder,partial_preparation,repository_cache,serialization_context as contexts
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from crs_tools.changes import commit_artifacts
+from crs_tools.repository import external_data
+from crs_tools.formats import cf_records
+from crs_tools.repository import metadata_context
+from crs_tools.formats import native_metadata as s
+from crs_tools.metadata import native_streams
+from crs_tools.changes import packet_builder
+from crs_tools.build import partial_preparation
+from crs_tools.cache import repository_cache
+from crs_tools.changes import serialization_context as contexts
 
 
 class NativePartialPacketTests(unittest.TestCase):
@@ -35,7 +43,7 @@ class NativePartialPacketTests(unittest.TestCase):
                           compilation_directory=str(self.work),review_sha256=repository_cache.digest(raw))
 
     def prepare(self):
-        with mock.patch.object(partial_preparation,'bind',return_value=self.bound):return partial_preparation.prepare(self.request)
+        with mock.patch.object(partial_preparation,'_bind',return_value=self.bound):return partial_preparation.prepare(self.request)
 
     def test_three_object_packet_keeps_native_identities_and_matches_native_readback(self):
         with mock.patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble:result=self.prepare()
@@ -65,7 +73,7 @@ class NativePartialPacketTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'artifacts changed during packet assembly'):self.prepare()
 
     def test_actual_server_readback_can_omit_child_map_but_native_body_proves_it(self):
-        import native_object_reader
+        from crs_tools.metadata import native_object_reader
         result=self.prepare();root=next(oid for oid,docs in self.bound.objects.items() if s.val(docs[0][3])==s.ZERO)
         proof=next(row for row in result['verification'] if row['id']==root)
         captured=base64.b64decode(self.fixture['native_readback'][root]);raw,_=s.read_record(captured,12)
