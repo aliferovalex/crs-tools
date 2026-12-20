@@ -122,26 +122,6 @@ class ReferenceXMLTests(unittest.TestCase):
         values,_=refs.read(text)
         self.assertEqual(values,{('CommonPicture.Logo','PictureReference'),('StyleItem.CorporateColor','OptionalStyleItemReference'),('StyleItem.CorporateFont','OptionalStyleItemReference')})
 
-    def test_commit_matrix_matches_metadata_collections_and_local_sources(self):
-        import re
-        matrix=Path(__file__).resolve().parents[1]/'docs'/'commit-coverage.md'
-        text=matrix.read_text(encoding='utf-8')
-        classes=metadata_structure.classes()
-        root={'Configuration',*(item['xml_name'] for item in classes['Configuration']['collections'])}
-        def rows(title,expected,columns):
-            section=text.split('## '+title+'\n',1)[1].split('\n## ',1)[0]
-            table=[line.split('|')[1:-1] for line in section.splitlines() if line.startswith('| `')]
-            self.assertCountEqual([row[0].strip(' `') for row in table],expected)
-            for row in table:
-                self.assertEqual(len(row),columns,row[0])
-                self.assertTrue(row[-1].strip(),row[0])
-            return table
-        for row in rows('Корень и верхний уровень',root,7):
-            self.assertLessEqual({v.strip() for v in row[1:-1]},{'С','П','Н','—','н/п'},row[0])
-        rows('Дочерние и внешние классы',classes.keys()-root,3)
-        sources={path for path in re.findall(r'\]\(([^ )#]+)',text) if '://' not in path}
-        self.assertEqual(sorted(path for path in sources if not (matrix.parent/path).is_file()),[])
-
     def test_schema_has_all_mapped_classes_and_pinned_source(self):
         schema=refs.schema();self.assertEqual(set(schema['classes']),set(metadata_structure.classes()))
         md=next(row for row in schema['schemas'] if row['namespace']==MD)

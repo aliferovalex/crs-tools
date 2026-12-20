@@ -4,6 +4,12 @@ out
 oscript_modules
 *.ospx
 coverage
+!/docs/coverage/
+/docs/coverage/*
+!/docs/coverage/evidence.json
+!/docs/coverage/configuration.md
+!/docs/coverage/extensions.md
+!/docs/coverage/mechanisms.md
 __pycache__/
 .python-deps/
 .crs-cache/
