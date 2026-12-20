@@ -100,13 +100,13 @@ HEADER = """# Справочник JSON CLI и MCP
 
 <!-- Автоматическая сборка. Из корня проекта выполните python tools/build_cli_reference.py -->
 
-[Сценарии](workflows.md) · [Установка](../INSTALL.md) · [Настройка MCP](mcp-install.md) · [Формат ответа и коды завершения](status.md#json-cli)
+[Сценарии](workflows.md) · [Установка](../INSTALL.md) · [Настройка MCP](mcp-install.md) · [Формат ответа и коды завершения](interfaces.md#json-cli)
 
 Для разового вызова сохраните пример в UTF-8 как `request.json` и выполните
 `python tools/crs.py --config crs.config.json --request request.json`.
 В MCP выберите инструмент из таблицы и передайте `profile` и поля `params` на одном уровне.
 Ответ CLI содержит `ok` и `result` либо `error`. В MCP читайте эти поля в `structuredContent`.
-Примеры [вызова через MCP](workflows.md#как-передать-запрос) и [ответа CLI](status.md#json-cli).
+Примеры [вызова через MCP](workflows.md#как-передать-запрос) и [ответа CLI](interfaces.md#json-cli).
 Замените тестовые UUID, версии, пути и нулевые хеши значениями своей задачи.
 Относительные пути MCP отсчитываются от рабочего каталога сервера.
 

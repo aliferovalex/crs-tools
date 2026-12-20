@@ -187,18 +187,19 @@ Project/
 
 > **1С 8.3 ниже 8.3.27.** На `8.3.25.1445` выборочно проверено чтение.
 > Запись и остальные ранние версии не проверялись. Работайте на свой страх и риск.
-> В `platform` указывайте точную сборку. [Границы проверки](docs/status.md#чтение-на-8325)
+> В `platform` указывайте точную сборку. [Границы проверки](docs/interfaces.md#чтение-на-8325)
 
 ## Документация
 
 - [Первый запуск](INSTALL.md) и [подготовка проекта по таблице хранилищ](ONBOARDING.md)
 - [Практические сценарии](docs/workflows.md) — от разовой правки до согласования плана и закрытия задачи
 - [Справочник CLI и MCP](docs/cli.md) — имена команд, параметры, права и примеры JSON
-- [Запуск JSON CLI и формат ответа](docs/status.md#json-cli) — `python tools/crs.py`
+- [Запуск JSON CLI и формат ответа](docs/interfaces.md#json-cli) — `python tools/crs.py`
 - [MCP-сервер через stdio](docs/mcp-install.md) — `python tools/crs_mcp.py --config CONFIG`
 - [Навык для ИИ-агента](skills/1c-repository/SKILL.md) и [диагностика](docs/mcp-install.md#диагностика)
-- [Архитектура Workspace](docs/workspace.md) и [файловая обработка больших ответов](docs/status.md#размеры-и-защитные-лимиты)
+- [Архитектура Workspace](docs/workspace.md) и [файловая обработка больших ответов](docs/interfaces.md#размеры-и-защитные-лимиты)
 - [Возможности, ограничения и дальнейшие задачи](docs/status.md)
+- [Архитектура CRS Tools](docs/architecture.md) и [результаты исследований](docs/research/README.md)
 - [Карта модулей](docs/module-map.md) и [карта в JSON](docs/module-map.json)
 
 ## Библиотека OneScript
