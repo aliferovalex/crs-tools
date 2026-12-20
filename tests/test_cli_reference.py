@@ -11,8 +11,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from crs_tools.agent import cli, mcp
-from crs_tools.onboarding import setup
+from crs_tools.agent import auth, cli, mcp
+from crs_tools.onboarding import bootstrap, doctor, setup
 from crs_tools.repository.repository_connection import AuthenticationError
 from crs_tools.runtime import resource_limits
 
@@ -106,18 +106,107 @@ class ReferenceTests(unittest.TestCase):
                       tool_timeout_sec=mcp.DEFAULT_TIMEOUT + 60)
         self.assertEqual(setup.registration("codex", raw.encode(), {"crs-tools": server}), raw.encode())
 
-    def example_server(self):
-        # Parse only the setup arguments. Never run the shell or publish client settings.
-        prefix = r".\tools\crs.cmd setup "
-        command, = [block for block in examples("mcp-install.md", "powershell") if block.startswith(prefix)]
+    def parse_setup(self, args):
+        # Parse only the setup arguments. Never publish client settings.
         with mock.patch.object(setup, "setup", return_value={"ok": True}) as install, \
                 mock.patch.object(sys, "stdout", io.StringIO()):
-            self.assertEqual(setup.main(shlex.split(command[len(prefix):])), 0)
-        config, client_config, client, profile = install.call_args.args
+            self.assertEqual(setup.main(args), 0)
+        return install.call_args
+
+    def test_first_run_examples(self):
+        minimal, search, read, compiler, full, components = json_examples("../INSTALL.md")
+        profile = "main-test"
+        config = ROOT / "crs.config.json"
+        self.assertEqual(set(minimal), {"schema", "repositories"})
+        self.assertEqual(set(minimal["repositories"]), {profile})
+        self.assertEqual(minimal["repositories"][profile]["authentication"], "interactive")
+        self.assertEqual(set(compiler), {"runtime"})
+        self.assertEqual(compiler["runtime"], {"ibcmd": full["runtime"]["ibcmd"]})
+        self.assertTrue(full["runtime"]["designer"])
+        self.assertEqual(components, {"test": ["Extra"]})
+        for document in (minimal, {**minimal, **compiler}, full):
+            setup.profiles(config, json.dumps(document).encode(), None, profile)
+        self.assertEqual((search["action"], read["action"]), ("objects.search", "objects.read"))
+        self.assertEqual(read["params"]["format"], "native")
+        for request in (search, read):
+            self.assertEqual(request["profile"], profile)
+            normalized = cli.validate(request)
+            cli.configuration(config, profile, normalized["action"], normalized["params"], document=minimal)
+        cli.validate(dict(read, params=dict(read["params"], format="xml")))
+
+        # Check both the documented selection and its configuration-only variant.
+        def selection(expected):
+            with mock.patch.object(Path, "read_bytes", return_value=json.dumps(components).encode()):
+                self.assertEqual(doctor.targets(full, config, [], "workspace", "components.json"),
+                                 (expected, ["test"]))
+
+        selection(["extra-test", profile])
+        full["environments"]["test"]["extensions"] = {}
+        del full["repositories"]["extra-test"], full["runtime"]["designer"]
+        components["test"] = []
+        setup.profiles(config, json.dumps(full).encode(), None, profile)
+        selection([profile])
+
+    def test_first_run_commands(self):
+        # Only pass tokens to known parsers. Never run shell commands from the guide.
+        commands = [shlex.split(line) for block in examples("../INSTALL.md", "powershell")
+                    for line in block.splitlines() if line.strip()]
+        self.assertEqual(commands.pop(0), ["python", "--version"])
+        for command in commands:
+            self.assertEqual(command[:2], ["python", "tools/crs.py"])
+        initial, session, native, search, read, register, xml, source, check, start = [
+            command[2:] for command in commands]
+        root = "C:/work/sample/"
+        path = root + "crs.config.json"
+        components = root + "components.json"
+        self.assertEqual(session[:2], ["auth", "session"])
+        with mock.patch.object(auth, "shared") as shared, mock.patch.object(sys, "stdin", io.StringIO()), \
+                mock.patch.object(sys, "stdout", io.StringIO()):
+            self.assertEqual(auth.main(session[2:]), 0)
+            shared.assert_called_once_with(path)
+        for args, mode, profiles, offline, selection in (
+                (initial, "native", [], True, None), (native, "native", ["main-test"], False, None),
+                (xml, "xml", ["main-test"], True, None), (check, "workspace", [], False, components)):
+            self.assertEqual(args[0], "doctor")
+            self.assertIn("--json", args)
+            with mock.patch.object(doctor, "diagnose", return_value={"ok": True}) as diagnose, \
+                    mock.patch.object(sys, "stdout", io.StringIO()):
+                self.assertEqual(doctor.main(args[1:]), 0)
+                diagnose.assert_called_once_with(path, mode=mode, profiles=profiles, components=selection,
+                                                 offline=offline, minimum_free=0)
+        minimal, find, fetch, *_ = json_examples("../INSTALL.md")
+        for args, filename, request in ((search, "search.json", find), (read, "read.json", fetch)):
+            files = {Path(root + filename).resolve(): request, Path(path).resolve(): minimal}
+            with mock.patch.object(Path, "read_bytes", autospec=True,
+                                   side_effect=lambda p: json.dumps(files[p.resolve()]).encode()), \
+                    mock.patch.object(cli, "run_configured", return_value={}) as run, \
+                    mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO())), \
+                    mock.patch.object(sys, "stdout", io.TextIOWrapper(io.BytesIO())):
+                self.assertEqual(cli.main(args), 0)
+                self.assertEqual(run.call_args.args[0], cli.validate(request))
+        for args, src in ((register, None), (source, root + "profiles.json")):
+            self.assertEqual(args[0], "setup")
+            call = self.parse_setup(args[1:])
+            self.assertEqual(call.args, (path, "$HOME/.codex/config.toml", "codex", "main-test"))
+            self.assertEqual(call.kwargs["source"], src)
+            self.assertFalse(call.kwargs["offline"])
+        self.assertEqual(start[:2], ["workspace", "bootstrap"])
+        with mock.patch.object(bootstrap, "bootstrap", return_value={"ok": True}) as prepare, \
+                mock.patch.object(Path, "read_bytes", autospec=True, return_value=b'{"test":["Extra"]}') as load, \
+                mock.patch.object(sys, "stdout", io.StringIO()):
+            self.assertEqual(bootstrap.main(start[2:]), 0)
+            load.assert_called_once_with(Path(components))
+            prepare.assert_called_once_with(path, {"test": ["Extra"]}, allow_partial=False)
+
+    def example_server(self):
+        prefix = r".\tools\crs.cmd setup "
+        command, = [block for block in examples("mcp-install.md", "powershell") if block.startswith(prefix)]
+        install = self.parse_setup(shlex.split(command[len(prefix):]))
+        config, client_config, client, profile = install.args
         self.assertEqual((client_config, client, profile), ("$HOME/.codex/config.toml", "codex", "local"))
         return dict(command="C:/Program Files/Python311/python.exe",
                     args=["C:/work/crs-tools/tools/crs_mcp.py", "--config", config,
-                          "--workspace", install.call_args.kwargs["workspace"]])
+                          "--workspace", install.kwargs["workspace"]])
 
     def test_interface_examples(self):
         request, call, success, failure, policy = json_examples("interfaces.md")
