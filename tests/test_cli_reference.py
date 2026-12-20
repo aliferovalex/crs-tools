@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ import unittest
 from unittest import mock
 
 from crs_tools.agent import cli, mcp
+from crs_tools.onboarding import setup
 from crs_tools.repository.repository_connection import AuthenticationError
 from crs_tools.runtime import resource_limits
 
@@ -18,10 +20,13 @@ ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = ROOT / "docs" / "cli.md"
 
 
-def json_examples(name):
+def examples(name, language):
     body = (ROOT / "docs" / name).read_text(encoding="utf-8")
-    blocks = re.findall(r"^```json[ \t]*\n(.*?)\n```[ \t]*$", body, re.M | re.S)
-    return [cli.load_json(block.encode("utf-8")) for block in blocks]
+    return re.findall(r"^```" + language + r"[ \t]*\n(.*?)\n```[ \t]*$", body, re.M | re.S)
+
+
+def json_examples(name):
+    return [cli.load_json(block.encode("utf-8")) for block in examples(name, "json")]
 
 
 class ReferenceTests(unittest.TestCase):
@@ -47,15 +52,72 @@ class ReferenceTests(unittest.TestCase):
                     self.check_example(blocks[0])
 
     def test_workflow_examples(self):
-        blocks = json_examples("workflows.md")
-        self.assertTrue(blocks)
-        for request in blocks:
-            if "name" in request:
-                args = request["arguments"]
-                request = dict(schema=1, action=mcp.TOOL_ACTIONS[request["name"]],
-                               profile=args.pop("profile"), params=args)
-            self.assertNotIn(request["action"], mcp.WRITE_ACTIONS)
-            self.check_example(request)
+        public = mcp.tool_definitions()
+        for guide in ("workflows.md", "preparation.md", "administration.md", "mcp-install.md"):
+            blocks = json_examples(guide)
+            if guide == "mcp-install.md":
+                # The profile, empty-password file and client registration are checked separately.
+                blocks = [block for block in blocks if "name" in block]
+            self.assertTrue(blocks, guide)
+            for index, request in enumerate(blocks):
+                with self.subTest(guide=guide, example=index):
+                    if "name" in request:
+                        self.assertEqual(set(request), {"name", "arguments"})
+                        schema = public[request["name"]]["inputSchema"]
+                        args = request["arguments"]
+                        self.assertTrue(set(schema["required"]) <= args.keys() <= schema["properties"].keys())
+                        request = dict(schema=1, action=mcp.TOOL_ACTIONS[request["name"]],
+                                       profile=args.pop("profile"), params=args)
+                    self.assertNotIn(request["action"], mcp.WRITE_ACTIONS)
+                    self.check_example(request)
+
+    def test_guide_tools_and_permissions(self):
+        catalog = mcp.tool_definitions(True, True)
+        for guide in ("mcp-install.md", "preparation.md", "administration.md"):
+            body = (ROOT / "docs" / guide).read_text(encoding="utf-8")
+            names = set(re.findall(r"`(crs_\w+)`", body))
+            self.assertLessEqual(names, catalog.keys(), guide)
+        install = (ROOT / "docs/mcp-install.md").read_text(encoding="utf-8")
+        rows = re.findall(r"^\| `(--allow-[\w-]+)` \| (.+?) \|$", install, re.M)
+        public = mcp.tool_definitions().keys()
+        expected = {
+            "--allow-user-writes": mcp.tool_definitions(True, False).keys() - public,
+            "--allow-configuration-writes": mcp.tool_definitions(False, True).keys() - public,
+        }
+        self.assertEqual(len(rows), len(expected))
+        self.assertEqual({flag: set(re.findall(r"`(crs_\w+)`", row)) for flag, row in rows}, expected)
+
+    def test_installation_examples(self):
+        profile, secrets, client = [block for block in json_examples("mcp-install.md") if "name" not in block]
+        self.assertEqual(profile["repositories"]["local"]["authentication"], "interactive")
+        setup.profiles(ROOT / "crs.config.json", json.dumps(profile).encode(), None, "local")
+        self.assertEqual(secrets, {"CRS_REPOSITORY_PASSWORD": ""})
+        loader, = examples("mcp-install.md", "python")
+        compile(loader, "mcp-install.md", "exec")
+        server = self.example_server()
+        self.assertEqual(client, {"mcpServers": {"crs-tools": server}})
+        raw = json.dumps(client).encode()
+        self.assertEqual(setup.registration("json", raw, {"crs-tools": server}), raw)
+
+    @unittest.skipIf(sys.version_info < (3, 11), "Codex registration needs the standard TOML parser")
+    def test_codex_registration_example(self):
+        raw, = examples("mcp-install.md", "toml")
+        server = dict(self.example_server(), env_vars=[], startup_timeout_sec=30,
+                      tool_timeout_sec=mcp.DEFAULT_TIMEOUT + 60)
+        self.assertEqual(setup.registration("codex", raw.encode(), {"crs-tools": server}), raw.encode())
+
+    def example_server(self):
+        # Parse only the setup arguments. Never run the shell or publish client settings.
+        prefix = r".\tools\crs.cmd setup "
+        command, = [block for block in examples("mcp-install.md", "powershell") if block.startswith(prefix)]
+        with mock.patch.object(setup, "setup", return_value={"ok": True}) as install, \
+                mock.patch.object(sys, "stdout", io.StringIO()):
+            self.assertEqual(setup.main(shlex.split(command[len(prefix):])), 0)
+        config, client_config, client, profile = install.call_args.args
+        self.assertEqual((client_config, client, profile), ("$HOME/.codex/config.toml", "codex", "local"))
+        return dict(command="C:/Program Files/Python311/python.exe",
+                    args=["C:/work/crs-tools/tools/crs_mcp.py", "--config", config,
+                          "--workspace", install.call_args.kwargs["workspace"]])
 
     def test_interface_examples(self):
         request, call, success, failure, policy = json_examples("interfaces.md")

@@ -42,7 +42,14 @@ class SetupTests(unittest.TestCase):
         self.profile.pop('password_env')
         self.profile['authentication'] = 'interactive'
         self.save()
-        self.assertTrue(self.launch('--offline', client='codex')['ok'])
+        client = 'codex'
+        if sys.version_info < (3, 11):
+            report = self.launch('--offline', client='codex', expected=1)
+            self.assertEqual(report['error'], 'toml_requires_python_311')
+            self.assertFalse(self.client.exists())
+            self.assertFalse(self.config.exists())
+            client = 'json'
+        self.assertTrue(self.launch('--offline', client=client)['ok'])
         data = self.client.read_text(encoding='utf-8')
         self.assertNotIn('CRS_SETUP_TEST_SECRET', data)
         self.assertNotIn('private-value', data)
