@@ -1,16 +1,27 @@
 """Check public documentation without credentials or repository calls."""
+import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from crs_tools.agent import cli, mcp
+from crs_tools.repository.repository_connection import AuthenticationError
+from crs_tools.runtime import resource_limits
 
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = ROOT / "docs" / "cli.md"
+
+
+def json_examples(name):
+    body = (ROOT / "docs" / name).read_text(encoding="utf-8")
+    blocks = re.findall(r"^```json[ \t]*\n(.*?)\n```[ \t]*$", body, re.M | re.S)
+    return [cli.load_json(block.encode("utf-8")) for block in blocks]
 
 
 class ReferenceTests(unittest.TestCase):
@@ -36,17 +47,54 @@ class ReferenceTests(unittest.TestCase):
                     self.check_example(blocks[0])
 
     def test_workflow_examples(self):
-        body = (ROOT / "docs" / "workflows.md").read_text(encoding="utf-8")
-        blocks = re.findall(r"```json\n(.*?)\n```", body, re.S)
+        blocks = json_examples("workflows.md")
         self.assertTrue(blocks)
-        for block in blocks:
-            request = json.loads(block)
+        for request in blocks:
             if "name" in request:
                 args = request["arguments"]
                 request = dict(schema=1, action=mcp.TOOL_ACTIONS[request["name"]],
                                profile=args.pop("profile"), params=args)
             self.assertNotIn(request["action"], mcp.WRITE_ACTIONS)
             self.check_example(request)
+
+    def test_interface_examples(self):
+        request, call, success, failure, policy = json_examples("interfaces.md")
+        self.assertEqual(request["action"], "connect")
+        self.check_example(request)
+        self.assertEqual(set(call), {"name", "arguments"})
+        self.assertIn(call["name"], mcp.tool_definitions())
+        action = mcp.TOOL_ACTIONS[call["name"]]
+        self.assertEqual(action, request["action"])
+        self.assertEqual(set(policy), {"limits"})
+        self.assertTrue(resource_limits.validate(policy["limits"]))
+
+        # Exercise the actual CLI envelopes and MCP conversion. Only the session is fake.
+        config = ROOT / "examples" / "cli.config.json"
+        for status, expected in enumerate((success, failure)):
+            with self.subTest(status=status):
+                stdin = io.TextIOWrapper(io.BytesIO(json.dumps(request).encode()))
+                stdout = io.TextIOWrapper(io.BytesIO())
+                with mock.patch("crs_tools.agent.auth.open_session") as open_session, \
+                        mock.patch.dict(os.environ, {"CRS_REPOSITORY_PASSWORD": ""}), \
+                        mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stdout", stdout):
+                    if status:
+                        open_session.side_effect = AuthenticationError
+                    else:
+                        open_session.return_value.version.return_value = "11111111-2222-4333-8444-555555555555"
+                    code = cli.main(["--config", str(config)])
+                response = cli.load_json(stdout.buffer.getvalue())
+                self.assertEqual(response, expected)
+                self.assertEqual(code, status)
+                runner = mock.Mock(return_value=response)
+                output = io.BytesIO()
+                server = mcp.Server(runner, output)
+                self.addCleanup(server.pool.shutdown)
+                server.call(1, action, call["arguments"])
+                runner.assert_called_once_with(request)
+                result = cli.load_json(output.getvalue())["result"]
+                self.assertEqual(result["structuredContent"], expected)
+                self.assertEqual(json.loads(result["content"][0]["text"]), expected)
+                self.assertIs(result["isError"], bool(status))
 
     def check_example(self, request):
         if not request["params"].keys() & {"source_file", "directory", "prepared_directory", "plan_file",
