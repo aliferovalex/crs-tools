@@ -5,11 +5,12 @@ from crs_tools.runtime import tool_version
 
 
 MINIMUM_VERSION = (0, 9, 0)
+SUPPORTED_PREVIEW = '0.0.10-alpha'
 
 
 @lru_cache(maxsize=32)
 def _checked_version(path, file_signature):
-    return tool_version.require(path, 'ibcmd-rs', MINIMUM_VERSION)
+    return tool_version.require(path, 'ibcmd-rs', MINIMUM_VERSION, preview=SUPPORTED_PREVIEW)
 
 
 def require(executable):

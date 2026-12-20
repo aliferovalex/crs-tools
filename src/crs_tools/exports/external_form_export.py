@@ -57,7 +57,7 @@ def registered_forms(source, directory, platform, rows):
         return registered_form_paths(image, root, directory, platform, rows)
 
 
-def registered_form_paths(image, root, directory, platform, rows, *, extension=False):
+def registered_form_paths(image, root, directory, platform, rows, *, extension=False, short_layouts=()):
     from crs_tools.exports.partial_baseline import metadata, relative
     from crs_tools.changes.native_owner_paths import child_paths, stored_path
 
@@ -83,12 +83,14 @@ def registered_form_paths(image, root, directory, platform, rows, *, extension=F
             groups = native_object_reader.stored_collections(docs, kind)
         qualified = prefix+kind+'.'+name if name is not None else ''
         if kind == 'Form':
-            if reported != expected_path:
+            if reported != expected_path or oid in short_layouts:
                 parent_id, parent_kind, parent_name = owner
                 relative_parent = metadata_structure.folder(parent_kind)+'/'+parent_name+'.xml'
                 short = stored_path(parent_kind, relative_parent, 'Form', name)
-                if reported not in (short,None):
+                if reported not in (short,expected_path,None):
                     raise ValueError('Unexpected external source form path: ' + reported)
+                if oid in short_layouts and short[:-4]+'/Ext/Form.xml' not in rows[oid+'.0']['outputs']:
+                    raise ValueError('External form layout differs from its native registration: ' + oid)
                 yield RegisteredForm(oid,short,expected_path,qualified,parent_id,parent_kind,reported is None)
             return
         if reported != expected_path:
@@ -268,7 +270,9 @@ def form_moves(directory, rows, files, forms):
     for form in forms:
         oid, prior, canonical=form.object_id,form.shortened,form.canonical
         prefix = prior[:-4] + '/'
-        below = {prior}
+        # A CFE can already have its declaration under the full owner chain.
+        declaration, = rows[oid]['outputs']
+        below = {declaration}
         for index in range(bisect_left(names,prefix),len(names)):
             name = names[index]
             if not name.startswith(prefix):break
@@ -278,7 +282,7 @@ def form_moves(directory, rows, files, forms):
             raise ValueError('Unexpected companion ownership for external source form: ' + prior)
         if any(claims[name] != {oid} for name in owned):
             raise ValueError('Conflicting claim on external source form files: ' + prior)
-        for old in owned:
+        for old in owned - {canonical}:
             new = canonical if old == prior else canonical[:-4] + '/' + old[len(prefix):]
             if old in moves or new.casefold() in occupied:
                 raise ValueError('External source form export path is already occupied: ' + new)
@@ -310,6 +314,10 @@ def recover_cfe(source, directory, platform, report, *, compiler=None):
     """Relocate supported files or isolate verified CFE form collisions."""
     entries=report['export']['storage']['entries']
     short={row['logical_key'] for row in entries if any(is_short_form_declaration(path) for path in row['outputs'])}
+    short_layouts={row['logical_key'][:-2] for row in entries if row['logical_key'].endswith('.0')
+                   and any(path.endswith('/Ext/Form.xml') and is_short_form_declaration(path[:-len('/Ext/Form.xml')]+'.xml')
+                           for path in row['outputs'])}
+    short.update(short_layouts)
     missing_ids={row['logical_key'] for row in entries if missing_declaration(row,True)}
     if report.get('ok') is False:
         if (not missing_ids or compiler is None
@@ -346,7 +354,8 @@ def recover_cfe(source, directory, platform, report, *, compiler=None):
         if any(relative(path) not in files for path in row['outputs']):
             raise ValueError('External CFE form export reports a missing file')
     with extension_image.open_records(source,image) as records:
-        forms=registered_form_paths(records,image.manifest.root_id,directory,platform,rows,extension=True)
+        forms=registered_form_paths(records,image.manifest.root_id,directory,platform,rows,
+                                    extension=True,short_layouts=short_layouts)
         present=[form for form in forms if not form.missing]
         missing=[form for form in forms if form.missing]
         if {form.object_id for form in present}!=short or {form.object_id for form in missing}!=missing_ids:

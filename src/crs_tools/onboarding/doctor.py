@@ -14,7 +14,7 @@ from crs_tools.workspace.git_repository import TASK_GIT_VERSION, git_version, su
 
 
 def version_text(version):
-    return '.'.join(map(str, version))
+    return version if isinstance(version, str) else '.'.join(map(str, version))
 
 
 def free_space(directory):
@@ -121,7 +121,8 @@ def diagnose(path, *, profiles=(), components=None, mode='native', offline=False
         version = ibcmd_runtime.require(compiler or '')
     except ValueError:
         record('ibcmd','unavailable','Компилятор отсутствует или несовместим.',
-               'Проверьте runtime.ibcmd и версию от '+version_text(ibcmd_runtime.MINIMUM_VERSION)+'.',
+               f'Проверьте runtime.ibcmd. Поддерживается {ibcmd_runtime.SUPPORTED_PREVIEW} '
+               f'или стабильная версия от {version_text(ibcmd_runtime.MINIMUM_VERSION)}.',
                required=mode!='native')
     else:
         if 'ibcmd' not in runtime:

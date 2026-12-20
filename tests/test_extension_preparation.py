@@ -11648,12 +11648,24 @@ class ExtensionPreparationTests(unittest.TestCase):
             conflicting_xml=scratch/'conflicting-xml'
             conflicting=compiler.export_extension(supplied,conflicting_xml,self.platform)
             rows=conflicting['export']['storage']['entries']
+            declaration,=(path for row in rows for path in row['outputs'] if path in (short,canonical))
+            layout=short[:-4]+'/Ext/Form.xml'
+            target=canonical[:-4]+'/Ext/Form.xml'
+            before={path.relative_to(conflicting_xml) for path in conflicting_xml.rglob('*') if path.is_file()}
             existing=next(row for row in rows if any(path.startswith('CommonModules/') for path in row['outputs']))
-            existing['outputs'].append(short.removesuffix('.xml')+'/Ext/Form.xml')
+            existing['outputs'].append(layout)
             with self.assertRaisesRegex(ValueError,'Conflicting claim on external source form files'):
                 external_form_export.recover_cfe(supplied,conflicting_xml,self.platform,conflicting)
-            self.assertTrue((conflicting_xml/short).is_file())
-            self.assertFalse((conflicting_xml/canonical).exists())
+            self.assertEqual(before,{path.relative_to(conflicting_xml) for path in conflicting_xml.rglob('*') if path.is_file()})
+            existing['outputs'].pop()
+            (conflicting_xml/target).parent.mkdir(parents=True,exist_ok=True)
+            (conflicting_xml/target).write_bytes(b'occupied')
+            conflicting['export']['files_written']+=1
+            with self.assertRaisesRegex(ValueError,'already occupied'):
+                external_form_export.recover_cfe(supplied,conflicting_xml,self.platform,conflicting)
+            self.assertTrue((conflicting_xml/declaration).is_file())
+            self.assertTrue((conflicting_xml/layout).is_file())
+            self.assertEqual((conflicting_xml/target).read_bytes(),b'occupied')
         _,_,inventory,_=configuration_export.inventory(table_xml,file_backed=True)
         kinds={row['kind']:oid for oid,row in inventory.items()}
         provider,table,form=(kinds[kind] for kind in ('ExternalDataSource','Table','Form'))

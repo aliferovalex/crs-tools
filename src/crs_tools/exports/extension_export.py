@@ -94,7 +94,9 @@ def recover_projected_records(compiler, source, platform, output, error):
         if resource=='Flowchart' and not declaration.startswith('BusinessProcesses/'):
             continue
         path=declaration.removesuffix('.xml')+'/Ext/'+resource+'.xml'
-        if rows[key].get('message','').replace('\\','/')==f'failed to extract {description} from source asset {path}':
+        expected=f'failed to extract {description} from source asset {path}'
+        message=(rows[key].get('message') or '').replace('\\','/')
+        if message in (expected, expected+': unknown standard flowchart picture'):
             picture_failures[key]=path
     opaque = {key for key, row in rows.items() if row['disposition'] == 'opaque'}
     task_owners={key for key in opaque if extension_property_states.opaque_task(rows[key])}

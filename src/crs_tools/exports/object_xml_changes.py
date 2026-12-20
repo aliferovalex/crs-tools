@@ -744,11 +744,12 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
                         return verified_fragment(temporary_rows=external_source_projection())
                     except ValueError as error:
                         raise ExportUnavailable('Compiler cannot verify the external data source fragment: ' + str(error)) from error
-            empty_option_diagnostic = {
-                'Configuration': 'metadata_source.unknown.malformed.legacy_option_none',
-                'SettingsStorage': 'metadata_source.settingsstorage.unknown.legacy_option_none',
-            }.get(kind)
-            if single_missing and empty_option_diagnostic is not None and code==empty_option_diagnostic:
+            empty_option_diagnostics = {
+                'Configuration': ('metadata_source.unknown.malformed.legacy_option_none',
+                                  'metadata_source.unknown.unknown.legacy_option_none'),
+                'SettingsStorage': ('metadata_source.settingsstorage.unknown.legacy_option_none',),
+            }.get(kind, ())
+            if single_missing and code in empty_option_diagnostics:
                 try:
                     if kind=='Configuration':
                         return verified_fragment(project_root=True)
