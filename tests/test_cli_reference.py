@@ -13,7 +13,7 @@ from unittest import mock
 
 from crs_tools.agent import auth, cli, mcp
 from crs_tools.onboarding import bootstrap, doctor, setup
-from crs_tools.repository.repository_connection import AuthenticationError
+from crs_tools.repository.repository_connection import AuthenticationError, repository_alias
 from crs_tools.runtime import resource_limits
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -135,68 +135,163 @@ class ReferenceTests(unittest.TestCase):
         cli.validate(dict(read, params=dict(read["params"], format="xml")))
 
         # Check both the documented selection and its configuration-only variant.
-        def selection(expected):
-            with mock.patch.object(Path, "read_bytes", return_value=json.dumps(components).encode()):
-                self.assertEqual(doctor.targets(full, config, [], "workspace", "components.json"),
-                                 (expected, ["test"]))
-
-        selection(["extra-test", profile])
+        self.assertEqual(self.selected_profiles(full, components), (["extra-test", profile], ["test"]))
         full["environments"]["test"]["extensions"] = {}
         del full["repositories"]["extra-test"], full["runtime"]["designer"]
         components["test"] = []
         setup.profiles(config, json.dumps(full).encode(), None, profile)
-        selection([profile])
+        self.assertEqual(self.selected_profiles(full, components), ([profile], ["test"]))
 
-    def test_first_run_commands(self):
+    def selected_profiles(self, document, selection):
+        with mock.patch.object(Path, "read_bytes", return_value=json.dumps(selection).encode()):
+            return doctor.targets(document, ROOT / "crs.config.json", [], "workspace", "components.json")
+
+    def command_examples(self, guide):
         # Only pass tokens to known parsers. Never run shell commands from the guide.
-        commands = [shlex.split(line) for block in examples("../INSTALL.md", "powershell")
+        commands = [shlex.split(line) for block in examples(guide, "powershell")
                     for line in block.splitlines() if line.strip()]
-        self.assertEqual(commands.pop(0), ["python", "--version"])
+        if guide == "../INSTALL.md":
+            self.assertEqual(commands.pop(0), ["python", "--version"])
         for command in commands:
             self.assertEqual(command[:2], ["python", "tools/crs.py"])
-        initial, session, native, search, read, register, xml, source, check, start = [
-            command[2:] for command in commands]
-        root = "C:/work/sample/"
-        path = root + "crs.config.json"
-        components = root + "components.json"
+        return [command[2:] for command in commands]
+
+    def check_session(self, session, path):
         self.assertEqual(session[:2], ["auth", "session"])
         with mock.patch.object(auth, "shared") as shared, mock.patch.object(sys, "stdin", io.StringIO()), \
                 mock.patch.object(sys, "stdout", io.StringIO()):
             self.assertEqual(auth.main(session[2:]), 0)
             shared.assert_called_once_with(path)
-        for args, mode, profiles, offline, selection in (
-                (initial, "native", [], True, None), (native, "native", ["main-test"], False, None),
-                (xml, "xml", ["main-test"], True, None), (check, "workspace", [], False, components)):
-            self.assertEqual(args[0], "doctor")
-            self.assertIn("--json", args)
-            with mock.patch.object(doctor, "diagnose", return_value={"ok": True}) as diagnose, \
-                    mock.patch.object(sys, "stdout", io.StringIO()):
-                self.assertEqual(doctor.main(args[1:]), 0)
-                diagnose.assert_called_once_with(path, mode=mode, profiles=profiles, components=selection,
-                                                 offline=offline, minimum_free=0)
-        minimal, find, fetch, *_ = json_examples("../INSTALL.md")
-        for args, filename, request in ((search, "search.json", find), (read, "read.json", fetch)):
-            files = {Path(root + filename).resolve(): request, Path(path).resolve(): minimal}
-            with mock.patch.object(Path, "read_bytes", autospec=True,
-                                   side_effect=lambda p: json.dumps(files[p.resolve()]).encode()), \
-                    mock.patch.object(cli, "run_configured", return_value={}) as run, \
-                    mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO())), \
-                    mock.patch.object(sys, "stdout", io.TextIOWrapper(io.BytesIO())):
-                self.assertEqual(cli.main(args), 0)
-                self.assertEqual(run.call_args.args[0], cli.validate(request))
+
+    def check_doctor(self, args, path, mode, profiles, offline, selection):
+        self.assertEqual(args[0], "doctor")
+        self.assertIn("--json", args)
+        with mock.patch.object(doctor, "diagnose", return_value={"ok": True}) as diagnose, \
+                mock.patch.object(sys, "stdout", io.StringIO()):
+            self.assertEqual(doctor.main(args[1:]), 0)
+            diagnose.assert_called_once_with(path, mode=mode, profiles=profiles, components=selection,
+                                             offline=offline, minimum_free=0)
+
+    def check_request(self, args, path, document, filename, request):
+        files = {Path(filename).resolve(): request, Path(path).resolve(): document}
+        with mock.patch.object(Path, "read_bytes", autospec=True,
+                               side_effect=lambda p: json.dumps(files[p.resolve()]).encode()), \
+                mock.patch.object(cli, "run_configured", return_value={}) as run, \
+                mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO())), \
+                mock.patch.object(sys, "stdout", io.TextIOWrapper(io.BytesIO())):
+            self.assertEqual(cli.main(args), 0)
+            self.assertEqual(run.call_args.args[0], cli.validate(request))
+
+    def check_bootstrap(self, start, path, components, selection):
+        self.assertEqual(start[:2], ["workspace", "bootstrap"])
+        with mock.patch.object(bootstrap, "bootstrap", return_value={"ok": True}) as prepare, \
+                mock.patch.object(Path, "read_bytes", autospec=True, return_value=json.dumps(selection).encode()) as load, \
+                mock.patch.object(sys, "stdout", io.StringIO()):
+            self.assertEqual(bootstrap.main(start[2:]), 0)
+            load.assert_called_once_with(Path(components))
+            prepare.assert_called_once_with(path, selection, allow_partial=False)
+
+    def test_first_run_commands(self):
+        initial, session, native, search, read, register, xml, source, check, start = self.command_examples(
+            "../INSTALL.md")
+        root = "C:/work/sample/"
+        path = root + "crs.config.json"
+        components = root + "components.json"
+        self.check_session(session, path)
+        self.check_doctor(initial, path, "native", [], True, None)
+        self.check_doctor(native, path, "native", ["main-test"], False, None)
+        self.check_doctor(xml, path, "xml", ["main-test"], True, None)
+        self.check_doctor(check, path, "workspace", [], False, components)
+        minimal, find, fetch, _, _, selection = json_examples("../INSTALL.md")
+        self.check_request(search, path, minimal, root + "search.json", find)
+        self.check_request(read, path, minimal, root + "read.json", fetch)
         for args, src in ((register, None), (source, root + "profiles.json")):
             self.assertEqual(args[0], "setup")
             call = self.parse_setup(args[1:])
             self.assertEqual(call.args, (path, "$HOME/.codex/config.toml", "codex", "main-test"))
             self.assertEqual(call.kwargs["source"], src)
             self.assertFalse(call.kwargs["offline"])
-        self.assertEqual(start[:2], ["workspace", "bootstrap"])
-        with mock.patch.object(bootstrap, "bootstrap", return_value={"ok": True}) as prepare, \
-                mock.patch.object(Path, "read_bytes", autospec=True, return_value=b'{"test":["Extra"]}') as load, \
-                mock.patch.object(sys, "stdout", io.StringIO()):
-            self.assertEqual(bootstrap.main(start[2:]), 0)
-            load.assert_called_once_with(Path(components))
-            prepare.assert_called_once_with(path, {"test": ["Extra"]}, allow_partial=False)
+        self.check_bootstrap(start, path, components, selection)
+
+    def test_onboarding_registry(self):
+        document, selection, https, status, storage = json_examples("../ONBOARDING.md")
+        config = ROOT / "crs.config.json"
+        profiles = document["repositories"]
+        environments = document["environments"]
+        setup.profiles(config, json.dumps(document).encode(), None, "main-dev")
+        self.assertEqual(set(environments), {"dev", "test", "release"})
+        self.assertEqual(len(profiles), 9)
+        self.assertEqual(document["runtime"].keys(), {"ibcmd", "designer"})
+
+        # Compare the source table independently of both JSON documents.
+        body = (ROOT / "ONBOARDING.md").read_text(encoding="utf-8")
+        def table(first_column):
+            block = body[body.index("| " + first_column + " |"):].split("\n\n", 1)[0]
+            return [[cell.strip() for cell in row.strip("|").split("|")] for row in block.splitlines()]
+
+        header, _, *rows = table("Компонент")
+        names = [name.lower() for name in header[1:]]
+        self.assertEqual(names, ["dev", "test", "release"])
+        expected = {name: {} for name in names}
+        for component, *addresses in rows:
+            self.assertEqual(len(addresses), len(names))
+            for name, address in zip(names, addresses):
+                if address != "—":
+                    self.assertNotIn(component, expected[name])
+                    expected[name][component] = "tcp://example.org:1542" + address
+        mapping = table("Имя среды")[2:]
+        self.assertEqual([row[0] for row in mapping], names)
+        for name, primary, branch, extensions in mapping:
+            env = environments[name]
+            self.assertEqual(primary, env["configuration"])
+            self.assertEqual(branch, "storage/" + name)
+            self.assertCountEqual(extensions.split(", "), env["extensions"].values())
+            main = profiles[env["configuration"]]
+            self.assertEqual(env["configuration"], "main-" + name)
+            self.assertEqual(main["url"], expected[name].pop("Основная конфигурация"))
+            self.assertEqual({key: profiles[value]["url"] for key, value in env["extensions"].items()},
+                             expected[name])
+            self.assertEqual(main["cache_directory"], name + "/cache")
+            self.assertEqual(main["shared_native_directory"], "shared")
+            self.assertEqual(env["git_directory"], "xml.git")
+            self.assertEqual(env["source_directory"], name + "/src")
+            self.assertEqual("rlm" in main, name == "dev")
+        self.assertEqual(profiles["main-dev"]["rlm"]["directory"], "dev/src/cf")
+        for name in ("dev", "release"):
+            self.assertEqual(environments[name]["extensions"]["Hotfix"], "hotfix")
+        self.assertEqual(self.selected_profiles(document, selection), (sorted(profiles), sorted(names)))
+
+        self.assertEqual(https.keys(), {"url", "repository"})
+        self.assertTrue(https["url"].startswith("https://"))
+        self.assertEqual(repository_alias(https["url"], https["repository"]),
+                         repository_alias(profiles["main-test"]["url"]))
+        self.assertEqual(repository_alias(https["url"]), "maincr")
+        self.assertEqual((status["action"], status["params"]), ("workspace.status", {"check_remote": False}))
+        self.assertEqual((storage["action"], storage["params"]), ("workspace.storage", {"scope": "project"}))
+        for request in (status, storage):
+            self.assertEqual(request["profile"], "test")
+            cli.validate(request)
+        with self.assertRaises(ValueError):
+            self.selected_profiles(document, dict(selection, release=["Exchange"]))
+        environments["release"]["source_directory"] = "test/cache/src"
+        with self.assertRaises(ValueError):
+            self.selected_profiles(document, selection)
+
+    def test_onboarding_commands(self):
+        commands = self.command_examples("../ONBOARDING.md")
+        initial, session, native, check, start, status, storage = commands
+        root = "C:/work/Project/"
+        path = root + "crs.config.json"
+        components = root + "components.json"
+        document, selection, _, local, disk = json_examples("../ONBOARDING.md")
+        self.check_doctor(initial, path, "workspace", [], True, None)
+        self.check_session(session, path)
+        self.check_doctor(native, path, "native", ["main-test"], False, None)
+        self.check_doctor(check, path, "workspace", [], False, components)
+        self.check_bootstrap(start, path, components, selection)
+        with mock.patch.object(cli, "require_git"):
+            self.check_request(status, path, document, root + "status.json", local)
+            self.check_request(storage, path, document, root + "storage.json", disk)
 
     def example_server(self):
         prefix = r".\tools\crs.cmd setup "
