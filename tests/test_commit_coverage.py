@@ -25,7 +25,7 @@ class CommitCoverageTests(unittest.TestCase):
         classes = metadata_structure.classes()
         top = {"Configuration", *(item["xml_name"] for item in classes["Configuration"]["collections"])}
         for path, content in coverage.render().items():
-            self.assertEqual(path.read_text(encoding="utf-8"), content, path)
+            self.assertEqual(path.read_text(encoding="utf-8"), content.replace("\r\n", "\n"), path)
             for url in re.findall(r"\]\(([^ )]+)\)", content):
                 target, _, anchor = url.partition("#")
                 dest = (path.parent / target) if target else path
@@ -66,12 +66,78 @@ class CommitCoverageTests(unittest.TestCase):
                    level="П", source="coverage-classes#catalog")
         invalid = [[dict(row, **change)] for change in (
             dict(classes=["Missing"]), dict(scope="other"), dict(operations=["adopt"]),
-            dict(level="other"), dict(level="Г"), dict(source="coverage-classes#missing"),
+            dict(level="other"), dict(level="Г"), dict(level="О"), dict(source="coverage-classes#missing"),
             dict(source="../secrets#file"))]
         invalid.extend([[], [row, row], [row, dict(row, level="н/п")]])
         for facts in invalid:
             with self.subTest(facts=facts), self.assertRaises(ValueError):
                 coverage.load_evidence(dict(platform=[], evidence=facts), {"Catalog"}, coverage.DOCS / "research")
+
+    def test_limitations_match_each_restricted_cell(self):
+        data = json.loads(coverage.REGISTRY.read_text(encoding="utf-8"))
+        cells, _ = coverage.load_evidence(data, set(metadata_structure.classes()), coverage.DOCS / "research")
+        text = (coverage.DOCS / "limitations.md").read_text(encoding="utf-8")
+        block = text.split(coverage.LIMITS_START)[1].split(coverage.LIMITS_END)[0]
+        rows = [line.split("|")[1:-1] for line in block.splitlines() if "[Опыт]" in line]
+        expected = {(coverage.TITLES[s], k, coverage.OPERATIONS[o]): cell
+                    for (s, k, o), cell in cells.items() if "О" in cell}
+        self.assertEqual(len(rows), len(expected))
+        for scope, name, operation, reason, others in rows:
+            cell = expected.pop((scope.strip(), name.strip(" `"), operation.strip()))
+            target, note = cell["О"]
+            self.assertIn(" ".join(note.splitlines()).replace("|", "&#124;"), reason)
+            self.assertIn(f"(research/{target})", reason)
+            self.assertCountEqual(re.findall(r"\[(.+?)\]\(research/(.+?)\)", others),
+                                  [(level, link) for level, (link, _) in cell.items() if level != "О"])
+        self.assertFalse(expected)
+
+    def test_limitations_keep_manual_text_and_separate_scopes(self):
+        start, end = coverage.LIMITS_START, coverage.LIMITS_END
+        prefix, suffix = "До\r\n" + start + "\r\n", end + "\r\nПосле"
+        cells = {("CF", "Catalog", "edit"): {"О": ("a.md#b", "A | B\nC"), "П": ("c.md#d", "")},
+                 ("CFE", "Catalog", "edit"): {"Г": ("e.md#f", "Пример")},
+                 ("CF", "Catalog", "create"): {"н/п": ("a.md#b", "")}}
+        result = coverage.limitation_page(prefix + "old\r\n" + suffix, cells)
+        self.assertTrue(result.startswith(prefix) and result.endswith(suffix))
+        self.assertIn("A &#124; B C", result)
+        self.assertIn("[П](research/c.md#d)", result)
+        self.assertNotIn("e.md#f", result)
+        self.assertEqual(result.count("[Опыт]"), 1)
+        self.assertEqual(coverage.limitation_page(result, cells), result)
+        del cells["CF", "Catalog", "edit"]["О"]
+        empty = coverage.limitation_page(result, cells)
+        self.assertNotIn("[Опыт]", empty)
+        self.assertIn("нет отметок", empty)
+        for markers in ([], [start], [end], [end, start], [start, start, end], [start, end, end]):
+            with self.subTest(markers=markers), self.assertRaises(ValueError):
+                coverage.limitation_page("\n".join(markers), cells)
+
+    def test_registry_change_requires_refresh_of_guide(self):
+        with tempfile.TemporaryDirectory() as folder:
+            docs = Path(folder)
+            (docs / "coverage").mkdir()
+            (docs / "research").mkdir()
+            (docs / "research/demo.md").write_bytes(b"# Sample\n")
+            page = docs / "limitations.md"
+            page.write_bytes(f"before\n{coverage.LIMITS_START}\n{coverage.LIMITS_END}\nafter".encode())
+            registry = docs / "coverage/evidence.json"
+            row = dict(scope="CF", classes=["Catalog"], operations=["edit"],
+                       source="demo#sample", level="О", note="First")
+            with patch.object(coverage, "DOCS", docs), patch.object(coverage, "REGISTRY", registry), \
+                    patch.object(sys, "argv", ["build_commit_coverage.py"]):
+                registry.write_bytes(json.dumps(dict(platform=[], evidence=[row])).encode())
+                coverage.main()
+                old = page.read_bytes()
+                self.assertIn(b"First", old)
+                registry.write_bytes(json.dumps(dict(platform=[], evidence=[dict(row, note="Second")])).encode())
+                error = StringIO()
+                with patch.object(sys, "argv", [*sys.argv, "--check"]), redirect_stderr(error), \
+                        self.assertRaises(SystemExit):
+                    coverage.main()
+                self.assertIn(page.name, error.getvalue())
+                self.assertEqual(page.read_bytes(), old)
+                coverage.main()
+                self.assertEqual(page.read_bytes(), old.replace(b"First", b"Second"))
 
     def test_native_request_does_not_imply_server_confirmation_for_crs(self):
         fact = dict(scope="CF", classes=["Catalog"], operations=["rename"],

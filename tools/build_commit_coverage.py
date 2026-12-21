@@ -30,6 +30,8 @@ LEVELS = {
     "н/п": "Операция неприменима.",
 }
 BANNER = "<!-- Генератор: python tools/build_commit_coverage.py. Источник: docs/coverage/evidence.json -->"
+LIMITS_START = "<!-- BEGIN generated: coverage-limitations -->"
+LIMITS_END = "<!-- END generated: coverage-limitations -->"
 NAV = ("[Обзор и обозначения](../commit-coverage.md) · [CF](configuration.md) · "
        "[CFE](extensions.md) · [Механизмы](mechanisms.md) · [Реестр](evidence.json)")
 
@@ -94,9 +96,35 @@ def table(columns):
     return ["| " + " | ".join(columns) + " |", "| " + " | ".join(["---"] * len(columns)) + " |"]
 
 
-def mark(cell):
-    return " ".join(f"[{level}](../research/{cell[level][0]})"
+def mark(cell, research="../research/"):
+    return " ".join(f"[{level}]({research}{cell[level][0]})"
                     for level in LEVELS if level in cell) or "—"
+
+
+def limitation_page(text, cells):
+    """Replace only the bounded matrix excerpt, keeping the manual guide intact."""
+    lines = text.splitlines(keepends=True)
+    markers = [(i, line.rstrip("\r\n")) for i, line in enumerate(lines)
+               if line.rstrip("\r\n") in (LIMITS_START, LIMITS_END)]
+    if [marker for _, marker in markers] != [LIMITS_START, LIMITS_END]:
+        raise ValueError("Проверьте границы таблицы в limitations.md")
+    (start, _), (end, _) = markers
+    newline = lines[start][len(LIMITS_START):]
+    rows = []
+    for (scope, key, op), cell in sorted(cells.items()):
+        if "О" not in cell:
+            continue
+        target, note = cell["О"]
+        note = " ".join(note.splitlines()).replace("|", "&#124;")
+        others = mark({k: v for k, v in cell.items() if k != "О"}, "research/")
+        rows.append(f"| {TITLES[scope]} | `{key}` | {OPERATIONS[op]} | "
+                    f"{note} [Опыт](research/{target}) | {others} |")
+    block = [BANNER, ""]
+    if rows:
+        block += table(["Область", "Класс", "Операция", "Условия ограничения", "Другие оценки"]) + rows
+    else:
+        block.append("В реестре нет отметок «О». Это не подтверждает поддержку всех операций.")
+    return "".join(lines[:start + 1]) + newline.join([*block, "", ""]) + "".join(lines[end:])
 
 
 def class_tables(scope, groups, cells, rules):
@@ -246,7 +274,10 @@ def render():
             *class_tables("CFE", groups, cells, rules), *class_tables("adopted", groups, cells, rules)],
         "coverage/mechanisms.md": mechanisms(cells),
     }
-    return {DOCS / name: "\n".join(lines).rstrip() + "\n" for name, lines in files.items()}
+    pages = {DOCS / name: "\n".join(lines).rstrip() + "\n" for name, lines in files.items()}
+    guide = DOCS / "limitations.md"
+    pages[guide] = limitation_page(guide.read_bytes().decode("utf-8"), cells)
+    return pages
 
 
 def main():
@@ -257,9 +288,9 @@ def main():
         files = render()
     except (OSError, KeyError, TypeError, ValueError) as error:
         parser.error(str(error))
-    changed = [p for p, s in files.items() if not p.exists() or p.read_text(encoding="utf-8") != s]
+    changed = [p for p, s in files.items() if not p.exists() or p.read_text(encoding="utf-8") != s.replace("\r\n", "\n")]
     if args.check and changed:
-        parser.error("Обновите матрицу: " + ", ".join(p.name for p in changed))
+        parser.error("Обновите матрицу и ограничения: " + ", ".join(p.name for p in changed))
     for path in changed:
         path.write_bytes(files[path].encode("utf-8"))
 
