@@ -216,8 +216,46 @@ def partial_component(folder, *, profile, endpoint, number, binding=None):
                                   directory=git_baseline.source(folder, binding), files=data['files'], coverage='partial')
 
 
+def _historical(repository, row, config, folder, args):
+    """Rebuild only this revision in isolated storage. Never switch the active cache."""
+    from crs_tools.changes.native_history import History
+    from crs_tools.build import historical_cf
+    from crs_tools.cache import repository_cache
+    from crs_tools.workspace import repository_baseline
+
+    number, version = row['number'], row['repository_version']
+    history = History(repository.session, repository.work)
+    if repository.repository_id() != row['repository_id']:
+        raise ValueError('Historical repository identity changed')
+    archive = folder / 'version.bin'
+    root = historical_cf.download(history, number, version, archive)
+    if root != row['prior']['root_id']:
+        raise ValueError('Historical archive has another root')
+    binding = dict(repository_id=row['repository_id'], repository_version=version, platform=config['platform'])
+    if row['kind'] == 'cfe':
+        source = folder / 'source.cfe'
+        result = extension_refresh.from_archive(repository, source, binding, archive,
+                                                expected_root=root, history_number=number)
+        return _extension_xml(row, config, folder, args, source, result)
+
+    cache = repository_cache.Cache(folder / 'history')
+    records, headers, image, streams = historical_cf.decode(archive, root, config['platform'])
+    state = dict(binding, root_id=root, objects=records)
+    receipt = cache.publish(image, state, file_backed=True, packed_streams=streams, headers=headers,
+                            verify=lambda: history.check_version_identities({number: version}, first=number, last=number))
+    basis = repository_baseline.initialize(dict(cache_directory=str(cache.directory), workspace_layout='git',
+        generation=receipt['generation'], executable=config['ibcmd'], allow_partial=row['prior']['coverage']=='partial'))
+    base = cache.directory / 'baselines' / basis['baseline_id']
+    if basis.get('kind') == 'partial':
+        return partial_component(base, binding=basis, **args), {}
+    files = repository_baseline.complete_inventory(base, basis)
+    return git_baseline.component(**args, binding=basis, directory=base/'xml', files=files, coverage='complete'), {}
+
+
 def export_component(repository, row, config, folder):
     args = dict(profile=row['profile'], endpoint=config['url'], number=row['number'])
+    if row.get('historical'):
+        return _historical(repository, row, config, folder, args)
     if row['kind'] == 'cf':
         from crs_tools.cache import repository_cache
         from crs_tools.workspace import repository_baseline
@@ -262,9 +300,13 @@ def export_component(repository, row, config, folder):
         if result is not None:
             return module_tree(row['prior'], row, *result)
     source = folder / 'source.cfe'
-    xml = folder / 'xml'
     with timed('native.' + row['path']):
         binding = extension_refresh.refresh(repository, None, source, expected=row)
+    return _extension_xml(row, config, folder, args, source, binding)
+
+
+def _extension_xml(row, config, folder, args, source, binding):
+    xml = folder / 'xml'
     with timed('designer.' + row['path']):
         proof = designer_export(source, xml, binding['platform'], config['designer'], config['compiler_timeout_seconds'])
     return git_baseline.component(**args, extension=row['path'].split('/')[-1], binding=binding,

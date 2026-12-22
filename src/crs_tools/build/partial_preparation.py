@@ -117,6 +117,12 @@ def _bind(request,review):
                 raise ValueError('Form bootstrap has no submitted form changes')
         elif resources or metadata or form or supplied or supplied_resources or compiled_records or supplied_bodies:
             raise ValueError('Bootstrap or supplied streams require submitted whole files')
+        from crs_tools.changes import partial_role_rights
+        retained=partial_role_rights.retained_edits(data,folder/'xml',source,arguments)
+        if bool(retained)!=(review.get('compiler')==partial_role_rights.NATIVE_EDIT):
+            raise ValueError('Unverified native role compilation')
+        if retained:
+            resources=False
         ordinary_edits=review.get('inline_changes',{}).keys()-set(supplied_bodies)
         if bool(compilation_context)!=bool(ordinary_edits or resources or metadata or form):
             raise ValueError('Missing or unexpected bootstrap compilation context')
@@ -193,6 +199,7 @@ def _bind(request,review):
         # A bootstrap may require additional read-only owners for graph checks.
         # The verified fragment inventory proves which records it can replace.
         after=before | cf_records.read_records(target,before.keys() & new_entries.keys())
+        partial_role_rights.verify_retained(retained,actual,after)
         if supplied_bodies:
             external_native_donor.verify_collections(before,after,review['platform'],set(supplied_bodies),rows)
         if presentation_mode:
@@ -338,7 +345,8 @@ def _bind(request,review):
                 roles=native_streams.roles(kind,oid,streams,owner_assets)
                 for name in streams:
                     if saved[name]!=before[name]:raise ValueError('Current snapshot stream differs from partial source CF: '+name)
-                    if name in form_routes:continue
+                    # The exact scalar splice already proves every reference byte unchanged.
+                    if name in form_routes or name in retained:continue
                     role=roles[name]
                     if role in native_streams.STRUCTURED_ROLES:
                         old=external_dependencies.stream_references(kind,oid,before[oid],{name:before[name]},owner_assets)

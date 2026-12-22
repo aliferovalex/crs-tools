@@ -162,6 +162,16 @@ def metadata_reference_list_ids(row, *, wrapped=False):
     return set(metadata_reference_list_values(row,wrapped=wrapped))
 
 
+def catalog_owners(body, oid, platform):
+    """Read only Catalog.Owners, not references from BasedOn or embedded types."""
+    from crs_tools.metadata import native_object_profiles
+
+    layout = generated_layout(body, native_object_profiles.layout('Catalog', platform))
+    if native_identity.common_identity_uuid(at(body, common_path(layout))) != oid:
+        raise ValueError('Unexpected native Catalog identity: ' + oid)
+    return metadata_reference_list_ids(at(body, layout['reference_lists']['Owners']['path']))
+
+
 FUNCTIONAL_OPTION_FIELDS={
     'FunctionalOption':{'Location':2,'Content':3,'PrivilegedGetMode':4},
     'FunctionalOptionsParameter':{'Use':2},

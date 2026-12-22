@@ -1,0 +1,14 @@
+{
+  "NestedTernaryOperator": [["bslls","1.1.0-rc.10","NestedTernaryOperator"],["bsl-analyzer","0.4.10","NestedTernaryOperator"]],
+  "EmptyStatement": [["bslls","1.1.0-rc.10","EmptyStatement"],["bsl-analyzer","0.4.10","EmptyStatement"]],
+  "IfElseIfEndsWithElse": [["bslls","1.1.0-rc.10","IfElseIfEndsWithElse"],["bsl-analyzer","0.4.10","IfElseIfEndsWithElse"]],
+  "SetPrivilegedMode": [["bslls","1.1.0-rc.10","SetPrivilegedMode"],["bsl-analyzer","0.4.10","SetPrivilegedMode"]],
+  "ExtraCommas": [["bslls","1.1.0-rc.10","ExtraCommas"],["bsl-analyzer","0.4.10","ExtraCommas"]],
+  "UsingThisForm": [["bslls","1.1.0-rc.10","UsingThisForm"],["bsl-analyzer","0.4.10","UsingThisForm"]],
+  "UselessTernaryOperator": [["bslls","1.1.0-rc.10","UselessTernaryOperator"],["bsl-analyzer","0.4.10","UselessTernaryOperator"]],
+  "UsingFindElementByString": [["bslls","1.1.0-rc.10","UsingFindElementByString"],["bsl-analyzer","0.4.10","UsingFindElementByString"]],
+  "StyleElementConstructors": [["bslls","1.1.0-rc.10","StyleElementConstructors"],["bsl-analyzer","0.4.10","StyleElementConstructors"]],
+  "TryNumber": [["bslls","1.1.0-rc.10","TryNumber"],["bsl-analyzer","0.4.10","TryNumber"]],
+  "TempFilesDir": [["bslls","1.1.0-rc.10","TempFilesDir"],["bsl-analyzer","0.4.10","TempFilesDir"]],
+  "NestedConstructorsInStructureDeclaration": [["bslls","1.1.0-rc.10","NestedConstructorsInStructureDeclaration"],["bsl-analyzer","0.4.10","NestedConstructorsInStructureDeclaration"]]
+}

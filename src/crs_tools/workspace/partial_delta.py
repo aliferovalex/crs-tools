@@ -20,7 +20,7 @@ from crs_tools.changes import partial_delta_inventory as inventory
 from crs_tools.changes import partial_form_files
 from crs_tools.changes import partial_refresh
 from crs_tools.storage import partial_snapshot
-from crs_tools.exports import partial_vendor_support
+from crs_tools.exports import partial_vendor_support as vendor
 from crs_tools.workspace import baseline_publication, baseline_reader
 from crs_tools.cache import repository_cache as native, shared_native
 from crs_tools.runtime import resource_limits as limits
@@ -63,6 +63,38 @@ def project_module(owner, class_id, key, name, original, before, after):
     return updated
 
 
+def _support_list(data, source, state, key, before, after, project):
+    """Prove a byte-for-byte list projection without scanning support settings for references."""
+    name = vendor.LIST_PATH
+    bindings = data.get('vendor_support', {})
+    files = data['files']
+    oid = data['root_id']
+    if bindings.get(name) != key or data.get('opaque_vendor_streams'):
+        raise UnsupportedDelta('Unverified vendor support list: ' + name)
+    vendor.verify_output_owners(oid, data['entries'], bindings)
+    if any(files.get(path, {}).get('owner_ids') != [oid] for path in bindings):
+        raise UnsupportedDelta('Ambiguous vendor support output: ' + name)
+    if frozen_bytes(source, name, files[name]) != before:
+        raise ValueError('Frozen vendor support list differs from its native record: ' + name)
+    root = partial.metadata_xml(frozen_bytes(source, 'Configuration.xml', files['Configuration.xml']), oid)
+    identity = vendor.support_identity(before, files, require_known=True)
+    if (vendor.support_bindings(*vendor.root_identity(root), identity) != bindings
+            or vendor.support_identity(after, bindings, require_known=True) != identity):
+        raise UnsupportedDelta('Changed vendor support binding: ' + name)
+    streams = state['objects'][oid]['externals']
+    if not streams.get(key):
+        raise UnsupportedDelta('Missing vendor support list version: ' + key)
+    supplier, attachment = identity
+    if supplier and not attachment and oid + '.' + supplier in streams:
+        raise UnsupportedDelta('Unexpected nested vendor CF: ' + supplier)
+    # A changed attachment digest is a candidate even if its version was reused.
+    # Any unequal native bytes are now in project, including for unindexed CFs.
+    for member in bindings.values():
+        if member != key and (member in project or streams.get(member) != data['entries'][member]['version']):
+            raise UnsupportedDelta('Changed vendor support attachment: ' + member)
+    return after
+
+
 def _records(path, names, index, shared, *, previous=False):
     if path.is_file() or not shared:
         return cf_records.open_cf_records(path, expected_names=names, file_backed=True)
@@ -77,14 +109,15 @@ def replacements(data, source, old_cf, state, cf, config, *, store=None):
     parents = inventory.owners(previous, state['objects'], data['root_id'], data['entries'])
     left, right = data['entries'].keys(), state['entries'].keys()
     added, removed = right-left, left-right
-    prior = None
-    if store and not old_cf.is_file():
-        if not data.get('cache_index_sha256'):
-            raise ValueError('Missing frozen native index checksum')
-        prior = inventory.prior_index(data, old_cf, previous)
+    if store and not old_cf.is_file() and not data.get('cache_index_sha256'):
+        raise ValueError('Missing frozen native index checksum')
+    prior = inventory.prior_index(data, old_cf, previous)
     changed = inventory.candidates(data,old_cf,state,previous,prior)
     files = {}
     project = set()
+    list_name = vendor.LIST_PATH
+    list_key = data.get('vendor_support', {}).get(list_name)
+    support = None
     with _records(old_cf, left, prior, store, previous=True) as old, _records(cf, right, state, store) as new:
         for reader, names, records in ((old,left,previous),(new,right,state['objects'])):
             native.validate_inventory(names,{k:reader(k)[1] for k in ('root','versions')},data['root_id'],records)
@@ -96,6 +129,9 @@ def replacements(data, source, old_cf, state, cf, config, *, store=None):
                 continue
             if key in native.SERVICE:
                 raise UnsupportedDelta('Native service record changed: ' + key)
+            if key == list_key or list_name in data['entries'][key]['outputs']:
+                support = (key, before, after)
+                continue
             if key in state['objects'] or not any(
                     name.endswith('.bsl') for name in data['entries'][key]['outputs']):
                 project.add(key)
@@ -110,17 +146,23 @@ def replacements(data, source, old_cf, state, cf, config, *, store=None):
             if name in files:
                 raise UnsupportedDelta('Ambiguous changed output: ' + name)
             files[name] = raw
+        if support:
+            files[list_name] = _support_list(data, source, state, *support, project)
         if project or added or removed:
             if not config.get('ibcmd'):
                 raise UnsupportedDelta('Scoped XML export requires ibcmd-rs')
             with timed('xml.project'):
-                files.update(partial_delta_export.project(data,state,previous,old,new,project,config,
-                                                          source,added,removed,parents, compiler_factory=ibcmd_backend.Compiler))
+                projected = partial_delta_export.project(data,state,previous,old,new,project,config,
+                                                          source,added,removed,parents, compiler_factory=ibcmd_backend.Compiler,
+                                                          prior=prior if data.get('cache_index_sha256') else None)
+                if support and any(vendor.vendor_path(path) for path in projected):
+                    raise UnsupportedDelta('Ambiguous vendor support output: ' + list_name)
+                files.update(projected)
     dump = 'ConfigDumpInfo.xml'
     if dump in data['files']:
         original = files.get(dump) or frozen_bytes(source, dump, data['files'][dump])
         files[dump] = partial.dump_info(original, state,
-            permitted=partial_vendor_support.partial_version_gaps(data))
+            permitted=vendor.partial_version_gaps(data))
     return files
 
 

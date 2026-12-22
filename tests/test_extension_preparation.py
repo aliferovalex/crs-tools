@@ -57,6 +57,19 @@ def build(path, *, manifest_records=None, descriptor=None, root_id=ROOT,
 
 
 class CfeImageTests(unittest.TestCase):
+    def test_grouped_property_error_must_match_known_registration_state(self):
+        from crs_tools.changes import extension_grouped_properties as grouped
+
+        key='62c37363-bd73-51c8-9dcb-18e2b83569e6'
+        path='ExternalDataSources/Source/Tables/Details.xml'
+        message=(f'failed to project {path}: adopted Table {key} lists property '
+                 'b69601f3-4cf6-11d4-9415-008048da11f9, which the extension export does not know')
+        for suffix in ('',' in state 3',' in state 2',' in state 0',' in state 3 extra'):
+            with self.subTest(suffix=suffix):
+                row=dict(message=message+suffix,part_count=1,outputs=[])
+                expected=(path,'Table',key) if suffix in ('',' in state 3') else None
+                self.assertEqual(grouped.rejected_property(key,row),expected)
+
     def test_command_replacement_requires_both_exports_and_both_lifetime_events(self):
         from crs_tools.exports import configuration_export
 

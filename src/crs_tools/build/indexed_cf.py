@@ -7,6 +7,7 @@ from crs_tools.repository import external_data
 from crs_tools.repository import metadata_context
 from crs_tools.formats import native_metadata as native
 from crs_tools.changes import partial_cf
+from crs_tools.runtime import resource_limits as limits
 from crs_tools.cache import repository_cache as cache
 from crs_tools.repository import repository_metadata
 from crs_tools.storage import workspace_index
@@ -60,9 +61,11 @@ def _local_records(directory, state, names, headers, shared):
     return local
 
 
-def _sources(repository, directory, state, ids, keys, shared):
+def _sources(repository, directory, state, ids, keys, shared, *, budget, prior_headers=None, used=0):
     generation = state['generation']
     metadata = {oid:'metadata/'+oid for oid in ids}
+    budget.require(used, len(ids) + len(prior_headers or ()))
+    budget.check_index(state, keys | ids, used=used)
     records = _local_records(directory, state, keys | ids, metadata.values(), shared)
     owners = {oid:[name for name in state['objects'][oid]['externals'] if name in keys] for oid in ids}
     requests = []
@@ -98,14 +101,15 @@ def _sources(repository, directory, state, ids, keys, shared):
     snapshots = {oid:native.snapshot_storage(oid, records[metadata[oid]], records[oid],
                                {name:records[name] for name in owners[oid]}) for oid in ids}
     indexes = {oid:external_data.VersionIndex(value) for oid,value in snapshots.items()}
-    headers, packed, raw = _verified_records(state, indexes, descriptions, keys)
+    headers, packed, raw = _verified_records(state, indexes, descriptions, keys, prior_headers=prior_headers,
+                                             budget=budget, used=used)
     if fresh or missing:
         fields = dict(cache.descriptor_fields(headers))
         workspace_index.remember_sources(directory, generation, fresh, [(oid,fields[oid]) for oid in missing])
     return headers, packed, raw, {oid:base64.b64encode(x).decode('ascii') for oid,x in snapshots.items()}
 
 
-def _verified_records(state, indexes, descriptions, keys):
+def _verified_records(state, indexes, descriptions, keys, *, prior_headers=None, budget=None, used=0):
     if indexes.keys() != descriptions.keys():
         raise ValueError('Missing or unexpected addressed snapshot')
     records, headers = {}, {}
@@ -120,14 +124,19 @@ def _verified_records(state, indexes, descriptions, keys):
     for oid, fields in cache.descriptor_fields(headers):
         if any(value != descriptions[oid][key] for key, value in fields.items()):
             raise ValueError('Indexed descriptor differs from native snapshot')
-    root, observed, _ = cache._inventory(headers.items())
-    if root != state['root_id'] or observed != {oid: state['objects'][oid] for oid in descriptions}:
+    # Check the combined identities, including embedded stream owners across batches.
+    combined = prior_headers | headers if prior_headers else headers
+    root, observed, _ = cache._inventory(combined.items())
+    if root != state['root_id'] or observed != {oid: state['objects'][oid] for oid in combined}:
         raise ValueError('Native snapshots differ from indexed source versions')
     if records.keys() != keys | descriptions.keys():
         raise ValueError('Unexpected addressed CF records')
     raw = {}
+    budget = budget or limits.ContextBudget()
     for key, packed in records.items():
         raw[key] = native.inflate(packed)
+        used += len(raw[key])
+        budget.require(used)
         if cache.digest(raw[key]) != state['entries'][key]:
             raise ValueError('Addressed record checksum mismatch: '+key)
     for oid, docs in headers.items():
@@ -166,21 +175,29 @@ def fetch(repository, directory, state, data, owners, providers, *, shared=None,
     if repository.repository_id() != state['repository_id']:
         raise ValueError('Repository differs from indexed source')
     _check_head(repository, state, ids)
-    headers, packed, raw, snapshots = _sources(repository, directory, state, ids, keys, shared)
+    budget = limits.ContextBudget()
+    headers, packed, raw, snapshots = _sources(repository, directory, state, ids, keys, shared, budget=budget)
     if expected_version is not None and int(native.val(headers[anchor][0][5])) != expected_version:
         raise ValueError('Indexed object differs from expected version')
     def read(key):
         return packed.get(key), raw[key]
+    def ensure(required):
+        missing = required - headers.keys()
+        if not missing:
+            return
+        extra = _sources(repository, directory, state, missing, set(), shared, prior_headers=headers,
+                         budget=budget, used=sum(map(len, raw.values())))
+        for target, incoming in zip((headers, packed, raw, snapshots), extra):
+            target.update(incoming)
+
     required = partial_cf.with_parents(data, partial_cf.context(data, keys, read, read) | providers)
-    if required != ids:
-        ids = required
-        headers, packed, raw, snapshots = _sources(repository, directory, state, ids, keys, shared)
+    ids = partial_cf.catalog_context(state['objects'], root, required, read, state['platform'], ensure=ensure)
     for key, value in cache.initial_service(root, {}, state['platform']).items():
         if key != 'versions':
             if cache.digest(value) != state['entries'][key]:
                 raise ValueError('Indexed CF uses a different service profile')
             raw[key] = value
-    image, objects = partial_cf.fragment_image(read, state['objects'], ids, keys)
+    image, objects = partial_cf.fragment_image(read, state['objects'], ids, keys, budget=budget)
     cache.validate_image(image, root, objects)
     # Addressed headers may omit child collections. The normal packet verifier
     # additionally checks the registration in the actual native root body.

@@ -47,8 +47,7 @@ def _namespaces(target, source):
                 target.setAttributeNS(XMLNS, attr.name, attr.value)
 
 
-def unpack(raw):
-    """Validate native framing and return main, variants and layout XML bytes."""
+def _parts(raw):
     if len(raw) > limits.get('record_bytes') or len(raw) < 16:
         raise ValueError('Invalid schema stream size')
     reserved, count = struct.unpack_from('<II', raw)
@@ -67,9 +66,32 @@ def unpack(raw):
     if offset == len(raw):
         raise ValueError('Missing schema layout XML')
     parts.append(raw[offset:])
+    return parts
+
+
+def unpack(raw):
+    """Validate native framing and return main, variants and layout XML bytes."""
+    parts = _parts(raw)
     for part in parts:
         _parse(part)
     return parts
+
+
+def type_ids(raw):
+    """Only typed core elements identify generated types, never appearance UUIDs."""
+    result = set()
+    for part in _parts(raw):
+        with _parse(part) as doc:
+            for node in doc.getElementsByTagNameNS(CORE, 'TypeId'):
+                result.add(_type_id(node))
+    return result
+
+
+def _type_id(node):
+    if _elements(node):
+        raise ValueError('Invalid nested schema TypeId')
+    return str(uuid.UUID(''.join(child.data for child in node.childNodes
+                                 if child.nodeType in (Node.TEXT_NODE, Node.CDATA_SECTION_NODE)).strip()))
 
 
 def _qname(node, value):
@@ -86,13 +108,13 @@ def _qname(node, value):
 def reference_values(raw,*,appearance=False):
     """Return direct UUIDs and style names from typed native XML values."""
     identifiers,names=set(),set()
-    for part in (raw,) if appearance else unpack(raw):
+    for part in (raw,) if appearance else _parts(raw):
         doc=_parse(part)
         if appearance and (doc.documentElement.namespaceURI,doc.documentElement.localName)!=(APPEARANCE,'AppearanceTemplate'):
             raise ValueError('Unsupported native appearance root')
         for node in doc.getElementsByTagName('*'):
             text=''.join(child.data for child in node.childNodes if child.nodeType==child.TEXT_NODE).strip()
-            if node.namespaceURI==CORE and node.localName=='TypeId':identifiers.add(str(uuid.UUID(text)))
+            if node.namespaceURI==CORE and node.localName=='TypeId':identifiers.add(_type_id(node))
             else:
                 kind=_qname(node,node.getAttributeNS(XSI,'type')) if node.getAttributeNS(XSI,'type') else None
                 typed=kind is not None and kind[0]=='http://v8.1c.ru/8.1/data/ui' and kind[1] in ('Color','Font','Border')

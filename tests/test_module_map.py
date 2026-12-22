@@ -44,6 +44,12 @@ class ModuleMapTests(unittest.TestCase):
         self.assertIn(('python:crs_tools.agent.commit_execution', 'python:crs_tools.cache.repository_cache'), edges)
         self.assertIn(('python:crs_tools.cache.repository_cache', 'python:crs_tools.formats.cf_records'), edges)
         imports = {(row['caller'], row['callee']) for row in data['imports']}
+        catalog = 'python:crs_tools.workspace.diagnostic_catalog'
+        self.assertIn(('python:crs_tools.workspace.diagnostic_history', catalog), imports)
+        self.assertFalse(any(caller == catalog for caller, _ in imports))
+        groups = 'python:crs_tools.workspace.diagnostic_groups'
+        self.assertIn(('python:crs_tools.workspace.diagnostic_history', groups), imports)
+        self.assertNotIn((groups, 'python:crs_tools.workspace.diagnostic_history'), imports)
         for caller in ('crs_tools.workspace.environment_export', 'crs_tools.agent.commit_execution', 'crs_tools.workspace.repository_baseline', 'crs_tools.cache.repository_cache'):
             self.assertNotIn(('python:' + caller, 'python:crs_tools.agent.preparation'), imports)
 

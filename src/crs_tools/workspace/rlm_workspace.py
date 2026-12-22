@@ -275,6 +275,21 @@ def _verified_selectors(projections, names, previous, current):
             if path in names and previous.get(path) == before and current.get(path) == after}
 
 
+def _listing_plan(plan, files, previous, names):
+    # The root XML itself is parsed afresh by RLM. Format and navigation
+    # depend only on the current verified inventory, even on a root change.
+    if names:
+        listing = _cf_listing(files)
+        if listing:
+            # Paths were checked against both inventories and the immutable Git trees.
+            def shallow(path):
+                return path.endswith('.bsl') and path.count('/') <= 3
+            growth = sum((path in files) - (path in previous) for path in names if shallow(path))
+            plan.update(listing=listing, previous_modules=listing['modules'] - growth)
+            if any(not path.lower().endswith('.bsl') for path in names):
+                plan['navigation'] = rlm_delta.navigation_digest(files)
+
+
 def _update_delta(settings, source, old, state, names, extensions=None, *, extensions_changed=False):
     exe = Path(settings['executable'])
     python = exe.with_name('python.exe' if os.name == 'nt' else 'python')
@@ -286,16 +301,7 @@ def _update_delta(settings, source, old, state, names, extensions=None, *, exten
     if plan is None:
         return False
     plan['release'] = settings['release']
-    if names and 'Configuration.xml' not in names:
-        listing = _cf_listing(state['files'])
-        if listing:
-            # Paths were checked against both inventories and the immutable Git trees.
-            def shallow(path):
-                return path.endswith('.bsl') and path.count('/') <= 3
-            growth = sum((path in state['files']) - (path in old['files']) for path in names if shallow(path))
-            plan.update(listing=listing, previous_modules=listing['modules'] - growth)
-            if any(not path.lower().endswith('.bsl') for path in names):
-                plan['navigation'] = rlm_delta.navigation_digest(state['files'])
+    _listing_plan(plan, state['files'], old['files'], names)
     plan['role_selectors'] = _verified_selectors(settings.get('role_projections', {}), names,
                                                  old['files'], state['files'])
     if extensions or extensions_changed:

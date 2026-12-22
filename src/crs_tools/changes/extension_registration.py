@@ -51,7 +51,7 @@ BEFORE_BASE_STATES={STATE_IDS['CurrentPerformer'],ADDRESSING_STATE,
                     SUBSYSTEM_COLLECTION_STATE,FORM_OWNER_ADOPTION_STATE,STATE_IDS['MainDataCompositionSchema']}
 FAILED_PROPERTY=re.compile(
     r'failed to project ((?:[^/]+/){1,3}[^/]+\.xml): adopted ([A-Za-z]+) ([0-9a-f-]{36}) '
-    r'lists property ([0-9a-f-]{36}), which the extension export does not know'
+    r'lists property ([0-9a-f-]{36}), which the extension export does not know(?: in state ([23]))?'
 )
 def register_adoption(common,binding,flags):
     """Replace a verified own registration with a counted adopted one."""

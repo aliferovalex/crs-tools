@@ -560,7 +560,8 @@ class WorkspaceDeltaTests(unittest.TestCase):
     def test_git_failure_keeps_cf_until_verified_retry(self):
         self.start()
         self.advance()
-        environment = dict(environment='demo', components={'src/cf':'primary'})
+        # This fixture publishes one snapshot and supplies no intermediate revisions.
+        environment = dict(environment='demo', components={'src/cf':'primary'}, commit_mode='combined')
         settings = dict(self.config, limits={}, auto_remove_previous_cf=True, environment_sync=environment)
         request = dict(action='workspace.init', params=dict(allow_partial=True))
         head = native.repository_binding(self.repository)

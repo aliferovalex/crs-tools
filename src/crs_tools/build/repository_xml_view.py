@@ -36,7 +36,7 @@ class RepositoryXMLView:
         self.declaration_only = params.get('declaration_only', False)
         self.scoped = self.declaration_only or params.get('scoped', False)
         self.context_names = set(params.get('context_names', ()))
-        self.body_limit = limits.get('read_context_bodies')
+        self.body_limit = limits.ContextBudget(repository.work).body_limit
         self.context_limit = None
         self.context_unavailable = False
         self.named_values = False
@@ -200,7 +200,7 @@ class RepositoryXMLView:
         return docs[0], object_xml_changes.snapshot_context(oid, self.platform, body, docs[0], streams)
 
     def _limit_reached(self):
-        if len(self.snapshots) < self.body_limit:
+        if self.body_limit is None or len(self.snapshots) < self.body_limit:
             return False
         self.context_limit = 'read_context_bodies'
         self.context_unavailable = True
@@ -216,7 +216,7 @@ class RepositoryXMLView:
             graph = self.repository.context_graph(self.version)
             resolved = object_xml_changes.addressed_context(graph, self.oid, metadata, plan, self.context_names)
             pending = deque(resolved['body_ids'])
-            if len(pending) + 1 > self.body_limit:
+            if self.body_limit is not None and len(pending) + 1 > self.body_limit:
                 self.context_limit = 'read_context_bodies'
                 self.context_unavailable = True
                 return
@@ -290,22 +290,21 @@ class RepositoryXMLView:
 
     def _compiler_input(self):
         image, objects, versions = {}, {}, {}
-        remaining = limits.get('image_bytes')
+        budget = limits.ContextBudget(self.repository.work)
+        used = 0
         for oid in self.snapshots:
             docs, body, streams = self._parts(oid)
             objects[oid] = docs
             versions[oid] = object_xml_changes.compiler_record_versions(docs[0])
-            remaining -= len(body)
-            if remaining < 0:
-                raise ValueError('XML read exceeds image_bytes')
+            used += len(body)
+            budget.require(used)
             image[oid] = body
             for name, compressed in streams.items():
                 if name in image:
                     raise ValueError('Duplicate context stream')
                 raw = native.inflate(compressed)
-                remaining -= len(raw)
-                if remaining < 0:
-                    raise ValueError('XML read exceeds image_bytes')
+                used += len(raw)
+                budget.require(used)
                 image[name] = raw
         return dict(descriptions=self.names, snapshots=[], _native_input=dict(
             image=image, objects=objects, versions=versions))
@@ -327,7 +326,7 @@ class RepositoryXMLView:
         graph = repository.context_graph(self.version)
 
         def fetch(ids, streams):
-            if len(self.snapshots.keys() | set(ids)) > self.body_limit:
+            if self.body_limit is not None and len(self.snapshots.keys() | set(ids)) > self.body_limit:
                 self.context_limit = 'read_context_bodies'
                 raise ValueError('Verified XML context exceeds read_context_bodies')
             descriptions = repository.descriptions(set(ids))
@@ -401,6 +400,8 @@ class RepositoryXMLView:
                         metadata_references.required(raw.decode('utf-8-sig'))
             result['representation'] = dict(status='available', files=[
                 dict(path=name, **object_changes.value(raw)) for name, raw in sorted(files.items())])
+        except limits.ContextCapacityExceeded as error:
+            result['representation'] = dict(status='unavailable', reason=str(error) + note)
         except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
             reason = ('XML read exceeds ' + self.context_limit if self.context_limit else
                       'Compiler cannot export the selected object with its available context')

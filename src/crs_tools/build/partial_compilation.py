@@ -112,6 +112,8 @@ def compile_xml(request,*,plan_only=False):
         ordinary,owners,ordinary_expected=arguments,set(wanted),expected
         if supplied:
             ordinary,owners,ordinary_expected=partial_records.ordinary_cf_inputs(data,frozen,arguments,expected,supplied)
+        from crs_tools.changes import partial_role_rights
+        retained=partial_role_rights.retained_edits(data,frozen,cf,arguments)
         resources=partial_records.resource_bootstrap(ordinary);metadata=partial_records.metadata_bootstrap(ordinary)
         from crs_tools.changes import owner_presentation_changes
 
@@ -124,7 +126,8 @@ def compile_xml(request,*,plan_only=False):
                 if not all(owner_presentation_changes.supported(bodies[oid],edit) for oid,edit in presentation_edits.items()):
                     presentation_edits={}
         options_used={row[0] for routes in ordinary.values() for row in routes}
-        compiler_name=(owner_presentation_changes.COMPILER if presentation_edits else
+        compiler_name=(partial_role_rights.NATIVE_EDIT if retained else
+            owner_presentation_changes.COMPILER if presentation_edits else
             'ibcmd-information-indexes' if compiled_indexes and not ordinary else
             'verified-external-body-cf' if supplied_bodies and not ordinary else
             'verified-resource-cf' if resource_keys and not ordinary else
@@ -229,7 +232,12 @@ def compile_xml(request,*,plan_only=False):
                     regular_cf=None
                     if routed:
                         regular_cf=attempt_dir/'ordinary.cf' if supplied else output
-                        if presentation_edits and not attempt:
+                        if retained:
+                            import uuid
+                            versions={k:str(uuid.uuid5(uuid.NAMESPACE_OID,k+':'+repository_cache.digest(v)))
+                                      for k,v in retained.items()}
+                            partial_records.install_supplied_streams(cf,output,retained,versions,old_versions,before)
+                        elif presentation_edits and not attempt:
                             owner_presentation_changes.compile_cf(compiler,data,basis['platform'],cf,regular_cf,before,presentation_edits)
                         else:
                             context=partial_records.compile_records(compiler,cf,regular_cf,basis['platform'],routed,data,owners,ordinary_expected,frozen,before,
@@ -273,6 +281,11 @@ def compile_xml(request,*,plan_only=False):
                         partial_records.verify_overlay_external_functions(cf,output,data,frozen,set(wanted),changed,expected)
                     new_versions=repository_cache.versions(new_service['versions'])
                     partial_cf.verify_versions(old_versions,new_versions,arguments.keys())
+                    if retained:
+                        partial_role_rights.verify_retained(retained,changed-{'versions'},
+                            cf_records.read_records(output,set(retained)))
+                        omitted=set()
+                        break
                     exported=attempt_dir/'exported'
                     report=partial_records.compiler_export(compiler,output,exported,basis['platform'])
                     verified_types={}

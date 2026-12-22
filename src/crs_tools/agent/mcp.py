@@ -55,7 +55,7 @@ class CLIRunner:
     def _time_budget(self, request):
         action = request['action']
         params = request.get('params', {})
-        if action != 'workspace.init' and not (
+        if action not in ('workspace.init', 'workspace.diagnostics') and not (
                 action in ('workspace.sync', 'workspace.update') and params.get('dry_run') is False
                 and (action != 'workspace.update' or params.get('sync', True) is True)):
             return self.timeout
@@ -64,12 +64,18 @@ class CLIRunner:
         try:
             config = load_json(Path(self.config).read_bytes())
             profile = request['profile']
+            env_name = config['repositories'][profile].get('sync_environment') if action == 'workspace.init' else profile
+            environment = config.get('environments', {}).get(env_name,{})
+            checks = environment.get('diagnostics',{})
+            extra = checks.get('timeout_seconds',900) if checks.get('bslls') or checks.get('v8std') else 0
+            if action == 'workspace.diagnostics':
+                return self.timeout + extra
             if action != 'workspace.init':
-                environment = config['environments'][profile]
                 if not environment.get('source_directory'):
-                    return self.timeout
+                    return self.timeout + extra
                 profile = environment['configuration']
-            return self.timeout + rlm_timeout(config['repositories'][profile]['rlm'])
+            rlm = config['repositories'][profile].get('rlm')
+            return self.timeout + extra + (rlm_timeout(rlm) if rlm is not None else 0)
         except (OSError, CLIError, ValueError, KeyError, TypeError, AttributeError):
             pass  # The CLI owns validation and its public error messages.
         return self.timeout

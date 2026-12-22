@@ -76,6 +76,79 @@ def file_digest(path, algorithm='sha256'):
     return result.hexdigest()
 
 
+class ContextCapacityExceeded(ValueError):
+    """An independent selection can be retried as smaller complete fragments."""
+
+
+def available_memory():
+    """Available physical bytes, or None when the host cannot report them."""
+    try:
+        if os.name == 'nt':
+            import ctypes
+
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [('length', ctypes.c_uint32), ('load', ctypes.c_uint32),
+                            ('total', ctypes.c_uint64), ('available', ctypes.c_uint64),
+                            ('remaining', ctypes.c_uint64 * 5)]
+
+            status = MemoryStatus()
+            status.length = ctypes.sizeof(status)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return status.available
+            return None
+        info = Path('/proc/meminfo')
+        if info.is_file():
+            for line in info.read_text(encoding='ascii').splitlines():
+                if line.startswith('MemAvailable:'):
+                    return int(line.split()[1]) * 1024
+        pages = os.sysconf('SC_AVPHYS_PAGES')
+        if pages >= 0:
+            return pages * os.sysconf('SC_PAGE_SIZE')
+    except (AttributeError, OSError, ValueError):
+        pass
+    return None
+
+
+class ContextBudget:
+    """Reserve room for inputs, conversion and output on the actual scratch volume."""
+
+    def __init__(self, directory=None):
+        if directory is None:
+            from tempfile import gettempdir
+            directory = gettempdir()
+        folder = Path(directory).absolute()
+        while not folder.exists() and folder != folder.parent:
+            folder = folder.parent
+        memory = available_memory()
+        budgets = {'image_bytes': get('image_bytes'), 'disk space': shutil.disk_usage(folder).free // 2}
+        if memory is not None:
+            budgets['available memory'] = memory // 3
+        self.reason = min(budgets, key=budgets.get)
+        self.capacity = budgets[self.reason]
+        self.body_limit = overrides().get('read_context_bodies')
+        if memory is None and self.body_limit is None:
+            self.body_limit = DEFAULTS['read_context_bodies']
+
+    def require(self, size, bodies=0):
+        if self.body_limit is not None and bodies > self.body_limit:
+            raise ContextCapacityExceeded('Addressed context exceeds read_context_bodies')
+        if size > self.capacity:
+            raise ContextCapacityExceeded(
+                f'Addressed context exceeds {self.reason}: {size} bytes, budget {self.capacity}')
+
+    def check_index(self, index, names, *, used=0):
+        """Use only the selected fingerprints. Missing sizes are checked during decoding."""
+        packed = index.get('packed_entries')
+        if packed is None:
+            return
+        total = used
+        for key in names:
+            row = packed.get(key)
+            if row is not None:
+                total += row['bytes']
+        self.require(total)
+
+
 class OutputSpace:
     """Recheck free space by write volume and account for bytes between checks."""
     def __init__(self, directory, *, purpose='decoded storage'):

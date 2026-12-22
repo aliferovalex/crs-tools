@@ -5,15 +5,16 @@ from tempfile import TemporaryDirectory
 from crs_tools.workspace.timing import stage as timed
 
 from crs_tools.workspace import environment_snapshot as snapshot
-from crs_tools.workspace import environment_resume
+from crs_tools.workspace import environment_resume, revision_history
 from crs_tools.workspace.git_repository import Git
 from crs_tools.workspace import environment as agent_environment
 
 
-def read_head(session, folder, prior):
+def read_head(session, folder, prior, *, include_revisions=False):
     """Use only depot information, current version and (when needed) version headers."""
     from crs_tools.changes.native_history import History, HistoryStateError, version_identities
     history = History(session, folder)
+    revisions = []
     repository = history.repository.repository_id()
     version = session.version()
     snapshot.snapshot_id(repository)
@@ -29,9 +30,14 @@ def read_head(session, folder, prior):
         if prior and prior['repository_id'] == repository:
             if ids.get(prior['number']) != prior['repository_version']:
                 raise HistoryStateError('Snapshot revision missing or replaced', 'history_diverged')
+            if include_revisions and number > prior['number'] and prior.get('coverage') != 'selected-objects-only':
+                revisions = revision_history.read(session, versions, ids, prior['number'], number)
     if session.version() != version:
         raise HistoryStateError('Repository advanced during preview')
-    return dict(repository_id=repository, repository_version=version, number=number)
+    result = dict(repository_id=repository, repository_version=version, number=number)
+    if revisions:
+        result['revisions'] = revisions
+    return result
 
 
 def preview(config, probe, error_type):
@@ -70,13 +76,24 @@ def preview(config, probe, error_type):
 def synchronize(config, params, probe, export, error_type, *, prepare_main=None):
     with timed('preview'):
         plan = checked_plan(config, params, probe, error_type)
+    plan['commit_mode'] = revision_history.mode(config, params)
+    if plan['commit_mode'] not in revision_history.MODES:
+        raise error_type('invalid_request', 'Invalid commit_mode')
     if params.get('dry_run', True) is not False:
+        for row in plan['components']:
+            row.pop('revisions', None)
+            if row['action'] == 'refresh':
+                row['new_revisions'] = row['number'] - row['previous_number']
         return plan
+    try:
+        revisions = revision_history.ordered(plan)
+    except ValueError as exc:
+        raise error_type('workspace_conflict', str(exc)) from exc
     if prepare_main:
         with timed('baseline'):
             config = dict(config, required_baseline=prepare_main(plan['components'][0]))
     with timed('git.publish'):
-        return publish_plan(config, plan, probe, export, error_type)
+        return publish_plan(config, plan, probe, export, error_type, revisions=revisions)
 
 
 def checked_plan(config, params, probe, error_type):
@@ -112,7 +129,7 @@ def _export_component(config, exports, row, old, export, error_type):
         raise error_type('workspace_conflict', path + ': ' + str(exc)) from exc
 
 
-def publish_plan(config, plan, probe, export, error_type):
+def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
     expected = plan['commit']
     pin = config.get('required_baseline')
     if pin and any(plan['components'][0][k] != pin[k] for k in ('repository_id', 'repository_version')):
@@ -130,6 +147,27 @@ def publish_plan(config, plan, probe, export, error_type):
             if any(row[key] != live[key] for key in ('repository_id', 'repository_version', 'number')):
                 raise error_type('workspace_conflict', 'Source changed during export: ' + row['path'])
 
+    def staged(row):
+        path = row['path']
+        saved = exports.restore(row)
+        if saved is not None:
+            resumed.append(path + ('#' + str(row['number']) if row.get('historical') else ''))
+            return saved
+        return _export_component(config, exports, row, old.get(path), export, error_type)
+
+    targets = {row['path']: row for row in plan['components']}
+    steps = []
+    for path, entry in revisions:
+        head = targets[path]
+        component = None
+        if entry['number'] != head['number']:
+            historical = dict(head, historical=True, number=entry['number'],
+                              repository_version=entry['repository_version'])
+            (meta, tree, files), proof = staged(historical)
+            component = dict(meta, tree=tree.oid)
+            del files
+        steps.append((path, entry, component))
+
     for row in plan['components']:
         path = row['path']
         if row['action'] == 'reuse':
@@ -137,23 +175,19 @@ def publish_plan(config, plan, probe, export, error_type):
             previous.pop('tree')
             source = (previous, None, None)
         else:
-            saved = exports.restore(row)
-            if saved is None:
-                source, proof = _export_component(config, exports, row, old.get(path), export, error_type)
-            else:
-                source, proof = saved
-                resumed.append(path)
+            source, proof = staged(row)
             if proof:
                 row['verification'] = proof
         meta = source[0]
         row.update(files=meta['files'], coverage=meta['coverage'])
         sources.append(source)
     evidence = (pin or {}).get('git_xml', {}).get('removal_sha256')
+    commits = []
     commit = snapshot.publish(git, plan['environment'], sources, expected=expected, recheck=recheck,
-                              removal_sha256=evidence)
+                              removal_sha256=evidence, steps=steps, commits=commits)
     exports.finish()
     return dict(plan, dry_run=False, previous_commit=expected, commit=commit, changed=expected != commit,
-                resumed_components=resumed)
+                resumed_components=resumed, commits=commits)
 
 
 def finish_workspace(config, result, baseline_id, ready):
@@ -233,7 +267,8 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
             return dispatch(dict(action='workspace.sync', profile=name, params=args), settings)
 
     def probe(name, prior):
-        return invoke(name, prior=prior)
+        mode = revision_history.mode(config, params)
+        return invoke(name, prior=prior, include_revisions=bool(prior and 'tree' in prior and mode == 'per_revision'))
 
     def export(row, folder):
         return invoke(row['profile'], target=row, folder=folder)
@@ -281,6 +316,11 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
             failed = 'rlm' if result.get('rlm', {}).get('status') == 'failed' else 'sources'
             result.update(status='failed', ready=False, failed_stage=failed,
                           error=str(exc) if isinstance(exc, ValueError) else type(exc).__name__)
+
+    if config.get('diagnostics') and result.get('changed') is not None and not result.get('dry_run'):
+        from crs_tools.workspace import diagnostic_history
+        with timed('diagnostics'):
+            result['diagnostics'] = diagnostic_history.run(config, {}, sync=result)
 
     if init_request is not None:
         baseline['sync'] = result

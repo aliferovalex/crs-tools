@@ -119,5 +119,71 @@ class NativeRoleRightsTests(unittest.TestCase):
             rights.restore_adopted_states(adopted,stream('{1,0,1,{'+READ+', {1,{0,"WHERE TRUE",0}}}}'))
 
 
+class RetainedRoleStateTests(unittest.TestCase):
+    role = '11111111-1111-4111-8111-111111111111'
+    root = '22222222-2222-4222-8222-222222222222'
+    hidden = '33333333-3333-4333-8333-333333333333'
+    path = 'Roles/Example/Ext/Rights.xml'
+    key = role + '.0'
+    view = '<right><name>View</name><value>true</value></right>'
+    read = '<right><name>Read</name><value>true</value></right>'
+
+    def xml(self, rights):
+        return ('<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20" '
+                'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Rights">'
+                '<setForNewObjects>false</setForNewObjects>'
+                '<setForAttributesByDefault>true</setForAttributesByDefault>'
+                '<independentRightsOfChildObjects>false</independentRightsOfChildObjects>'
+                '<object><name>Configuration.Sample</name>'+rights+'</object></Rights>').encode()
+
+    def stream(self, marker, extra=True):
+        hidden = ',\r\n{{1,'+self.hidden+',1,{-10,'+READ+'},1},{0,'+VIEW+',-1}}'
+        return ('{'+str(marker)+',{'+('2' if extra else '1')+',{{1,'+self.root+',0,0},{0,'
+                +READ+',1,'+VIEW+',1}}'+(hidden if extra else '')+'},{0},4294967295,1,0,4294967295}').encode('utf-8-sig')
+
+    def edit(self, raw, target):
+        from unittest.mock import patch
+        from crs_tools.changes import partial_role_rights as roles
+        data = dict(root_id=self.root, files={self.path:{}}, entries={self.key:dict(owner_id=self.role)},
+                    objects={self.role:dict(parent_id=self.root,definition=dict(kind='Role',name='Example')),
+                             self.root:dict(parent_id=s.ZERO,definition=dict(kind='Configuration',name='Sample'))})
+        args = {self.key:[('bootstrap-resource', self.path, target)]}
+        with patch.object(roles.cf_records, 'read_records', return_value={self.key:raw}), \
+             patch.object(roles, 'frozen_bytes', return_value=self.xml(self.view+self.read)):
+            return roles.retained_edits(data, None, None, args)
+
+    def test_hidden_selector_and_format_survive(self):
+        for marker in (9,10):
+            with self.subTest(marker=marker):
+                raw = self.stream(marker)
+                expected = raw.replace((VIEW+',1}').encode(),(VIEW+',-1}').encode(),1)
+                self.assertEqual(self.edit(raw,self.xml(self.read)),{self.key:expected})
+
+    def test_tampering_with_hidden_state_or_another_stream_is_rejected(self):
+        from crs_tools.changes import partial_role_rights as roles
+        edits = self.edit(self.stream(9), self.xml(self.read))
+        changed = edits[self.key].replace(self.hidden.encode(), self.role.encode())
+        with self.assertRaisesRegex(ValueError, 'outside the verified state'):
+            roles.verify_retained(edits, {self.key}, {self.key:changed})
+        with self.assertRaisesRegex(ValueError, 'outside the verified state'):
+            roles.verify_retained(edits, {self.key, 'other'}, edits)
+
+    def test_complete_source_stays_on_compiler(self):
+        self.assertEqual(self.edit(self.stream(10,False),self.xml(self.read)),{})
+
+    def test_mismatch_and_unreviewed_changes_are_rejected(self):
+        raw = self.stream(9)
+        for source,target in (
+            (raw,self.xml('')),
+            (raw,self.xml(self.read.replace('true','false'))),
+            (raw,self.xml(self.read).replace(b'Sample',b'Other')),
+            (raw.replace((VIEW+',1').encode(),(VIEW+',-1').encode()),self.xml(self.read)),
+            (raw.replace(self.root.encode(),self.hidden.encode()),self.xml(self.read)),
+            (self.stream(11),self.xml(self.read)),
+        ):
+            with self.assertRaises(ValueError):
+                self.edit(source,target)
+
+
 if __name__ == '__main__':
     unittest.main()

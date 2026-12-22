@@ -67,6 +67,7 @@
 | [`workspace.close`](#workspaceclose) | `crs_workspace_close` | Локально |
 | [`workspace.compact`](#workspacecompact) | `crs_workspace_compact` | Локально |
 | [`workspace.create`](#workspacecreate) | `crs_workspace_create` | Локально |
+| [`workspace.diagnostics`](#workspacediagnostics) | `crs_workspace_diagnostics` | Локально |
 | [`workspace.diff`](#workspacediff) | `crs_workspace_diff` | Чтение |
 | [`workspace.edit`](#workspaceedit) | `crs_workspace_edit` | Локально |
 | [`workspace.export_cf`](#workspaceexport_cf) | `crs_workspace_export_cf` | Локально |
@@ -2257,6 +2258,115 @@ MCP `crs_workspace_create` · Локально · [Указатель](#указ
 
 </details>
 
+## workspace.diagnostics
+
+Сравнивает диагностики, показывает состав модулей, сохранённые отчёты и группы замечаний с учётом отбора по поддержке.
+
+MCP `crs_workspace_diagnostics` · Локально · [Указатель](#указатель)
+
+| Поле | Тип | Обязательно | По умолчанию |
+| --- | --- | --- | --- |
+| `profile` | string | да | — |
+| `offset` | integer | нет | — |
+| `limit` | integer | нет | — |
+| `component` | string | нет | — |
+| `from_version` | integer | нет | — |
+| `to_version` | integer | нет | — |
+| `view` | `changes`, `reports`, `groups`, `scope` | нет | `"changes"` |
+| `exclude_vendor_locked` | boolean | нет | — |
+| `only_grouped` | boolean | нет | — |
+| `reports` | array | нет | — |
+| `commit` | string | нет | — |
+| `from_commit` | string | нет | — |
+
+```json
+{"schema": 1, "action": "workspace.diagnostics", "profile": "test", "params": {}}
+```
+
+<details><summary>Схема аргументов MCP</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "profile": {
+      "type": "string",
+      "minLength": 1
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000000
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000
+    },
+    "component": {
+      "type": "string",
+      "minLength": 1
+    },
+    "from_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "to_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "view": {
+      "type": "string",
+      "enum": [
+        "changes",
+        "reports",
+        "groups",
+        "scope"
+      ],
+      "default": "changes",
+      "description": "Use scope with one component to preview module support without running an analyzer."
+    },
+    "exclude_vendor_locked": {
+      "type": "boolean",
+      "description": "Override the environment filter for locked supplier objects."
+    },
+    "only_grouped": {
+      "type": "boolean",
+      "description": "Show only groups containing several analyzers."
+    },
+    "reports": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "minItems": 2,
+      "maxItems": 8,
+      "uniqueItems": true
+    },
+    "commit": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "from_commit": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[0-9a-f]{40}$"
+    }
+  },
+  "required": [
+    "profile"
+  ],
+  "additionalProperties": false
+}
+```
+
+</details>
+
 ## workspace.diff
 
 Сверяет задачу с основой и возвращает файлы, diff и diff_sha256. При needs_update обновите задачу.
@@ -2448,6 +2558,7 @@ MCP `crs_workspace_init` · Локально · [Указатель](#указа
 | --- | --- | --- | --- |
 | `profile` | string | да | — |
 | `allow_partial` | boolean | нет | — |
+| `commit_mode` | `per_revision`, `combined` | нет | — |
 
 ```json
 {"schema": 1, "action": "workspace.init", "profile": "main-test", "params": {}}
@@ -2465,6 +2576,13 @@ MCP `crs_workspace_init` · Локально · [Указатель](#указа
     },
     "allow_partial": {
       "type": "boolean"
+    },
+    "commit_mode": {
+      "type": "string",
+      "enum": [
+        "per_revision",
+        "combined"
+      ]
     }
   },
   "required": [
@@ -2755,6 +2873,7 @@ MCP `crs_workspace_sync` · Локально · [Указатель](#указа
 | `profile` | string | да | — |
 | `dry_run` | boolean | нет | `true` |
 | `expected_commit` | string | нет | — |
+| `commit_mode` | `per_revision`, `combined` | нет | — |
 
 ```json
 {"schema": 1, "action": "workspace.sync", "profile": "test", "params": {}}
@@ -2778,6 +2897,13 @@ MCP `crs_workspace_sync` · Локально · [Указатель](#указа
       "type": "string",
       "minLength": 1,
       "pattern": "^[0-9a-f]{40}$"
+    },
+    "commit_mode": {
+      "type": "string",
+      "enum": [
+        "per_revision",
+        "combined"
+      ]
     }
   },
   "required": [

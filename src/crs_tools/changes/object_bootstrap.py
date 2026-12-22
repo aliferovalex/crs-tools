@@ -41,6 +41,7 @@ class Context:
         self.snapshot_descriptors={}
         self.packed_digests={}
         self.body_batch_limit=None
+        self.budget=limits.ContextBudget(folder)
         self.folder=folder;self.frozen=folder/'xml';self.frozen.mkdir(parents=True)
         self.data=dict(objects={},files={},entries={})
         labels=metadata_identifiers.class_labels();done=set()
@@ -101,7 +102,7 @@ class Context:
     def remember(self,name,raw):
         if name not in self.image:
             self.native_bytes+=len(raw)
-            if self.native_bytes>limits.get('image_bytes'):raise ValueError('Addressed context exceeds image_bytes')
+            self.budget.require(self.native_bytes)
         self.image[name]=raw
 
     def load(self,key,streams=()):

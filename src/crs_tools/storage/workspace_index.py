@@ -258,28 +258,60 @@ def resolve_reference(path, ref, *, keyed=()):
         if not row:
             raise ValueError('Missing workspace index snapshot')
         header, = row
-        data, sections = json.loads(header)
-        for key in sections:
-            data[key] = _Section(root) if key in keyed else {}
-        parts = []
-        deferred = tuple(key for key in sections if key in keyed)
-        payload_sql = 'b.payload'
-        if deferred:
-            placeholders = ','.join('?' for _ in deferred)
-            payload_sql = f'CASE WHEN p.section IN ({placeholders}) THEN NULL ELSE b.payload END'
-        query = (f'SELECT p.section,p.bucket,b.hash,{payload_sql} FROM parts p '
-                 'JOIN blocks b ON b.id=p.block WHERE p.snapshot=? ORDER BY p.section,p.bucket')
-        for section, bucket, digest, payload in db.execute(query, (*deferred,identity)):
-            if section not in sections or not isinstance(bucket, int) or not 0 <= bucket < 2048:
-                raise ValueError('Invalid workspace index partition')
-            parts.append((section, bucket, digest))
-            if section in deferred:
-                data[section].parts[bucket] = digest
-            else:
-                data[section].update(_rows(bucket, digest, payload))
-        if _reference(identity, header, parts) != ref:
-            raise ValueError('Workspace index snapshot checksum mismatch')
-        return data
+        return _read_sections(db, root, identity, header, keyed, ref)
+
+
+def _read_sections(db, root, identity, header, keyed, ref):
+    data, sections = json.loads(header)
+    for key in sections:
+        data[key] = _Section(root) if key in keyed else {}
+    parts = []
+    deferred = tuple(key for key in sections if key in keyed)
+    payload_sql = 'b.payload'
+    if deferred:
+        placeholders = ','.join('?' for _ in deferred)
+        payload_sql = f'CASE WHEN p.section IN ({placeholders}) THEN NULL ELSE b.payload END'
+    query = (f'SELECT p.section,p.bucket,b.hash,{payload_sql} FROM parts p '
+             'JOIN blocks b ON b.id=p.block WHERE p.snapshot=? ORDER BY p.section,p.bucket')
+    for section, bucket, digest, payload in db.execute(query, (*deferred,identity)):
+        if section not in sections or not isinstance(bucket, int) or not 0 <= bucket < 2048:
+            raise ValueError('Invalid workspace index partition')
+        parts.append((section, bucket, digest))
+        if section in deferred:
+            data[section].parts[bucket] = digest
+        else:
+            data[section].update(_rows(bucket, digest, payload))
+    if ref is not None and _reference(identity, header, parts) != ref:
+        raise ValueError('Workspace index snapshot checksum mismatch')
+    return data
+
+
+def retained_indexes(root, component):
+    """Find a historical coverage candidate. Callers must verify each Git file and native record."""
+    binding = ('repository_id', 'root_id', 'repository_version')
+    with _database(root) as db:
+        matches = []
+        for identity, header in db.execute("SELECT id,header FROM snapshots WHERE id LIKE 'baselines/%'"):
+            data, _ = json.loads(header)
+            if all(data.get(k) == component[k] for k in binding):
+                matches.append((identity, header))
+        if len(matches) != 1:
+            raise ValueError('Missing or ambiguous retained coverage')
+        identity, header = matches[0]
+        coverage = _read_sections(db, root, identity, header, _SECTIONS, None)
+    generation = coverage['cache_generation']
+    if not re.fullmatch('[a-f0-9]{32}', generation):
+        raise ValueError('Invalid native generation')
+    path = root / 'generations' / generation / NATIVE
+    if path.resolve() != path.absolute() or path.is_symlink():
+        raise ValueError('Unsafe native index location')
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != coverage['cache_index_sha256']:
+        raise ValueError('Native index differs from retained coverage')
+    state = decode(path, raw, keyed=_SECTIONS)
+    if state['generation'] != generation or any(state[k] != component[k] for k in (*binding, 'platform')):
+        raise ValueError('Native index belongs to another snapshot')
+    return coverage, state
 
 
 def write_coverage(folder, data, *, inline=False):

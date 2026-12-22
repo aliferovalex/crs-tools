@@ -1,4 +1,4 @@
-"""Paired local CF exports; only the independent oracle sees the complete input."""
+"""Scoped local exports; only the independent oracle sees the complete input."""
 import base64
 import copy
 import json
@@ -24,6 +24,437 @@ from crs_tools.workspace import repository_baseline as baseline
 from crs_tools.workspace.environment_export import partial_component
 from crs_tools.cache import repository_cache as native
 from crs_tools.runtime import resource_limits
+
+
+class RoleDeltaTests(unittest.TestCase):
+    """Use a real fragment and inventory with a simulated failed root export."""
+
+    def setUp(self):
+        self.root, self.role, version = (str(uuid.uuid4()) for _ in range(3))
+        self.key = self.role + '.0'
+        self.path = 'Roles/Reader/Ext/Rights.xml'
+        self.objects = {
+            self.root: dict(local=version, class_id='root', parent_id=None, externals={}),
+            self.role: dict(local=version, class_id='role', parent_id=self.root, externals={self.key: version})}
+        self.state = dict(root_id=self.root, objects=self.objects, platform='8.3.27.1936',
+                          generation='local', repository_id='test', repository_version=version)
+        definition = dict(name='Reader', kind='Role', path='Roles/Reader.xml')
+        self.data = dict(root_id=self.root, objects={self.role: dict(definition=definition)},
+                         entries={self.key: dict(owner_id=self.role, outputs=[self.path])})
+        self.rows = {k: dict(logical_name=k, logical_key=k, part_count=1, disposition='opaque', outputs=[])
+                     for k in native.SERVICE | {self.root, self.role, self.key}}
+        self.rows[self.role].update(disposition='supported', outputs=[definition['path']])
+        self.rows[self.key].update(disposition='supported', outputs=[self.path])
+        self.errors = [dict(code='missing_root_descriptor')]
+
+    def export_configuration(self, fragment, target, platform, *, allow_partial, suffix=''):
+        self.assertTrue(allow_partial)
+        (target / self.path).parent.mkdir(parents=True)
+        (target / self.path).write_text('<Rights/>' + suffix, encoding='utf8')
+        (target / 'Roles/Reader.xml').write_text(
+            f'<MetaDataObject xmlns="{partial_baseline.Q[1:-1]}"><Role uuid="{self.role}">'
+            '<Properties><Name>Reader</Name></Properties></Role></MetaDataObject>' + suffix, encoding='utf8')
+        size = len(self.rows)
+        storage = dict(schema_version=1, logical_entries=size, physical_entries=size, entries=list(self.rows.values()))
+        for status in ('supported', 'opaque', 'failed'):
+            storage[status] = sum(row['disposition'] == status for row in self.rows.values())
+        report = dict(schema_version=1, command='export', ok=False, errors=self.errors,
+                      input=str(fragment), output_dir=str(target), export=dict(files_written=2, storage=storage))
+        raise scoped.CompilationRejected.from_report(report)
+
+    def read(self, key):
+        return None, ('{2,' + self.root + '}').encode() if key == 'root' else b'{1,0}'
+
+    def fragment(self, *extra, result=None):
+        with tempfile.TemporaryDirectory() as work:
+            return scoped.export_fragment(self, Path(work), self.data, self.state, self.read, self.objects,
+                                          set(self.objects), {self.key, *extra}, result=result)
+
+    def test_context_root_may_be_opaque_for_existing_and_new_records(self):
+        self.assertEqual(self.fragment(), {self.path: b'<Rights/>'})
+        self.data['entries'].clear()
+        self.data['objects'].clear()
+        view = {}
+        self.assertEqual(set(self.fragment(self.role, result=view)), {'Roles/Reader.xml', self.path})
+        self.assertEqual(view['entries'][self.key]['owner_id'], self.role)
+        self.assertEqual(view['objects'][self.role]['definition']['name'], 'Reader')
+
+    def test_required_root_or_resource_and_other_errors_still_fail(self):
+        with self.assertRaises(scoped.CompilationRejected):
+            self.fragment(self.root)
+        resource = self.root + '.1'
+        self.objects[self.root]['externals'][resource] = str(uuid.uuid4())
+        with self.assertRaises(scoped.CompilationRejected):
+            self.fragment(resource)
+        self.errors.append(dict(code='entry_export_failed'))
+        with self.assertRaises(scoped.CompilationRejected):
+            self.fragment()
+
+    def direct_case(self):
+        data = {}
+        original = self.fragment(self.role, result=data)
+        data['objects'][self.root]['definition'] = dict(kind='Configuration', name='Example', path='Configuration.xml')
+        data['cache_index_sha256'] = 'bound'
+        raw = ('{10,{1,{{1,' + self.root + ',0,0},{0,' + str(uuid.uuid4()) +
+               ',1,' + str(uuid.uuid4()) + ',-1}}},{0},4294967295,1,0,4294967295}').encode()
+        prior = dict(entries={key: native.digest(self.read(key)[1]) for key in (self.key, self.role)})
+        self.state['entries'] = dict(prior['entries'], **{self.key: native.digest(raw)})
+        xml = (b'<Rights xmlns="http://v8.1c.ru/8.2/roles"><setForNewObjects>false</setForNewObjects>'
+               b'<setForAttributesByDefault>true</setForAttributesByDefault>'
+               b'<independentRightsOfChildObjects>false</independentRightsOfChildObjects>'
+               b'<object><name>Configuration.Example</name><right><name>View</name>'
+               b'<value>true</value></right></object></Rights>')
+        return data, prior, original, raw, xml
+
+    def test_pinned_rights_convert_only_target_and_check_both_sides(self):
+        data, prior, original, raw, xml = self.direct_case()
+
+        def new(key):
+            return (None, raw) if key == self.key else self.read(key)
+
+        with tempfile.TemporaryDirectory() as work, mock.patch.object(scoped.ibcmd_runtime, 'require'):
+            factory = mock.MagicMock()
+            driver = factory.return_value.__enter__.return_value
+            driver.work = work
+            source = Path(work)
+            frozen = source / self.path
+            frozen.parent.mkdir(parents=True)
+            frozen.write_bytes(original[self.path])
+
+            def export(fragment, target, platform, **kwargs):
+                self.assertEqual(cf_records.read_cf(fragment)[self.key], raw)
+                try:
+                    self.export_configuration(fragment, target, platform, **kwargs)
+                finally:
+                    (target / self.path).write_bytes(xml)
+
+            driver.export_configuration.side_effect = export
+
+            def project():
+                return scoped.project(data, self.state, self.objects, self.read, new, {self.key},
+                                      dict(ibcmd='test'), source, set(), set(), set(),
+                                      compiler_factory=factory, prior=prior)
+
+            self.assertEqual(project(), {self.path: xml})
+            driver.export_configuration.assert_called_once()
+            for index in (prior, self.state):
+                with mock.patch.dict(index['entries'], {self.key: '0' * 64}), self.assertRaisesRegex(
+                        ValueError, 'native index'):
+                    project()
+            frozen.write_bytes(b'<Rights>edited</Rights>')
+            with self.assertRaises(ValueError):
+                project()
+            driver.export_configuration.assert_called_once()
+            frozen.write_bytes(original[self.path])
+            self.rows[self.key].update(disposition='opaque', outputs=[])
+            with self.assertRaises(ValueError):
+                project()
+
+    def test_direct_grants_reject_missing_duplicate_or_unverified_targets(self):
+        from crs_tools.changes import partial_role_rights as rights
+        data, prior, _, raw, xml = self.direct_case()
+        expected = rights.direct_targets(data, raw, set())
+        self.assertEqual(expected, {'Configuration.Example': 1})
+        for candidate in (xml.replace(b'Example', b'Other'), xml.replace(b'true</value>', b'false</value>'),
+                          xml.replace(b'</object>', b'<right><name>View</name><value>true</value></right></object>'),
+                          xml.replace(b'<right><name>View</name><value>true</value></right>', b'')):
+            with self.subTest(candidate=candidate), self.assertRaises(ValueError):
+                rights.verify_direct_export(self.path, candidate, expected)
+        self.assertIsNone(rights.direct_targets(data, raw, {self.root}))
+        self.assertIsNone(rights.direct_targets(data, raw.replace(b',0,0}', b',0,1}'), set()))
+        self.assertIsNone(rights.direct_targets(data, raw.replace(b'{0},4294967295', b'{1},4294967295'), set()))
+        prior['entries'][self.role] = 'changed'
+        self.assertEqual(scoped._pinned_rights(data, prior, self.state, self.read, self.read,
+                                              {self.path: self.key}, {self.key}), {})
+
+    def test_mixed_projection_compares_both_files_before_accepting_target(self):
+        data = {}
+        original = self.fragment(self.role, result=data)
+        updated = {name: raw + b' ' for name, raw in original.items()}
+        with tempfile.TemporaryDirectory() as work, mock.patch.object(scoped.ibcmd_runtime, 'require'):
+            source = Path(work)
+            for name, raw in original.items():
+                (source / name).parent.mkdir(parents=True, exist_ok=True)
+                (source / name).write_bytes(raw)
+            factory = mock.MagicMock()
+            driver = factory.return_value.__enter__.return_value
+            driver.work = work
+
+            def export(fragment, target, platform, **kwargs):
+                suffix = ' ' if driver.export_configuration.call_count == 2 else ''
+                self.export_configuration(fragment, target, platform, suffix=suffix, **kwargs)
+
+            driver.export_configuration.side_effect = export
+
+            def project():
+                return scoped.project(data, self.state, self.objects, self.read, self.read,
+                                      {self.role, self.key}, dict(ibcmd='test'), source,
+                                      set(), set(), set(), compiler_factory=factory)
+
+            self.assertEqual(project(), updated)
+            driver.export_configuration.reset_mock()
+            (source / self.path).write_bytes(updated[self.path])
+            data['files'][self.path].update(sha256=native.digest(updated[self.path]), bytes=len(updated[self.path]))
+            with self.assertRaisesRegex(scoped.ProjectionError, 'does not reproduce'):
+                project()
+            driver.export_configuration.assert_called_once()
+
+    def test_missing_root_cannot_hide_invalid_inventory_or_missing_rights(self):
+        for key, status in ((self.root, 'supported'), (self.key, 'opaque'), ('version', 'failed')):
+            with self.subTest(key=key), mock.patch.dict(self.rows[key], disposition=status, outputs=[]):
+                with self.assertRaises(ValueError) as error:
+                    self.fragment()
+                self.assertNotIsInstance(error.exception, scoped.CompilationRejected)
+        self.rows.pop('versions')
+        with self.assertRaisesRegex(ValueError, 'incomplete or inconsistent'):
+            self.fragment()
+
+
+class RoleBatchTests(unittest.TestCase):
+    def test_unified_when_available_and_split_only_for_capacity(self):
+        from crs_tools.changes import partial_cf
+
+        limit = resource_limits.DEFAULTS['read_context_bodies']
+        large = set(range(limit + 1))
+        related = {'a': {1, 2}, 'b': large, 'c': {2, 3}}
+
+        def resolve(keys):
+            return set().union(*(related[k] for k in keys))
+
+        def grouped(budget, keys='cba'):
+            def check(selected, bodies):
+                budget.require(len(bodies) + len(selected), len(bodies))
+            return partial_cf.context_groups(keys, resolve, check)
+
+        with resource_limits.scope({}), mock.patch.object(resource_limits, 'available_memory', return_value=2**30):
+            budget = resource_limits.ContextBudget()
+            self.assertEqual(grouped(budget), [({'a', 'b', 'c'}, large)])
+            budget.capacity = limit + 2
+            expected = [({'a', 'c'}, {1, 2, 3}), ({'b'}, large)]
+            self.assertEqual(grouped(budget), expected)
+            self.assertEqual(grouped(budget, 'abc'), expected)
+            budget.capacity -= 1
+            with self.assertRaises(resource_limits.ContextCapacityExceeded):
+                grouped(budget)
+            self.assertEqual(resource_limits.overrides(), {})
+        with resource_limits.scope(dict(read_context_bodies=limit)):
+            with self.assertRaisesRegex(ValueError, 'read_context_bodies'):
+                grouped(resource_limits.ContextBudget())
+        broken = mock.Mock(side_effect=partial_cf.ProjectionError('Missing owner'))
+        with self.assertRaisesRegex(partial_cf.ProjectionError, 'Missing owner'):
+            partial_cf.context_groups('abc', broken, mock.Mock())
+        broken.assert_called_once()
+
+    def test_both_versions_keep_inline_provider_and_reject_a_partial_result(self):
+        root, service, a, b = [str(uuid.uuid4()) for _ in range(4)]
+        objects = {oid: dict(class_id=kind, parent_id=root if oid != root else None,
+                             definition=dict(kind=kind, name=name), entries=[oid, oid + '.0'], externals={})
+                   for oid, kind, name in [(root, 'Configuration', 'Test'), (service, 'WebService', 'API'),
+                                           (a, 'Role', 'First'), (b, 'Role', 'Second')]}
+        raw = (b'<Rights xmlns="http://v8.1c.ru/8.2/roles"><object>'
+               b'<name>WebService.API.Operation.Read</name></object></Rights>')
+        paths = {i + '.0': 'Roles/' + objects[i]['definition']['name'] + '/Ext/Rights.xml' for i in (a, b)}
+        entries = {k: dict(owner_id=k[:-2], outputs=[p], status='supported') for k, p in paths.items()}
+        files = {p: dict(owner_ids=[k[:-2]], sha256=native.digest(raw)) for k, p in paths.items()}
+        data = dict(root_id=root, objects=objects, entries=entries, files=files)
+        state = dict(objects=objects, platform='8.3.27.1936')
+        old, new = (mock.Mock(return_value=(None, b'')) for _ in range(2))
+        calls = []
+
+        def export(driver, folder, basis, state, read, records, bodies, selection, **opts):
+            key, = selection
+            self.assertEqual(bodies, {root, service, key[:-2]})
+            calls.append((read, key))
+            return {paths[key]: raw if read is old else raw + b' '}
+
+        with tempfile.TemporaryDirectory() as work, resource_limits.scope(dict(read_context_bodies=3)), \
+                mock.patch.object(scoped.ibcmd_runtime, 'require'), \
+                mock.patch.object(scoped, 'frozen_bytes', return_value=raw) as frozen, \
+                mock.patch.object(scoped, 'export_fragment', side_effect=export) as fragment:
+            factory = mock.MagicMock()
+            factory.return_value.__enter__.return_value.work = work
+
+            def project():
+                return scoped.project(data, state, objects, old, new, set(entries), dict(ibcmd='test'),
+                                      None, set(), set(), set(), compiler_factory=factory)
+
+            self.assertEqual(project(), {p: raw + b' ' for p in paths.values()})
+            self.assertEqual(calls, [(r, k) for r in (old, new) for k in sorted(entries)])
+            self.assertEqual(frozen.call_count, 2)
+            fragment.side_effect = [*({paths[k]: raw} for k in sorted(entries)),
+                                    {paths[min(entries)]: raw + b' '}, scoped.ProjectionError('last group')]
+            with self.assertRaisesRegex(scoped.ProjectionError, 'last group'):
+                project()
+            files[paths[max(entries)]]['sha256'] = '0' * 64
+            fragment.reset_mock()
+            fragment.side_effect = export
+            with self.assertRaisesRegex(scoped.ProjectionError, 'reproduce'):
+                project()
+            self.assertEqual(fragment.call_count, 2)
+            files[paths[max(entries)]]['sha256'] = native.digest(raw)
+            fragment.reset_mock()
+
+            def underestimation(*args, **kwargs):
+                if len(args[7]) > 1:
+                    raise resource_limits.ContextCapacityExceeded('decoded size')
+                return export(*args, **kwargs)
+
+            fragment.side_effect = underestimation
+            with resource_limits.scope({}):
+                self.assertEqual(project(), {p: raw + b' ' for p in paths.values()})
+            self.assertEqual(fragment.call_count, 5)
+
+
+class SchemaDeltaTests(unittest.TestCase):
+    def setUp(self):
+        self.root, self.template, self.a, self.b, self.x, self.y = (str(uuid.uuid4()) for _ in range(6))
+        self.key = self.template + '.0'
+        self.data = dict(root_id=self.root, entries={self.key: dict(owner_id=self.template)}, files={},
+                         objects={self.root: dict(definition=None), self.template: dict(
+                             parent_id=self.root, definition=dict(kind='Template', path='template.xml'))})
+        self.xml = {}
+        self.source = mock.Mock()
+        self.source.blob.side_effect = self.xml.__getitem__
+        self.store('template.xml', b'<template/>')
+        self.declare(self.a, self.x)
+        self.declare(self.b, self.y)
+
+    def store(self, path, raw):
+        self.xml[path] = raw
+        self.data['files'][path] = dict(bytes=len(raw), sha256=scoped.digest(raw))
+
+    def declare(self, oid, identity):
+        path = oid + '.xml'
+        self.data['objects'][oid] = dict(parent_id=self.root, definition=dict(kind='DefinedType', path=path))
+        self.store(path, (f'<MetaDataObject xmlns="{partial_baseline.Q[1:-1]}" xmlns:x="{scoped.compiled_graph.XR[1:-1]}">'
+                          f'<DefinedType uuid="{oid}"><InternalInfo><x:GeneratedType name="DefinedType.A">'
+                          f'<x:TypeId>{identity}</x:TypeId><x:ValueId>{self.b}</x:ValueId></x:GeneratedType>'
+                          f'</InternalInfo></DefinedType></MetaDataObject>').encode())
+
+    def stream(self, identity):
+        import struct
+        core = scoped.schema_content.CORE
+        first = (f'<schema xmlns:x="{core}"><x:TypeId>{identity.upper()}</x:TypeId>'
+                 f'<TypeId>{uuid.uuid4()}</TypeId><note>{self.y}</note></schema>').encode()
+        variant = f'<v><TypeId xmlns="{core}">{identity}</TypeId></v>'.encode()
+        return struct.pack('<IIQQ', 0, 1, len(first), len(variant)) + first + variant + b'<layout/>'
+
+    def test_selected_stream_uses_each_side_and_only_the_type_declaration(self):
+        for kind, body in [('Template', b'{1,{2,6,{}},0}'), ('CommonTemplate', b'{1,{2,{},6},0}')]:
+            with self.subTest(kind=kind):
+                objects = {oid: dict(row, class_id='other', externals={})
+                           for oid, row in self.data['objects'].items()}
+                objects[self.template].update(class_id=scoped.metadata_identifiers.class_id(kind),
+                                              externals={self.key:'v'})
+                objects[self.a]['externals'][self.a+'.0'] = 'another'
+                state = dict(objects=objects, platform='8.3.27.1936')
+                def read(identity):
+                    values = {self.template: body, self.key: self.stream(identity)}
+                    return lambda key: (None, values[key])
+                keys = {self.key}
+                groups = scoped._projection_groups(self.data, state, objects, read(self.x), read(self.y),
+                                                    keys, {}, self.source, set(), set(), set())
+                base = {self.template, self.root}
+                self.assertEqual(groups, [(keys, base | {self.a}, base | {self.b})])
+                self.assertEqual(scoped._fragment_keys(self.data, objects, groups[0][1], keys), keys)
+
+    def test_only_unique_frozen_type_declarations_are_accepted(self):
+        with self.assertRaisesRegex(scoped.ProjectionError, 'Missing schema TypeId'):
+            scoped._type_owners(self.data, self.source, {self.b})
+        self.declare(self.b, self.x)
+        with self.assertRaisesRegex(scoped.ProjectionError, 'Ambiguous schema TypeId'):
+            scoped._type_owners(self.data, self.source, {self.x})
+        self.xml[self.b+'.xml'] += b' '
+        with self.assertRaisesRegex(ValueError, 'modified'):
+            scoped._type_owners(self.data, self.source, {self.x})
+
+    def test_non_schema_template_does_not_read_external_content(self):
+        objects = {self.template:dict(class_id=scoped.metadata_identifiers.class_id('Template'))}
+        read = mock.Mock(return_value=(None, b'{1,{2,1,{}},0}'))
+        self.assertEqual(scoped._schema_types({self.key}, objects, read), set())
+        read.assert_called_once_with(self.template)
+        self.assertEqual(scoped._type_owners(self.data, self.source, set()), {})
+        self.source.blob.assert_not_called()
+
+
+class RegisteredNameTests(unittest.TestCase):
+    def setUp(self):
+        from crs_tools.changes import partial_delta_inventory as inventory
+        self.inventory = inventory
+        self.root, self.opaque, self.visible = (str(uuid.uuid4()) for _ in range(3))
+        self.kind = 'Catalog'
+        cls = next(row['item_class_id'] for row in inventory.metadata_structure.profile('Configuration')['collections']
+                   if row['xml_name'] == self.kind)
+        self.objects = {
+            self.root: dict(definition=dict(kind='Configuration',path='Configuration.xml')),
+            self.opaque: dict(parent_id=self.root,class_id=cls,definition=None),
+            self.visible: dict(parent_id=self.root,class_id=cls,definition=dict(kind=self.kind,name='Visible')),
+        }
+
+    def body(self, name, oid=None):
+        return ('{3,{1,0,' + (oid or self.opaque) + '},"' + name + '"}').encode()
+
+    def names(self, read):
+        return self.inventory.names(self.objects,self.kind,[self.opaque,self.visible],
+                                    parent=self.root,read=read)
+
+    def test_root_uses_each_snapshot_only_for_the_opaque_sibling(self):
+        original = (f'<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><Configuration uuid="{self.root}">'
+                    '<ChildObjects>\r\n\t\t\t<Catalog>Скрытый</Catalog>\r\n'
+                    '</ChildObjects></Configuration></MetaDataObject>').encode('utf-8-sig')
+        source = mock.Mock()
+        source.blob.return_value = original
+        data = dict(root_id=self.root, objects=self.objects,
+                    files={'Configuration.xml':dict(bytes=len(original),sha256=native.digest(original))})
+        plan = {self.kind:([self.opaque],[self.visible,self.opaque])}
+        before = mock.Mock(return_value=(None,self.body('Скрытый')))
+        after = mock.Mock(return_value=(None,self.body('Скрытый')))
+        def render():
+            return self.inventory.root_xml(source,data,self.objects,plan,read_before=before,read_after=after)
+        name, raw = render()
+        self.assertEqual(name,'Configuration.xml')
+        self.assertEqual(raw,original.replace(b'<Catalog>',b'<Catalog>Visible</Catalog>\r\n\t\t\t<Catalog>'))
+        before.assert_called_once_with(self.opaque)
+        after.assert_called_once_with(self.opaque)
+        self.assertIsNone(self.objects[self.opaque]['definition'])
+        after.return_value = (None,self.body('Скрытый',self.visible))
+        with self.assertRaisesRegex(ValueError,self.opaque):
+            render()
+        after.return_value = (None,self.body('Скрытый'))
+        before.return_value = (None,self.body('Other'))
+        with self.assertRaisesRegex(ValueError,'native order'):
+            render()
+
+    def test_nested_form_uses_its_owner_collection_and_registered_uuid(self):
+        from crs_tools.metadata.metadata_identifiers import class_id
+        self.objects[self.opaque].update(parent_id=self.visible,class_id=class_id('CatalogForm'))
+        read = mock.Mock(return_value=(None,self.body('ФормаСписка')))
+        names = self.inventory.names(self.objects,'Form',[self.opaque],parent=self.visible,read=read)
+        self.assertEqual(names,['ФормаСписка'])
+        read.assert_called_once_with(self.opaque)
+
+    def test_ambiguous_invalid_or_missing_native_identity_is_rejected(self):
+        valid = self.body('Hidden')
+        for raw in (b'{',self.body(''),self.body('Bad/Name'),self.body('Hidden',self.visible),
+                    b'{' + valid + b',' + valid + b'}',valid + b'\n' + valid):
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError,self.opaque):
+                self.names(lambda key:(None,raw))
+        with self.assertRaisesRegex(ValueError,self.opaque):
+            self.names({}.__getitem__)
+        with self.assertRaisesRegex(ValueError,'Duplicate registration'):
+            self.names(lambda key:(None,self.body('visible')))
+
+    def test_invalid_registration_or_present_definition_cannot_fall_back(self):
+        reader = mock.Mock(side_effect=AssertionError('unexpected native read'))
+        original = self.objects[self.opaque]
+        for changed in (dict(parent_id=self.visible),dict(class_id='wrong'),dict(definition={}),
+                        dict(definition=dict(kind='Document',name='Wrong'))):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError,self.opaque):
+                self.objects[self.opaque] = dict(original,**changed)
+                self.names(reader)
+        self.objects[self.opaque] = original
+        with self.assertRaisesRegex(ValueError,self.opaque):
+            self.names(None)
 
 
 class SelectionTests(unittest.TestCase):
@@ -131,6 +562,27 @@ class SelectionTests(unittest.TestCase):
         for invalid in (['r1','r2'],['r1','r2','r2'],['r1','r2','m1']):
             with self.subTest(invalid=invalid),self.assertRaisesRegex(ValueError,'Incomplete'):
                 changes({a:invalid,b:right[b]})
+
+    def test_order_only_is_a_registration_without_membership_change(self):
+        from crs_tools.changes import partial_delta_inventory as inventory
+        cls = next(r['item_class_id'] for r in inventory.metadata_structure.profile('Configuration')['collections']
+                   if r['xml_name'] == 'Role')
+        records = {key: dict(class_id=cls, parent_id='root', externals={}) for key in ('one', 'two')}
+        records['root'] = dict(class_id='root', parent_id=None, externals={})
+        self.assertEqual(inventory.owners(records, records, 'root', {}), set())
+        data = dict(root_id='root', objects={'root': dict(definition=dict(kind='Configuration'))})
+        factory = mock.Mock()
+        with mock.patch.object(scoped.limits, 'get', return_value=2), \
+                mock.patch.object(scoped.native_collections, 'project_root_members', return_value=b'same'), \
+                mock.patch.object(scoped.native_collections, 'groups',
+                                  side_effect=[('', {cls: ['one', 'two']}, {}), ('', {cls: ['two', 'one']}, {})]), \
+                mock.patch.object(inventory, 'root_xml', return_value=('Configuration.xml', b'ordered')) as write:
+            result = scoped.project(data, dict(objects=records, platform='platform'), records,
+                                    lambda k: (None, b'old'), lambda k: (None, b'new'), {'root'}, {}, None,
+                                    set(), set(), set(), compiler_factory=factory)
+        self.assertEqual(result, {'Configuration.xml': b'ordered'})
+        self.assertEqual(write.call_args.args[3], {'Role': (['one', 'two'], ['two', 'one'])})
+        factory.assert_not_called()
 
     def test_compact_root_cannot_hide_a_property_change_during_reorder(self):
         records = {'doc':dict(parent_id='root'),'module':dict(parent_id='root')}
@@ -270,7 +722,14 @@ class CoveredWorkspaceTests(unittest.TestCase):
 
     def refresh(self):
         self.fragments = []
+        self.row_inputs = []
         exporter = ibcmd_backend.Compiler.export_configuration
+        convert = scoped.partial_rows._convert
+
+        def observe_rows(driver, folder, image, selected, platform):
+            self.assertLess(image.keys(), self.original.keys())
+            self.row_inputs.append(set(image))
+            return convert(driver, folder, image, selected, platform)
 
         def observe(driver, source, *args, **kwargs):
             self.assertNotIn(Path(source), [Path(self.first['base_cf']), Path(self.next['base_cf'])])
@@ -279,15 +738,20 @@ class CoveredWorkspaceTests(unittest.TestCase):
             self.fragments.append(members)
             return exporter(driver, source, *args, **kwargs)
 
-        with mock.patch.object(ibcmd_backend.Compiler, 'export_configuration', observe), \
+        with mock.patch.object(scoped.partial_rows, '_convert', observe_rows), \
+             mock.patch.object(ibcmd_backend.Compiler, 'export_configuration', observe), \
              mock.patch.object(cf_records, 'read_cf', side_effect=AssertionError('Complete decode')), \
              mock.patch.object(native, 'refresh_delta', side_effect=AssertionError('Extra repository request')), \
              mock.patch.object(baseline, 'initialize', side_effect=AssertionError('Full initialization')):
             return baseline.initialize_workspace(self.repository, self.params, self.config)
 
-    def verify(self, result, paths):
-        self.assertEqual(len(self.fragments), 2)
-        self.assertEqual(*self.fragments)
+    def verify(self, result, paths, *, rows=False):
+        if rows and scoped.ibcmd_runtime.require(self.executable) == scoped.ibcmd_runtime.SUPPORTED_PREVIEW:
+            self.assertEqual(len(self.row_inputs), 1)
+            self.assertFalse(self.fragments)
+        else:
+            self.assertEqual(len(self.fragments), 2)
+            self.assertEqual(*self.fragments)
         self.assertTrue(result['incremental'])
         destination = Path(result['baseline_directory'])
         oracle = self.work / 'reference'
@@ -308,6 +772,7 @@ class CoveredWorkspaceTests(unittest.TestCase):
         baseline.read(self.cache.directory, verify_all_files=True)
         self.assertTrue(self.refresh()['reused'])
         self.assertFalse(self.fragments)
+        self.assertFalse(self.row_inputs)
         self.repository.context_graph.assert_not_called()
 
     def unchanged(self):
@@ -370,12 +835,12 @@ class CoveredWorkspaceTests(unittest.TestCase):
         self.start(with_module=True)
         edits = {self.form:self.title, self.module:lambda _:b'// after\r\n'}
         self.update(edits)
-        self.verify(self.refresh(), edits)
+        self.verify(self.refresh(), edits, rows=True)
 
     def test_form_layout_only_keeps_existing_module(self):
         self.start(with_module=True)
         self.update({self.form:self.title})
-        self.verify(self.refresh(), [self.form])
+        self.verify(self.refresh(), [self.form], rows=True)
 
     def test_unrelated_records_stay_out_and_local_edit_blocks_publication(self):
         self.start()
@@ -387,7 +852,7 @@ class CoveredWorkspaceTests(unittest.TestCase):
             self.refresh()
         self.unchanged()
         self.assertEqual((self.working/name).read_bytes(), b'local edits')
-        self.assertEqual(len(self.fragments[0]), len(native.SERVICE)+2)
+        self.assertEqual(len((self.fragments or self.row_inputs)[0]), len(native.SERVICE)+2)
 
     def test_context_limit_stops_before_export(self):
         self.start()
@@ -401,14 +866,23 @@ class CoveredWorkspaceTests(unittest.TestCase):
         self.start()
         self.update({self.paths['Document']:self.comment})
         coverage = partial_baseline.coverage
+        convert = scoped.partial_rows._convert
+
+        def missing(*args):
+            report, target = convert(*args)
+            (target / self.paths['Document']).unlink()
+            return report, target
+
         def drift(*a, **kw):
             result = coverage(*a, **kw)
             if len(self.fragments) == 2:
                 oid, = self.data['files'][self.paths['Document']]['owner_ids']
                 result['entries'][oid]['outputs'].append('Another.xml')
             return result
-        with mock.patch.object(partial_baseline,'coverage',side_effect=drift), self.assertRaises(partial_delta.UnsupportedDelta):
+        with mock.patch.object(scoped.partial_rows, '_convert', side_effect=missing), \
+                mock.patch.object(partial_baseline,'coverage',side_effect=drift), self.assertRaises(partial_delta.UnsupportedDelta):
             self.refresh()
+        self.assertEqual(len(self.fragments), 2)
         self.unchanged()
 
     def structural_pair(self, *, git_export=None):
@@ -479,7 +953,7 @@ class CoveredWorkspaceTests(unittest.TestCase):
                 return partial_component(cache/'baselines'/header['baseline_id'], binding=header,
                     profile='test', endpoint=endpoint, number=number), {}
             pin = header if evidence is None else dict(header, git_xml=dict(header['git_xml'], removal_sha256=evidence))
-            return agent_sync.synchronize(sync, dict(dry_run=False), probe, export, agent_cli.CLIError,
+            return agent_sync.synchronize(sync, dict(dry_run=False, commit_mode='combined'), probe, export, agent_cli.CLIError,
                                           prepare_main=lambda target:pin)
 
         environment_sources.refresh(sync, self.config, publish(1))

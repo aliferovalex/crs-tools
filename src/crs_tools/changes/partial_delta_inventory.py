@@ -6,7 +6,8 @@ from xml.sax.saxutils import escape
 
 from crs_tools.storage.frozen_inputs import frozen_bytes
 from crs_tools.metadata import metadata_structure
-from crs_tools.metadata import native_collections
+from crs_tools.metadata import native_collections, native_identity
+from crs_tools.formats import native_metadata
 from crs_tools.compiler.export_xml import metadata_xml
 from crs_tools.exports.export_coverage import covered_object
 from crs_tools.repository import cf_versions as native
@@ -83,10 +84,14 @@ def owners(previous, current, root, entries):
     return parents
 
 
+def _registered_classes(kind):
+    return {r['item_class_id']:r['xml_name'] for r in metadata_structure.profile(kind)['collections']
+            if r['storage']=='stored_name' and r.get('item_class_id')}
+
+
 def registrations(oid, kind, before, after, previous, current, platform, *, compact_root=False):
     """Account for all incoming or removed children, including their order."""
-    classes = {r['item_class_id']:r['xml_name'] for r in metadata_structure.profile(kind)['collections']
-               if r['storage']=='stored_name' and r.get('item_class_id')}
+    classes = _registered_classes(kind)
     def read(raw, objects):
         expected = {key:r['class_id'] for key,r in objects.items() if r['parent_id']==oid}
         groups = native_collections.groups(raw, oid, kind, platform, expected.values())[1]
@@ -111,13 +116,82 @@ def registrations(oid, kind, before, after, previous, current, platform, *, comp
     return result
 
 
-def names(objects, kind, ids):
+def resource_format_change(oid, record, old, new):
+    """Prove a format-only change before exporting legacy register resources."""
+    definition = record.get('definition')
+    if not definition or definition['kind'] != 'InformationRegister':
+        return None
+    profile = metadata_structure.profile(definition['kind'])
+    if record['class_id'] != profile['class_id']:
+        return None
+    layout = next(c['native'] for c in profile['collections'] if c['xml_name'] == 'Resource')
+    slot, = layout['path']
+    raw = old(oid)[1]
+    try:
+        body, = native_metadata.Parser(raw.decode('utf-8-sig')).documents()
+        rows = body[slot]
+        if (len(rows) <= 2 or native_metadata.render(rows[0]) != layout['collection_id']
+                or native_metadata.render(rows[1]) != str(len(rows) - 2)):
+            return None
+        native_identity.common_identity(body, oid, definition['name'])
+        writer = native_metadata.matching_body_writer(raw, [body])
+        if writer([body]) != raw:
+            return None
+        atom = native_metadata.atom
+        for row in rows[2:]:
+            props = row[0]
+            if len(row) != 2 or len(props) != 5 or native_metadata.render(props[0]) != '7':
+                return None
+            props[0] = atom(8)
+            props.extend([atom(0), [atom(1), atom(native_metadata.ZERO)]])
+        projected = writer([body])
+    except (ValueError, IndexError, TypeError):
+        return None
+    return projected if projected == new(oid)[1] else None
+
+
+def verify_inline_additions(oid, added, actual, old, new, records):
+    """An XML addition must be a new native declaration inside the same stored object."""
+    before, = native_metadata.Parser(old(oid)[1].decode('utf-8-sig')).documents()
+    after, = native_metadata.Parser(new(oid)[1].decode('utf-8-sig')).documents()
+    for body in (before, after):
+        native_identity.common_identity(body, oid)
+    identities = native_identity.atoms(before)
+    for key in added:
+        name = actual[key][2]
+        if not name or native_identity.identifier(key) in identities or key in records:
+            raise ValueError('Unverified new inline identity: ' + key)
+        native_identity.common_identity(after, key, name)
+
+
+def _native_name(read, oid):
+    """Read one identity, without promoting an opaque record to XML coverage."""
+    try:
+        body, = native_metadata.Parser(read(oid)[1].decode('utf-8-sig')).documents()
+        name = native_metadata.val(native_identity.common_identity(body, oid)[2])
+    except (KeyError, IndexError, ValueError) as error:
+        raise ValueError('Cannot read registered child name: ' + oid) from error
+    if not name.isidentifier():
+        raise ValueError('Invalid native registered child name: ' + oid)
+    return name
+
+
+def names(objects, kind, ids, *, parent=None, read=None):
     result = []
+    classes = None
     for oid in ids:
-        definition = objects[oid]['definition']
-        if not definition or definition['kind'] != kind or not definition['name']:
+        row = objects[oid]
+        definition = row['definition']
+        if definition is None and read is not None and parent is not None:
+            if classes is None:
+                classes = _registered_classes(objects[parent]['definition']['kind'])
+            if row['parent_id'] != parent or classes.get(row['class_id']) != kind:
+                raise ValueError('Unexpected registered child owner or class: ' + oid)
+            result.append(_native_name(read, oid))
+        elif not definition or definition.get('kind') != kind or not definition.get('name'):
             raise ValueError('Missing registered child definition: ' + oid)
-        result.append(definition['name'])
+        else:
+            result.append(definition['name'])
     if len(set(n.casefold() for n in result)) != len(result):
         raise ValueError('Duplicate registration names')
     return result
@@ -151,7 +225,7 @@ def verify_subtrees(records, selection, read, objects, outputs, platform):
                 verify_registration(node,child_kind,names(objects,child_kind,members))
 
 
-def root_xml(source, data, target, changes):
+def root_xml(source, data, target, changes, *, read_before=None, read_after=None):
     """Replace only contiguous, proven name rows in the original root declaration."""
     oid = data['root_id']
     name = data['objects'][oid]['definition']['path']
@@ -159,8 +233,8 @@ def root_xml(source, data, target, changes):
     original = metadata_xml(raw,oid)
     eol = b'\r\n' if b'\r\n' in raw else b'\n'
     for kind,(old,new) in changes.items():
-        prior = names(data['objects'],kind,old)
-        wanted = names(target,kind,new)
+        prior = names(data['objects'],kind,old,parent=oid,read=read_before)
+        wanted = names(target,kind,new,parent=oid,read=read_after)
         verify_registration(original,kind,prior)
         def block(values):
             return b''.join((f'\t\t\t<{kind}>{escape(value)}</{kind}>'.encode()+eol) for value in values)

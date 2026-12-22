@@ -55,9 +55,12 @@ def settings(document, config_path, environment):
     if not isinstance(environments, dict) or environment not in environments:
         raise ValueError('Unknown workspace environment')
     entry = environments[environment]
-    optional = {'source_directory', 'tasks_directory', 'task_branch_prefix'}
+    from crs_tools.workspace.revision_history import MODES
+    optional = {'diagnostics', 'commit_mode', 'source_directory', 'tasks_directory', 'task_branch_prefix'}
     if not isinstance(entry, dict) or set(entry) - optional != {'git_directory', 'configuration', 'extensions'}:
         raise ValueError('Expected git_directory, configuration and extensions')
+    if entry.get('commit_mode', 'per_revision') not in MODES:
+        raise ValueError('Invalid environment commit_mode')
     if not isinstance(entry['extensions'], dict) or not isinstance(entry['git_directory'], str) or not entry['git_directory'].strip():
         raise ValueError('Invalid environment settings')
     components = {'src/cf': snapshot.snapshot_name(entry['configuration'])}
@@ -71,6 +74,13 @@ def settings(document, config_path, environment):
     result = dict(limits={}, config_path=config_path, document=document,
                 git_directory=config_path.parent / Path(entry['git_directory']),
                 environment=snapshot.snapshot_name(environment), components=components)
+    if 'diagnostics' in entry:
+        from crs_tools.workspace.diagnostic_analysis import settings as diagnostics_settings
+        result['diagnostics'] = diagnostics_settings(entry['diagnostics'], config_path.parent)
+        if not result['diagnostics'] and entry['diagnostics'].get('exclude_vendor_locked'):
+            result['exclude_vendor_locked'] = True  # Offline reports without a configured analyzer.
+    if 'commit_mode' in entry:
+        result['commit_mode'] = entry['commit_mode']
     if 'source_directory' in entry:
         value = entry['source_directory']
         if not isinstance(value, str) or not value.strip():

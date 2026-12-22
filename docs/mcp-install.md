@@ -282,6 +282,7 @@ codex mcp list
 | --- | --- | --- |
 | Получить правила работы | [`crs_workspace_instructions`](cli.md#workspaceinstructions) | Каталог задач и правила текущей среды |
 | Проверить актуальность | [`crs_workspace_status`](cli.md#workspacestatus) | При `check_remote=false` проверено только локальное состояние |
+| Найти замечания к изменениям | [`crs_workspace_diagnostics`](cli.md#workspacediagnostics) | Компонент, коммит или версии |
 | Закрыть задачу | [`crs_workspace_close`](cli.md#workspaceclose) | Сначала предпросмотр, затем чистота копии и коммит задачи |
 | Оценить расход диска | [`crs_workspace_storage`](cli.md#workspacestorage) | Область подсчёта и общие данные |
 | Проверить очистку поколений | [`crs_workspace_cleanup`](cli.md#workspacecleanup) | Предпросмотр и отпечаток плана очистки |

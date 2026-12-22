@@ -1,0 +1,1411 @@
+{
+  "rules": {
+    "acc:101": [
+      "https://v8std.ru/std/444/#1"
+    ],
+    "acc:102": [
+      "https://v8std.ru/std/444/#2"
+    ],
+    "acc:1026": [
+      "https://v8std.ru/std/467/#21"
+    ],
+    "acc:1027": [
+      "https://v8std.ru/std/467/#21"
+    ],
+    "acc:1028": [
+      "https://v8std.ru/std/467/#21"
+    ],
+    "acc:103": [
+      "https://v8std.ru/std/444/#2"
+    ],
+    "acc:1030": [
+      "https://v8std.ru/std/467/#21"
+    ],
+    "acc:1032": [
+      "https://v8std.ru/std/467/#21"
+    ],
+    "acc:1033": [
+      "https://v8std.ru/std/467/#21"
+    ],
+    "acc:1034": [
+      "https://v8std.ru/std/467/#21"
+    ],
+    "acc:1035": [
+      "https://v8std.ru/std/467/#21"
+    ],
+    "acc:1036": [
+      "https://v8std.ru/std/467/#21"
+    ],
+    "acc:1037": [
+      "https://v8std.ru/std/467/#21"
+    ],
+    "acc:1038": [
+      "https://v8std.ru/std/467/#21"
+    ],
+    "acc:104": [
+      "https://v8std.ru/std/439/#1"
+    ],
+    "acc:1108": [
+      "https://v8std.ru/std/467/#23"
+    ],
+    "acc:1151": [
+      "https://v8std.ru/std/474/#11"
+    ],
+    "acc:1207": [
+      "https://v8std.ru/std/474/#24"
+    ],
+    "acc:1208": [
+      "https://v8std.ru/std/474/#25"
+    ],
+    "acc:1218": [
+      "https://v8std.ru/std/474/#std474"
+    ],
+    "acc:1242": [
+      "https://v8std.ru/std/453/#2"
+    ],
+    "acc:1243": [
+      "https://v8std.ru/std/453/#51"
+    ],
+    "acc:1244": [
+      "https://v8std.ru/std/456/#std456"
+    ],
+    "acc:1245": [
+      "https://v8std.ru/std/469/#24"
+    ],
+    "acc:1248": [
+      "https://v8std.ru/std/441/#1"
+    ],
+    "acc:125": [
+      "https://v8std.ru/std/469/#12"
+    ],
+    "acc:1319": [
+      "https://v8std.ru/std/783/#13"
+    ],
+    "acc:132": [
+      "https://v8std.ru/std/643/#21"
+    ],
+    "acc:1320": [
+      "https://v8std.ru/std/783/#13"
+    ],
+    "acc:1324": [
+      "https://v8std.ru/std/669/#7"
+    ],
+    "acc:1326": [
+      "https://v8std.ru/std/667/#std667"
+    ],
+    "acc:1331": [
+      "https://v8std.ru/std/667/#std667"
+    ],
+    "acc:1332": [
+      "https://v8std.ru/std/667/#std667"
+    ],
+    "acc:1333": [
+      "https://v8std.ru/std/667/#std667"
+    ],
+    "acc:1334": [
+      "https://v8std.ru/std/453/#58"
+    ],
+    "acc:1335": [
+      "https://v8std.ru/std/453/#58"
+    ],
+    "acc:1336": [
+      "https://v8std.ru/std/453/#58"
+    ],
+    "acc:1339": [
+      "https://v8std.ru/std/456/#3"
+    ],
+    "acc:134": [
+      "https://v8std.ru/std/640/#5"
+    ],
+    "acc:1340": [
+      "https://v8std.ru/std/455/#26"
+    ],
+    "acc:1341": [
+      "https://v8std.ru/std/455/#26"
+    ],
+    "acc:1345": [
+      "https://v8std.ru/std/667/#1"
+    ],
+    "acc:1346": [
+      "https://v8std.ru/std/667/#1"
+    ],
+    "acc:1347": [
+      "https://v8std.ru/std/667/#1"
+    ],
+    "acc:1349": [
+      "https://v8std.ru/std/467/#std467"
+    ],
+    "acc:1350": [
+      "https://v8std.ru/std/467/#std467"
+    ],
+    "acc:1351": [
+      "https://v8std.ru/std/467/#std467"
+    ],
+    "acc:1352": [
+      "https://v8std.ru/std/467/#std467"
+    ],
+    "acc:1353": [
+      "https://v8std.ru/std/456/#1"
+    ],
+    "acc:1360": [
+      "https://v8std.ru/std/453/#523"
+    ],
+    "acc:137": [
+      "https://v8std.ru/std/642/#1"
+    ],
+    "acc:1374": [
+      "https://v8std.ru/std/467/#std467"
+    ],
+    "acc:1377": [
+      "https://v8std.ru/std/654/#12"
+    ],
+    "acc:1381": [
+      "https://v8std.ru/std/453/#57"
+    ],
+    "acc:1382": [
+      "https://v8std.ru/std/453/#57"
+    ],
+    "acc:1383": [
+      "https://v8std.ru/std/640/#std640"
+    ],
+    "acc:1385": [
+      "https://v8std.ru/std/784/#2"
+    ],
+    "acc:1386": [
+      "https://v8std.ru/std/640/#std640"
+    ],
+    "acc:1387": [
+      "https://v8std.ru/std/455/#14"
+    ],
+    "acc:1388": [
+      "https://v8std.ru/std/499/#3"
+    ],
+    "acc:1389": [
+      "https://v8std.ru/std/453/#526"
+    ],
+    "acc:1395": [
+      "https://v8std.ru/std/783/#std783"
+    ],
+    "acc:1402": [
+      "https://v8std.ru/std/453/#57"
+    ],
+    "acc:1403": [
+      "https://v8std.ru/std/456/#5"
+    ],
+    "acc:1407": [
+      "https://v8std.ru/std/437/#std437"
+    ],
+    "acc:141": [
+      "https://v8std.ru/std/640/#4"
+    ],
+    "acc:1412": [
+      "https://v8std.ru/std/487/#12"
+    ],
+    "acc:1413": [
+      "https://v8std.ru/std/784/#1"
+    ],
+    "acc:1414": [
+      "https://v8std.ru/std/693/#41"
+    ],
+    "acc:1415": [
+      "https://v8std.ru/std/693/#41"
+    ],
+    "acc:1416": [
+      "https://v8std.ru/std/693/#41"
+    ],
+    "acc:1417": [
+      "https://v8std.ru/std/693/#41"
+    ],
+    "acc:142": [
+      "https://v8std.ru/std/640/#5"
+    ],
+    "acc:1420": [
+      "https://v8std.ru/std/737/#42"
+    ],
+    "acc:1423": [
+      "https://v8std.ru/std/456/#3"
+    ],
+    "acc:1425": [
+      "https://v8std.ru/std/774/#24"
+    ],
+    "acc:143": [
+      "https://v8std.ru/std/643/#21"
+    ],
+    "acc:1430": [
+      "https://v8std.ru/std/669/#7"
+    ],
+    "acc:1431": [
+      "https://v8std.ru/std/669/#7"
+    ],
+    "acc:1435": [
+      "https://v8std.ru/std/467/#std467"
+    ],
+    "acc:144": [
+      "https://v8std.ru/std/686/#1"
+    ],
+    "acc:1442": [
+      "https://v8std.ru/std/644/#std644"
+    ],
+    "acc:1443": [
+      "https://v8std.ru/std/644/#std644"
+    ],
+    "acc:1448": [
+      "https://v8std.ru/std/467/#std467"
+    ],
+    "acc:145": [
+      "https://v8std.ru/std/532/#2"
+    ],
+    "acc:146": [
+      "https://v8std.ru/std/532/#1"
+    ],
+    "acc:152": [
+      "https://v8std.ru/std/498/#std498",
+      "https://v8std.ru/std/784/#1"
+    ],
+    "acc:153": [
+      "https://v8std.ru/std/498/#23",
+      "https://v8std.ru/std/784/#1"
+    ],
+    "acc:154": [
+      "https://v8std.ru/std/498/#22",
+      "https://v8std.ru/std/784/#1"
+    ],
+    "acc:156": [
+      "https://v8std.ru/std/498/#21",
+      "https://v8std.ru/std/784/#1"
+    ],
+    "acc:157": [
+      "https://v8std.ru/std/498/#21",
+      "https://v8std.ru/std/784/#1"
+    ],
+    "acc:161": [
+      "https://v8std.ru/std/498/#21",
+      "https://v8std.ru/std/784/#1"
+    ],
+    "acc:163": [
+      "https://v8std.ru/std/456/#11"
+    ],
+    "acc:216": [
+      "https://v8std.ru/std/467/#21"
+    ],
+    "acc:217": [
+      "https://v8std.ru/std/456/#12"
+    ],
+    "acc:222": [
+      "https://v8std.ru/std/453/#58"
+    ],
+    "acc:223": [
+      "https://v8std.ru/std/453/#58"
+    ],
+    "acc:235": [
+      "https://v8std.ru/std/467/#21"
+    ],
+    "acc:239": [
+      "https://v8std.ru/std/455/#13"
+    ],
+    "acc:240": [
+      "https://v8std.ru/std/455/#23"
+    ],
+    "acc:241": [
+      "https://v8std.ru/std/455/#13"
+    ],
+    "acc:244": [
+      "https://v8std.ru/std/456/#73"
+    ],
+    "acc:246": [
+      "https://v8std.ru/std/456/#73"
+    ],
+    "acc:249": [
+      "https://v8std.ru/std/547/#2"
+    ],
+    "acc:250": [
+      "https://v8std.ru/std/544/#std544"
+    ],
+    "acc:254": [
+      "https://v8std.ru/std/437/#1"
+    ],
+    "acc:265": [
+      "https://v8std.ru/std/467/#21"
+    ],
+    "acc:267": [
+      "https://v8std.ru/std/640/#5"
+    ],
+    "acc:269": [
+      "https://v8std.ru/std/640/#std640"
+    ],
+    "acc:271": [
+      "https://v8std.ru/std/640/#std640"
+    ],
+    "acc:273": [
+      "https://v8std.ru/std/455/#18"
+    ],
+    "acc:274": [
+      "https://v8std.ru/std/455/#11"
+    ],
+    "acc:277": [
+      "https://v8std.ru/std/467/#22",
+      "https://v8std.ru/std/551/#3",
+      "https://v8std.ru/std/644/#21"
+    ],
+    "acc:278": [
+      "https://v8std.ru/std/467/#22",
+      "https://v8std.ru/std/551/#3",
+      "https://v8std.ru/std/644/#22"
+    ],
+    "acc:280": [
+      "https://v8std.ru/std/499/#2"
+    ],
+    "acc:282": [
+      "https://v8std.ru/std/456/#3"
+    ],
+    "acc:284": [
+      "https://v8std.ru/std/456/#3"
+    ],
+    "acc:285": [
+      "https://v8std.ru/std/456/#3"
+    ],
+    "acc:286": [
+      "https://v8std.ru/std/455/#14"
+    ],
+    "acc:287": [
+      "https://v8std.ru/std/640/#std640"
+    ],
+    "acc:288": [
+      "https://v8std.ru/std/453/#58"
+    ],
+    "acc:289": [
+      "https://v8std.ru/std/453/#58"
+    ],
+    "acc:293": [
+      "https://v8std.ru/std/640/#62",
+      "https://v8std.ru/std/693/#1"
+    ],
+    "acc:294": [
+      "https://v8std.ru/std/640/#62",
+      "https://v8std.ru/std/693/#2"
+    ],
+    "acc:295": [
+      "https://v8std.ru/std/640/#62",
+      "https://v8std.ru/std/693/#1"
+    ],
+    "acc:297": [
+      "https://v8std.ru/std/441/#4"
+    ],
+    "acc:299": [
+      "https://v8std.ru/std/467/#22"
+    ],
+    "acc:307": [
+      "https://v8std.ru/std/647/#4"
+    ],
+    "acc:316": [
+      "https://v8std.ru/std/658/#21"
+    ],
+    "acc:317": [
+      "https://v8std.ru/std/658/#21"
+    ],
+    "acc:321": [
+      "https://v8std.ru/std/467/#21"
+    ],
+    "acc:323": [
+      "https://v8std.ru/std/467/#21"
+    ],
+    "acc:324": [
+      "https://v8std.ru/std/467/#21"
+    ],
+    "acc:325": [
+      "https://v8std.ru/std/783/#11"
+    ],
+    "acc:326": [
+      "https://v8std.ru/std/783/#11"
+    ],
+    "acc:327": [
+      "https://v8std.ru/std/783/#11"
+    ],
+    "acc:328": [
+      "https://v8std.ru/std/783/#13"
+    ],
+    "acc:329": [
+      "https://v8std.ru/std/783/#13"
+    ],
+    "acc:330": [
+      "https://v8std.ru/std/783/#13"
+    ],
+    "acc:331": [
+      "https://v8std.ru/std/783/#13"
+    ],
+    "acc:332": [
+      "https://v8std.ru/std/783/#13"
+    ],
+    "acc:336": [
+      "https://v8std.ru/std/689/#std689",
+      "https://v8std.ru/std/737/#3"
+    ],
+    "acc:339": [
+      "https://v8std.ru/std/740/#33"
+    ],
+    "acc:340": [
+      "https://v8std.ru/std/740/#33"
+    ],
+    "acc:341": [
+      "https://v8std.ru/std/737/#1"
+    ],
+    "acc:345": [
+      "https://v8std.ru/std/740/#2"
+    ],
+    "acc:346": [
+      "https://v8std.ru/std/404/#2"
+    ],
+    "acc:347": [
+      "https://v8std.ru/std/474/#15"
+    ],
+    "acc:349": [
+      "https://v8std.ru/std/474/#15"
+    ],
+    "acc:350": [
+      "https://v8std.ru/std/474/#15"
+    ],
+    "acc:351": [
+      "https://v8std.ru/std/474/#21"
+    ],
+    "acc:352": [
+      "https://v8std.ru/std/474/#21"
+    ],
+    "acc:353": [
+      "https://v8std.ru/std/474/#21"
+    ],
+    "acc:354": [
+      "https://v8std.ru/std/474/#21"
+    ],
+    "acc:355": [
+      "https://v8std.ru/std/467/#21"
+    ],
+    "acc:363": [
+      "https://v8std.ru/std/469/#321"
+    ],
+    "acc:370": [
+      "https://v8std.ru/std/498/#21",
+      "https://v8std.ru/std/784/#1"
+    ],
+    "acc:371": [
+      "https://v8std.ru/std/498/#21",
+      "https://v8std.ru/std/784/#1"
+    ],
+    "acc:376": [
+      "https://v8std.ru/std/467/#std467"
+    ],
+    "acc:377": [
+      "https://v8std.ru/std/467/#std467"
+    ],
+    "acc:379": [
+      "https://v8std.ru/std/467/#std467"
+    ],
+    "acc:380": [
+      "https://v8std.ru/std/467/#std467"
+    ],
+    "acc:381": [
+      "https://v8std.ru/std/474/#23"
+    ],
+    "acc:388": [
+      "https://v8std.ru/std/453/#std453"
+    ],
+    "acc:389": [
+      "https://v8std.ru/std/453/#std453"
+    ],
+    "acc:393": [
+      "https://v8std.ru/std/737/#1"
+    ],
+    "acc:394": [
+      "https://v8std.ru/std/737/#1"
+    ],
+    "acc:395": [
+      "https://v8std.ru/std/737/#1"
+    ],
+    "acc:397": [
+      "https://v8std.ru/std/748/#2"
+    ],
+    "acc:398": [
+      "https://v8std.ru/std/748/#2"
+    ],
+    "acc:399": [
+      "https://v8std.ru/std/453/#52"
+    ],
+    "acc:400": [
+      "https://v8std.ru/std/453/#53"
+    ],
+    "acc:401": [
+      "https://v8std.ru/std/453/#521"
+    ],
+    "acc:402": [
+      "https://v8std.ru/std/453/#5"
+    ],
+    "acc:403": [
+      "https://v8std.ru/std/453/#57"
+    ],
+    "acc:404": [
+      "https://v8std.ru/std/453/#57"
+    ],
+    "acc:405": [
+      "https://v8std.ru/std/453/#521"
+    ],
+    "acc:406": [
+      "https://v8std.ru/std/453/#521"
+    ],
+    "acc:407": [
+      "https://v8std.ru/std/453/#521"
+    ],
+    "acc:408": [
+      "https://v8std.ru/std/453/#521"
+    ],
+    "acc:409": [
+      "https://v8std.ru/std/453/#53"
+    ],
+    "acc:410": [
+      "https://v8std.ru/std/453/#521"
+    ],
+    "acc:415": [
+      "https://v8std.ru/std/783/#13"
+    ],
+    "acc:416": [
+      "https://v8std.ru/std/453/#53"
+    ],
+    "acc:417": [
+      "https://v8std.ru/std/453/#53"
+    ],
+    "acc:425": [
+      "https://v8std.ru/std/455/#22"
+    ],
+    "acc:426": [
+      "https://v8std.ru/std/455/#22"
+    ],
+    "acc:427": [
+      "https://v8std.ru/std/455/#27"
+    ],
+    "acc:428": [
+      "https://v8std.ru/std/455/#27"
+    ],
+    "acc:429": [
+      "https://v8std.ru/std/455/#22"
+    ],
+    "acc:430": [
+      "https://v8std.ru/std/455/#27"
+    ],
+    "acc:433": [
+      "https://v8std.ru/std/456/#2"
+    ],
+    "acc:441": [
+      "https://v8std.ru/std/542/#14"
+    ],
+    "acc:457": [
+      "https://v8std.ru/std/737/#2"
+    ],
+    "acc:458": [
+      "https://v8std.ru/std/644/#31"
+    ],
+    "acc:459": [
+      "https://v8std.ru/std/453/#1"
+    ],
+    "acc:460": [
+      "https://v8std.ru/std/737/#2"
+    ],
+    "acc:461": [
+      "https://v8std.ru/std/737/#2"
+    ],
+    "acc:466": [
+      "https://v8std.ru/std/453/#51"
+    ],
+    "acc:469": [
+      "https://v8std.ru/std/644/#36"
+    ],
+    "acc:470": [
+      "https://v8std.ru/std/467/#std467"
+    ],
+    "acc:472": [
+      "https://v8std.ru/std/669/#61"
+    ],
+    "acc:473": [
+      "https://v8std.ru/std/644/#22"
+    ],
+    "acc:474": [
+      "https://v8std.ru/std/644/#22"
+    ],
+    "acc:475": [
+      "https://v8std.ru/std/644/#22"
+    ],
+    "acc:476": [
+      "https://v8std.ru/std/644/#22"
+    ],
+    "acc:478": [
+      "https://v8std.ru/std/783/#13"
+    ],
+    "acc:486": [
+      "https://v8std.ru/std/770/#41"
+    ],
+    "acc:487": [
+      "https://v8std.ru/std/770/#41"
+    ],
+    "acc:488": [
+      "https://v8std.ru/std/770/#41"
+    ],
+    "acc:489": [
+      "https://v8std.ru/std/770/#41"
+    ],
+    "acc:490": [
+      "https://v8std.ru/std/770/#41"
+    ],
+    "acc:494": [
+      "https://v8std.ru/std/655/#11"
+    ],
+    "acc:495": [
+      "https://v8std.ru/std/542/#11"
+    ],
+    "acc:5": [
+      "https://v8std.ru/std/474/#32"
+    ],
+    "acc:514": [
+      "https://v8std.ru/std/737/#41"
+    ],
+    "acc:515": [
+      "https://v8std.ru/std/737/#41"
+    ],
+    "acc:521": [
+      "https://v8std.ru/std/783/#13"
+    ],
+    "acc:524": [
+      "https://v8std.ru/std/467/#22"
+    ],
+    "acc:525": [
+      "https://v8std.ru/std/467/#22"
+    ],
+    "acc:526": [
+      "https://v8std.ru/std/467/#std467"
+    ],
+    "acc:527": [
+      "https://v8std.ru/std/467/#std467"
+    ],
+    "acc:531": [
+      "https://v8std.ru/std/467/#std467"
+    ],
+    "acc:534": [
+      "https://v8std.ru/std/774/#1"
+    ],
+    "acc:540": [
+      "https://v8std.ru/std/412/#12"
+    ],
+    "acc:547": [
+      "https://v8std.ru/std/439/#2",
+      "https://v8std.ru/std/469/#24"
+    ],
+    "acc:548": [
+      "https://v8std.ru/std/640/#std640"
+    ],
+    "acc:549": [
+      "https://v8std.ru/std/640/#7"
+    ],
+    "acc:552": [
+      "https://v8std.ru/std/669/#1"
+    ],
+    "acc:553": [
+      "https://v8std.ru/std/669/#1"
+    ],
+    "acc:554": [
+      "https://v8std.ru/std/669/#1"
+    ],
+    "acc:555": [
+      "https://v8std.ru/std/669/#32"
+    ],
+    "acc:556": [
+      "https://v8std.ru/std/669/#32"
+    ],
+    "acc:557": [
+      "https://v8std.ru/std/467/#22"
+    ],
+    "acc:558": [
+      "https://v8std.ru/std/467/#22"
+    ],
+    "acc:559": [
+      "https://v8std.ru/std/467/#22"
+    ],
+    "acc:561": [
+      "https://v8std.ru/std/467/#13",
+      "https://v8std.ru/std/467/#std467",
+      "https://v8std.ru/std/759/#1"
+    ],
+    "acc:562": [
+      "https://v8std.ru/std/467/#13",
+      "https://v8std.ru/std/467/#std467",
+      "https://v8std.ru/std/759/#1"
+    ],
+    "acc:563": [
+      "https://v8std.ru/std/467/#13",
+      "https://v8std.ru/std/467/#std467",
+      "https://v8std.ru/std/759/#1"
+    ],
+    "acc:564": [
+      "https://v8std.ru/std/467/#13",
+      "https://v8std.ru/std/467/#std467",
+      "https://v8std.ru/std/759/#1"
+    ],
+    "acc:565": [
+      "https://v8std.ru/std/467/#13",
+      "https://v8std.ru/std/467/#std467",
+      "https://v8std.ru/std/759/#1"
+    ],
+    "acc:566": [
+      "https://v8std.ru/std/467/#13",
+      "https://v8std.ru/std/467/#std467",
+      "https://v8std.ru/std/759/#1"
+    ],
+    "acc:567": [
+      "https://v8std.ru/std/467/#13",
+      "https://v8std.ru/std/467/#std467",
+      "https://v8std.ru/std/759/#1"
+    ],
+    "acc:568": [
+      "https://v8std.ru/std/467/#13",
+      "https://v8std.ru/std/467/#std467",
+      "https://v8std.ru/std/759/#1"
+    ],
+    "acc:58": [
+      "https://v8std.ru/std/474/#11"
+    ],
+    "acc:6": [
+      "https://v8std.ru/std/474/#4"
+    ],
+    "acc:65": [
+      "https://v8std.ru/std/404/#1"
+    ],
+    "acc:68": [
+      "https://v8std.ru/std/409/#std409"
+    ],
+    "acc:69": [
+      "https://v8std.ru/std/418/#std418"
+    ],
+    "acc:7": [
+      "https://v8std.ru/std/474/#4"
+    ],
+    "acc:70": [
+      "https://v8std.ru/std/435/#11"
+    ],
+    "acc:73": [
+      "https://v8std.ru/std/469/#31"
+    ],
+    "acc:75": [
+      "https://v8std.ru/std/464/#2",
+      "https://v8std.ru/std/465/#2",
+      "https://v8std.ru/std/752/#2",
+      "https://v8std.ru/std/773/#1"
+    ],
+    "acc:8": [
+      "https://v8std.ru/std/467/#21",
+      "https://v8std.ru/std/474/#4"
+    ],
+    "acc:80": [
+      "https://v8std.ru/std/469/#23"
+    ],
+    "acc:83": [
+      "https://v8std.ru/std/469/#321"
+    ],
+    "acc:84": [
+      "https://v8std.ru/std/469/#322"
+    ],
+    "acc:85": [
+      "https://v8std.ru/std/469/#323"
+    ],
+    "acc:86": [
+      "https://v8std.ru/std/474/#15"
+    ],
+    "acc:89": [
+      "https://v8std.ru/std/547/#1"
+    ],
+    "acc:90": [
+      "https://v8std.ru/std/469/#22"
+    ],
+    "acc:96": [
+      "https://v8std.ru/std/434/#std434"
+    ],
+    "bslls:AllFunctionPathMustHaveReturn": [],
+    "bslls:AssignAliasFieldsInQuery": [
+      "https://v8std.ru/std/437/#2",
+      "https://v8std.ru/std/437/#2_1",
+      "https://v8std.ru/std/437/#2_2"
+    ],
+    "bslls:AssignToReadOnlyProperty": [],
+    "bslls:BadExceptionCategory": [],
+    "bslls:BadWords": [],
+    "bslls:BeginTransactionBeforeTryCatch": [
+      "https://v8std.ru/std/783/#13"
+    ],
+    "bslls:CachedPublic": [
+      "https://v8std.ru/std/644/#36"
+    ],
+    "bslls:CanonicalSpellingKeywords": [
+      "https://v8std.ru/std/441/#1"
+    ],
+    "bslls:CodeAfterAsyncCall": [],
+    "bslls:CodeBlockBeforeSub": [
+      "https://v8std.ru/std/455/#11"
+    ],
+    "bslls:CodeOutOfRegion": [
+      "https://v8std.ru/std/455/#13"
+    ],
+    "bslls:CognitiveComplexity": [],
+    "bslls:CommandModuleExportMethods": [
+      "https://v8std.ru/std/544/#std544"
+    ],
+    "bslls:CommentedCode": [
+      "https://v8std.ru/std/456/#3"
+    ],
+    "bslls:CommitTransactionOutsideTryCatch": [
+      "https://v8std.ru/std/783/#13"
+    ],
+    "bslls:CommonModuleAssign": [],
+    "bslls:CommonModuleInvalidType": [
+      "https://v8std.ru/std/469/#12"
+    ],
+    "bslls:CommonModuleMissingAPI": [
+      "https://v8std.ru/std/455/#14"
+    ],
+    "bslls:CommonModuleNameCached": [
+      "https://v8std.ru/std/469/#323"
+    ],
+    "bslls:CommonModuleNameClient": [
+      "https://v8std.ru/std/469/#23"
+    ],
+    "bslls:CommonModuleNameClientServer": [
+      "https://v8std.ru/std/469/#24"
+    ],
+    "bslls:CommonModuleNameFullAccess": [
+      "https://v8std.ru/std/469/#322"
+    ],
+    "bslls:CommonModuleNameGlobal": [
+      "https://v8std.ru/std/469/#321"
+    ],
+    "bslls:CommonModuleNameGlobalClient": [
+      "https://v8std.ru/std/469/#321"
+    ],
+    "bslls:CommonModuleNameServerCall": [
+      "https://v8std.ru/std/469/#22"
+    ],
+    "bslls:CommonModuleNameWords": [
+      "https://v8std.ru/std/469/#31"
+    ],
+    "bslls:CommonModuleVariables": [],
+    "bslls:CompareWithBoolean": [
+      "https://v8std.ru/std/441/#4"
+    ],
+    "bslls:CompilationDirectiveLost": [],
+    "bslls:CompilationDirectiveNeedLess": [
+      "https://v8std.ru/std/439/#1"
+    ],
+    "bslls:CompilationDirectiveNotAllowed": null,
+    "bslls:ConsecutiveEmptyLines": [],
+    "bslls:CrazyMultilineString": [],
+    "bslls:CreateQueryInCycle": [],
+    "bslls:CurrentRowAccess": null,
+    "bslls:CyclomaticComplexity": [],
+    "bslls:DataExchangeLoading": [
+      "https://v8std.ru/std/464/#2",
+      "https://v8std.ru/std/465/#2",
+      "https://v8std.ru/std/752/#2",
+      "https://v8std.ru/std/773/#1"
+    ],
+    "bslls:DeletingCollectionItem": [],
+    "bslls:DenyIncompleteValues": [],
+    "bslls:DeprecatedAttributes8312": [],
+    "bslls:DeprecatedCurrentDate": [
+      "https://v8std.ru/std/643/#21",
+      "https://v8std.ru/std/643/#31"
+    ],
+    "bslls:DeprecatedFind": [],
+    "bslls:DeprecatedMessage": [
+      "https://v8std.ru/std/418/#std418"
+    ],
+    "bslls:DeprecatedMethodCall": [
+      "https://v8std.ru/std/453/#58"
+    ],
+    "bslls:DeprecatedTypeManagedForm": [],
+    "bslls:DisableSafeMode": [
+      "https://v8std.ru/std/669/#32"
+    ],
+    "bslls:DoubleNegatives": [],
+    "bslls:DuplicateRegion": [],
+    "bslls:DuplicateStringLiteral": [],
+    "bslls:DuplicatedInsertionIntoCollection": [],
+    "bslls:EmptyCodeBlock": [],
+    "bslls:EmptyRegion": [
+      "https://v8std.ru/std/455/#18"
+    ],
+    "bslls:EmptyStatement": [],
+    "bslls:EventHandlerInvalidSignature": [],
+    "bslls:EventHandlerOutsideEventRegion": [
+      "https://v8std.ru/std/455/#15",
+      "https://v8std.ru/std/455/#16"
+    ],
+    "bslls:ExcessiveAutoTestCheck": [
+      "https://v8std.ru/std/456/#3"
+    ],
+    "bslls:ExecuteExternalCode": [
+      "https://v8std.ru/std/770/#3"
+    ],
+    "bslls:ExecuteExternalCodeInCommonModule": [
+      "https://v8std.ru/std/770/#44"
+    ],
+    "bslls:ExportVariables": [
+      "https://v8std.ru/std/639/#21"
+    ],
+    "bslls:ExternalAppStarting": [
+      "https://v8std.ru/std/774/#1"
+    ],
+    "bslls:ExtraCommas": [
+      "https://v8std.ru/std/640/#7"
+    ],
+    "bslls:FieldsFromJoinsWithoutIsNull": [],
+    "bslls:FileSystemAccess": [
+      "https://v8std.ru/std/542/#6"
+    ],
+    "bslls:ForbiddenMetadataName": [
+      "https://v8std.ru/std/474/#25"
+    ],
+    "bslls:FormDataToValue": [
+      "https://v8std.ru/std/409/#1"
+    ],
+    "bslls:FullOuterJoinQuery": [
+      "https://v8std.ru/std/435/#11"
+    ],
+    "bslls:FunctionNameStartsWithGet": [
+      "https://v8std.ru/std/647/#61"
+    ],
+    "bslls:FunctionOutParameter": [],
+    "bslls:FunctionReturnsSamePrimitive": [],
+    "bslls:FunctionShouldHaveReturn": [],
+    "bslls:GetFormMethod": [
+      "https://v8std.ru/std/404/#1"
+    ],
+    "bslls:GlobalContextMethodCollision8312": [],
+    "bslls:IdenticalExpressions": [],
+    "bslls:IfConditionComplexity": [],
+    "bslls:IfElseDuplicatedCodeBlock": [],
+    "bslls:IfElseDuplicatedCondition": [],
+    "bslls:IfElseIfEndsWithElse": [],
+    "bslls:IncorrectLineBreak": [
+      "https://v8std.ru/std/444/#6"
+    ],
+    "bslls:IncorrectUseLikeInQuery": [
+      "https://v8std.ru/std/726/#1"
+    ],
+    "bslls:IncorrectUseOfStrTemplate": [],
+    "bslls:InsertionWithoutChangeAndValidate": null,
+    "bslls:InternetAccess": [],
+    "bslls:InvalidCharacterInFile": [
+      "https://v8std.ru/std/456/#12"
+    ],
+    "bslls:IsInRoleMethod": [
+      "https://v8std.ru/std/737/#3"
+    ],
+    "bslls:JoinWithSubQuery": [
+      "https://v8std.ru/std/655/#11"
+    ],
+    "bslls:JoinWithVirtualTable": [
+      "https://v8std.ru/std/655/#2"
+    ],
+    "bslls:LatinAndCyrillicSymbolInWord": [],
+    "bslls:LineLength": [
+      "https://v8std.ru/std/456/#6"
+    ],
+    "bslls:LogicalOrInJoinQuerySection": [
+      "https://v8std.ru/std/658/#21"
+    ],
+    "bslls:LogicalOrInTheWhereSectionOfQuery": [
+      "https://v8std.ru/std/658/#21"
+    ],
+    "bslls:MagicDate": [],
+    "bslls:MagicNumber": [],
+    "bslls:MemberAccessUnavailable": null,
+    "bslls:MetadataObjectNameLength": [
+      "https://v8std.ru/std/474/#23"
+    ],
+    "bslls:MethodSize": [],
+    "bslls:MissedRequiredParameter": [
+      "https://v8std.ru/std/640/#7"
+    ],
+    "bslls:MissingCodeTryCatchEx": [
+      "https://v8std.ru/std/499/#32"
+    ],
+    "bslls:MissingCommonModuleMethod": [],
+    "bslls:MissingEventSubscriptionHandler": [],
+    "bslls:MissingParameterDescription": [
+      "https://v8std.ru/std/453/#52"
+    ],
+    "bslls:MissingReturnedValueDescription": [
+      "https://v8std.ru/std/453/#53"
+    ],
+    "bslls:MissingSpace": [],
+    "bslls:MissingTempStorageDeletion": [
+      "https://v8std.ru/std/487/#83",
+      "https://v8std.ru/std/642/#31"
+    ],
+    "bslls:MissingTemporaryFileDeletion": [
+      "https://v8std.ru/std/542/#14"
+    ],
+    "bslls:MissingVariablesDescription": [
+      "https://v8std.ru/std/455/#22"
+    ],
+    "bslls:MultilineStringInQuery": [],
+    "bslls:MultilingualStringHasAllDeclaredLanguages": [],
+    "bslls:MultilingualStringUsingWithTemplate": [],
+    "bslls:NestedConstructorsInStructureDeclaration": [],
+    "bslls:NestedFunctionInParameters": [
+      "https://v8std.ru/std/640/#61"
+    ],
+    "bslls:NestedStatements": [],
+    "bslls:NestedTernaryOperator": [],
+    "bslls:NonExportMethodsInApiRegion": [
+      "https://v8std.ru/std/455/#14"
+    ],
+    "bslls:NonStandardRegion": [
+      "https://v8std.ru/std/455/#14",
+      "https://v8std.ru/std/455/#15",
+      "https://v8std.ru/std/455/#16",
+      "https://v8std.ru/std/455/#17"
+    ],
+    "bslls:NumberOfOptionalParams": [
+      "https://v8std.ru/std/640/#5"
+    ],
+    "bslls:NumberOfParams": [
+      "https://v8std.ru/std/640/#5"
+    ],
+    "bslls:NumberOfValuesInStructureConstructor": [
+      "https://v8std.ru/std/693/#1"
+    ],
+    "bslls:OSUsersMethod": [],
+    "bslls:OneStatementPerLine": [
+      "https://v8std.ru/std/456/#4"
+    ],
+    "bslls:OrderOfParams": [
+      "https://v8std.ru/std/640/#3"
+    ],
+    "bslls:OrdinaryAppSupport": [
+      "https://v8std.ru/std/467/#14"
+    ],
+    "bslls:PairingBrokenTransaction": [
+      "https://v8std.ru/std/783/#12"
+    ],
+    "bslls:ParseError": [
+      "https://v8std.ru/std/439/#3"
+    ],
+    "bslls:PrivilegedModuleMethodCall": [],
+    "bslls:ProcedureReturnsValue": [],
+    "bslls:ProtectedModule": [],
+    "bslls:PublicMethodsDescription": [
+      "https://v8std.ru/std/453/#2"
+    ],
+    "bslls:QueryNestedFieldsByDot": [
+      "https://v8std.ru/std/654/#12"
+    ],
+    "bslls:QueryParseError": [
+      "https://v8std.ru/std/437/#62"
+    ],
+    "bslls:QueryToMissingMetadata": [],
+    "bslls:RedundantAccessToObject": [],
+    "bslls:RefOveruse": [
+      "https://v8std.ru/std/654/#11"
+    ],
+    "bslls:ReservedParameterNames": [],
+    "bslls:RewriteMethodParameter": [],
+    "bslls:SameMetadataObjectAndChildNames": [
+      "https://v8std.ru/std/474/#24"
+    ],
+    "bslls:ScheduledJobHandler": [],
+    "bslls:SelectTopWithoutOrderBy": [
+      "https://v8std.ru/std/412/#11"
+    ],
+    "bslls:SelfAssign": [],
+    "bslls:SelfInsertion": [],
+    "bslls:SemicolonPresence": [],
+    "bslls:ServerCallsInFormEvents": [],
+    "bslls:ServerSideExportFormMethod": [],
+    "bslls:SetPermissionsForNewObjects": [
+      "https://v8std.ru/std/532/#2"
+    ],
+    "bslls:SetPrivilegedMode": [
+      "https://v8std.ru/std/485/#3",
+      "https://v8std.ru/std/678/#13"
+    ],
+    "bslls:SeveralCompilerDirectives": [],
+    "bslls:SpaceAtStartComment": [
+      "https://v8std.ru/std/456/#73"
+    ],
+    "bslls:StyleElementConstructors": [
+      "https://v8std.ru/std/667/#1"
+    ],
+    "bslls:SuspiciousChangeAndValidate": null,
+    "bslls:TempFilesDir": [
+      "https://v8std.ru/std/542/#11"
+    ],
+    "bslls:TernaryOperatorUsage": [],
+    "bslls:ThisObjectAssign": [],
+    "bslls:TimeoutsInExternalResources": [
+      "https://v8std.ru/std/748/#1"
+    ],
+    "bslls:TooManyReturns": [],
+    "bslls:TransferringParametersBetweenClientAndServer": [],
+    "bslls:TryNumber": [
+      "https://v8std.ru/std/499/#1"
+    ],
+    "bslls:Typo": [],
+    "bslls:UnaryPlusInConcatenation": [],
+    "bslls:UnavailableMemberCall": [],
+    "bslls:UnionAll": [
+      "https://v8std.ru/std/434/#std434"
+    ],
+    "bslls:UnknownMember": [],
+    "bslls:UnknownPreprocessorSymbol": [],
+    "bslls:UnreachableCode": [],
+    "bslls:UnsafeFindByCode": [],
+    "bslls:UnsafeSafeModeMethodCall": [],
+    "bslls:UnusedLocalMethod": [
+      "https://v8std.ru/std/456/#2"
+    ],
+    "bslls:UnusedLocalVariable": [],
+    "bslls:UnusedParameters": [],
+    "bslls:UsageWriteLogEvent": [
+      "https://v8std.ru/std/498/#22",
+      "https://v8std.ru/std/498/#23",
+      "https://v8std.ru/std/499/#22",
+      "https://v8std.ru/std/784/"
+    ],
+    "bslls:UseLessForEach": [],
+    "bslls:UseSystemInformation": [],
+    "bslls:UselessTernaryOperator": [],
+    "bslls:UsingCancelParameter": [
+      "https://v8std.ru/std/686/#1"
+    ],
+    "bslls:UsingExternalCodeTools": [
+      "https://v8std.ru/std/669/#1"
+    ],
+    "bslls:UsingFindElementByString": [],
+    "bslls:UsingGoto": [
+      "https://v8std.ru/std/547/#1"
+    ],
+    "bslls:UsingHardcodeNetworkAddress": [],
+    "bslls:UsingHardcodePath": [],
+    "bslls:UsingHardcodeSecretInformation": [
+      "https://v8std.ru/std/740/#32"
+    ],
+    "bslls:UsingLikeInQuery": [],
+    "bslls:UsingModalWindows": [
+      "https://v8std.ru/std/703/#1"
+    ],
+    "bslls:UsingObjectNotAvailableUnix": [],
+    "bslls:UsingServiceTag": [],
+    "bslls:UsingSynchronousCalls": [
+      "https://v8std.ru/std/703/#5"
+    ],
+    "bslls:UsingThisForm": [],
+    "bslls:VirtualTableCallWithoutParameters": [
+      "https://v8std.ru/std/657/#1"
+    ],
+    "bslls:WrongDataPathForFormElements": [
+      "https://v8std.ru/std/467/#13"
+    ],
+    "bslls:WrongHttpServiceHandler": [],
+    "bslls:WrongUseFunctionProceedWithCall": [],
+    "bslls:WrongUseOfRollbackTransactionMethod": [
+      "https://v8std.ru/std/783/#13"
+    ],
+    "bslls:WrongWebServiceHandler": [],
+    "bslls:YoLetterUsage": [
+      "https://v8std.ru/std/456/#11"
+    ],
+    "v8cs:begin-transaction": [
+      "https://v8std.ru/std/783/#13"
+    ],
+    "v8cs:bsl-canonical-pragma": [
+      "https://v8std.ru/std/441/#1"
+    ],
+    "v8cs:commit-transaction": [
+      "https://v8std.ru/std/783/#13"
+    ],
+    "v8cs:common-module-name-cached": [
+      "https://v8std.ru/std/469/#323"
+    ],
+    "v8cs:common-module-name-client": [
+      "https://v8std.ru/std/469/#23"
+    ],
+    "v8cs:common-module-name-client-cached": [
+      "https://v8std.ru/std/469/#323"
+    ],
+    "v8cs:common-module-name-client-server": [
+      "https://v8std.ru/std/469/#24"
+    ],
+    "v8cs:common-module-name-full-access": [
+      "https://v8std.ru/std/469/#322"
+    ],
+    "v8cs:common-module-name-global": [
+      "https://v8std.ru/std/469/#321"
+    ],
+    "v8cs:common-module-name-global-client": [
+      "https://v8std.ru/std/469/#321"
+    ],
+    "v8cs:common-module-name-server-call": [
+      "https://v8std.ru/std/469/#22"
+    ],
+    "v8cs:common-module-name-server-call-cached": [
+      "https://v8std.ru/std/469/#323"
+    ],
+    "v8cs:data-exchange-load": [
+      "https://v8std.ru/std/464/#2",
+      "https://v8std.ru/std/465/#2",
+      "https://v8std.ru/std/752/#2",
+      "https://v8std.ru/std/773/#1"
+    ],
+    "v8cs:deprecated-procedure-outside-deprecated-region": [
+      "https://v8std.ru/std/644/#31"
+    ],
+    "v8cs:doc-comment-export-procedure-description-section": [
+      "https://v8std.ru/std/453/#2"
+    ],
+    "v8cs:dont-use-modality-mode": [
+      "https://v8std.ru/std/703/#1"
+    ],
+    "v8cs:empty-except-statement": [
+      "https://v8std.ru/std/499/#32"
+    ],
+    "v8cs:event-handler-boolean-param": [
+      "https://v8std.ru/std/686/#1"
+    ],
+    "v8cs:export-method-in-command-form-module": [
+      "https://v8std.ru/std/544/#std544",
+      "https://v8std.ru/std/630/#11"
+    ],
+    "v8cs:export-procedure-missing-comment": [
+      "https://v8std.ru/std/453/#2"
+    ],
+    "v8cs:form-commands-single-action-handler": [
+      "https://v8std.ru/std/455/#243"
+    ],
+    "v8cs:form-item-visible-settings-by-roles": [
+      "https://v8std.ru/std/737/#1"
+    ],
+    "v8cs:form-items-single-event-handler": [
+      "https://v8std.ru/std/455/#243"
+    ],
+    "v8cs:form-module-missing-pragma": [
+      "https://v8std.ru/std/439/#1",
+      "https://v8std.ru/std/467/#11"
+    ],
+    "v8cs:form-module-pragma": [
+      "https://v8std.ru/std/439/#1"
+    ],
+    "v8cs:invocation-form-event-handler": [
+      "https://v8std.ru/std/455/#243"
+    ],
+    "v8cs:lock-out-of-try": [
+      "https://v8std.ru/std/783/#13"
+    ],
+    "v8cs:md-standard-attribute-synonym-empty": [
+      "https://v8std.ru/std/474/#15"
+    ],
+    "v8cs:mdo-name-length": [
+      "https://v8std.ru/std/474/#23"
+    ],
+    "v8cs:mdo-ru-name-unallowed-letter": [
+      "https://v8std.ru/std/474/#4"
+    ],
+    "v8cs:method-optional-parameter-before-required": [
+      "https://v8std.ru/std/640/#4"
+    ],
+    "v8cs:method-too-many-params": [
+      "https://v8std.ru/std/640/#5"
+    ],
+    "v8cs:missing-temporary-file-deletion": [
+      "https://v8std.ru/std/542/#14"
+    ],
+    "v8cs:module-region-empty": [
+      "https://v8std.ru/std/455/#18"
+    ],
+    "v8cs:module-structure-event-regions": [
+      "https://v8std.ru/std/455/#15"
+    ],
+    "v8cs:module-structure-form-event-regions": [
+      "https://v8std.ru/std/455/#16"
+    ],
+    "v8cs:module-structure-init-code-in-region": [
+      "https://v8std.ru/std/455/#11"
+    ],
+    "v8cs:module-structure-method-in-regions": [
+      "https://v8std.ru/std/455/#11"
+    ],
+    "v8cs:module-structure-top-region": [
+      "https://v8std.ru/std/455/#11"
+    ],
+    "v8cs:module-structure-var-in-region": [
+      "https://v8std.ru/std/455/#11"
+    ],
+    "v8cs:new-color": [
+      "https://v8std.ru/std/667/#1"
+    ],
+    "v8cs:new-font": [
+      "https://v8std.ru/std/667/#1"
+    ],
+    "v8cs:not-support-goto-operator-webclient": [
+      "https://v8std.ru/std/547/#2"
+    ],
+    "v8cs:object-module-export-variable": [
+      "https://v8std.ru/std/639/#21"
+    ],
+    "v8cs:public-method-caching": [
+      "https://v8std.ru/std/644/#36"
+    ],
+    "v8cs:ql-constants-in-binary-operation": [
+      "https://v8std.ru/std/726/#1"
+    ],
+    "v8cs:ql-join-to-sub-query": [
+      "https://v8std.ru/std/655/#11"
+    ],
+    "v8cs:ql-virtual-table-filters": [
+      "https://v8std.ru/std/657/#1"
+    ],
+    "v8cs:restriction-execute-external-code": [
+      "https://v8std.ru/std/669/#7"
+    ],
+    "v8cs:restriction-execute-external-component-code": [
+      "https://v8std.ru/std/669/#64"
+    ],
+    "v8cs:rollback-transaction": [
+      "https://v8std.ru/std/783/#13"
+    ],
+    "v8cs:secure-password-storage": [
+      "https://v8std.ru/std/740/#33"
+    ],
+    "v8cs:server-execution-safe-mode": [
+      "https://v8std.ru/std/770/#41"
+    ],
+    "v8cs:structure-constructor-too-many-keys": [
+      "https://v8std.ru/std/640/#62",
+      "https://v8std.ru/std/693/#1"
+    ],
+    "v8cs:structure-key-modification": [
+      "https://v8std.ru/std/693/#41"
+    ],
+    "v8cs:unsafe-password-ib-storage": [
+      "https://v8std.ru/std/740/#2"
+    ],
+    "v8cs:use-goto-operator": [
+      "https://v8std.ru/std/547/#1"
+    ],
+    "v8cs:use-non-recommended-method": [
+      "https://v8std.ru/std/404/#1",
+      "https://v8std.ru/std/418/#std418",
+      "https://v8std.ru/std/643/#21"
+    ],
+    "v8cs:using-form-data-to-value": [
+      "https://v8std.ru/std/409/#1"
+    ],
+    "v8cs:using-isinrole": [
+      "https://v8std.ru/std/737/#3"
+    ]
+  },
+  "schema": 1,
+  "source": "v8std_explain_diagnostics"
+}

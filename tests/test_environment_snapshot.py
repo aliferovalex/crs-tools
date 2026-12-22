@@ -338,17 +338,25 @@ class EnvironmentTests(unittest.TestCase):
         key = self.main[0]
         current = dict(key, baseline_id='a'*32, working_directory=str(self.work/'editable'))
         sources = {'primary': self.main, 'extra': self.extra}
+        intermediate = {}
 
         def backend(request, settings):
             if request['action'] == 'workspace.init':
                 return dict(current)
             row = sources[request['profile']]
-            if 'target' in request['params']:
-                return row, {}
-            return self.heads(row)[request['profile']]
+            params = request['params']
+            if 'target' in params:
+                target = params['target']
+                return (intermediate[target['number']] if target.get('historical') else row), {}
+            head = self.heads(row)[request['profile']]
+            if not params['include_revisions']:
+                head.pop('revisions')
+            elif request['profile'] == 'extra':
+                head['revisions'][:0] = [self.revision(step) for step in intermediate.values()]
+            return head
 
-        def run():
-            return cli.run_configured(dict(action='workspace.init', profile='primary', params={}), settings)
+        def run(**options):
+            return cli.run_configured(dict(action='workspace.init', profile='primary', params=options), settings)
 
         with patch.dict(os.environ, TEST_ENV_SECRET=''), patch.object(cli, 'python_repository_backend', backend), \
                 patch('crs_tools.workspace.repository_baseline.header', return_value=current), \
@@ -412,9 +420,21 @@ class EnvironmentTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b'// 3\r\n')
             self.assertEqual(self.git.execute('diff', '--name-only', first['commit'], retry['commit'],
                                               '--', 'src/cf').stdout, b'')
+            intermediate[4] = self.make('extra', 4, 'Расширение')
+            sources['extra'] = self.make('extra', 5, 'Расширение')
+            indexer.reset_mock()
+            sequence = run()['sync']
+            self.assertEqual([step['number'] for step in sequence['commits']], [4, 5])
+            indexer.assert_called_once()
+            self.assertEqual(target.read_bytes(), b'// 5\r\n')
+            intermediate.clear()
+            sources['extra'] = self.make('extra', 7, 'Расширение')
+            merged = run(commit_mode='combined')['sync']
+            self.assertEqual([step['kind'] for step in merged['commits']], ['snapshot'])
+            self.assertEqual(target.read_bytes(), b'// 7\r\n')
             sources['primary'] = self.make('primary', 10)
             self.assertEqual(run()['sync']['status'], 'failed')
-            self.assertEqual(self.git.head(), retry['commit'])
+            self.assertEqual(self.git.head(), merged['commit'])
 
     def test_managed_commands_share_plan_and_retry_after_index_failure(self):
         config = self.registry(self.main, self.extra)
@@ -608,9 +628,137 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(self.preview(self.main)['components'][1]['reason'], 'unregistered_component')
 
     @staticmethod
-    def heads(*sources):
-        return {r['profile']: {key: r[key] for key in ('number', 'repository_id', 'repository_version')}
-                for r, _, _ in sources}
+    def revision(source, minute=0, comment='Изменение\n\nОписание'):
+        meta = source[0]
+        return dict(number=meta['number'], repository_version=meta['repository_version'],
+                    date=f'2026-03-23T09:{minute:02d}:00+04:00', user_id=meta['root_id'],
+                    author='Автор теста', comment=comment,
+                    labels=[dict(name='Проверено', number=meta['number'], comment='Метка')])
+
+    def test_revision_default_preserves_each_diff_and_combined_tip(self):
+        start = self.publish(self.main, self.extra, expected=None)
+        a = self.make('primary', 10)
+        b = self.make('primary', 11)
+        c = self.make('extra', 3, 'Расширение')
+        d = self.make('extra', 4, 'Расширение')
+        config = self.registry(b, d)
+        heads = self.heads(b, d)
+        heads['primary']['revisions'] = [self.revision(a, 1), self.revision(b, 4)]
+        heads['extra']['revisions'] = [self.revision(c, 2), self.revision(d, 3)]
+        by_id = {s[0]['repository_version']: s for s in (a, b, c, d)}
+        exports = []
+
+        def export(row, directory):
+            exports.append((row['number'], row.get('historical', False)))
+            return by_id[row['repository_version']], {}
+
+        def run(**options):
+            return agent_sync.synchronize(config, dict(dry_run=False, **options),
+                                          lambda profile, prior: heads[profile], export, cli.CLIError)
+
+        before = snapshot.read_snapshot(self.git, start, 'test')
+        result = run()
+        self.assertEqual(result['commit_mode'], 'per_revision')
+        self.assertEqual(exports, [(10, True), (3, True), (11, False), (4, False)])
+        self.assertEqual(len(result['commits']), 4)
+        parent = start
+        module = 'CommonModules/Имя модуля/Ext/Module.bsl'
+        for step, source in zip(result['commits'], (a, c, d, b)):
+            commit = step['commit']
+            meta, folder, _ = source
+            path = meta['path']
+            current = snapshot.read_snapshot(self.git, commit, 'test')
+            self.assertEqual([k for k in current if current[k] != before[k]], [path])
+            self.assertEqual(current[path]['repository_version'], meta['repository_version'])
+            self.assertEqual(self.git.execute('show', commit + ':' + path + '/' + module).stdout,
+                             (folder/module).read_bytes())
+            diff = self.git.execute('diff', '--name-only', '-z', parent, commit).stdout.decode().split('\0')
+            self.assertEqual(set(diff), {snapshot.MANIFEST, path + '/' + module, ''})
+            info = self.git.execute('show', '-s', '--format=%P%x00%an%x00%aI%x00%B', commit).stdout.decode()
+            actual, author, date, message = info.split('\0')
+            self.assertEqual(actual, parent)
+            self.assertEqual(author, 'Автор теста')
+            self.assertEqual(date, next(item['date'] for item in heads[meta['profile']]['revisions']
+                                        if item['number'] == step['number']))
+            comment, details = message.split('\n\nCRS-Revision: ')
+            self.assertEqual(comment, 'Изменение\n\nОписание')
+            self.assertEqual(json.loads(details)['labels'], self.revision(source)['labels'])
+            self.assertEqual(json.loads(details)['repository_id'], meta['repository_id'])
+            parent, before = commit, current
+        self.assertEqual(parent, self.git.head())
+        self.assertEqual(run()['commits'], [])
+        self.assertEqual(len(exports), 4)
+        self.git.execute('update-ref', self.git.source_ref, start, parent)
+        exports.clear()
+        combined = run(commit_mode='combined')
+        self.assertEqual(len(combined['commits']), 1)
+        self.assertEqual(exports, [(11, False), (4, False)])
+        self.assertEqual(self.git.execute('rev-parse', parent+'^{tree}').stdout,
+                         self.git.execute('rev-parse', combined['commit']+'^{tree}').stdout)
+
+    def test_revision_interruption_gap_and_resume(self):
+        start = self.publish(self.main, expected=None)
+        a, b = self.make('primary', 10), self.make('primary', 11)
+        config = self.registry(b)
+        head = self.heads(b)['primary']
+        export = Mock(side_effect=[(a, {}), cli.CLIError('export', 'interrupted'), (b, {})])
+
+        def run(**options):
+            return agent_sync.synchronize(config, dict(dry_run=False, **options),
+                                          lambda profile, prior: head, export, cli.CLIError)
+        with self.assertRaisesRegex(cli.CLIError, 'Missing revision history'):
+            run()
+        export.assert_not_called()
+        head['revisions'].insert(0, self.revision(a))
+        with self.assertRaisesRegex(cli.CLIError, 'interrupted'):
+            run()
+        self.assertEqual(self.git.head(), start)
+        self.assertEqual(len(self.checkpoints()), 1)
+        result = run()
+        self.assertEqual(result['resumed_components'], ['src/cf#10'])
+        self.assertEqual(export.call_count, 3)
+        self.assertEqual(self.checkpoints(), {})
+        self.assertEqual(len(result['commits']), 2)
+
+    def test_revision_partial_export_cannot_drop_retained_files(self):
+        start = self.publish(self.make('primary', 8, coverage='partial'), expected=None)
+        missing = self.make('primary', 10, coverage='partial', keep=False)
+        final = self.make('primary', 11, coverage='partial')
+        head = self.heads(final)['primary']
+        first = self.make('primary', 9, coverage='partial')
+        head['revisions'] = list(map(self.revision, (first, missing, final)))
+        with self.assertRaisesRegex(ValueError, 'intermediate partial XML removal at revision 10'):
+            agent_sync.synchronize(self.registry(final), dict(dry_run=False), lambda name, prior: head,
+                                   Mock(side_effect=[(source, {}) for source in (first, missing, final)]),
+                                   cli.CLIError)
+        self.assertEqual(self.git.head(), start)
+
+    def test_revision_environment_mode_and_request_override(self):
+        self.publish(self.main, expected=None)
+        source = self.make('primary', 10)
+        original = self.registry(source)
+        doc = original['document']
+        doc['environments']['test']['commit_mode'] = 'combined'
+        config = agent_environment.settings(doc, original['config_path'], 'test')
+        self.assertEqual(config['commit_mode'], 'combined')
+        heads = self.heads(source)
+        result = agent_sync.synchronize(config, dict(dry_run=False, commit_mode='per_revision'),
+            lambda name, prior: heads[name], lambda row, directory: (source, {}), cli.CLIError)
+        self.assertEqual(result['commits'][0]['kind'], 'revision')
+        for action in ('workspace.init', 'workspace.sync'):
+            for mode in ('per_revision', 'combined', 'auto'):
+                request = dict(schema=1, action=action, profile='test', params=dict(commit_mode=mode))
+                if mode == 'auto':
+                    with self.assertRaises(cli.CLIError):
+                        cli.validate(request)
+                else:
+                    self.assertEqual(cli.validate(request)['params']['commit_mode'], mode)
+
+    @classmethod
+    def heads(cls, *sources):
+        return {r['profile']: dict(number=r['number'], repository_id=r['repository_id'],
+                    repository_version=r['repository_version'], revisions=[cls.revision((r, folder, files))])
+                for r, folder, files in sources}
 
     def checkpoints(self):
         refs = self.git.execute('for-each-ref', '--format=%(refname) %(objectname)', 'refs/crs-sync/').stdout

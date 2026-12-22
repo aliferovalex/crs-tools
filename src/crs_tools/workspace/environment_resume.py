@@ -19,7 +19,7 @@ def _key(value):
 
 
 class Exports:
-    """One replaceable checkpoint per component. Never advance storage/* here."""
+    """One checkpoint per current component and per intermediate version. Never advance storage/* here."""
 
     def __init__(self, git, config, expected):
         self.git = git
@@ -53,6 +53,12 @@ class Exports:
         pin = self.config.get('required_baseline') if row['kind'] == 'cf' else None
         return not pin or meta['root_id'] == pin['root_id']
 
+    def _ref(self, row):
+        key = row['path']
+        if row.get('historical'):
+            key += ':' + row['repository_version']
+        return self.prefix + _key(key)
+
     def save(self, row, source, proof, old, stage):
         meta, _, files = source
         if not self._matches(row, meta):
@@ -63,13 +69,13 @@ class Exports:
         saved = dict(self._context(row), component=meta, verification=_verification(proof), tree=tree)
         blob = snapshot._oid(self.git, 'hash-object', '-w', '--stdin', input=snapshot._encoded(saved))
         oid = snapshot._tree(self.git, {'metadata': ('100644', 'blob', blob), 'xml': ('040000', 'tree', tree)})
-        ref = self.prefix + _key(row['path'])
+        ref = self._ref(row)
         self.git.execute('update-ref', '--no-deref', ref, oid, self.refs.get(ref, '0' * 40))
         self.refs[ref] = oid
         return meta, snapshot.StagedTree(tree), files
 
     def restore(self, row):
-        oid = self.refs.get(self.prefix + _key(row['path']))
+        oid = self.refs.get(self._ref(row))
         if not oid:
             return None
         try:

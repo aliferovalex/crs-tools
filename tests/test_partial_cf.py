@@ -22,11 +22,11 @@ class PartialFragmentTests(unittest.TestCase):
         self.route = {self.stream:[('--module', 'Module.bsl', b'new')]}
         self.owners = {owner}
         self.data = dict(root_id=root, objects={}, entries={})
-        self.state = dict(objects={}, entries={})
+        self.state = dict(objects={}, entries={}, platform='8.5.1.1529')
         image = {'version':b'version', 'root':('{2,'+root+'}').encode()}
         for oid in (root, parent, owner, linked, unrelated):
             streams = {self.stream:str(uuid.uuid4())} if oid==owner else {}
-            self.state['objects'][oid] = dict(local=str(uuid.uuid4()), externals=streams)
+            self.state['objects'][oid] = dict(local=str(uuid.uuid4()), externals=streams, class_id=str(uuid.uuid4()))
             entries = [oid,*streams]
             self.data['objects'][oid] = dict(definition={'path':oid+'.xml'},entries=entries,
                                               parent_id=parent if oid==owner else root)

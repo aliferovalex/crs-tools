@@ -117,7 +117,7 @@ def rejected_property(key,row):
     if match and match[1]==key and row.get('part_count')==1 and not row.get('outputs'):
         return None,STATE_IDS['Template']
     match=FAILED_PROPERTY.fullmatch(message)
-    if match and property_owner(match[1])==match[2] and match[3]==key:
+    if match and match[5] is None and property_owner(match[1])==match[2] and match[3]==key:
         identities=({XDTO_NAMESPACE_STATE,XDTO_PACKAGE_STATE} if match[2]=='XDTOPackage'
                     else OWNER_STATES[match[2]].values())
         if match[4] in identities:

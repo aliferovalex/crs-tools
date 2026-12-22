@@ -693,17 +693,32 @@ class BackendTests(unittest.TestCase):
                 self.compiler().execute('cf', 'load')
         self.assertEqual(failed.exception.report,json.loads(result.stderr))
 
-    def test_partial_export_report_can_follow_model_diagnostics(self):
-        report = dict(command='export', ok=False, errors=[dict(code='entry_export_failed', message='unsupported layout')])
+    def test_cf_failure_reports_can_follow_model_diagnostics(self):
         diagnostics = b'model export: first entry: unsupported layout\r\nmodel export: second entry: unsupported type\n'
-        result = types.SimpleNamespace(returncode=2, stdout=b'', stderr=diagnostics + json.dumps(report).encode())
-        with mock.patch.object(ibcmd.subprocess, 'run', return_value=result):
-            with self.assertRaises(backend.CompilationRejected) as failed:
-                self.compiler().execute('cf', 'export')
-            self.assertEqual(failed.exception.report, report)
-            result.stderr = b'unrelated output\n' + result.stderr
-            with self.assertRaisesRegex(ValueError, 'invalid JSON report'):
-                self.compiler().execute('cf', 'export')
+        for command, code in [('export', 'entry_export_failed'), ('load', 'load_failed')]:
+            report = dict(command=command, ok=False, errors=[dict(code=code, message='unsupported layout')])
+            result = types.SimpleNamespace(returncode=2, stdout=b'', stderr=diagnostics + json.dumps(report).encode())
+            with self.subTest(command=command), mock.patch.object(ibcmd.subprocess, 'run', return_value=result):
+                with self.assertRaises(backend.CompilationRejected) as failed:
+                    self.compiler().execute('cf', command)
+                self.assertEqual(failed.exception.report, report)
+                self.assertEqual(failed.exception.codes, {code})
+
+    def test_model_diagnostics_do_not_mask_invalid_reports_or_other_commands(self):
+        prefix = b'model export: no name for the Catalog\n'
+        report = b'{"ok":false,"errors":[{"code":"load_failed"}]}'
+        for command in ('load', 'export'):
+            for payload in (b'unrelated output\n' + prefix + report, prefix + b'noise\n' + report,
+                            prefix, prefix + b'{', prefix + report + b'{}', prefix + report + b'trailer'):
+                result = types.SimpleNamespace(returncode=2, stdout=b'', stderr=payload)
+                with self.subTest(command=command, payload=payload), mock.patch.object(ibcmd.subprocess, 'run', return_value=result):
+                    with self.assertRaisesRegex(ValueError, 'invalid JSON report'):
+                        self.compiler().execute('cf', command)
+        for args, stdout in [(('cf', 'bootstrap'), b''), (('cf', 'load'), prefix + report)]:
+            result = types.SimpleNamespace(returncode=2, stdout=stdout, stderr=prefix + report)
+            with self.subTest(args=args), mock.patch.object(ibcmd.subprocess, 'run', return_value=result):
+                with self.assertRaisesRegex(ValueError, 'invalid JSON report'):
+                    self.compiler().execute(*args)
 
     def test_export_rejection_reports_failed_and_refused_entries(self):
         summary='1 CF storage entries could not be exported'

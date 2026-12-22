@@ -1745,7 +1745,8 @@ def _compile_bound(request, inputs, requested, candidate, *, original_xml=None, 
                                    and 'the loaded file does not export back to the edited tree' in message)
                     xdto_controls=adopted_xdto_compile_error(error)
                     external_children=(error.codes=={'load_failed'} and any(problem in message for problem in (
-                        'nonempty ExternalDataSource requires a child codec','no form wrapper for owner folder ExternalDataSources'))
+                        'nonempty ExternalDataSource requires a child codec','no form wrapper for owner folder ExternalDataSources',
+                        'unsupported ExternalDataSource child kind or namespace'))
                         or error.codes=={'unsupported_changes'} and 'Tables/' in message and '/Forms/' in message)
                     if not handled and (xdto_controls or command_types or external_children):
                         if original_files is None:

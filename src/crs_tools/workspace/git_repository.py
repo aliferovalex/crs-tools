@@ -91,8 +91,10 @@ class Git:
                  '-c','core.longpaths=true','-c','commit.gpgSign=false',*map(str,args)]
         return command,env
 
-    def execute(self,*args,input=None,allowed=(0,),index=None,worktree=None):
+    def execute(self,*args,input=None,allowed=(0,),index=None,worktree=None,author=None):
         command,env=self.command(*args,index=index,worktree=worktree)
+        if author is not None:
+            env['GIT_AUTHOR_NAME'],env['GIT_AUTHOR_EMAIL'],env['GIT_AUTHOR_DATE']=author
         result=subprocess.run(command,input=input,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env,timeout=240)
         if result.returncode not in allowed:raise ValueError('Git XML operation failed: '+result.stderr.decode('utf-8',errors='replace')[:1600])
         return result

@@ -14,6 +14,30 @@ from crs_tools.runtime import resource_limits as limits
 
 
 class ResourceLimitsTests(unittest.TestCase):
+    def test_adaptive_context_checks_only_selected_bytes_and_reserves_scratch(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        state = dict(packed_entries={'a': dict(bytes=40), 'b': dict(bytes=10**9)})
+        with limits.scope({}), patch.object(limits, 'available_memory', return_value=300), \
+                patch.object(limits.shutil, 'disk_usage', return_value=SimpleNamespace(free=180)):
+            budget = limits.ContextBudget(Path.cwd())
+            self.assertEqual(budget.capacity, 90)
+            budget.require(90, 1000)
+            budget.check_index(state, {'a', 'unknown'}, used=50)
+            with self.assertRaisesRegex(limits.ContextCapacityExceeded, 'disk space'):
+                budget.check_index(state, {'a'}, used=51)
+            with self.assertRaises(limits.ContextCapacityExceeded):
+                budget.check_index(state, {'b'})
+        with limits.scope({}), patch.object(limits, 'available_memory', return_value=300):
+            with self.assertRaisesRegex(limits.ContextCapacityExceeded, 'available memory'):
+                limits.ContextBudget(Path.cwd()).require(101)
+        with limits.scope({}), patch.object(limits, 'available_memory', return_value=None):
+            with self.assertRaisesRegex(limits.ContextCapacityExceeded, 'read_context_bodies'):
+                limits.ContextBudget(Path.cwd()).require(1, 257)
+        with limits.scope(dict(image_bytes=30)):
+            with self.assertRaisesRegex(limits.ContextCapacityExceeded, 'image_bytes'):
+                limits.ContextBudget(Path.cwd()).require(31)
+
     def test_default_budgets_and_consumers(self):
         gib = 1024 ** 3
         expected = dict(message_bytes=8*gib, storage_bytes=4*gib, record_bytes=4*gib,

@@ -124,16 +124,29 @@ def operations(allow_user_writes=False,allow_configuration_writes=False):
         ('workspace.compact', 'Preview SQLite VACUUM for the workspace index or shared native cache. Apply one database locally with dry_run=false and plan_sha256. May block other environments. No 1C access.',
          dict(database=dict(type='string', enum=['workspace','native'], default='workspace'),
               dry_run=dict(type='boolean', default=True), plan_sha256=text_schema(pattern='^[0-9a-f]{64}$')), (), False),
+        ('workspace.diagnostics', 'Review changed BSL modules against the parent or an earlier commit. '
+         'Accepts two revision numbers for one component instead of Git IDs. Uses only this local environment. '
+         'May run the configured local analyzer and cache results. Recommendations are separate from violations. '
+         'For saved reports select a component and view=reports, then view=groups with report IDs for one snapshot.',
+         dict(pagination, component=text_schema(), from_version=number, to_version=number,
+              view=dict(type='string', enum=['changes','reports','groups','scope'], default='changes',
+                        description='Use scope with one component to preview module support without running an analyzer.'),
+              exclude_vendor_locked=dict(type='boolean', description='Override the environment filter for locked supplier objects.'),
+              only_grouped=dict(type='boolean', description='Show only groups containing several analyzers.'),
+              reports=dict(type='array', items=text_schema(pattern='^[0-9a-f]{64}$'),
+                           minItems=2, maxItems=8, uniqueItems=True),
+              commit=text_schema(pattern='^[0-9a-f]{40}$'), from_commit=text_schema(pattern='^[0-9a-f]{40}$')), (), False),
         ('workspace.status', 'Read environment Git, cache, XML, sources, RLM and active tasks. Offline by default. check_remote=true previews repository versions. preview_cleanup=true estimates obsolete index files and unshared SQLite payload without deleting data.',
          dict(task=text_schema(maxLength=80), check_remote=dict(type='boolean', default=False),
               preview_cleanup=dict(type='boolean', default=False)), (), True),
-        ('workspace.sync', 'Compare CF and all registered extensions to the local Git branch of an environment profile. Defaults to preview. Explicit dry_run=false exports changes and publishes to local Git only. Pass expected_commit from the preview. Never writes to 1C.',
-         dict(dry_run=dict(type='boolean', default=True), expected_commit=text_schema(pattern='^[0-9a-f]{40}$')), (), False),
+        ('workspace.sync', 'Compare CF and all registered extensions to the local Git branch of an environment profile. Defaults to preview. Explicit dry_run=false exports changes and publishes to local Git only. Pass expected_commit from the preview. One Git commit per revision by default. Set commit_mode=combined for a single snapshot. Never writes to 1C.',
+         dict(dry_run=dict(type='boolean', default=True), expected_commit=text_schema(pattern='^[0-9a-f]{40}$'),
+              commit_mode=dict(type='string', enum=['per_revision','combined'])), (), False),
         ('workspace.refresh', 'Refresh the local native cache. For CF, plan_only previews a delta. With shared_native_directory, materialize_cf=true also builds a full local CF. Otherwise source_cache can supply streams. For CFE, supply base_cfe and a new output_file, optionally source_archive. Does not publish to Git or write to 1C.',
          dict(source_cache=text_schema(), plan_only=dict(type='boolean'), materialize_cf=dict(type='boolean'), base_cfe=text_schema(),
               output_file=text_schema(), source_archive=text_schema()), (), False),
-        ('workspace.init', 'Initialize or refresh a Git environment via sync_environment. Edit files in task worktrees. allow_partial accepts partial XML coverage.',
-         dict(allow_partial=dict(type='boolean')), (), False),
+        ('workspace.init', 'Initialize or refresh a Git environment via sync_environment. Edit files in task worktrees. allow_partial accepts partial XML coverage. Defaults to per_revision unless configured. Set commit_mode=combined for a single Git snapshot.',
+         dict(allow_partial=dict(type='boolean'), commit_mode=dict(type='string', enum=['per_revision','combined'])), (), False),
         ('changes.prepare',
          'Compile whole XML/BSL files into a local packet and review. With object_id and expected_version, '
          'prepare from pinned addressed snapshots without full CF, cache or workspace.init. '

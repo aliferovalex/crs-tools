@@ -95,6 +95,26 @@ def _object_owner(row):
     return owner
 
 
+def direct_grants(raw):
+    """Count visible grants only for explicit, unrestricted object rights."""
+    docs = s.Parser(raw.decode('utf-8-sig')).documents()
+    rows = _file_rows(docs)
+    if [s.render(x) for x in docs[0][2:]] != ['{0}', '4294967295', '1', '0', '4294967295']:
+        return None
+    result = {}
+    for row in rows[1:]:
+        owner = _object_owner(row)
+        if owner in result or s.render(row[0]) != '{1,' + owner + ',0,0}':
+            return None
+        table = read(row[1])
+        if table.extended:
+            return None
+        result[owner] = sum(value == 1 for _, value in table.states)
+        if not result[owner]:
+            return None
+    return result or None
+
+
 def _adopted_file(document):
     marker = document[4]
     return isinstance(marker, s.Atom) and not marker.quoted and s.val(marker) == '2'

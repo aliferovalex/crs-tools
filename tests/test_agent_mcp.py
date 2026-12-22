@@ -484,6 +484,10 @@ class MCPTests(unittest.TestCase):
             reply = self.messages(output)[-1]['result']['structuredContent']
             self.assertTrue(reply['ok'], reply)
             self.assertEqual(reply['result']['counts'], dict(initialize=1))
+            self.assertEqual(reply['result']['commit_mode'], 'per_revision')
+            for name in ('crs_workspace_init', 'crs_workspace_sync'):
+                schema = mcp.tool_definitions()[name]['inputSchema']['properties']
+                self.assertEqual(schema['commit_mode']['enum'], ['per_revision', 'combined'])
             self.assertEqual(reply['result']['components'][0]['number'], 42)
             server, output = self.server(mcp.CLIRunner(cfg, tmp))
             start(server)

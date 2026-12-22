@@ -41,6 +41,14 @@ def attachment_path(name):
 def list_identity(raw, *, require_known=False):
     if raw == EMPTY_LIST:
         return None, None
+    result = _list_header(raw, require_known)
+    if result is None:
+        return None
+    header, _ = result
+    return str(uuid.UUID(header[3])), None if header[1] == '1' else attachment_path(header[8])
+
+
+def _list_header(raw, require_known):
     # Real lists carry opaque data after the identity fields. Parse the
     # measured header only and preserve the rest as part of the native row.
     def field(parser, index):
@@ -76,9 +84,31 @@ def list_identity(raw, *, require_known=False):
     identifier = str(uuid.UUID(header[3]))
     if identifier == native.ZERO or str(uuid.UUID(header[5])) == native.ZERO:
         raise ValueError('Invalid vendor support identity')
-    if header[1] == '1':
-        return identifier, None
-    return identifier, attachment_path(header[8])
+    return header, parser
+
+
+_OBJECT_ID = re.compile(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}')
+
+
+def support_states(raw):
+    """Local object UUID -> support flag for the verified single-supplier layout."""
+    if raw == EMPTY_LIST:
+        return {}
+    header, parser = _list_header(raw, True)
+    # Only the header has quoted strings. Require the complete measured flat
+    # layout, including its trailer, before using any row to suppress a finding.
+    fields = parser.text[parser.pos:].split(',')
+    if (header[1] != '0' or fields[-15:] != '0,0,0,1,0,0,0,0,0,0,0,0,1,0,1}'.split(',')
+            or not fields[0].isdecimal() or len(fields) != 16 + 4 * int(fields[0])):
+        raise ValueError('Unsupported vendor support object layout')
+    states = {}
+    for i in range(1, len(fields)-15, 4):
+        state, flag, local, supplier = fields[i:i+4]
+        if (state not in ('0','1','2') or flag != '0' or local in states
+                or any(oid == native.ZERO or not _OBJECT_ID.fullmatch(oid) for oid in (local, supplier))):
+            raise ValueError('Invalid vendor support object')
+        states[local] = state
+    return states
 
 
 def opaque_parent_ids(raw):

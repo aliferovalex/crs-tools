@@ -171,7 +171,7 @@ def check_dump_versions(actual, wanted, permitted=()):
     check_versions(actual,wanted,permitted,error='Partial export versions differ from native cache')
 
 
-def coverage(state,cf,xml,report,*,index_file=None):
+def coverage(state,cf,xml,report,*,index_file=None,missing_root=False):
     """Bind the complete storage report, XML version map and native cache."""
     if (not isinstance(report,dict) or report.get('schema_version')!=1
             or report.get('command')!='export'
@@ -186,7 +186,10 @@ def coverage(state,cf,xml,report,*,index_file=None):
     errors=report.get('errors',[])
     if not isinstance(report.get('ok'),bool) or not isinstance(errors,list):
         raise ValueError('Invalid partial export report status')
-    if any(not isinstance(row,dict) or row.get('code')!='entry_export_failed' for row in errors):
+    if missing_root:
+        if (len(errors)!=1 or not isinstance(errors[0],dict) or errors[0].get('code')!='missing_root_descriptor'):
+            raise ValueError('Expected only the missing root diagnostic')
+    elif any(not isinstance(row,dict) or row.get('code')!='entry_export_failed' for row in errors):
         raise ValueError('Partial export has a non-entry compiler failure')
     owners={oid:oid for oid in state['objects']}
     for oid,row in state['objects'].items():
@@ -210,8 +213,8 @@ def coverage(state,cf,xml,report,*,index_file=None):
     if (set(entries)!=expected or storage.get('logical_entries')!=len(entries)
             or storage.get('physical_entries')!=len(entries)
             or any(storage.get(k)!=v for k,v in counts.items())
-            or report['ok']!=(counts['failed']==0)
-            or bool(errors)!=(counts['failed']!=0)):
+            or report['ok']!=(counts['failed']==0 and not missing_root)
+            or bool(counts['failed'])!=(bool(errors) and not missing_root)):
         raise ValueError('Partial storage report is incomplete or inconsistent')
     files=scan(xml)
     if index_file is not None:
@@ -225,7 +228,7 @@ def coverage(state,cf,xml,report,*,index_file=None):
     root_path='Configuration.xml'
     vendor_support,opaque_support={},()
     if root_path in files:
-        if (root_entry['status']!='supported' or root_path not in root_entry['outputs']
+        if (missing_root or root_entry['status']!='supported' or root_path not in root_entry['outputs']
                 or any(root_path in row['outputs'] for key,row in entries.items() if key!=root_id)):
             raise ValueError('Partial configuration XML ownership differs from the native root')
         root=metadata(xml/root_path,root_id,files[root_path]['sha256'])

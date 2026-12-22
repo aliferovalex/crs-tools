@@ -108,6 +108,7 @@
     {"scope": "CF", "classes": ["Form"], "operations": ["replace"], "level": "П", "source": "coverage-forms#case-217", "note": "Перенос между справочниками с новым UUID."},
     {"scope": "CF", "classes": ["Form"], "operations": ["edit"], "level": "П", "source": "coverage-forms#case-168"},
     {"scope": "CF", "classes": ["Role"], "operations": ["resource"], "level": "П", "source": "coverage-dependencies#case-138"},
+    {"scope": "CF", "classes": ["Role"], "operations": ["resource"], "level": "Н", "source": "workspace-storage#владельцы-справочников-в-адресной-выборке-cf"},
     {"scope": "CF", "classes": ["CommonModule"], "operations": ["replace"], "level": "П", "source": "coverage-classes#eventsubscription"},
     {"scope": "CF", "classes": ["Configuration"], "operations": ["create", "delete"], "level": "н/п", "source": "coverage-classes#configuration"},
     {"scope": "CF", "classes": ["ExternalReport"], "operations": ["create", "edit", "rename", "delete", "resource", "replace", "order"], "level": "н/п", "source": "coverage-classes#externalreport"},

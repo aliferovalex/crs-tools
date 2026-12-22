@@ -175,7 +175,12 @@ def prepare(repository, params, config):
 
         def verify(compiled):
             if compiled['has_changes']:
-                if (set(compiled.get('object_ids',())) != owners or set(compiled.get('fragment_records',())) != image.keys()
+                from crs_tools.changes import partial_role_rights
+                records = set(compiled.get('fragment_records', ()))
+                if compiled.get('compiler') == partial_role_rights.NATIVE_EDIT:
+                    records, _ = cf_records.record_fingerprints(Path(params['output_directory'])/'compiled/compiled.cf')
+                    records = set(records)
+                if (set(compiled.get('object_ids',())) != owners or records != image.keys()
                         or compiled.get('deleted_files') or compiled.get('kind') != 'partial-compilation'):
                     raise ValueError('Unsupported indexed compilation scope')
                 keys = {key for oid in owners for key in data['objects'][oid]['entries']}

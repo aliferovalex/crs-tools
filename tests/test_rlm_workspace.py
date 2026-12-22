@@ -447,7 +447,9 @@ class RlmWorkspaceTests(unittest.TestCase):
         report, run = self.sync_git(source, extensions={'ext':'tree'}, response=dict(scans={}, stats={}))
         self.assertEqual(report['mode'], 'git_delta')
         self.assertNotIn('previous_scans', json.loads(run.call_args.kwargs['input']))
-        self.assertNotIn('listing', json.loads(run.call_args.kwargs['input']))
+        plan = json.loads(run.call_args.kwargs['input'])
+        self.assertEqual(plan['listing']['modules'], 1)
+        self.assertEqual(plan['navigation'], rlm.rlm_delta.navigation_digest(self.files))
 
     def test_verified_paths_reach_delta_and_target_commit(self):
         source = self.git_projection()

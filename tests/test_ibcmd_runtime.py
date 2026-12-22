@@ -21,10 +21,10 @@ class CompilerVersionTests(unittest.TestCase):
         cases = (
             (b'ibcmd-rs 0.7.0', 0, 'Found 0.7.0'),
             (b'ibcmd-rs 0.0.3-alpha', 0, 'Expected a stable'),
-            (b'ibcmd-rs 0.0.11-alpha', 0, 'Expected a stable'),
-            (b'ibcmd-rs 0.0.10-alpha.1', 0, 'Expected a stable'),
-            (b'ibcmd-rs 0.0.10-alpha', 1, 'Expected a stable'),
-            (b'ibcmd 0.0.10-alpha', 0, 'Expected a stable'),
+            (b'ibcmd-rs 0.0.10-alpha', 0, 'Expected a stable'),
+            (b'ibcmd-rs 0.0.13-alpha.1', 0, 'Expected a stable'),
+            (b'ibcmd-rs 0.0.13-alpha', 1, 'Expected a stable'),
+            (b'ibcmd 0.0.13-alpha', 0, 'Expected a stable'),
             (b'ibcmd-rs 0.9.0-rc.1', 0, 'Expected a stable'),
             (b'ibcmd 0.9.0', 0, 'Expected a stable'),
             (b'ibcmd-rs 0.9.0', 1, 'Expected a stable'),
@@ -37,9 +37,9 @@ class CompilerVersionTests(unittest.TestCase):
                         runtime.require(self.exe)
 
     def test_preview_is_specific_to_ibcmd_and_preserves_its_label(self):
-        output = subprocess.CompletedProcess([], 0, stdout=b'ibcmd-rs 0.0.10-alpha\r\n')
+        output = subprocess.CompletedProcess([], 0, stdout=b'ibcmd-rs 0.0.13-alpha\r\n')
         with mock.patch.object(subprocess, 'run', return_value=output):
-            self.assertEqual(runtime.require(self.exe), '0.0.10-alpha')
+            self.assertEqual(runtime.require(self.exe), '0.0.13-alpha')
             with self.assertRaisesRegex(ValueError, 'Expected a stable'):
                 runtime.tool_version.require(self.exe, 'ibcmd-rs', runtime.MINIMUM_VERSION)
 

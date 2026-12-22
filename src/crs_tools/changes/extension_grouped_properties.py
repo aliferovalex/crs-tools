@@ -65,11 +65,12 @@ def rejected_property(key,row):
     match=states.FAILED_PROPERTY.fullmatch(row.get('message') or '')
     if not match or row.get('part_count')!=1 or row.get('outputs'):
         return None
-    path,kind,oid,property_id=match.groups()
+    path,kind,oid,property_id,state=match.groups()
     parts=path.split('/')
     if (len(parts)!=4 or parts[::2]!=['ExternalDataSources','Tables'] or '\\' in path
             or any(part in ('','.','..') for part in parts) or kind not in PROFILES
-            or kind=='Table' and oid!=key or property_id not in PROFILES[kind][0]):
+            or kind=='Table' and oid!=key or property_id not in PROFILES[kind][0]
+            or state is not None and state!=PROFILES[kind][0][property_id]):
         return None
     return path,kind,oid
 

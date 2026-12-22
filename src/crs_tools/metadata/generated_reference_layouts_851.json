@@ -162,6 +162,7 @@
   },
   "Catalog": {
     "alternate_generated_shapes": [
+      {"body_marker": "1", "body_length": 8, "header_marker": "54", "header_length": 59},
       {"body_marker": "1", "body_length": 8, "header_marker": "56", "header_length": 61}
     ]
   },

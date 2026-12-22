@@ -240,16 +240,19 @@ class Driver:
             raise ValueError('ibcmd compilation timed out') from None
         try:
             payload = (result.stdout or (result.stderr if result.returncode else b'')).decode('utf-8-sig')
-            if result.returncode and not result.stdout and args[:2] == ['cf', 'export']:
+            # cf load also runs model export when verifying the compiled tree.
+            if result.returncode and not result.stdout and args[:2] in (['cf', 'export'], ['cf', 'load']):
                 payload = re.sub(r'\A(?:model export: [^\r\n]*\r?\n)+', '', payload, count=1)
             report = json.loads(payload)
         except (UnicodeError, ValueError):
             raise ValueError('ibcmd returned an invalid JSON report') from None
         if not isinstance(report, dict):
             raise ValueError('ibcmd returned an invalid JSON report')
-        # module-blob-pack reports checked output metadata instead of an ok flag.
-        module_pack = args[:1] == ['module-blob-pack']
-        if result.returncode or report.get('ok', module_pack) is not True:
+        # Local row dumps and module packs return structured evidence without an ok flag.
+        implicit_ok = (args[:1] == ['module-blob-pack'] or
+                       (args[:2] == ['mssql-dump-config', '--rows-dir'] and
+                        isinstance(report.get('tables'), list)))
+        if result.returncode or report.get('ok', implicit_ok) is not True:
             raise CompilationRejected.from_report(report)
         if args[:2]==['cf','bootstrap'] and len(args)>=4:
             aliases=normalize_configuration_assets(args[2],args[3],native_platform)

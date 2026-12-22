@@ -249,6 +249,25 @@ class RepositoryXMLViewTests(unittest.TestCase):
                 view.RepositoryXMLView(repository, dict(object_id=CHILD, scoped=True))
         self.export.assert_not_called()
 
+    def test_scoped_context_larger_than_one_transport_batch(self):
+        repository = Fixture(self.path)
+        children = [str(UUID(int=n)) for n in range(5000, 5260)]
+        for oid in children:
+            repository.metadata[oid] = docs(oid, ROOT)
+            repository.descriptors[oid] = dict(repository.descriptors[REFERENCE], id=oid)
+        with limits.scope({}), mock.patch.object(limits, 'available_memory', return_value=2**30), \
+                mock.patch.object(view.object_xml_changes, 'snapshot_context',
+                                  return_value=dict(references=[], dependencies=children, collections=[])), \
+                mock.patch.object(view.object_xml_changes, 'addressed_context',
+                                  return_value=dict(body_ids=[ROOT, *children], descriptions=[])):
+            reading = view.RepositoryXMLView(repository, dict(object_id=CHILD, scoped=True))
+            self.assertEqual(len(reading.snapshots), 262)
+            self.assertEqual(reading.read('ibcmd')['representation']['status'], 'available')
+            self.assertEqual({version for _, version, _ in repository.reads}, {NEW})
+            with limits.scope(dict(read_context_bodies=256)):
+                limited = view.RepositoryXMLView(Fixture(self.path), dict(object_id=CHILD, scoped=True))
+            self.assertEqual(limited.context_limit, 'read_context_bodies')
+
     def test_image_budget_returns_native_fallback(self):
         repository = Fixture(self.path)
         reading = view.RepositoryXMLView(repository, dict(object_id=CHILD, scoped=True))

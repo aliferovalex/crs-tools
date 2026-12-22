@@ -166,17 +166,19 @@ def refresh(repository,source,output,*,source_archive=None,expected=None):
     return _assemble(repository,output,binding,rows,source=source,image=image,archive=archive)
 
 
-def from_archive(repository,output,binding,storage,*,expected_root=None,compiler_scope=False):
+def from_archive(repository,output,binding,storage,*,expected_root=None,compiler_scope=False,history_number=None):
     # The same pinned archive supplies every member and the commit proof.
     complete=external_data.version_index(FileStorage(storage))
     rows=inventory_rows((oid,docs) for oid,docs,_,_ in
         external_data.iter_native(complete,stream_filter=lambda *_:False))
     if expected_root is not None and rows[2]!=expected_root:
         raise ValueError('CFE archive belongs to another configuration root')
-    return _assemble(repository,output,binding,rows,complete=complete,compiler_scope=compiler_scope)
+    return _assemble(repository,output,binding,rows,complete=complete,compiler_scope=compiler_scope,
+                     history_number=history_number)
 
 
-def _assemble(repository,output,binding,rows,*,source=None,image=None,archive=None,complete=None,compiler_scope=False):
+def _assemble(repository,output,binding,rows,*,source=None,image=None,archive=None,complete=None,compiler_scope=False,
+              history_number=None):
     descriptors,owners,root=rows
     version=binding['repository_version']
     with (extension_image.open_records(source,image) if image else nullcontext()) as source_records, \
@@ -201,6 +203,11 @@ def _assemble(repository,output,binding,rows,*,source=None,image=None,archive=No
                     fetched_streams=sorted(downloaded),reused_streams=sorted(reused),
                     fetched_stream_bytes=sum(packed[name].size for name in downloaded),
                     reused_stream_bytes=sum(packed[name].size for name in reused))
-        repository.check_version(version)
+        if history_number is None:
+            repository.check_version(version)
+        else:
+            from crs_tools.changes.native_history import History
+            history = History(repository.session, repository.work)
+            history.check_version_identities({history_number: version}, first=history_number, last=history_number)
         publish_new(candidate,output)
     return result

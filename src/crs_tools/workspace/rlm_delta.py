@@ -1,7 +1,9 @@
 """Bridge to the versioned RLM Git updater. Runs only in the indexer's venv."""
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, ExitStack
 from hashlib import sha256
 from importlib import metadata
+from functools import wraps
+from time import monotonic
 import inspect
 import json
 from pathlib import Path
@@ -232,6 +234,88 @@ def _role_context(bsl, conn, plan, details):
         bsl._rights_file_data = original
 
 
+@contextmanager
+def _synonym_context(bsl, conn, plan, details):
+    """Use the native candidate list and worker, parsing only cache misses."""
+    collect = getattr(bsl, '_collect_object_synonyms', None)
+    discover = getattr(bsl, '_iter_metadata_xml_files', None)
+    if (plan.get('release') != '1.53.0' or not plan.get('navigation')
+            or not plan.get('compact') or not callable(collect) or not callable(discover)):
+        yield
+        return
+    # RLM deletes the affected categories before calling its collector.
+    changed = set(plan['paths'])
+    categories = {name.split('/')[0] for name in changed}
+    prior = {}
+    try:
+        rows = conn.execute('SELECT object_name, category, synonym, file FROM object_synonyms').fetchall()
+    except sqlite3.OperationalError:
+        yield
+        return
+    for row in rows:
+        if row[1] in categories and row[3] not in changed:
+            key = row[1], row[0], row[3]
+            if key in prior:
+                yield
+                return
+            prior[key] = tuple(row)
+    del rows
+
+    def scoped(base_path, *, categories=None, _status=None):
+        if base_path != plan['root'] or not categories or _status is not None:
+            return collect(base_path, categories=categories, _status=_status)
+        candidates = discover(base_path, categories=categories)
+        missing = [key for key in candidates if key not in prior]
+        if len(missing) == len(candidates):
+            return collect(base_path, categories=categories)
+        details.update(synonym_candidates=len(candidates), synonyms_reused=len(candidates)-len(missing))
+        def selected(path, **kwargs):
+            if path == base_path and kwargs == {'categories': categories}:
+                return missing
+            return discover(path, **kwargs)
+        bsl._iter_metadata_xml_files = selected
+        try:
+            rows = collect(base_path, categories=categories)
+        finally:
+            bsl._iter_metadata_xml_files = discover
+        prior.update(((r[1], r[0], r[3]), r) for r in rows)
+        return [prior[key] for key in candidates if key in prior]
+
+    bsl._collect_object_synonyms = scoped
+    try:
+        yield
+    finally:
+        bsl._collect_object_synonyms = collect
+
+
+@contextmanager
+def _profile(bsl, details):
+    """Time disjoint phases inside this isolated index worker only."""
+    seconds = details['seconds'] = {}
+    def trace(fn, key):
+        @wraps(fn)
+        def run(*args, **kwargs):
+            start = monotonic()
+            result = fn(*args, **kwargs)
+            seconds[key] = round(seconds.get(key, 0) + monotonic() - start, 4)
+            if key == 'bsl':
+                details['parsed_modules'] = len(result)
+            return result
+        return run
+
+    with ExitStack() as stack:
+        for name, key in (('_parse_bsl_files', 'bsl'), ('_known_register_names', 'registers'),
+                          ('_parse_configuration_meta', 'configuration'), ('_collect_object_synonyms', 'synonyms'),
+                          ('_refresh_rights_selective', 'rights'), ('_collect_role_data', 'roles_full'),
+                          ('_collect_file_paths', 'navigation'), ('_apply_file_paths', 'paths_sql'),
+                          ('_collect_extension_overrides', 'overrides')):
+            original = getattr(bsl, name, None)
+            if callable(original):
+                stack.callback(setattr, bsl, name, original)
+                setattr(bsl, name, trace(original, key))
+        yield
+
+
 def _maintain(bsl, conn, plan):
     stats_present = getattr(bsl, '_planner_stats_present', None)
     if ((plan['counts']['changed'] == len(plan['paths']) or 'previous_modules' in plan)
@@ -298,7 +382,9 @@ def update(bsl, plan):
             conn.execute('PRAGMA journal_mode=WAL')
             conn.execute('PRAGMA synchronous=NORMAL')
             with (scans or nullcontext(), _format_context(plan, meta, details),
-                  _navigation_context(bsl, conn, plan, details), _role_context(bsl, conn, plan, details)):
+                  _navigation_context(bsl, conn, plan, details), _role_context(bsl, conn, plan, details),
+                  (_synonym_context(bsl, conn, plan, details) if meta['has_synonyms'] == '1' else nullcontext()),
+                  _profile(bsl, details)):
                 if only_extensions:
                     counts = dict(added=0, changed=0, removed=0)
                 else:
@@ -314,7 +400,10 @@ def update(bsl, plan):
                 raise ValueError('Unexpected RLM delta result')
             conn.commit()
             if not only_extensions:
+                start = monotonic()
                 details['sqlite'] = _maintain(bsl, conn, plan)
+                details['seconds']['sqlite'] = round(monotonic() - start, 4)
+                details['modules'] = counts
             return report
 
     return Builder().update(plan['root'])

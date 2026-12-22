@@ -50,6 +50,10 @@ def validate(request, *, recovery=False, workspace_extension=False):
     string(request.get('profile'), 'profile')
     params = request.setdefault('params', {})
     keys(params, actions[action], 'params')
+    if action in ('workspace.init', 'workspace.sync') and 'commit_mode' in params:
+        from crs_tools.workspace.revision_history import MODES
+        if params['commit_mode'] not in MODES:
+            fail('Expected commit_mode per_revision or combined')
     if action == 'workspace.instructions' and params.setdefault('interface', 'both') not in ('cli','mcp','both'):
         fail('Expected interface cli, mcp or both')
     if action == 'workspace.storage' and params.setdefault('scope','project') not in ('project','environment'):
@@ -62,6 +66,37 @@ def validate(request, *, recovery=False, workspace_extension=False):
                 fail('Expected plan_sha256 from preview')
         if action == 'workspace.compact' and params.setdefault('database','workspace') not in ('workspace','native'):
             fail('Expected workspace or native database')
+    if action == 'workspace.diagnostics':
+        view = params.get('view', 'changes')
+        if type(params.get('exclude_vendor_locked', False)) is not bool:
+            fail('exclude_vendor_locked must be boolean')
+        if view not in ('changes', 'reports', 'groups', 'scope'):
+            fail('Invalid diagnostics view')
+        if view != 'changes' and ('component' not in params or params.keys() & {'from_commit','from_version','to_version'}):
+            fail('Scope and saved reports require one component and a single commit')
+        if view == 'groups':
+            if type(params.get('only_grouped', False)) is not bool:
+                fail('only_grouped must be boolean')
+            reports = params.get('reports')
+            if (not isinstance(reports, list) or not 2 <= len(reports) <= 8
+                    or not all(isinstance(k, str) and re.fullmatch('[0-9a-f]{64}', k) for k in reports)
+                    or len(set(reports)) != len(reports)):
+                fail('Select distinct diagnostic report IDs')
+        elif params.keys() & {'reports','only_grouped'}:
+            fail('Report IDs and only_grouped require the groups view')
+        if 'component' in params:
+            string(params['component'], 'component')
+        for field in params.keys() & {'commit','from_commit'}:
+            if not re.fullmatch('[0-9a-f]{40}',string(params[field],field)):
+                fail('Expected full Git commit ID')
+        if params.keys() & {'from_version','to_version'}:
+            if ('component' not in params or params.keys() & {'commit','from_commit'}
+                    or any(type(params.get(k)) is not int for k in ('from_version','to_version'))
+                    or not 0 < params['from_version'] < params['to_version'] <= 2**31 - 1):
+                fail('Select one component and two increasing revision numbers')
+        for key, low, high in [('limit',1,1000),('offset',0,10000000)]:
+            if key in params and (type(params[key]) is not int or not low <= params[key] <= high):
+                fail('Invalid ' + key)
     if action == 'workspace.status':
         for key in ('check_remote', 'preview_cleanup'):
             if type(params.get(key, False)) is not bool:
@@ -318,11 +353,11 @@ def require_git():
 
 def configuration(path, profile, action, params, *, document=None):
     local_only = action in RECOVERY_ACTIONS
-    if action in ('workspace.init', 'workspace.sync', 'workspace.status', 'workspace.instructions', *STORAGE_ACTIONS, *TASK_ACTIONS):
+    if action in ('workspace.init', 'workspace.sync', 'workspace.diagnostics', 'workspace.status', 'workspace.instructions', *STORAGE_ACTIONS, *TASK_ACTIONS):
         require_git()
     path = Path(path).resolve()
     config = agent_config.document(path, document)
-    if action in ('workspace.sync', 'workspace.status', 'workspace.instructions', *STORAGE_ACTIONS, *TASK_ACTIONS):
+    if action in ('workspace.sync', 'workspace.diagnostics', 'workspace.status', 'workspace.instructions', *STORAGE_ACTIONS, *TASK_ACTIONS):
         from crs_tools.workspace import environment as agent_environment
         try:
             return agent_environment.settings(config, path, profile)
@@ -414,7 +449,8 @@ def python_repository_backend(request, config):
                     except (ValueError, OSError) as exc:
                         fail(str(exc), 'workspace_export_failed')
                 from crs_tools.workspace import sync as agent_sync
-                return agent_sync.read_head(session, folder, params.get('prior'))
+                return agent_sync.read_head(session, folder, params.get('prior'),
+                                            include_revisions=params.get('include_revisions', False))
             if action in agent_labels.ACTIONS:
                 return agent_labels.run(session, folder, action, request['profile'], params, fail=fail)
             if action in agent_queries.QUERY_ACTIONS:
@@ -613,6 +649,9 @@ def _task_backend(request, config):
 
 def backend(request, config):
     """Dispatch checked operations to their Python implementation."""
+    if request['action'] == 'workspace.diagnostics':
+        from crs_tools.workspace import diagnostic_history
+        return diagnostic_history.run(config, request['params'])
     if request['action'] in STORAGE_ACTIONS:
         from crs_tools.workspace.maintenance import storage as agent_storage
         try:
@@ -787,7 +826,10 @@ def _run_configured(request, config):
             if not environment or 'directory' in request['params']:
                 fail('workspace.init requires a configured Git environment (sync_environment) without directory', 'configuration_error')
             from crs_tools.workspace import timing
-            return timing.profile(update_environment, environment, dict(dry_run=False),
+            options = dict(dry_run=False)
+            if 'commit_mode' in request['params']:
+                options['commit_mode'] = request['params']['commit_mode']
+            return timing.profile(update_environment, environment, options,
                                             main=config, init_request=request)
         load_module_source(request, config)
         if action in PREPARATION_ACTIONS:

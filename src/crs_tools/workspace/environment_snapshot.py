@@ -278,7 +278,58 @@ def removal_digest(before, after, removed):
     return sha256(_encoded(transition)).hexdigest()
 
 
-def publish(git, environment, sources, *, expected, removal_sha256=None, stage=import_tree, recheck=None):
+def _commit(git, environment, components, parent, *, revision=None):
+    rows = [components[path] for path in sorted(components)]
+    tree = _write_tree(git, dict(schema=1, environment=environment, components=rows))
+    options = {}
+    if revision is None:
+        message = environment + ' ' + ', '.join(f"{r['path']} #{r['number']}" for r in rows)
+    else:
+        from crs_tools.workspace.revision_history import commit_metadata
+        message, options['author'] = commit_metadata(*revision)
+    parents = ['-p', parent] if parent else []
+    return _oid(git, 'commit-tree', tree, *parents, input=(message + '\n').encode(), **options)
+
+
+def _chain(git, environment, prior, final, parent, steps, commits):
+    current = dict(prior)
+    additions = final.keys() - prior.keys()
+    if additions or not steps:
+        if steps:
+            current.update({path: final[path] for path in additions})
+        else:
+            current = final
+        parent = _commit(git, environment, current, parent)
+        commits.append(dict(commit=parent, kind='snapshot'))
+    # A partial projection may only drop paths already covered by the verified
+    # final removal proof. A transient gap must not masquerade as a deletion.
+    partial_paths = None
+    for path, entry, intermediate in steps:
+        previous = current[path]
+        row = intermediate if intermediate is not None else final[path]
+        if (row['number'] != previous['number'] + 1 or row['number'] != entry['number']
+                or row['repository_version'] != entry['repository_version']
+                or any(row[k] != previous[k] for k in BINDING)):
+            raise ValueError('Revision differs from component history: ' + path)
+        if path == 'src/cf' and row['coverage'] == 'partial' and intermediate is not None:
+            if partial_paths is None:
+                before = _paths(git, previous['tree'])
+                after = _paths(git, final[path]['tree'])
+                partial_paths = (before & after, before | after)
+            required, allowed = partial_paths
+            if not required <= _paths(git, row['tree']) <= allowed:
+                raise ValueError('Unverified intermediate partial XML removal at revision ' + str(row['number']))
+        current[path] = row
+        parent = _commit(git, environment, current, parent, revision=(row, entry))
+        commits.append(dict(commit=parent, kind='revision', path=path, number=row['number'],
+                            repository_version=row['repository_version']))
+    if current != final:
+        raise ValueError('Incomplete environment revision chain')
+    return parent
+
+
+def publish(git, environment, sources, *, expected, removal_sha256=None, stage=import_tree, recheck=None,
+            steps=(), commits=None):
     """Publish a complete component set, with one compare-and-swap on the source ref."""
     if git.source_branch != 'storage/' + snapshot_name(environment):
         raise ValueError('Wrong environment branch')
@@ -311,10 +362,8 @@ def publish(git, environment, sources, *, expected, removal_sha256=None, stage=i
         if git.head() != expected:
             raise ValueError('Snapshot branch changed')
         return expected
-    tree = _write_tree(git, dict(schema=1, environment=environment, components=rows))
-    message = environment + ' ' + ', '.join(f"{r['path']} #{r['number']}" for r in rows)
-    parent = ['-p', expected] if expected else []
-    commit = _oid(git, 'commit-tree', tree, *parent, input=(message + '\n').encode())
+    commit = _chain(git, environment, prior, {r['path']: r for r in rows}, expected,
+                    steps, commits if commits is not None else [])
     if recheck is not None:
         recheck()
     git.execute('update-ref', git.source_ref, commit, expected or '0' * 40)
