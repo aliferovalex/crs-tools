@@ -1074,6 +1074,12 @@
       "path": "src/crs_tools/compiler/owner_type_links.py",
       "purpose": "Проверяет соответствие XML-пути DataPath и последовательности UUID в локальной связи LinkByType."
     },
+    "python:crs_tools.compiler.platform_export": {
+      "name": "crs_tools.compiler.platform_export",
+      "language": "Python",
+      "path": "src/crs_tools/compiler/platform_export.py",
+      "purpose": "Создаёт временную файловую базу для полной выгрузки CF через ibcmd платформы или Конфигуратор и предоставляет общий запуск Конфигуратора для проверок CFE."
+    },
     "python:crs_tools.direct": {
       "name": "crs_tools.direct",
       "language": "Python",
@@ -7549,6 +7555,10 @@
     {
       "caller": "python:crs_tools.agent.cli",
       "callee": "python:crs_tools.compiler.ibcmd_runtime"
+    },
+    {
+      "caller": "python:crs_tools.agent.cli",
+      "callee": "python:crs_tools.compiler.platform_export"
     },
     {
       "caller": "python:crs_tools.agent.cli",
@@ -20300,6 +20310,10 @@
     },
     {
       "caller": "python:crs_tools.onboarding.doctor",
+      "callee": "python:crs_tools.compiler.platform_export"
+    },
+    {
+      "caller": "python:crs_tools.onboarding.doctor",
       "callee": "python:crs_tools.runtime.tool_version"
     },
     {
@@ -20641,6 +20655,10 @@
     {
       "caller": "python:crs_tools.workspace.environment_export",
       "callee": "python:crs_tools.changes.native_history"
+    },
+    {
+      "caller": "python:crs_tools.workspace.environment_export",
+      "callee": "python:crs_tools.compiler.platform_export"
     },
     {
       "caller": "python:crs_tools.workspace.environment_export",
@@ -21269,6 +21287,10 @@
     {
       "caller": "python:crs_tools.workspace.repository_baseline",
       "callee": "python:crs_tools.compiler.ibcmd_runtime"
+    },
+    {
+      "caller": "python:crs_tools.workspace.repository_baseline",
+      "callee": "python:crs_tools.compiler.platform_export"
     },
     {
       "caller": "python:crs_tools.workspace.repository_baseline",
@@ -46847,6 +46869,13 @@
     },
     {
       "caller": "python:crs_tools.onboarding.doctor",
+      "callee": "python:crs_tools.compiler.platform_export",
+      "functions": [
+        "executable_path"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.onboarding.doctor",
       "callee": "python:crs_tools.runtime.tool_version",
       "functions": [
         "require"
@@ -47492,6 +47521,13 @@
       "callee": "python:crs_tools.changes.native_history",
       "functions": [
         "History"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.environment_export",
+      "callee": "python:crs_tools.compiler.platform_export",
+      "functions": [
+        "designer"
       ]
     },
     {
@@ -48644,6 +48680,14 @@
       "callee": "python:crs_tools.compiler.ibcmd_runtime",
       "functions": [
         "require"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.repository_baseline",
+      "callee": "python:crs_tools.compiler.platform_export",
+      "functions": [
+        "executable_path",
+        "export"
       ]
     },
     {

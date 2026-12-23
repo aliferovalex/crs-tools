@@ -9,7 +9,7 @@ import sys
 from crs_tools.agent import cli
 from crs_tools.agent import config
 from crs_tools.workspace import environment as agent_environment
-from crs_tools.compiler import ibcmd_runtime
+from crs_tools.compiler import ibcmd_runtime, platform_export
 from crs_tools.workspace.git_repository import TASK_GIT_VERSION, git_version, supports_task_creation
 
 
@@ -116,6 +116,14 @@ def diagnose(path, *, profiles=(), components=None, mode='native', offline=False
         except (ValueError,OSError,TypeError):
             record('config','invalid','Настройки не прошли проверку.','Проверьте схему и поля конфигурации.')
 
+    if runtime.get('cf_exporter'):
+        try:
+            exporter = platform_export.executable_path(runtime['cf_exporter'])
+        except ValueError:
+            record('cf_exporter', 'unavailable', 'Проверьте runtime.cf_exporter. Нужен ibcmd или 1cv8 платформы.',
+                   required=mode!='native')
+        else:
+            record('cf_exporter', 'ok', 'Для полной выгрузки CF выбран ' + exporter.name)
     compiler = runtime.get('ibcmd') or shutil.which('ibcmd-rs')
     try:
         version = ibcmd_runtime.require(compiler or '')

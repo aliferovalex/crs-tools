@@ -568,6 +568,9 @@ def python_repository_backend(request, config):
                 fail(str(error), 'workspace_conflict')
             fail('Native baseline refresh failed. Check the repository and local files.', 'backend_error')
         if action == 'workspace.init':
+            from crs_tools.compiler.platform_export import PlatformExportError
+            if isinstance(error, PlatformExportError):
+                fail(str(error), 'platform_export_failed')
             from crs_tools.workspace.partial_delta import UnsupportedDelta
             from crs_tools.changes.partial_refresh import WorkspaceConflict
             if isinstance(error, WorkspaceConflict):

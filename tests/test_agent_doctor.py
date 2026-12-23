@@ -27,6 +27,17 @@ class DoctorTests(unittest.TestCase):
         self.path.write_text(json.dumps(self.doc),encoding='utf-8')
         return self.path.read_bytes()
 
+    def test_platform_exporter_is_diagnosed_independently_of_ibcmd_rs(self):
+        self.doc['runtime'] = {'cf_exporter':'ibcmd.exe'}
+        self.save()
+        for expected in ('unavailable', 'ok'):
+            if expected == 'ok':
+                (self.root/'ibcmd.exe').touch()
+            result = doctor.diagnose(self.path, mode='workspace', offline=True)
+            checks = {row['check']:row for row in result['checks']}
+            self.assertEqual(checks['cf_exporter']['status'], expected)
+            self.assertIn('ibcmd', checks)
+
     def run_cli(self, *args, expected=0, **env):
         result = subprocess.run([sys.executable,'-B',str(ROOT/'tools/crs.py'),'doctor',*args],
             cwd=self.root,env=dict(os.environ,**env),capture_output=True,timeout=40)

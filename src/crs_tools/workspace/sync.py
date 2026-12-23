@@ -225,7 +225,7 @@ def _sync_baseline(main, target, initialize):
     from crs_tools.cache import shared_native
     cache = Path(main['cache_directory'])
     if not (cache / 'baseline.json').is_file():
-        return initialize(dict(allow_partial=True))
+        return initialize(dict(allow_partial=not main.get('cf_exporter')))
     prior = repository_baseline.header(cache)
     if prior.get('working_directory'):
         raise repository_baseline.WorkspaceBindingError('Migrate the editable workspace with workspace.init before synchronization')

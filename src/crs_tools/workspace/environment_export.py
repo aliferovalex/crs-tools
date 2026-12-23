@@ -3,7 +3,7 @@ import base64
 import json
 from hashlib import sha256
 import re
-import subprocess
+from crs_tools.compiler import platform_export
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
@@ -47,26 +47,10 @@ def _extension_identity(source, platform):
     return image, name
 
 
-def _designer(work, executable, timeout):
-    db = work / 'db'
-    def run(step, *args):
-        log = work / (step + '.log')
-        result = subprocess.run([executable, *args, '/DisableStartupDialogs', '/DisableStartupMessages',
-                                 '/Out', str(log)], cwd=work, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout,
-                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        if result.returncode:
-            raise ValueError('Local Designer failed at ' + step + ' (exit ' + str(result.returncode) + ')')
-
-    run('create', 'CREATEINFOBASE', 'File=db;Locale=ru_RU;')
-    args = ('DESIGNER', '/F', str(db))
-    return run, args
-
-
 def check_extensions(main, extensions, executable, timeout):
     with TemporaryDirectory(prefix='designer-', dir=main.parent) as temp:
         work = Path(temp)
-        run, args = _designer(work, executable, timeout)
+        run, args = platform_export.designer(work, executable, timeout)
         run('load-main', *args, '/LoadCfg', str(main))
         run('update-main', *args, '/UpdateDBCfg')
         images = {}
@@ -90,7 +74,7 @@ def designer_export(source, xml, platform, executable, timeout):
         work = Path(temp)
         saved = work / 'result.cfe'
 
-        run, args = _designer(work, executable, timeout)
+        run, args = platform_export.designer(work, executable, timeout)
         xml.mkdir()
         run('load', *args, '/LoadCfg', str(source), '-Extension', name)
         run('export', *args, '/DumpConfigToFiles', str(xml), '-Extension', name, '-Format', 'Hierarchical')
@@ -244,7 +228,8 @@ def _historical(repository, row, config, folder, args):
     receipt = cache.publish(image, state, file_backed=True, packed_streams=streams, headers=headers,
                             verify=lambda: history.check_version_identities({number: version}, first=number, last=number))
     basis = repository_baseline.initialize(dict(cache_directory=str(cache.directory), workspace_layout='git',
-        generation=receipt['generation'], executable=config['ibcmd'], allow_partial=row['prior']['coverage']=='partial'))
+        generation=receipt['generation'], executable=config.get('ibcmd'), cf_exporter=config.get('cf_exporter'),
+        compiler_timeout_seconds=config.get('compiler_timeout_seconds'), allow_partial=row['prior']['coverage']=='partial'))
     base = cache.directory / 'baselines' / basis['baseline_id']
     if basis.get('kind') == 'partial':
         return partial_component(base, binding=basis, **args), {}

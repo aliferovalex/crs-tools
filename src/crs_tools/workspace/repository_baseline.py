@@ -13,6 +13,7 @@ from crs_tools.exports import configuration_export as export
 from crs_tools.exports import export_coverage
 from crs_tools.exports.export_snapshot import verify_complete_versions,version_map,write_files
 from crs_tools.build import ibcmd_backend
+from crs_tools.compiler import platform_export
 from crs_tools.ibcmd import require_complete_export
 from crs_tools.metadata.metadata_structure import bound_class_id
 from crs_tools.formats import native_metadata as s
@@ -345,7 +346,10 @@ def initialize_workspace(repository, params, config):
         from crs_tools.compiler import ibcmd_runtime
 
         try:
-            ibcmd_runtime.require(executable or '')
+            if config.get('cf_exporter') and not allow_partial:
+                platform_export.executable_path(config['cf_exporter'])
+            else:
+                ibcmd_runtime.require(executable or '')
         except ValueError as error:
             raise WorkspaceCompilerError(str(error)) from error
         sync = config.get('environment_sync') or {}
@@ -356,6 +360,8 @@ def initialize_workspace(repository, params, config):
         options = dict(cache_directory=config['cache_directory'], generation=state['generation'],
                        executable=executable, working_directory=directory, allow_partial=allow_partial,
                        compiler_timeout_seconds=config.get('compiler_timeout_seconds'))
+        if config.get('cf_exporter') and not allow_partial:
+            options['cf_exporter'] = config['cf_exporter']
         if git_only:
             options['workspace_layout'] = 'git'
             if git_export:
@@ -411,8 +417,12 @@ def initialize(request, *, require_dump_info=False):
             folder.mkdir(parents=True)
         options=dict(compiler=dict(backend='ibcmd',executable=request['executable'],base_cf=str(cf)),
                      compiler_timeout_seconds=request.get('compiler_timeout_seconds'))
-        with ibcmd_backend.Compiler(options) as compiler:
-            compiler.export_configuration(cf,xml,state['platform'])
+        if request.get('cf_exporter'):
+            platform_export.export(cf, xml, request['cf_exporter'], request.get('compiler_timeout_seconds') or 240)
+            require_dump_info = True
+        else:
+            with ibcmd_backend.Compiler(options) as compiler:
+                compiler.export_configuration(cf,xml,state['platform'])
         verified,verified_cf=cache.load_state()
         if verified!=state or verified_cf!=cf:raise ValueError('Cache changed during baseline export')
         _,files,records,root=export.inventory(xml,file_backed=True)

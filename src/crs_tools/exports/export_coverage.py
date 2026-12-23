@@ -121,6 +121,21 @@ def _module(raw):
     except UnicodeDecodeError:return None
 
 
+def _ordinary_form(raw, path, files, require):
+    """The platform keeps both the layout and its module inside one Form.bin."""
+    stream=io.BytesIO(raw)
+    container=cf_container.detect_format(stream)
+    container.read(stream)
+    if set(container.files)!={'form','module'} or not container.files['form'].size:
+        raise ValueError('Unsupported native ordinary form container: '+path)
+    binary=str(Path(path).with_suffix('.bin'))
+    require(binary)
+    if files[binary]!=raw:
+        raise ValueError('Export changed native ordinary form: '+binary)
+    if path in files or str(Path(path).with_suffix('')/'Module.bsl') in files:
+        raise ValueError('Conflicting ordinary and managed form files: '+path)
+
+
 def _form_module(raw):
     """Read the third outer slot without interpreting the interface tree.
 
@@ -128,9 +143,10 @@ def _form_module(raw):
     not support. Their element/property layout is irrelevant to this check.
     """
     text=raw.decode('utf-8-sig').strip()
-    if not re.match(r'^\{\s*[34]\s*,',text):raise ValueError('Unsupported native managed form bundle')
+    if not re.match(r'^\{\s*[234]\s*,',text) or not text.endswith('}'):
+        raise ValueError('Unsupported native managed form bundle')
     depth=0;separators=0
-    for token in re.finditer(r'"(?:""|[^"])*"|[{},]',text):
+    for token in re.finditer(r'"[^"]*(?:""[^"]*)*"|[{},]',text):
         value=token.group()
         if value=='{':depth+=1
         elif value=='}':depth-=1
@@ -138,7 +154,9 @@ def _form_module(raw):
             separators+=1
             if separators==2:
                 parser=s.Parser(text);parser.pos=token.end();module=parser.value()
-                if not isinstance(module,s.Atom) or not module.quoted:break
+                parser.whitespace()
+                if (not isinstance(module,s.Atom) or not module.quoted
+                        or text[parser.pos:parser.pos+1] not in (',','}')):break
                 return s.val(module)
         if depth<=0:break
     raise ValueError('Unsupported native managed form module slot')
@@ -244,6 +262,9 @@ def require_complete_export(image,records,files,*,exact_streams=()):
             if text is None:require(str(Path(path).with_suffix('.bin')))
             elif text or path in files:require(path)
         elif codec=='ManagedForm':
+            if raw.startswith(b'\xff\xff\xff\x7f'):
+                _ordinary_form(raw,path,files,require)
+                continue
             require(path)
             module=str(Path(path).with_suffix('')/'Module.bsl')
             if _form_module(raw) or module in files:require(module)
@@ -275,6 +296,12 @@ def require_complete_export(image,records,files,*,exact_streams=()):
             if node is not None:
                 template_type=next((n.text for n in node.iter() if n.tag.rsplit('}',1)[-1]=='TemplateType'),None)
             if template_type=='HTMLDocument':_help(raw,path,files,require,exact=name in exact_streams)
+            elif template_type=='GeographicalSchema':
+                require(path)
+                raw_xml=files[path]
+                if (b'<!DOCTYPE' in raw_xml.upper() or
+                        ET.fromstring(raw_xml).tag!='{http://v8.1c.ru/8.3/xcf/extrnprops}GeographicalScheme'):
+                    raise ValueError('Unexpected geographical schema XML: '+path)
             elif codec=='Flowchart' or template_type=='GraphicalSchema':
                 require(path)
                 for item,file in native_asset_owners.graphical_pictures(ET.fromstring(files[path])):

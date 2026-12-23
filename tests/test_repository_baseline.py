@@ -265,6 +265,22 @@ class BaselineTests(unittest.TestCase):
         file.write_bytes(file.read_bytes()+b'\n')
         self.assertEqual(baseline.read(self.cache),result)
 
+    def test_platform_export_still_requires_matching_dump_versions_before_publication(self):
+        def export_platform(cf, xml, tool, timeout):
+            self.assertEqual(cf, self.cf)
+            shutil.copytree(self.fixture/'baseline',xml)
+            info=xml/'ConfigDumpInfo.xml'
+            contents=info.read_text(encoding='utf-8-sig')
+            info.write_text(contents.replace('configVersion="','configVersion="0',1),encoding='utf-8')
+        with cached_image(self.state,{},self.cf), \
+             mock.patch.object(baseline.platform_export,'export',side_effect=export_platform), \
+             mock.patch.object(baseline.ibcmd_backend,'Compiler') as compiler:
+            with self.assertRaisesRegex(ValueError,'XML versions'):
+                baseline.initialize(dict(self.request,cf_exporter='ibcmd.exe'))
+            compiler.assert_not_called()
+        self.assertFalse((self.cache/'baseline.json').exists())
+        self.assertTrue(self.cf.is_file())
+
     def test_full_export_inventory_includes_restored_settings(self):
         files = export.ExportFiles(self.work, {'settings':(3, 'obsolete')})
         files['settings'] = b'updated'

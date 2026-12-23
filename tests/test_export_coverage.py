@@ -222,6 +222,50 @@ class ExportCoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'module slot'):
             coverage._form_module(b'{4,{59,0},0,0}')
 
+    def test_legacy_form_module_must_still_be_exported(self):
+        raw=b'\xef\xbb\xbf{2,{37,0,,{1,"a,b}"}}, "Test(""ok"")",0}'
+        self.assertEqual(coverage._form_module(raw),'Test("ok")')
+        files={'Catalogs/Test/Ext/Form.xml':b'<Form/>'}
+        with self.assertRaisesRegex(ValueError,'Module.bsl'):
+            self.check('Form',{'.0':raw},files)
+        files['Catalogs/Test/Ext/Form/Module.bsl']=b'Test("ok")'
+        self.check('Form',{'.0':raw},files)
+        for invalid in (b'{1,{0},"text"}',b'{2,{0},"text"junk}',b'{2,{0},"text"',b'{2,{0},0}'):
+            with self.assertRaises(ValueError):
+                coverage._form_module(invalid)
+
+    def test_ordinary_form_preserves_the_whole_container(self):
+        def container(names):
+            output=io.BytesIO()
+            writer=cf_container.Container()
+            writer.file=output
+            writer.write_header(len(names))
+            for name in names:
+                with tempfile.TemporaryFile() as source:
+                    source.write(b'content')
+                    source.seek(0)
+                    writer.add_file(source,name)
+            writer.write_table_off_content()
+            return output.getvalue()
+        raw=container(['form','module'])
+        binary='Catalogs/Test/Ext/Form.bin'
+        self.check('Form',{'.0':raw},{binary:raw})
+        for invalid in ({},{binary:raw+b'changed'},{binary:raw,binary[:-4]+'.xml':b'<Form/>'}):
+            with self.assertRaises(ValueError):
+                self.check('Form',{'.0':raw},invalid)
+        other=container(['form','other'])
+        with self.assertRaisesRegex(ValueError,'ordinary form container'):
+            self.check('Form',{'.0':other},{binary:other})
+
+    def test_geographical_schema_requires_platform_xml(self):
+        node=ET.fromstring('<CommonTemplate><Properties><TemplateType>GeographicalSchema</TemplateType></Properties></CommonTemplate>')
+        path='Catalogs/Test/Ext/Template.xml'
+        files={path:b'<GeographicalScheme xmlns="http://v8.1c.ru/8.3/xcf/extrnprops"/>'}
+        self.check('CommonTemplate',{'.0':b'native'},files,node=node)
+        for invalid in ({},{path:b'<GraphicalSchema/>'}):
+            with self.assertRaises(ValueError):
+                self.check('CommonTemplate',{'.0':b'native'},invalid,node=node)
+
     def test_real_help_requires_index_and_every_page(self):
         raw=base64.b64decode(self.form['streams'][self.form['object_id']+'.1'])
         files={'Catalogs/Test/Ext/Help.xml':b'<Help><Page>ru</Page></Help>'}

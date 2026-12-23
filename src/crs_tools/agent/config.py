@@ -58,9 +58,9 @@ def resolve(path, value):
 
 def runtime_paths(config, path):
     runtime = config.get('runtime', {})
-    keys(runtime, {'oscript', 'ibcmd', 'module_path','state_directory', 'designer'}, 'runtime')
+    keys(runtime, {'oscript', 'ibcmd', 'module_path','state_directory', 'designer', 'cf_exporter'}, 'runtime')
     result = dict(state_directory=resolve(path,string(runtime.get('state_directory','.crs-operations'),'state_directory')))
-    for name in ('ibcmd','designer'):
+    for name in ('ibcmd','designer','cf_exporter'):
         if runtime.get(name):
             result[name] = resolve(path,string(runtime[name],name))
     return result

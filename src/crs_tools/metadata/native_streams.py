@@ -203,7 +203,7 @@ def export_path(record,route):
         node=record.get('node');kind=None if node is None else next((n.text for n in node.iter() if n.tag.rsplit('}',1)[-1]=='TemplateType'),None)
         extension={'AddIn':'.bin','BinaryData':'.bin','TextDocument':'.txt',
             'DataCompositionSchema':'.xml','DataCompositionAppearanceTemplate':'.xml',
-            'GraphicalSchema':'.xml','HTMLDocument':'.xml','SpreadsheetDocument':'.xml'}.get(kind)
+            'GraphicalSchema':'.xml','GeographicalSchema':'.xml','HTMLDocument':'.xml','SpreadsheetDocument':'.xml'}.get(kind)
         if extension is None:raise ValueError('Unsupported template export representation: '+str(kind))
         path+=extension
     return path
