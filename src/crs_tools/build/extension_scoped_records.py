@@ -1217,18 +1217,25 @@ def compile_adopted_types(compiler,target,inventory,owners,platform):
                 for oid,(row,node) in definitions.items()}
 
 
+def member_type_edits(source,target,row):
+    kind,path=row['kind'],row['path']
+    if kind not in extension_member_types.OWNERS or extension_lifecycle.is_own(row):
+        return None
+    before,after=(extension_properties.declaration(files[path],row['id'],kind,row['name']) for files in (source,target))
+    changes=extension_member_types.changes(before,after)
+    return (before,after,changes) if changes else None
+
+
 def compile_adopted_member_types(compiler,source,target,owners,inventory,platform):
     projected={}
     declarations={}
     edits={}
     for row in owners:
-        oid,kind,name,path=(row[key] for key in ('id','kind','name','path'))
-        if kind not in extension_member_types.OWNERS:
+        edit=member_type_edits(source,target,row)
+        if not edit:
             continue
-        before,after=(extension_properties.declaration(files[path],oid,kind,name) for files in (source,target))
-        changes=extension_member_types.changes(before,after)
-        if not changes:
-            continue
+        before,after,changes=edit
+        oid,kind,path=row['id'],row['kind'],row['path']
         edits[oid]=(kind,before[1],changes)
         projected[path]=extension_member_types.compiler_view(source[path],target[path],before,after,changes)
         declarations.update(extension_member_types.pattern_declarations(

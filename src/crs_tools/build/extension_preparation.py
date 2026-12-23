@@ -741,6 +741,10 @@ def compile_assignment_fallback(compiler,source,before,source_files,source_repor
                 and not extension_lifecycle.is_own(record) for record in new.values())
     if not (reordered or changed_targets or changed_assignments or root_edits or adopted):
         return False
+    # Rebuilding an adopted document can reset the native unchecked Type pattern.
+    if any(row['path'] in changed and oid in old and old[oid]['path']==row['path']
+           and extension_scoped_records.member_type_edits(source_files,target,row) for oid,row in new.items()):
+        return False
     projected,functions=extension_external_functions.project(target,new)
     subsystems=extension_scoped_records.project_new_subsystems(projected,old,new,platform) if adopted else {}
     if subsystems:

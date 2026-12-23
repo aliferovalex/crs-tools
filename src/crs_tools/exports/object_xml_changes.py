@@ -160,6 +160,8 @@ def project_extension_scope(image,frames,children,platform):
     parents={stored_parent(image,frames,key,platform) for key in children}
     root,=(key for key,frame in frames.items() if s.val(frame[3])==s.ZERO)
     labels=metadata_identifiers.class_labels()
+    # A boundary subsystem may itself register descendants outside this projection.
+    parents.update(key for key in children if labels[s.val(frames[key][2])]=='Subsystem')
     projected={key:native_collections.project_members(
         image[key],key,labels[s.val(frames[key][2])],platform,image,include_extension=True)
         for key in parents|{root}}
@@ -288,6 +290,7 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
     frames={key:docs[0] for key,docs in native_input['objects'].items()}
     records={key:row for key,row in native_input['versions'].items() if key in native_input['image']}
     image,selected=native_rows(dict(native_input['image']),frames,records,oid)
+    kind = selected.split('.')[-2] if '.' in selected else selected
     # A compiled projection can mix retained and newly generated version encodings.
     owned_streams = {name for name, _ in repository_metadata.stream_values(frames[oid][11])}
     read_root=current_read and selected=='Configuration' and not declaration_only
@@ -299,7 +302,8 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
         # A previously read typed resource may need dependencies whose
         # declarations are not loaded yet. Do not ask the compiler to decode
         # that unrelated payload while discovering those declarations.
-        support=lookup_assets(image,frames)
+        # A stored template declaration needs its owner's registration, not its named values.
+        support=set() if kind=='Template' else lookup_assets(image,frames)
         if selected.startswith('ExternalDataSource.') and '.Form.' in selected:
             support.add(oid+'.0')
         image={name:raw for name,raw in image.items() if '.' not in name or name in support}
@@ -328,7 +332,6 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
     for key, value in supplied.items():
         if key in descriptions and descriptions[key] != value: raise ValueError('Context names differ from snapshot metadata')
         descriptions[key] = value
-    kind = selected.split('.')[-2] if '.' in selected else selected
     context_plan = object_view_context.plan(image[oid], oid, kind, platform)
     external_family = 'metadata_source.externaldatasource.malformed.canonical_empty_family'
 

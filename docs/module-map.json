@@ -24955,6 +24955,7 @@
         "compile_with_flowchart_pictures",
         "data_path",
         "input_path",
+        "member_type_edits",
         "new_inherited_declarations",
         "open_bootstrapped_records",
         "project_new_subsystems",

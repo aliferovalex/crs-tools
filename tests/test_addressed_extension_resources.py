@@ -298,7 +298,7 @@ class LinkedStreamTests(ResourceFixtures):
 
     def test_subsystem_interface_preserves_children_and_other_dependencies(self):
         helper=self.extension_helper()
-        root,oid,child,_,form,definition,commands=helper.subsystem_interface_fixture(with_interface=True)
+        root,oid,child,grandchild,form,definition,commands=helper.subsystem_interface_fixture(with_interface=True)
         self.seeded(helper.base,helper)
         before={child:1,form:0,**dict.fromkeys(commands,0)}
         path=helper.write_extension_command_interface(definition,commands.values(),visible=False)
@@ -306,6 +306,8 @@ class LinkedStreamTests(ResourceFixtures):
         self.submit(path,path.read_bytes())
         self.compare(self.source,'visibility',{oid+'.1'},oid,{oid:{root:1,**before}})
         self.assertEqual(self.reads,{oid+'.1'})
+        self.assertIn(child,self.bodies)
+        self.assertNotIn(grandchild,self.bodies)
 
     def test_template_appearance_uses_same_style_proof(self):
         helper=self.extension_helper()
