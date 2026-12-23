@@ -86,12 +86,14 @@ def prepare(request,*,fetcher=None):
         routes=object_resources.routes({oid:dict(id=oid,kind=owner_node.tag.removeprefix(export.Q),path=definition_paths[oid],node=owner_node)})
         resource_change=any(row['codec'] not in ('Module','ManagedForm','CommandInterface') and any(object_resources.matches(row,name) for name in target)
             for row in routes.values())
-    common_attribute=kind=='CommonAttribute' and supplied.get('context')
+    # A calculation register needs the registered calculation plan to render its declaration.
+    contextual_declaration=supplied.get('context') and (
+        kind=='CommonAttribute' or (kind=='CalculationRegister' and owner_node is not None))
     form_files=(not definitions and kind.endswith('Form') and (donor is not None or repository_metadata.revision(m)=='6')
                 and native_streams.managed_form_files(target,allow_module_only=donor is None))
     if donor is not None and not form_files:raise ValueError('Scoped form_cf requires one retained managed form')
     standalone=not definitions and not form_files and any(native_streams.standalone_input(name) for name in target)
-    if kind=='Configuration' or common_attribute or len(definitions)>1 or stored_change or resource_change or standalone:
+    if kind=='Configuration' or contextual_declaration or len(definitions)>1 or stored_change or resource_change or standalone:
         return object_lifecycle.prepare(request,fetcher=fetcher)
     render_options=dict(verify_form_owner=True)
     if donor is not None:

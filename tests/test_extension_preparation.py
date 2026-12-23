@@ -12990,12 +12990,24 @@ class ExtensionPreparationTests(unittest.TestCase):
         scoped = re.compile(rb'<v8:Type>xs:string</v8:Type>.*?</v8:StringQualifiers>', re.S)
         target, count = scoped.subn(b'<v8:Type>cfg:CatalogRef.'+catalog_name+b'</v8:Type>', raw, count=1)
         self.assertEqual(count, 1)
+        # A reference without a default exports as nil, not as the old empty string.
+        self.assertIn(b'<FillValue xsi:type="xs:string"/>', target)
+        target=target.replace(b'<FillValue xsi:type="xs:string"/>', b'<FillValue xsi:nil="true"/>', 1)
         declaration.write_bytes(target.replace(b'Document.'+document_name, b'Catalog.'+catalog_name, 1))
         owners = {attribute:'CommonAttribute'}
-        result, planned = self.prepare_and_plan(owners, names, incoming=original_relations,
-                                                relations={attribute:{root:1, catalog:1}})
+        with patch.object(extension_properties,'verify',wraps=extension_properties.verify) as verify:
+            result, planned = self.prepare_and_plan(owners, names, incoming=original_relations,
+                                                    relations={attribute:{root:1, catalog:1}})
         self.assertEqual(result['plan']['native_records'], dict(added=[], removed=[], changed=[attribute]))
         self.assertEqual(planned['plan']['capture_ids'], [attribute])
+        checked=next(call for call in verify.call_args_list if call.args[4]==attribute)
+        args=list(checked.args)
+        docs=native.Parser(args[3].decode('utf-8-sig')).documents()
+        self.assertEqual(native.render(docs[0][1][1][19]),'{"U"}')
+        docs[0][1][1][19]=native.Parser('{"S","unexpected"}').documents()[0]
+        args[3]=native.text_bytes(docs)
+        with self.assertRaisesRegex(ValueError,'FillValue'):
+            extension_properties.verify(*args,**checked.kwargs)
 
         self.folder = scratch/'delete'
         self.folder.mkdir()

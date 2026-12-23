@@ -519,7 +519,7 @@ def compile_extension_with_resources(compiler, directory, output, platform, *, o
     target=extension_files(directory) if allow_predefined_retry and (
         recovered_calculations or recovered_declarations or recovered_accounts or accounts
         or (Path(directory)/calculations.FOLDER).is_dir()) else None
-    target_declarations,declaration_xml=(calculation_base_plans.preparation_projections(target,recovered_declarations)
+    target_declarations,declaration_xml=(calculation_base_plans.preparation_projections(target,recovered_declarations,original=original)
                                        if target is not None and platform_profiles.legacy(platform) else ({},{}))
     account_bodies={}
     account_resources=set()
@@ -742,6 +742,10 @@ def compile_assignment_fallback(compiler,source,before,source_files,source_repor
     if not (reordered or changed_targets or changed_assignments or root_edits or adopted):
         return False
     projected,functions=extension_external_functions.project(target,new)
+    subsystems=extension_scoped_records.project_new_subsystems(projected,old,new,platform) if adopted else {}
+    if subsystems:
+        projected=projected.select(projected.keys())
+        projected.update(dict(subsystems.values()))
     stage=compiler.work/'assignments-xml'
     extension_scoped_records.stage_whole_export(stage,source_files,projected)
     rebuilt=compiler.work/'assignments.cfe'
@@ -753,6 +757,10 @@ def compile_assignment_fallback(compiler,source,before,source_files,source_repor
     except ibcmd_backend.CompilationRejected:
         return False
     rebuilt_image=extension_image.read(rebuilt)
+    if subsystems:
+        restored=compiler.work/'adopted-subsystems.cfe'
+        rebuilt_image=extension_scoped_records.restore_new_subsystems(rebuilt,rebuilt_image,restored,subsystems,new)
+        rebuilt=restored
     if functions:
         rebuilt,rebuilt_image=extension_external_functions.install(
             compiler,platform,source,before,rebuilt,rebuilt_image,new,functions)

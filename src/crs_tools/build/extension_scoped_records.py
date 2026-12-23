@@ -21,7 +21,8 @@ from crs_tools.changes import extension_properties
 from crs_tools.changes import extension_property_states
 from crs_tools.changes import extension_resource_relations
 from crs_tools.compiler.compiler_report import CompilationRejected
-from crs_tools.changes.extension_registration import replace_root_registrations
+from crs_tools.changes import extension_data
+from crs_tools.changes.extension_registration import replace_root_registrations, SUBSYSTEM_INTERFACE_STATE
 from crs_tools.formats.native_metadata import splice
 from crs_tools.metadata.metadata_structure import bound_class_id
 from crs_tools.metadata import metadata_identifiers
@@ -806,6 +807,61 @@ def compile_with_template_projection(compiler,source,image,target,platform,paths
     additions={key:body for key,body in updates.items() if key not in after.records}
     extension_image.restore_packed(source,image,compiled,after,preserved,output,replacements=replacements,
                                    omitted=omitted&after.records.keys(),additions=additions,storage_format=storage_format)
+
+
+def project_new_subsystems(files, old, new, platform):
+    """Compile new adopted branches as own declarations with the verified platform defaults."""
+    updates={}
+    q=configuration_inventory.Q
+    xr=extension_property_states.XR
+    for oid in new.keys()-old.keys():
+        row=new[oid]
+        if row['kind']!='Subsystem' or row['path'].count('/')!=1 or extension_lifecycle.is_own(row):
+            continue
+        raw=files[row['path']]
+        tree,scopes=xml_namespaces.parse(raw.decode('utf-8-sig'))
+        node=tree[0]
+        info=node.find(q+'InternalInfo')
+        props=node.find(q+'Properties')
+        if (props is None or info is None or len(info)!=1 or info[0].tag!=xr+'PropertyState'
+                or info[0].findtext(xr+'Property')!='CommandInterface' or info[0].findtext(xr+'State')!='Extended'
+                or [item.tag for item in props]!=[q+name for name in
+                    ('ObjectBelonging','Name','Comment','ExtendedConfigurationObject','Content')]):
+            continue
+        if xml_namespaces.context(scopes,props).get('')!=xml_namespaces.MD:
+            continue
+        defaults=native_object_profiles.layout('Subsystem',platform)['defaults']
+        fields=[f'<{key}>{escape(value)}</{key}>' if value else f'<{key}/>'
+                for key,value in defaults.items() if key!='Content']
+        spans=xml_compare.element_spans(raw,tree,{info,props,*props})
+        belonging,name,comment,binding,content=props
+        separator=raw[spans[name][1]:spans[comment][0]]
+        if separator.strip():
+            continue
+        edits=[(spans[info][0],spans[props][0],b''),(spans[belonging][0],spans[name][0],b''),
+               (spans[comment][0],spans[comment][0],b'<Synonym/>'+separator),
+               (*spans[binding],separator.join(field.encode() for field in fields))]
+        for start,end,value in sorted(edits,reverse=True):
+            raw=raw[:start]+value+raw[end:]
+        updates[oid]=row['path'],raw
+    return updates
+
+
+def restore_new_subsystems(source,image,output,rows,new):
+    updates={}
+    with extension_image.open_records(source,image) as records:
+        for oid in rows:
+            row=new[oid]
+            binding=extension_data.adoption_bindings(row)[oid]
+            docs=native.Parser(records[oid].decode('utf-8-sig')).documents()
+            common=native_identity.common_identity(docs,oid,row['name'])
+            flags={SUBSYSTEM_INTERFACE_STATE:3}
+            if native_object_reader.subsystem_content_atoms(docs):
+                flags[extension_property_states.SUBSYSTEM_COLLECTION_STATE]=3
+            flags[extension_property_states.BASE_OBJECT_STATE]=2
+            extension_property_states.register_adoption(common,binding,flags)
+            updates[oid]=native.text_bytes(docs)
+    return extension_image.install_records(source,image,output,updates)
 
 
 def stage_whole_export(directory,source,target):

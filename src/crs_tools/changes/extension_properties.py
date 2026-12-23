@@ -369,6 +369,17 @@ def transfer_common_properties(retained,compiled,before_xml,after_xml,oid,kind,n
     return render_body(target)
 
 
+def empty_fill_value(node,scopes):
+    if len(node) or node.text:
+        return None
+    if node.attrib=={xml_qnames.XSI+'nil':'true'}:
+        return '{"U"}'
+    if set(node.attrib)=={xml_qnames.XSI+'type'} and xml_qnames.qname(
+            node.get(xml_qnames.XSI+'type'),xml_namespaces.context(scopes,node))==(xml_qnames.XSD,'string'):
+        return '{"S",""}'
+    return None
+
+
 def changes(before_xml, after_xml, oid, name, kind, fields, collections=(), *, masked_fields=(), assignments=None,
             verified_resource_states=False):
     before_root, before_scopes, before = declaration(before_xml, oid, kind, name)
@@ -419,6 +430,14 @@ def changes(before_xml, after_xml, oid, name, kind, fields, collections=(), *, m
                 if not len(children) and children.text is not None and not children.text.strip():
                     children.text=None
     edits = {}
+    if kind=='CommonAttribute' and own and 'Type' in masked_fields:
+        left,right=(node.findall(Q+'Properties/'+Q+'FillValue') for node in (before,after))
+        if len(left)==len(right)==1:
+            pair=empty_fill_value(left[0],before_scopes),empty_fill_value(right[0],after_scopes)
+            if None not in pair and pair[0]!=pair[1]:
+                edits['FillValue']=pair
+                for node in (left[0],right[0]):
+                    node.attrib.clear()
     for field in sorted(fields):
         if field=='Value' and not (literal_style_color(before,before_scopes) and literal_style_color(after,after_scopes)):
             continue
@@ -617,6 +636,17 @@ def verify(before_xml, after_xml, old_body, new_body, oid, name, kind, platform,
     if 'Comment' in edits and min(len(old_common),len(new_common))<=COMMON_PROPERTY_SLOTS['Comment']:
         raise ValueError('Unsupported extension comment layout: '+oid)
     for field,(old,new) in edits.items():
+        if field=='FillValue' and kind=='CommonAttribute':
+            for documents,expected in ((before,old),(after,new)):
+                pattern=native_object_reader.declaration_type_pattern(documents,oid,kind)
+                props=common_attribute_references.descriptor(documents)[1]
+                code='"S"' if expected=='{"S",""}' else '"#"'
+                if (len(pattern)!=2 or not isinstance(pattern[1],list) or not pattern[1]
+                        or native.render(pattern[1][0])!=code or len(props)!=23
+                        or native.render(props[19])!=expected):
+                    raise ValueError('Common attribute FillValue differs from the declared empty default: '+oid)
+                props[19].clear()
+            continue
         if field=='TemplateType':
             if definition.findtext(Q+'Properties/'+Q+'ObjectBelonging') not in (None,'Own'):
                 raise ValueError('TemplateType edit requires an own extension template: '+oid)

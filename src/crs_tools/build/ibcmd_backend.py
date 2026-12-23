@@ -666,7 +666,7 @@ class Compiler(Driver):
             staged=source/relative
             if name not in target_names:
                 staged.unlink(missing_ok=True);continue
-            if (recovered or keep_index_bytes) and name in indexed_files and configuration_export.file_equal(name,target_files,indexed_files):
+            if (recovered or keep_index_bytes or name.startswith('ExternalDataSources/')) and name in indexed_files and configuration_export.file_equal(name,target_files,indexed_files):
                 # The stock index compares bytes, including the declaration's
                 # headers. Whole-file equality allows the original bytes here.
                 continue
@@ -1500,7 +1500,8 @@ class Compiler(Driver):
 
             local_fallback=None
             declaration_paths={name for _,name in declarations.values()}
-            if recovered and declarations and not layouts and not structural and changed_paths<=declaration_paths and not rebind:
+            external_owner=any(target[oid]['kind']=='ExternalDataSource' for oid in declarations)
+            if (recovered or external_owner) and declarations and not layouts and not structural and changed_paths<=declaration_paths and not rebind:
 
                 def scoped_declarations(candidate):
                     partial_records.compile_complete_declarations(

@@ -689,6 +689,7 @@ def project_table(row, template):
         elif cell_links=='3':
             verified_properties.append(('CellHyperlinksRepresentation','DontShow'))
         if native.render(row[tail+53])=='1':
+            row[tail+53] = native.atom(0)
             verified_properties.append(('MobileDeviceTableType','List'))
         for kind,offset in ((0,62),(2,64)):
             action_name = name+suffix+TABLE_SEARCH[kind][1]

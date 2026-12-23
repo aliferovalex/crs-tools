@@ -125,7 +125,7 @@ def restore_xml(files, entries, candidates, records, platform):
     return recovered
 
 
-def preparation_projections(files, include=()):
+def preparation_projections(files, include=(), *, original=None):
     """Resolve target XML names against declarations registered by the target root."""
     owners={}
     selected={}
@@ -134,7 +134,8 @@ def preparation_projections(files, include=()):
         if not path.startswith(FOLDER+'/') or path.count('/')!=1 or not path.endswith('.xml'):
             continue
         name=path.removeprefix(FOLDER+'/').removesuffix('.xml')
-        document=ET.fromstring(files[path])
+        raw=files[path]
+        document=ET.fromstring(raw)
         owner=native_identity.identifier(document[0].get('uuid',''))
         node=export_coverage.declaration_node(document,owner,KIND,name)
         if name in owners or owner in identities:
@@ -142,7 +143,14 @@ def preparation_projections(files, include=()):
         owners[name]=owner
         identities.add(owner)
         field=node.find(FIELD)
-        if owner in include or (field is not None and len(field)>1):
+        project=owner in include or (field is not None and len(field)>1)
+        if not project and original is not None and path in original:
+            # The compiler can also lose the list when an edit reduces it to one plan.
+            previous=original[path]
+            if previous!=raw:
+                prior=ET.fromstring(previous)[0].find(FIELD)
+                project=prior is not None and len(prior)>1
+        if project:
             if node.findtext(Q+'Properties/'+Q+'ObjectBelonging') not in (None,'Own'):
                 raise ValueError('Base calculation list projection requires an own plan: '+path)
             selected[owner]=(name,path)
