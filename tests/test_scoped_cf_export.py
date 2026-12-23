@@ -73,6 +73,82 @@ class RecoveryScopeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'lacks source version stamps'):
             cf_projection.scoped_members({'root': b'root'}, '8.3.27', versions={'versions': str(uuid4())})
 
+    def test_scoped_report_requires_only_contextual_root_to_be_missing(self):
+        from crs_tools.compiler.compiler_report import CompilationRejected
+        from crs_tools.exports import scoped_cf_export
+
+        root, owner = str(uuid4()), str(uuid4())
+        path = 'Catalogs/Item.xml'
+        xml = (f'<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><Catalog uuid="{owner}">'
+               '<Properties><Name>Item</Name></Properties></Catalog></MetaDataObject>').encode()
+        members = {'root': f'{{2,{root}}}'.encode(), root: b'context', owner: b'body', 'version': b'v'}
+        members['versions'] = repository_cache.version_bytes({k: str(uuid4()) for k in ['', *members, 'versions']})
+        with TemporaryDirectory() as work:
+            factory = mock.MagicMock()
+            driver = factory.return_value.__enter__.return_value
+            driver.work = Path(work)
+            driver.supplement_export.side_effect = lambda *args, **kwargs: args[3]
+            target = driver.work/'xml'
+            (target/path).parent.mkdir(parents=True)
+            (target/path).write_bytes(xml)
+            def row(key, outputs):
+                return dict(logical_name=key, logical_key=key, part_count=1, outputs=outputs,
+                            disposition='supported' if outputs else 'opaque')
+            storage = dict(schema_version=1, logical_entries=5, physical_entries=5, opaque=4,
+                           supported=1, failed=0, entries=[row('root', []), row(root, []), row(owner, [path]),
+                                                         row('version', []), row('versions', [])])
+            report = dict(schema_version=1, command='export', ok=False, output_dir=str(target),
+                          input=str(driver.work/'fragment.cf'), errors=[dict(code='missing_root_descriptor')],
+                          export=dict(files_written=1, storage=storage))
+
+            def export(data, keys=(), kind='Catalog'):
+                driver.export_configuration.side_effect = CompilationRejected.from_report(data)
+                return scoped_cf_export.selected('ibcmd', '8.5.1.1529', members, owner, keys,
+                    dict(collections=[]), {}, compiler_factory=factory, kind=kind, definition=path, expected_name='Item')
+
+            self.assertEqual(export(report), {path: xml})
+            driver.export_configuration.assert_called_once()
+            for field, value in [('input', 'other.cf'), ('output_dir', 'elsewhere'), ('ok', True),
+                                 ('errors', report['errors'] * 2),
+                                 ('errors', report['errors'] + [dict(code='entry_export_failed')])]:
+                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                    export(report | {field: value})
+            for label, change in [
+                    ('missing', lambda s: s['entries'].pop(0)),
+                    ('duplicate', lambda s: s['entries'].append(row(owner, [path]))),
+                    ('failed', lambda s: s['entries'][0].update(disposition='failed')),
+                    ('counts', lambda s: s.update(opaque=3)),
+                    ('root output', lambda s: s['entries'][1].update(outputs=[path])),
+                    ('ambiguous', lambda s: s['entries'][0].update(outputs=[path])),
+                    ('wrong file', lambda s: s['entries'][2].update(outputs=['Catalogs/Other.xml']))]:
+                data = copy.deepcopy(report)
+                change(data['export']['storage'])
+                with self.subTest(case=label), self.assertRaises(ValueError):
+                    export(data)
+            # A real failed row outside the requested set, or one without a
+            # verified index decoder, must never be treated as opaque context.
+            combined = copy.deepcopy(report)
+            combined['errors'].append(dict(code='entry_export_failed'))
+            counted = combined['export']['storage']
+            counted['entries'][2].update(disposition='failed', outputs=[], message='unknown failure')
+            counted.update(supported=0, failed=1)
+            with self.assertRaises(CompilationRejected):
+                export(combined)
+            unselected = copy.deepcopy(report)
+            unselected['errors'].append(dict(code='entry_export_failed'))
+            counted = unselected['export']['storage']
+            counted['entries'][3].update(disposition='failed')
+            counted.update(opaque=3, failed=1)
+            with self.assertRaises(CompilationRejected):
+                export(unselected)
+            with self.assertRaises(CompilationRejected):
+                export(report, [root+'.0'])
+            with self.assertRaises(CompilationRejected):
+                export(report, kind='Configuration')
+            (target/path).write_bytes(xml.replace(owner.encode(), root.encode()))
+            with self.assertRaisesRegex(ValueError, 'native identity'):
+                export(report)
+
 
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
 class ScopedCFTests(unittest.TestCase):

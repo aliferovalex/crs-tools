@@ -1,5 +1,6 @@
 """Verify resource and assignment overrides on adopted CFE objects."""
 from pathlib import PurePosixPath
+from typing import NamedTuple, Optional
 import re
 from xml.etree import ElementTree
 from xml.sax.saxutils import escape
@@ -111,17 +112,31 @@ def property_owner(path):
     return None
 
 
+class PropertyProjection(NamedTuple):
+    path: Optional[str]
+    property_id: Optional[str]
+    state: Optional[str]=None
+    child: Optional[str]=None
+
+
 def rejected_property(key,row):
     message=row.get('message') or ''
     match=INHERITED_TEMPLATE.fullmatch(message)
     if match and match[1]==key and row.get('part_count')==1 and not row.get('outputs'):
-        return None,STATE_IDS['Template']
+        return PropertyProjection(None,STATE_IDS['Template'])
     match=FAILED_PROPERTY.fullmatch(message)
-    if match and match[5] is None and property_owner(match[1])==match[2] and match[3]==key:
-        identities=({XDTO_NAMESPACE_STATE,XDTO_PACKAGE_STATE} if match[2]=='XDTOPackage'
-                    else OWNER_STATES[match[2]].values())
-        if match[4] in identities:
-            return match[1],match[4]
+    if not match:
+        return None
+    path,kind,oid,prop,state=match.groups()
+    owner=property_owner(path)
+    if (owner=='Task' and kind=='AddressingAttribute' and oid!=key
+            and prop==extension_task_addressing.STATE_ID and state in (None,'3')):
+        return PropertyProjection(path,None,state,oid)
+    if owner==kind and oid==key:
+        xdto=kind=='XDTOPackage'
+        identities={XDTO_NAMESPACE_STATE,XDTO_PACKAGE_STATE} if xdto else OWNER_STATES[kind].values()
+        if prop in identities and state in (None,'2' if xdto else '3'):
+            return PropertyProjection(path,prop,state)
     return None
 
 
@@ -655,7 +670,7 @@ def mask_xdto_schema_edit(xml_bodies,native_bodies,key,name,kind,presence):
 
 
 def retained_xdto_projection(key,path,body,raw,present,desired):
-    projected=projection(key,(path,XDTO_NAMESPACE_STATE),body)
+    projected=projection(key,PropertyProjection(path,XDTO_NAMESPACE_STATE),body)
     if projected is None:
         return None
     docs,common,root,namespace=verified_xdto_state(raw,body,key,PurePosixPath(path).stem,'XDTOPackage',present)
@@ -664,30 +679,48 @@ def retained_xdto_projection(key,path,body,raw,present,desired):
     return projected[0],without_xml_states(raw,root,(),(namespace,)),result
 
 
-def introduced_xdto_projections(files,existing,main_cf):
+def adopted_xdto_inputs(files,existing,main_cf,*,donor):
+    """Prove XML adoptions independently of the compiler's choice of route."""
+    packages={}
+    projections={}
     for path in files:
         if not (path.startswith('XDTOPackages/') and path.count('/')==1 and path.endswith('.xml')):
             continue
         raw=files[path]
-        if b'Adopted' not in raw:
-            continue
         xml_compare.document(raw.decode('utf-8-sig'))
         node=ElementTree.fromstring(raw).find(Q+'XDTOPackage')
         if node is None or node.findtext(Q+'Properties/'+Q+'ObjectBelonging')!='Adopted':
             continue
         key=native_identity.identifier(node.get('uuid'))
-        if key in existing:
-            continue
-        if main_cf is None:
+        if key in packages:
+            raise ValueError('Duplicate adopted XDTO identity: '+key)
+        if key not in existing and main_cf is None and not donor:
             raise ValueError('First XDTO adoption requires main_cf: '+path)
         name=PurePosixPath(path).stem
         root,binding,namespace=xdto_xml_binding(raw,key,name)
         if binding in (key,native.ZERO):
             raise ValueError('Invalid main XDTO binding: '+key)
         resource=path[:-4]+'/Ext/Package.bin'
-        schema=files[resource] if resource in files else None
-        main_cf.verify_xdto(binding,name,namespace.text,schema)
-        yield key,path,without_xml_states(raw,root,(),(namespace,)),(name,binding,namespace.text,schema is not None)
+        if main_cf is not None:
+            main_cf.verify_xdto(binding,name,namespace.text,files[resource] if resource in files else None)
+        packages[key]=(path,resource)
+        if key not in existing and not donor:
+            controls=(name,binding,namespace.text,resource in files)
+            projections[key]=(path,without_xml_states(raw,root,(),(namespace,)),controls)
+    return packages,projections
+
+
+def verify_xdto_result(packages,files,candidate,image):
+    if not packages:
+        return
+    with extension_image.open_records(candidate,image) as records:
+        for key,(path,resource) in packages.items():
+            stream=key+'.0'
+            present=resource in files
+            if (key not in records or present!=(stream in records)
+                    or present and records[stream]!=files[resource]):
+                raise ValueError('Compiled XDTO schema differs from the requested stream: '+key)
+            verified_xdto_state(files[path],records[key],key,PurePosixPath(path).stem,'XDTOPackage',present)
 
 
 def restore_first_xdto_controls(body,key,name,binding,namespace,has_schema):
@@ -712,12 +745,14 @@ def restore_first_xdto_controls(body,key,name,binding,namespace,has_schema):
 
 def projection(key,rejection,raw):
     """Temporarily clear known overrides so ibcmd-rs can export the declaration."""
-    path,property_id=rejection
+    path,property_id,reported,child=rejection
     kind=property_owner(path) if path is not None else 'Task'
     state=native_state(raw,key,PurePosixPath(path).stem if path is not None else None)
     if state is None:
         return None
     docs,common,target,flags=state
+    if property_id is not None and reported is not None and flags.get(property_id)!=reported:
+        return None
     if kind=='XDTOPackage':
         namespace=project_xdto_namespace(docs,common,flags,property_id)
         if namespace is None:
@@ -733,6 +768,8 @@ def projection(key,rejection,raw):
     elif property_id is not None and flags.get(property_id)!='3':
         return None
     dimensions=extension_task_addressing.native_projection(docs,key) if kind=='Task' else {}
+    if child is not None and (child not in dimensions or dimensions[child][1] is None):
+        return None
     if path is None:
         if not dimensions:
             return None
@@ -760,6 +797,61 @@ def projection(key,rejection,raw):
     return body,path,roles,target,assignments,feature_name,dimensions,fields,None
 
 
+def extended_states(roles):
+    return ''.join(f'<xr:PropertyState xmlns:xr="{xml_namespaces.READABLE}"><xr:Property>{role}</xr:Property>'
+                   '<xr:State>Extended</xr:State></xr:PropertyState>\n\t\t'
+                   for role in roles).encode('utf-8')
+
+
+def restore_assignment_states(source,files,report):
+    """Some exports retain the assigned child but omit its Extended marker."""
+    rows={row['logical_key']:row for row in report['export']['storage']['entries']}
+    pending={}
+    for key,row in rows.items():
+        outputs=row.get('outputs',())
+        if row.get('disposition')!='supported' or len(outputs)!=1:
+            continue
+        path,=outputs
+        if path.count('/')!=1 or not path.endswith('.xml'):
+            continue
+        kind=property_owner(path)
+        fields=REFERENCE_TARGETS.get(kind,{})
+        if not OWNED_REFERENCE_TARGETS.intersection(fields.values()) or path not in files:
+            continue
+        raw=files[path]
+        if b'Adopted' not in raw:
+            continue
+        name=PurePosixPath(path).stem
+        root,_,node=extension_data.declaration(raw,key,kind,name)
+        if node.findtext(Q+'Properties/'+Q+'ObjectBelonging')!='Adopted':
+            continue
+        record=dict(id=key,kind=kind,name=name,node=node)
+        marked={entry.findtext(XR+'Property') for entry in node.findall(Q+'InternalInfo/'+XR+'PropertyState')}
+        missing=[field for field,target in fields.items() if target in OWNED_REFERENCE_TARGETS
+                 and field not in marked and declared_assignment(record,field=field)]
+        if missing:
+            pending[key]=path,raw,root,record,missing
+    if not pending:
+        return {}
+    restored={}
+    with extension_image.open_records(source,extension_image.read(source)) as records:
+        for key,(path,raw,root,record,missing) in pending.items():
+            node=record['node']
+            internal=node.find(Q+'InternalInfo')
+            state=native_state(records[key],key,record['name'])
+            if (internal is None or state is None
+                    or state[2]!=node.findtext(Q+'Properties/'+Q+'ExtendedConfigurationObject')):
+                raise ValueError('Unverified adopted assignment owner: '+path)
+            assignments=native_assignments(state[0],key,record['kind'],state[3])
+            for field in missing:
+                identity=assignments.get(field)
+                if not identity or render_assignment(files,rows,record,field,identity,None)!=declared_assignment(record,field=field):
+                    raise ValueError(f'Unverified adopted assignment {field}: {path}')
+            start,end=xml_compare.element_spans(raw,root,{internal})[internal]
+            restored[path]=insert_xml(raw,start,end,extended_states(missing),path)
+    return restored
+
+
 def restore_xml(files,rows,key,proof):
     _,path,roles,target,assignments,feature_name,dimensions,fields,has_package=proof
     row=rows[key]
@@ -778,10 +870,7 @@ def restore_xml(files,rows,key,proof):
     for role in roles:
         if any(state.findtext(XR+'Property')==role for state in internal.findall(XR+'PropertyState')):
             raise ValueError('Projected CFE export already contains an adopted resource state: '+path)
-    elements=''.join(f'<xr:PropertyState xmlns:xr="{xml_namespaces.READABLE}"><xr:Property>{role}</xr:Property>'
-                     '<xr:State>Extended</xr:State></xr:PropertyState>\n\t\t'
-                     for role in roles).encode('utf-8')
-    additions={internal:elements} if roles else {}
+    additions={internal:extended_states(roles)} if roles else {}
     if assignments:
         tags=[]
         record=dict(id=key,kind=kind,name=PurePosixPath(path).stem,node=node)

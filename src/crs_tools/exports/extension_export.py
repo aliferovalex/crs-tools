@@ -44,11 +44,12 @@ def reverse_export(compiler,candidate,platform,output):
     report=recoverable_extension_export(compiler,candidate,platform,output)
     report=external_form_export.recover_cfe(candidate,output,platform,report)
     files = extension_files(output)
+    restored=extension_property_states.restore_assignment_states(candidate,files,report)
     if platform_profiles.legacy(platform):
-        restored = extension_form_properties.restore_export(candidate,files,report)
-        if restored:
-            write_selected(output,restored,restored.keys())
-            files = extension_files(output)
+        restored.update(extension_form_properties.restore_export(candidate,files,report))
+    if restored:
+        write_selected(output,restored,restored.keys())
+        files = extension_files(output)
     return files,report
 
 
@@ -117,14 +118,15 @@ def recover_projected_records(compiler, source, platform, output, error):
     picture_proofs={}
     with extension_image.open_records(source, image) as native:
         inherited_templates={key for key,(handler,rejected) in adoption_errors.items()
-                             if handler is extension_property_states and rejected==(None,handler.STATE_IDS['Template'])}
+                             if handler is extension_property_states and rejected.path is None}
         template_owners={}
         try:
             if inherited_templates:
                 paths,template_owners=extension_property_states.inherited_template_paths(
                     native,image.manifest.root_id,inherited_templates,rows)
                 for key,path in paths.items():
-                    adoption_errors[key]=extension_property_states,(path,extension_property_states.STATE_IDS['Template'])
+                    adoption_errors[key]=extension_property_states,extension_property_states.PropertyProjection(
+                        path,extension_property_states.STATE_IDS['Template'])
             calculation_decls,updates=calculation_base_plans.export_projections(native,image.manifest.root_id,calculation_owners,platform)
         except (ValueError,KeyError):
             return None
@@ -159,7 +161,7 @@ def recover_projected_records(compiler, source, platform, output, error):
                 picture_proofs[key]=proof
                 continue
             if key not in layouts:
-                handler,rejected=adoption_errors.get(key,(extension_property_states,(None,None)))
+                handler,rejected=adoption_errors.get(key,(extension_property_states,extension_property_states.PropertyProjection(None,None)))
                 proof=handler.projection(key,rejected,raw)
                 if proof is None:
                     return None

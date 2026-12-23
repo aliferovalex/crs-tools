@@ -53,14 +53,14 @@ def route_targets(routes,files,renamed_paths):
 
 def module_index(directory,base,files,bindings,platform):
     """Index verified whole files for stock cf load's module-only route."""
-    dialect='2.21' if tuple(map(int,platform.split('.')[:2]))>=(8,5) else '2.20'
-    lines=['# ibcmd-rs tree index 2','base\t'+limits.file_digest(base),'dialect\t'+dialect,'written\t0']
+    from crs_tools.exports.module_asset_export import write_index
+
+    digests = {}
     for name,raw in sorted(files.items()):
         relative_path(name)
-        if any(c in name for c in '\t\n\r'):raise ValueError('Invalid compiler index path')
         path=directory/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(raw)
-        lines.append(cf_versions.digest(raw)+'\t'+bindings.get(name,'-')+'\t0.0\t'+name)
-    (directory/'.ibcmd').mkdir();(directory/'.ibcmd/index.tsv').write_text('\n'.join(lines)+'\n',encoding='utf-8')
+        digests[name] = cf_versions.digest(raw)
+    write_index(directory,base,platform,digests,bindings)
 
 
 def layout_dependencies(original,target):

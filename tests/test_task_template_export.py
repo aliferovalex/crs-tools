@@ -135,8 +135,10 @@ class TaskTemplateExportTests(unittest.TestCase):
             report = compiler.export_configuration(source, output, self.life.request['platform'], indexed=True)
 
         rows = {row['logical_key']: row for row in report['export']['storage']['entries']}
-        self.assertEqual(rows[self.oid]['message'], 'Recovered verified native export')
+        self.assertEqual(rows[self.oid]['disposition'], 'supported')
+        self.assertEqual(rows[self.oid]['outputs'], [self.path])
         declaration = ET.parse(output/self.path).getroot()[0]
+        self.assertEqual(declaration.get('uuid'), self.oid)
         self.assertEqual([node.text for node in declaration.findall(Q+'ChildObjects/'+Q+'Template')], list(names))
         originals = repository_cache.versions(image['versions'])
         index = ET.parse(output/'ConfigDumpInfo.xml').getroot()

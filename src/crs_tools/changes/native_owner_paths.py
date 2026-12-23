@@ -214,6 +214,16 @@ def write_generated_types(node,kind,name,oid,raw,layout):
     return info
 
 
+def compiler_properties(owner,kind,name,defaults,*,namespace=MD):
+    """Write only temporary owner properties, preserving the original native body."""
+    props=ET.SubElement(owner,namespace+'Properties')
+    ET.SubElement(props,namespace+'Name').text=name
+    for field,value in defaults.items():ET.SubElement(props,namespace+field).text=value
+    if kind in ('Subsystem','CommonCommand') and 'Picture' not in defaults:
+        ET.SubElement(props,namespace+'Picture')
+    return props
+
+
 def compiler_resource_owners(data,inputs,source,platform,routes,*,read_records=None):
     """Supply temporary compiler declarations for verified native resource owners."""
     from crs_tools.runtime.platform_profiles import version_parts
@@ -252,9 +262,7 @@ def compiler_resource_owners(data,inputs,source,platform,routes,*,read_records=N
                 raise ValueError('Invalid native exchange plan node identity')
             ET.SubElement(info,XR+'ThisNode').text=str(UUID(native.val(node)))
             defaults=layout['resource_context_defaults']
-        props=ET.SubElement(owner,MD+'Properties')
-        ET.SubElement(props,MD+'Name').text=row['name']
-        for name,value in defaults.items():ET.SubElement(props,MD+name).text=value
+        props=compiler_properties(owner,kind,row['name'],defaults)
         if kind=='CommonCommand':
             for name,value in (('Group','FormCommandBarImportant'),('Representation','Auto'),
                                ('ParameterUseMode','Single'),('OnMainServerUnavalableBehavior','Auto')):

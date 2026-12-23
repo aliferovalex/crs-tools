@@ -190,8 +190,7 @@ class TemplateResourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):object_resources.source_values_equal(route,raw,raw+b'unknown tail')
 
     def test_dcs_backend_lexical_gate_is_not_bypassed(self):
-        with self.assertRaisesRegex(ibcmd_backend.CompilationRejected,'exports back differently'):
-            self.source('DataCompositionSchema',schema_xml().replace(b'\r\n',b''))
+        self.assert_dcs_inverse(schema_xml().replace(b'\r\n',b''))
 
     def test_dcs_without_a_settings_variant_keeps_the_backend_limit(self):
         raw=schema_xml();start=raw.index(b'\t<settingsVariant>');end=raw.index(b'</settingsVariant>')+len(b'</settingsVariant>')
@@ -248,6 +247,12 @@ class TemplateResourceTests(unittest.TestCase):
         altered_palette = original.replace(b'{-3}', b'{-4}')
         self.assertNotEqual(altered_palette, original)
         self.assertIsNone(empty_formats.project(altered_palette))
+        current_palette = original.replace(b'{3,3,\r\n{-1}\r\n}', b'{4,3,{-1},3}').replace(
+            b'{3,3,\r\n{-3}\r\n}', b'{4,3,{-3},3}')
+        self.assertIn(b'{4,3,{-1},3}', current_palette)
+        self.assertIsNotNone(empty_formats.format_slot(current_palette))
+        self.assertIsNone(empty_formats.format_slot(current_palette.replace(b'{4,3,{-3},3}', b'{3,3,{-3}}')))
+        self.assertIsNone(empty_formats.format_slot(current_palette.replace(b'{-3},3}', b'{-3},4}')))
         primary.write_bytes(primary.read_bytes().replace(b'Original cell', b'Changed unformatted cell'))
         result = self.life.prepare()
         self.assertEqual(result['changed_ids'], [oid])

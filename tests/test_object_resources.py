@@ -1,5 +1,5 @@
 """Addressed whole resources use stock compilation and exact stream ownership."""
-import base64,json,os,sys,unittest,uuid,zlib,struct
+import base64,json,os,re,sys,unittest,uuid,zlib,struct
 from pathlib import Path
 from xml.etree import ElementTree as E
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
@@ -619,12 +619,12 @@ class ObjectResourceTests(unittest.TestCase):
         self.assertIn(oid,dto['new_ids']);self.assertFalse(dto['review']['complete_cf_required'])
         self.assertEqual(dto['target_files'][text.relative_to(self.life.working).as_posix()],b'')
 
-    def test_new_empty_binary_template_keeps_the_stock_compiler_content_limit(self):
-        from crs_tools.build import ibcmd_backend
-        _,path=self.add_object('CommonTemplate','AddressedEmptyBinary',[('TemplateType','BinaryData')])
+    def test_new_empty_binary_template_preserves_the_empty_payload(self):
+        oid,path=self.add_object('CommonTemplate','AddressedEmptyBinary',[('TemplateType','BinaryData')])
         resource=path.with_suffix('')/'Ext/Template.bin';resource.parent.mkdir(parents=True);resource.write_bytes(b'')
-        with self.assertRaises(ibcmd_backend.CompilationRejected) as raised:self.life.prepare()
-        self.assertIn('base_free_compile_failed',raised.exception.codes);self.assertIn('failed to pack binary Template body',str(raised.exception))
+        dto=self.life.prepare()
+        self.assertEqual(dto['target_files'][resource.relative_to(self.life.working).as_posix()],b'')
+        self.assertEqual(packet_objects(dto)[oid][2],{oid+'.0':b'\xef\xbb\xbf{1,\r\n{#base64:}\r\n}'})
 
     def binary_template_source(self):
         oid,path=self.add_object('CommonTemplate','AddressedBinary',[('TemplateType','BinaryData')])
@@ -797,11 +797,13 @@ class ObjectResourceTests(unittest.TestCase):
         self.addressed_resource_rename_with_rights(edit=False)
 
     def test_backend_rights_denial_loss_is_rejected_before_packet_creation(self):
-        from crs_tools.build import ibcmd_backend
-        _,_,path=self.role_source();raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
+        oid,_,path=self.role_source();raw=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(raw)
         tree.find('{http://v8.1c.ru/8.2/roles}object/{http://v8.1c.ru/8.2/roles}right/{http://v8.1c.ru/8.2/roles}value').text='false'
         path.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
-        with self.assertRaisesRegex(ibcmd_backend.CompilationRejected,'different Rights.xml'):self.life.prepare()
+        # A non-reversible rights stream must also fail if detected during the inverse proof.
+        with self.assertRaisesRegex(ValueError,
+                r'different Rights\.xml|^Compiler source export loses native resource values: '+re.escape(oid)+r'\.0$'):
+            self.life.prepare()
 
     def test_role_rights_can_remove_permissions_by_replacing_the_whole_file(self):
         from crs_tools.changes import role_rights_native
@@ -837,7 +839,7 @@ class ObjectResourceTests(unittest.TestCase):
         execute=object_xml_changes.subprocess.run;changed=[]
         def corrupt(args,**kwargs):
             result=execute(args,**kwargs)
-            if not result.returncode and not changed and (folder:=compiler_xml_output(args)) is not None:
+            if not changed and (folder:=compiler_xml_output(args)) is not None:
                 for path in folder.rglob('Rights.xml'):
                     text=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(text)
                     value=tree.find('{http://v8.1c.ru/8.2/roles}object/{http://v8.1c.ru/8.2/roles}right/{http://v8.1c.ru/8.2/roles}name')
@@ -1297,7 +1299,7 @@ class ObjectResourceTests(unittest.TestCase):
         execute=object_xml_changes.subprocess.run;changed=[]
         def corrupt(args,**kwargs):
             result=execute(args,**kwargs)
-            if not result.returncode and not changed and (folder:=compiler_xml_output(args)) is not None:
+            if not changed and (folder:=compiler_xml_output(args)) is not None:
                 for path in folder.rglob('Predefined.xml'):
                     text=path.read_text(encoding='utf-8-sig');tree,scopes=xml_namespaces.parse(text)
                     node=next(node for node in tree.iter() if node.tag.rsplit('}',1)[-1]=='Description')

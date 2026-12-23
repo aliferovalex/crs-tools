@@ -230,6 +230,22 @@ class ObjectXMLChangesTests(unittest.TestCase):
         with self.assertRaises(view.ExportUnavailable): run_case(bad, ['Object.xml'], xml)
         with self.assertRaises(ValueError): run_case(good, ['../Object.xml'], xml)
 
+    def test_scoped_unknown_declaration_error_stops_before_stream_export(self):
+        key=CHILD+'.1c'
+        source=self.context()[:1]+[snapshot(CHILD,docs(CHILD,ROOT,streams={key:ROOT}),b'body',{key:b'asset'})]
+        warning=dict(source_row_id=CHILD,classification='source_asset_candidate_missing',code='unknown.error')
+        coverage=dict(status='unknown',affected_assets=[warning],reasons={'unknown.error':1})
+        inventory=dict(candidate_set_complete=True,expected=1,emitted=1,missing=0,entries=[])
+        report=dict(tables=[dict(source_assets=coverage,metadata_root_inventory=inventory)])
+        checked=subprocess.CompletedProcess([],0,json.dumps(report).encode(),b'')
+        for selection in (dict(declaration_only=True),dict(selected_assets={key})):
+            with self.subTest(selection=selection), tempfile.TemporaryDirectory() as directory, \
+                 patch.object(view.subprocess,'run',side_effect=[checked]) as run, \
+                 patch.object(view.object_view_context,'plan',return_value=dict(collections=[],references=[])):
+                with self.assertRaisesRegex(view.ExportUnavailable,'declaration: unexpected diagnostics'):
+                    view.export(Path('ibcmd'),'8.5.1.1529',source,CHILD,Path(directory)/'work',**selection)
+                run.assert_called_once()
+
     def test_scope_diagnostic_can_use_a_verified_cf_with_the_same_resource_inverse(self):
         from crs_tools.exports import scoped_cf_export
 
@@ -267,12 +283,11 @@ class ObjectXMLChangesTests(unittest.TestCase):
 
     def test_scoped_cf_does_not_admit_unproved_or_nonempty_predefined_stream(self):
         from crs_tools.exports import scoped_cf_export as fragment
+        from crs_tools.repository import cf_versions
 
         key=CHILD+'.1c'
-        versions=s.text_bytes([[s.atom(1),s.atom(4),s.atom('',True),s.atom(ROOT),
-                                s.atom('versions',True),s.atom(ROOT),s.atom(CHILD,True),s.atom(ROOT),
-                                s.atom(key,True),s.atom(ROOT)]])
-        image={CHILD:b'catalog',key:b'nonempty predefined', 'versions':versions}
+        versions=cf_versions.version_bytes(dict.fromkeys(('', 'root', 'versions', CHILD, key),ROOT))
+        image={'root':s.text_bytes([[s.atom(2),s.atom(ROOT)]]),CHILD:b'catalog',key:b'nonempty predefined','versions':versions}
         report={'export':{'storage':{'entries':[
             {'logical_key':CHILD,'disposition':'supported','outputs':['Catalogs/Object.xml']},
             {'logical_key':key,'disposition':'opaque','outputs':[]},

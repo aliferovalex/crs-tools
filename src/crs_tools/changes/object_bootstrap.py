@@ -6,7 +6,7 @@ from pathlib import Path,PurePosixPath
 from crs_tools.changes import bootstrap_context
 from crs_tools.changes import compiled_metadata
 from crs_tools.repository import external_data
-from crs_tools.metadata import metadata_identifiers, metadata_structure
+from crs_tools.metadata import metadata_identifiers, metadata_structure, native_configuration_reader
 from crs_tools.changes import metadata_references
 from crs_tools.formats import native_metadata as native
 from crs_tools.metadata import native_streams, native_asset_owners
@@ -243,6 +243,13 @@ class Context:
     def declaration(self,key):
         if key in self.exported:return
         self.prerequisites(key)
+        if key==self.root:
+            # The declaration is readable, but cf bootstrap cannot encode Version8_5.
+            documents=native.Parser(self.image[key].decode('utf-8-sig')).documents()
+            if native_configuration_reader.version85_interface_field(documents,key,self.request['platform']) is not None:
+                raise object_xml_changes.ExportUnavailable(
+                    'Configuration interface_compatibility_pair 3,5 requires native preparation: '
+                    'cf bootstrap cannot encode Version8_5')
         metadata_references.source_predefined_context(key,self.objects,self.image,self.request['platform'],self.read)
         parent=self.rows[key]['parent_id'];converter_frames={key:self.objects[key][0]}
         if parent in self.objects:converter_frames[parent]=self.objects[parent][0]

@@ -25,7 +25,7 @@ from crs_tools.exports.export_coverage import covered_object
 from crs_tools.formats import cf_container
 from crs_tools.exports.export_snapshot import check_versions, expected_versions, version_map
 from crs_tools.formats import cf_records
-from crs_tools.compiler.compiler_report import require_export_disk_space
+from crs_tools.compiler.compiler_report import storage_inventory
 from crs_tools.formats import native_metadata
 from crs_tools.exports import partial_vendor_support
 from crs_tools.repository import cf_versions
@@ -173,24 +173,6 @@ def check_dump_versions(actual, wanted, permitted=()):
 
 def coverage(state,cf,xml,report,*,index_file=None,missing_root=False):
     """Bind the complete storage report, XML version map and native cache."""
-    if (not isinstance(report,dict) or report.get('schema_version')!=1
-            or report.get('command')!='export'
-            or Path(report.get('input','')).resolve()!=cf.resolve()
-            or Path(report.get('output_dir','')).resolve()!=xml.resolve()):
-        raise ValueError('Partial export report belongs to another CF or directory')
-    require_export_disk_space(report)
-    storage=report.get('export',{}).get('storage',{})
-    rows=storage.get('entries')
-    if storage.get('schema_version')!=1 or not isinstance(rows,list):
-        raise ValueError('Partial export needs a complete storage report')
-    errors=report.get('errors',[])
-    if not isinstance(report.get('ok'),bool) or not isinstance(errors,list):
-        raise ValueError('Invalid partial export report status')
-    if missing_root:
-        if (len(errors)!=1 or not isinstance(errors[0],dict) or errors[0].get('code')!='missing_root_descriptor'):
-            raise ValueError('Expected only the missing root diagnostic')
-    elif any(not isinstance(row,dict) or row.get('code')!='entry_export_failed' for row in errors):
-        raise ValueError('Partial export has a non-entry compiler failure')
     owners={oid:oid for oid in state['objects']}
     for oid,row in state['objects'].items():
         for name in row['externals']:
@@ -198,24 +180,12 @@ def coverage(state,cf,xml,report,*,index_file=None,missing_root=False):
             owners[name]=oid
     native=native_versions(cf,state)
     expected=set(owners)|cf_versions.SERVICE
-    entries={};counts=dict(supported=0,opaque=0,failed=0)
-    for row in rows:
-        name=row.get('logical_key');status=row.get('disposition');outputs=row.get('outputs')
-        if (name not in expected or name in entries or row.get('logical_name')!=name
-                or row.get('part_count')!=1 or status not in counts or not isinstance(outputs,list)
-                or len(outputs)!=len(set(outputs))):
-            raise ValueError('Partial report inventory differs from native cache')
-        outputs=[relative(path) for path in outputs]
+    entries,counts=storage_inventory(report,cf,xml,expected,missing_root=missing_root)
+    for name,row in entries.items():
+        outputs=[relative(path) for path in row['outputs']]
         if MARKER in outputs:raise ValueError('Exporter output collides with workspace marker')
-        entries[name]=dict(status=status,outputs=outputs,owner_id=owners.get(name),version=native.get(name),
+        entries[name]=dict(status=row['disposition'],outputs=outputs,owner_id=owners.get(name),version=native.get(name),
                            reason=row.get('message',''))
-        counts[status]+=1
-    if (set(entries)!=expected or storage.get('logical_entries')!=len(entries)
-            or storage.get('physical_entries')!=len(entries)
-            or any(storage.get(k)!=v for k,v in counts.items())
-            or report['ok']!=(counts['failed']==0 and not missing_root)
-            or bool(counts['failed'])!=(bool(errors) and not missing_root)):
-        raise ValueError('Partial storage report is incomplete or inconsistent')
     files=scan(xml)
     if index_file is not None:
         # Preserve the expensive completed phase for crash diagnostics before

@@ -144,7 +144,9 @@ def order_type_references(raw,source,target,replacements):
         if order:=types.alternative_order(before,after):
             for name in names:
                 source.reference(name)
-            moves.update((child,arms[position]) for child,position in zip(arms,order) if child is not arms[position])
+            # Native Pattern interleaves alternatives by TypeId. XML groups Type before TypeSet.
+            ordered=xml_compare.grouped_type_order(node,[arms[position] for position in order]+qualifiers)
+            moves.update((child,target_arm) for child,target_arm in zip(arms,ordered) if child is not target_arm)
     if not moves:
         return raw
     ordered=xml_compare._stage_element_order(text,root,moves).encode('utf-8')

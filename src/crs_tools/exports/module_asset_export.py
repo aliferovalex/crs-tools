@@ -11,7 +11,7 @@ from crs_tools.exports import export_coverage
 from crs_tools.exports.export_snapshot import write_files
 from crs_tools.formats import native_metadata as native
 from crs_tools.metadata import native_streams
-from crs_tools.exports.export_files import export_path
+from crs_tools.exports.export_files import export_path, export_paths
 from crs_tools.repository import cf_versions
 from crs_tools.runtime import resource_limits as limits
 
@@ -19,6 +19,66 @@ from crs_tools.runtime import resource_limits as limits
 INDEX = '.ibcmd/index.tsv'
 INDEX_HEADER = '# ibcmd-rs tree index 2'
 DIRECT_MODULE = re.compile(r'([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\.[0-9a-f]+)')
+
+
+def write_index(directory, base, platform, digests, bindings, versions=None):
+    """Write a private tree index, forcing content verification on the next read."""
+    dialect = '2.21' if tuple(map(int,platform.split('.')[:2])) >= (8,5) else '2.20'
+    lines = [INDEX_HEADER, 'base\t'+limits.file_digest(base), 'dialect\t'+dialect, 'written\t0']
+    for key, stamp in sorted((versions or {}).items()):
+        if not DIRECT_MODULE.fullmatch(key) and str(uuid.UUID(key)) != key:
+            raise ValueError('Invalid native export index key')
+        lines.append('version\t'+key+'\t'+uuid.UUID(stamp).bytes_le.hex()+'00000000')
+    for name, digest in sorted(digests.items()):
+        if any(c in name for c in '\t\n\r'):
+            raise ValueError('Invalid compiler index path')
+        lines.append(digest+'\t'+bindings.get(name,'-')+'\t0.0\t'+name)
+    index = directory/INDEX
+    index.parent.mkdir()
+    index.write_bytes(('\n'.join(lines)+'\n').encode())
+
+
+def index_selected_forms(directory, source, platform, rows, selected, count):
+    """Index only a verified fragment. Never invent an output for an opaque root."""
+    from crs_tools.formats import cf_records
+
+    if not platform.startswith('8.5.1.') or not selected:
+        raise ValueError('Unsupported form export index profile')
+    files = {path.relative_to(directory).as_posix():path for path in export_paths(directory)}
+    bindings = {}
+    for key, row in rows.items():
+        for name in row['outputs']:
+            if row['disposition']!='supported' or name in bindings or key in cf_versions.SERVICE:
+                raise ValueError('Ambiguous form export index ownership')
+            bindings[name] = key
+    if (len(files)!=count or set(files)!=set(bindings)|{'ConfigDumpInfo.xml'}
+            or 'ConfigDumpInfo.xml' in bindings or 'Configuration.xml' in files
+            or sum(path.stat().st_size for path in files.values())>limits.get('export_total_bytes')
+            or len(files)>limits.get('export_files')):
+        raise ValueError('Incomplete scoped form export inventory')
+    for key in selected:
+        owner, _, suffix = key.partition('.')
+        if suffix!='0' or len(rows.get(owner,{}).get('outputs',()))!=1:
+            raise ValueError('Missing form owner declaration')
+        declaration, = rows[owner]['outputs']
+        identity = owner_declaration(directory, declaration, owner)
+        if not identity or not identity[0].endswith('Form'):
+            raise ValueError('Unverified form owner identity')
+        layout = declaration.removesuffix('.xml')+'/Ext/Form.xml'
+        module = layout.removesuffix('.xml')+'/Module.bsl'
+        if bindings.get(layout)!=key or set(rows[key]['outputs'])-{layout,module}:
+            raise ValueError('Unexpected scoped form stream outputs')
+    stamps = cf_versions.versions(cf_records.read_records(source, {'versions'})['versions'])
+    keys = rows.keys()-cf_versions.SERVICE
+    if not keys<=stamps.keys():
+        raise ValueError('Missing form index version')
+    digests = {}
+    for name in files:
+        path = export_path(directory,name)
+        if path.stat().st_size>limits.get('export_file_bytes'):
+            raise ValueError('Oversized form index output')
+        digests[name] = limits.file_digest(path)
+    write_index(directory, source, platform, digests, bindings, {key:stamps[key] for key in keys})
 
 
 def owner_declaration(directory, name, oid):

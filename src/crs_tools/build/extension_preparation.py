@@ -711,7 +711,7 @@ def compile_command_moves_with_root_edits(compiler,request,source,before,source_
 
 def assignment_input(path):
     return (path=='Configuration.xml' or path.count('/')==1 and path.endswith('.xml') and
-            path.startswith(('Languages/','DocumentNumerators/','Documents/','Reports/','ExternalDataSources/','PaletteColors/')))
+            path.startswith(('Languages/','DocumentNumerators/','Documents/','Reports/','ExternalDataSources/','PaletteColors/','Subsystems/')))
 
 
 ASSIGNMENT_FALLBACK_FIELDS={
@@ -737,14 +737,19 @@ def compile_assignment_fallback(compiler,source,before,source_files,source_repor
     root=before.manifest.root_id
     reordered='Configuration.xml' in changed and extension_lifecycle.stored_permutations(old,new,root)
     root_edits=extension_properties.root_scalar_edits(old[root]['node'],new[root]['node'])
-    if not (reordered or changed_targets or changed_assignments or root_edits):
+    adopted=any(record['kind'] in {'Subsystem','Document'} and record['path'] in changed
+                and not extension_lifecycle.is_own(record) for record in new.values())
+    if not (reordered or changed_targets or changed_assignments or root_edits or adopted):
         return False
     projected,functions=extension_external_functions.project(target,new)
     stage=compiler.work/'assignments-xml'
     extension_scoped_records.stage_whole_export(stage,source_files,projected)
     rebuilt=compiler.work/'assignments.cfe'
     try:
-        compiler.bootstrap_extension(stage,rebuilt,platform)
+        if adopted:
+            compiler.bootstrap_extension(stage,rebuilt,platform,source_cfe=source)
+        else:
+            compiler.bootstrap_extension(stage,rebuilt,platform)
     except ibcmd_backend.CompilationRejected:
         return False
     rebuilt_image=extension_image.read(rebuilt)
@@ -1378,16 +1383,14 @@ def stage_native_target(compiler, donor, source, before, target, original, origi
 
 
 def compile_with_projected_properties(compiler,source,before,original,report,staged,candidate,platform,*,
-                                      storage_format=None,main_cf=None):
+                                      xdto_projections,storage_format=None):
     """Project controls for compilation and reinstall verified native states."""
     updates={}
     replacements={}
     retained_streams=set()
     original_view=original.select(original.keys())
     target_view=staged.select(staged.keys())
-    introduced={}
-    for key,path,declaration,binding in extension_property_states.introduced_xdto_projections(staged,before.records,main_cf):
-        introduced[key]=binding
+    for path,declaration,_ in xdto_projections.values():
         target_view[path]=declaration
     with extension_image.open_records(source,before) as records:
         grouped,table_bodies=extension_grouped_properties.compile_presentations(
@@ -1427,7 +1430,7 @@ def compile_with_projected_properties(compiler,source,before,original,report,sta
                 continue
             updates[key]=body
             original_view[path]=target_view[path]=declaration
-    if not (updates or introduced):
+    if not (updates or xdto_projections):
         return False
     with TemporaryDirectory(dir=compiler.work,prefix='projected-properties-') as temporary:
         work=Path(temporary)
@@ -1457,7 +1460,7 @@ def compile_with_projected_properties(compiler,source,before,original,report,sta
             for key,body in updates.items():
                 if key not in compiled or compiled[key]!=body:
                     raise ValueError('Compilation changed a projected retained property record: '+key)
-            for key,binding in introduced.items():
+            for key,(_,_,binding) in xdto_projections.items():
                 replacements[key]=extension_property_states.restore_first_xdto_controls(compiled[key],key,*binding)
             for key in retained_streams:
                 if key not in compiled or compiled[key]!=saved[key]:
@@ -1606,15 +1609,23 @@ def _compile_bound(request, inputs, requested, candidate, *, original_xml=None, 
     if donor is not None and (not donor.is_file() or working in donor.parents):
         raise ValueError('resource_cf must be an existing CFE outside the XML source directory')
     main_cf=request.get('main_cf')
+    xdto,xdto_projections=extension_property_states.adopted_xdto_inputs(
+        expected,before.records,main_cf,donor=donor is not None)
+    project_xdto=donor is None and (bool(xdto_projections) or any(
+        (key+'.0' in before.records)!=(resource in expected) for key,(_,resource) in xdto.items()))
     identity_candidates=(set(),set()) if inside_identity_projection else None
 
-    def compile_remainder(base,xml,output):
+    def compile_remainder(base,xml,output,*,projected_templates=()):
         inner=dict(request)
         inner.pop('base_version_storage',None)
+        if projected_templates:
+            inner['_projected_templates']=frozenset(projected_templates)
         return compile_verified(inner,base,xml,output)[1]
 
     if donor is None and '_projected_resource_paths' not in request:
-        declarations=list(extension_scoped_records.adopted_template_declarations(expected))
+        # The outer pass verifies and restores the original Template flags and assets.
+        declarations=[entry for entry in extension_scoped_records.adopted_template_declarations(expected)
+                      if entry[1][0].get('uuid') not in request.get('_projected_templates',())]
         introduced_templates=[entry for entry in declarations if entry[1][0].get('uuid') not in before.records]
         if introduced_templates:
             with ibcmd_backend.Compiler(compiler_request) as compiler:
@@ -1662,7 +1673,7 @@ def _compile_bound(request, inputs, requested, candidate, *, original_xml=None, 
     with ibcmd_backend.Compiler(compiler_request) as compiler:
         property_edits,property_paths=(extension_form_properties.plan(source,before,expected)
                                        if donor is None and platform_profiles.legacy(platform) else ({},set()))
-        if original_xml is not None or donor is not None or retained_projection_context(expected,before,platform):
+        if original_xml is not None or donor is not None or project_xdto or retained_projection_context(expected,before,platform):
             original_files,original_report=reverse_export(
                 compiler,source,platform,original_xml or compiler.work/'native-target-source-export')
             verify_xml_root(original_files,before.manifest.root_id)
@@ -1715,6 +1726,10 @@ def _compile_bound(request, inputs, requested, candidate, *, original_xml=None, 
             for path in compile_target.keys() & compile_original.keys())
         # Direct load may succeed while binding BSL by its former path instead of command UUID.
         stage_commands=False
+        def compile_properties(files):
+            return compile_with_projected_properties(compiler,source,before,compile_original,original_report,
+                files,candidate,platform,xdto_projections=xdto_projections,storage_format=storage_format)
+
         try:
             if donor is not None:
                 native_restored,native_export=stage_native_target(
@@ -1727,7 +1742,11 @@ def _compile_bound(request, inputs, requested, candidate, *, original_xml=None, 
                 projected_forms = appearance_records is not None
             if donor is None and not projected_forms:
                 stage_commands=bool(command_paths.reused)
-            if donor is None and not projected_forms and not stage_commands:
+            if project_xdto and not projected_forms and not stage_commands:
+                # Direct load can change Package.bin without updating the controlled native state.
+                if not compile_properties(compile_target):
+                    raise ValueError('Cannot compile verified XDTO property states')
+            elif donor is None and not projected_forms and not stage_commands:
                 try:
                     exported,export_report=compile_extension_with_resources(compiler,compile_directory,candidate,platform,
                         original=original_files,report=original_report if original_files is not None else None,source_image=before)
@@ -1744,11 +1763,13 @@ def _compile_bound(request, inputs, requested, candidate, *, original_xml=None, 
                     command_types=(error.codes=={'load_failed'} and 'CommonCommands/' in message
                                    and 'the loaded file does not export back to the edited tree' in message)
                     xdto_controls=adopted_xdto_compile_error(error)
+                    adopted_children=(error.codes=={'load_failed'} and
+                        'cannot change separately stored children while preserving the native adopted snapshot' in message)
                     external_children=(error.codes=={'load_failed'} and any(problem in message for problem in (
                         'nonempty ExternalDataSource requires a child codec','no form wrapper for owner folder ExternalDataSources',
                         'unsupported ExternalDataSource child kind or namespace'))
                         or error.codes=={'unsupported_changes'} and 'Tables/' in message and '/Forms/' in message)
-                    if not handled and (xdto_controls or command_types or external_children):
+                    if not handled and (xdto_controls or command_types or external_children or adopted_children):
                         if original_files is None:
                             original_files,original_report=reverse_export(
                                 compiler,source,platform,compiler.work/'retained-property-source-export')
@@ -1758,11 +1779,11 @@ def _compile_bound(request, inputs, requested, candidate, *, original_xml=None, 
                                               if property_paths else original_files)
                         tables=original_report.get('recovered_grouped_properties',{}) if external_children else {}
                         if xdto_controls or tables:
-                            handled=compile_with_projected_properties(compiler,source,before,compile_original,original_report,
-                                compile_target,candidate,platform,storage_format=storage_format,main_cf=main_cf)
-                        if not handled and tables:
-                            handled=extension_scoped_records.compile_adopted_table_forms(
-                                compiler,source,before,compile_original,compile_target,compile_directory,candidate,platform,tables,
+                            handled=compile_properties(compile_target)
+                        if not handled and (tables or adopted_children):
+                            handled=extension_scoped_records.compile_adopted_children(
+                                compiler,source,before,compile_original,compile_target,compile_directory,candidate,platform,
+                                tables=tables.keys(),include_owners=adopted_children,
                                 compile_remainder=compile_remainder,export_target=reverse_export)
                         if not handled and command_types:
                             handled=extension_scoped_records.compile_command_types(
@@ -1822,8 +1843,7 @@ def _compile_bound(request, inputs, requested, candidate, *, original_xml=None, 
                             compile_extension_with_resources(compiler,staged,candidate,platform,original=original_files,
                                                              report=original_report,source_image=before)
                         except ibcmd_backend.CompilationRejected:
-                            if not (compile_with_projected_properties(compiler,source,before,compile_original,original_report,
-                                        staged_files,candidate,platform,storage_format=storage_format,main_cf=main_cf)
+                            if not (compile_properties(staged_files)
                                     or compile_as_creations(compiler,compiler_request,compile_original,staged_files,
                                                             staged,candidate,platform,storage_format=storage_format)):
                                 raise
@@ -1846,6 +1866,13 @@ def _compile_bound(request, inputs, requested, candidate, *, original_xml=None, 
                         original_report,compile_target,candidate,platform,command_paths,storage_format=storage_format):
                     raise
         after=extension_image.read(candidate)
+        if (donor is None and before.collection_features!=after.collection_features
+                and after.manifest.required_features==before.manifest.required_features):
+            required=before.target_features(after)
+            if required!=after.manifest.required_features:
+                replacement=candidate.with_name('collection-features.cfe')
+                after=extension_image.write_required_features(candidate,replacement,required)
+                os.replace(replacement,candidate)
         if donor is None and not projected_forms and original_files is not None:
             appearance_records,_,_=form_appearance_records(compiler,source,before,compile_original,original_report,
                                                           compile_target,platform)
@@ -1937,6 +1964,7 @@ def _compile_bound(request, inputs, requested, candidate, *, original_xml=None, 
             verify_export(actual,expected)
             os.replace(replacement,candidate)
             changes=extension_image.delta(before,after,storage_format=storage_format)
+        extension_property_states.verify_xdto_result(xdto,expected,candidate,after)
         if storage_format is not None:
             verify_compatibility_fields(candidate,after,platform,target_mode)
         outputs=export_bindings(report,actual,set(changes['added']+changes['changed']),source=candidate,image=after)

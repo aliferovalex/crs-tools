@@ -622,7 +622,7 @@
       "name": "crs_tools.changes.external_form_creation",
       "language": "Python",
       "path": "src/crs_tools/changes/external_form_creation.py",
-      "purpose": "Компилирует новые формы внешнего источника под временным владельцем Task. Использует контекст целевого XML и переносит в исходный CF только записи формы и регистрации фактических владельцев."
+      "purpose": "Компилирует формы внешнего источника и собственные формы, текстовые и двоичные макеты расширения под временным владельцем Task. Возвращает записи дочернего объекта для регистрации у фактического владельца."
     },
     "python:crs_tools.changes.external_form_types": {
       "name": "crs_tools.changes.external_form_types",
@@ -1144,7 +1144,7 @@
       "name": "crs_tools.exports.cf_projection",
       "language": "Python",
       "path": "src/crs_tools/exports/cf_projection.py",
-      "purpose": "Формирует выборку записей CF с версиями и временную проекцию для восстановления выгрузки."
+      "purpose": "Формирует выборку записей CF с версиями. Проверяет опись при отсутствии контекстного корня и восстановлении дополнительных индексов."
     },
     "python:crs_tools.exports.characteristic_type_fill_export": {
       "name": "crs_tools.exports.characteristic_type_fill_export",
@@ -1246,7 +1246,7 @@
       "name": "crs_tools.exports.module_asset_export",
       "language": "Python",
       "path": "src/crs_tools/exports/module_asset_export.py",
-      "purpose": "Восстанавливает читаемый BSL из пропущенного при экспорте потока. Сверяет прямого владельца, нативную версию и маршрут. Дополняет подтверждённый индекс ibcmd-rs."
+      "purpose": "Восстанавливает читаемый BSL из пропущенного при экспорте потока. Сверяет владельца, нативную версию и маршрут. Дополняет индекс ibcmd-rs и формирует локальный индекс проверенной выборки форм."
     },
     "python:crs_tools.exports.native_export_recovery": {
       "name": "crs_tools.exports.native_export_recovery",
@@ -1318,7 +1318,7 @@
       "name": "crs_tools.exports.root_prefix_projection",
       "language": "Python",
       "path": "src/crs_tools/exports/root_prefix_projection.py",
-      "purpose": "Готовит одну временную копию корня для выгрузки NamePrefix и DynamicListsUserSettingsStorage. Восстанавливает XML настройки и привязывает индекс к исходному CF. Проверяет NamePrefix перед упаковкой."
+      "purpose": "Проверяет временные значения NamePrefix, DynamicListsUserSettingsStorage и режима интерфейса при выгрузке корня. Восстанавливает XML и привязывает индекс к исходному CF."
     },
     "python:crs_tools.exports.scoped_cf_export": {
       "name": "crs_tools.exports.scoped_cf_export",
@@ -2756,7 +2756,7 @@
     {
       "module": "python:crs_tools.build.extension_preparation",
       "function": "compile_with_projected_properties",
-      "signature": "compile_with_projected_properties(compiler, source, before, original, report, staged, candidate, platform, *, storage_format=None, main_cf=None)",
+      "signature": "compile_with_projected_properties(compiler, source, before, original, report, staged, candidate, platform, *, xdto_projections, storage_format=None)",
       "inputs": "Исходный CFE, проверенная выгрузка и файлы для компиляции",
       "outputs": "CFE с восстановленными состояниями свойств после проверки временного результата. Например, соседняя правка модуля сохраняет заимствованную внешнюю таблицу."
     },
@@ -3141,7 +3141,7 @@
     {
       "module": "python:crs_tools.exports.native_export_recovery",
       "function": "alternate_types",
-      "signature": "alternate_types(compiler, projection, platform, context, versions, candidates, output, outputs)",
+      "signature": "alternate_types(compiler, projection, platform, context, versions, candidates, output, outputs, members)",
       "inputs": "Восстановленные ПВХ, у которых тип заполнения отличается от типа плана, и исходные версии",
       "outputs": "XML ПВХ с заполненным ValueType. Для независимого типа достаточно корня и выбранных ПВХ. При недостатке данных сохраняются все декларации."
     },
@@ -3175,10 +3175,10 @@
     },
     {
       "module": "python:crs_tools.build.extension_scoped_records",
-      "function": "compile_adopted_table_forms",
-      "signature": "compile_adopted_table_forms(compiler, source, before, previous, target, working, candidate, platform, tables, *, compile_remainder, export_target)",
-      "inputs": "Проверенный CFE и целевой XML с локальной управляемой формой существующей заимствованной внешней таблицы",
-      "outputs": "Кандидат CFE с целой формой и потоком при добавлении либо с их удалением, с обновлённой коллекцией и назначением формы списка у таблицы."
+      "function": "compile_adopted_children",
+      "signature": "compile_adopted_children(compiler, source, before, previous, target, working, candidate, platform, *, tables, include_owners, compile_remainder, export_target)",
+      "inputs": "Проверенный CFE и целевой XML с собственными управляемыми формами и макетами заимствованного владельца",
+      "outputs": "Кандидат CFE с обновлёнными коллекциями, записями дочерних объектов и их потоками. Назначения внешней таблицы обновляются здесь, назначения корневых объектов восстанавливает проекция свойств."
     },
     {
       "module": "python:crs_tools.build.extension_preparation",
@@ -10156,6 +10156,10 @@
     },
     {
       "caller": "python:crs_tools.build.partial_compilation",
+      "callee": "python:crs_tools.exports.cf_projection"
+    },
+    {
+      "caller": "python:crs_tools.build.partial_compilation",
       "callee": "python:crs_tools.exports.configuration_inventory"
     },
     {
@@ -12301,6 +12305,10 @@
     {
       "caller": "python:crs_tools.changes.exchange_content_name_projection",
       "callee": "python:crs_tools.metadata.native_resource_references"
+    },
+    {
+      "caller": "python:crs_tools.changes.extension_adopted_type",
+      "callee": "python:crs_tools.changes.extension_registration"
     },
     {
       "caller": "python:crs_tools.changes.extension_adopted_type",
@@ -15168,6 +15176,10 @@
     },
     {
       "caller": "python:crs_tools.changes.object_bootstrap",
+      "callee": "python:crs_tools.metadata.native_configuration_reader"
+    },
+    {
+      "caller": "python:crs_tools.changes.object_bootstrap",
       "callee": "python:crs_tools.metadata.native_predefined_reader"
     },
     {
@@ -15993,6 +16005,10 @@
     {
       "caller": "python:crs_tools.changes.partial_form_files",
       "callee": "python:crs_tools.exports.managed_form_export"
+    },
+    {
+      "caller": "python:crs_tools.changes.partial_form_files",
+      "callee": "python:crs_tools.exports.module_asset_export"
     },
     {
       "caller": "python:crs_tools.changes.partial_form_files",
@@ -18044,6 +18060,18 @@
     },
     {
       "caller": "python:crs_tools.exports.cf_projection",
+      "callee": "python:crs_tools.compiler.compiler_report"
+    },
+    {
+      "caller": "python:crs_tools.exports.cf_projection",
+      "callee": "python:crs_tools.exports.module_asset_export"
+    },
+    {
+      "caller": "python:crs_tools.exports.cf_projection",
+      "callee": "python:crs_tools.exports.projected_index_export"
+    },
+    {
+      "caller": "python:crs_tools.exports.cf_projection",
       "callee": "python:crs_tools.formats.cf_records"
     },
     {
@@ -19548,6 +19576,10 @@
     },
     {
       "caller": "python:crs_tools.exports.scoped_cf_export",
+      "callee": "python:crs_tools.compiler.compiler_report"
+    },
+    {
+      "caller": "python:crs_tools.exports.scoped_cf_export",
       "callee": "python:crs_tools.exports.cf_projection"
     },
     {
@@ -19565,6 +19597,10 @@
     {
       "caller": "python:crs_tools.exports.scoped_cf_export",
       "callee": "python:crs_tools.exports.object_view_context"
+    },
+    {
+      "caller": "python:crs_tools.exports.scoped_cf_export",
+      "callee": "python:crs_tools.exports.root_prefix_projection"
     },
     {
       "caller": "python:crs_tools.exports.scoped_cf_export",
@@ -24904,7 +24940,7 @@
       "callee": "python:crs_tools.build.extension_scoped_records",
       "functions": [
         "adopted_template_declarations",
-        "compile_adopted_table_forms",
+        "compile_adopted_children",
         "compile_adopted_templates",
         "compile_command_types",
         "compile_inherited_declarations",
@@ -25066,8 +25102,8 @@
       "caller": "python:crs_tools.build.extension_preparation",
       "callee": "python:crs_tools.changes.extension_property_states",
       "functions": [
+        "adopted_xdto_inputs",
         "install_states",
-        "introduced_xdto_projections",
         "new_form_owner_state",
         "new_register_adoption_defaults",
         "own_task_assignment_projection",
@@ -25078,6 +25114,7 @@
         "subsystem_collection_state",
         "target_projection",
         "verify_target",
+        "verify_xdto_result",
         "write_states"
       ]
     },
@@ -25547,6 +25584,7 @@
       "caller": "python:crs_tools.build.extension_scoped_records",
       "callee": "python:crs_tools.changes.extension_property_states",
       "functions": [
+        "PropertyProjection",
         "adopt_template",
         "mask_verified_edit",
         "native_state",
@@ -25569,7 +25607,8 @@
       "caller": "python:crs_tools.build.extension_scoped_records",
       "callee": "python:crs_tools.changes.external_form_creation",
       "functions": [
-        "compile_form"
+        "compile_child",
+        "supports_extension_child"
       ]
     },
     {
@@ -27426,7 +27465,6 @@
         "changed_owners",
         "compilation_destination",
         "compile_records",
-        "compiler_export",
         "confirmed_search_aliases",
         "install_supplied_streams",
         "metadata_bootstrap",
@@ -27571,6 +27609,13 @@
       "callee": "python:crs_tools.compiler.compiler_report",
       "functions": [
         "ExportMismatch"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.build.partial_compilation",
+      "callee": "python:crs_tools.exports.cf_projection",
+      "functions": [
+        "selected_export"
       ]
     },
     {
@@ -28173,6 +28218,13 @@
       "callee": "python:crs_tools.changes.xml_compare",
       "functions": [
         "file_equal"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.build.partial_records",
+      "callee": "python:crs_tools.compiler.compiler_report",
+      "functions": [
+        "storage_inventory"
       ]
     },
     {
@@ -29760,6 +29812,7 @@
       "caller": "python:crs_tools.changes.bootstrap_ancestors",
       "callee": "python:crs_tools.changes.native_owner_paths",
       "functions": [
+        "compiler_properties",
         "stored_path"
       ]
     },
@@ -31856,6 +31909,13 @@
     },
     {
       "caller": "python:crs_tools.changes.extension_adopted_type",
+      "callee": "python:crs_tools.changes.extension_registration",
+      "functions": [
+        "FAILED_PROPERTY.fullmatch"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.changes.extension_adopted_type",
       "callee": "python:crs_tools.changes.metadata_type_references",
       "functions": [
         "type_ids"
@@ -32979,6 +33039,7 @@
       "callee": "python:crs_tools.changes.xml_compare",
       "functions": [
         "_stage_element_order",
+        "grouped_type_order",
         "known_version"
       ]
     },
@@ -34151,7 +34212,8 @@
       "callee": "python:crs_tools.changes.extension_image",
       "functions": [
         "install_records",
-        "open_records"
+        "open_records",
+        "read"
       ]
     },
     {
@@ -34996,8 +35058,10 @@
       "caller": "python:crs_tools.changes.external_form_creation",
       "callee": "python:crs_tools.metadata.native_streams",
       "functions": [
+        "TEMPLATE_TYPES.get",
         "routes",
-        "select"
+        "select",
+        "template_content_code"
       ]
     },
     {
@@ -37283,6 +37347,7 @@
       "caller": "python:crs_tools.changes.object_bootstrap",
       "callee": "python:crs_tools.exports.object_xml_changes",
       "functions": [
+        "ExportUnavailable",
         "compiler_record_versions",
         "export",
         "owned_template_parent"
@@ -37299,6 +37364,7 @@
       "caller": "python:crs_tools.changes.object_bootstrap",
       "callee": "python:crs_tools.formats.native_metadata",
       "functions": [
+        "Parser",
         "decode_storage",
         "inflate",
         "metadata_relations",
@@ -37326,6 +37392,13 @@
       "functions": [
         "asset_component",
         "asset_owners"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.changes.object_bootstrap",
+      "callee": "python:crs_tools.metadata.native_configuration_reader",
+      "functions": [
+        "version85_interface_field"
       ]
     },
     {
@@ -38894,6 +38967,13 @@
     },
     {
       "caller": "python:crs_tools.changes.partial_form_files",
+      "callee": "python:crs_tools.exports.module_asset_export",
+      "functions": [
+        "write_index"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.changes.partial_form_files",
       "callee": "python:crs_tools.formats.cf_records",
       "functions": [
         "open_cf_records",
@@ -38980,7 +39060,6 @@
       "caller": "python:crs_tools.changes.partial_form_files",
       "callee": "python:crs_tools.runtime.resource_limits",
       "functions": [
-        "file_digest",
         "get"
       ]
     },
@@ -39728,6 +39807,7 @@
       "caller": "python:crs_tools.changes.partial_role_rights",
       "callee": "python:crs_tools.changes.native_owner_paths",
       "functions": [
+        "compiler_properties",
         "declarations",
         "owner_chain",
         "registered_names",
@@ -42701,9 +42781,32 @@
     },
     {
       "caller": "python:crs_tools.exports.cf_projection",
+      "callee": "python:crs_tools.compiler.compiler_report",
+      "functions": [
+        "storage_inventory"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.cf_projection",
+      "callee": "python:crs_tools.exports.module_asset_export",
+      "functions": [
+        "index_selected_forms"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.cf_projection",
+      "callee": "python:crs_tools.exports.projected_index_export",
+      "functions": [
+        "supplement"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.cf_projection",
       "callee": "python:crs_tools.formats.cf_records",
       "functions": [
-        "replace_records"
+        "read_records",
+        "replace_records",
+        "root_identity"
       ]
     },
     {
@@ -43228,8 +43331,10 @@
       "caller": "python:crs_tools.exports.extension_export",
       "callee": "python:crs_tools.changes.extension_property_states",
       "functions": [
+        "PropertyProjection",
         "inherited_template_paths",
-        "opaque_task"
+        "opaque_task",
+        "restore_assignment_states"
       ]
     },
     {
@@ -43927,7 +44032,8 @@
       "caller": "python:crs_tools.exports.module_asset_export",
       "callee": "python:crs_tools.exports.export_files",
       "functions": [
-        "export_path"
+        "export_path",
+        "export_paths"
       ]
     },
     {
@@ -43941,7 +44047,8 @@
       "caller": "python:crs_tools.exports.module_asset_export",
       "callee": "python:crs_tools.formats.cf_records",
       "functions": [
-        "open_cf_records"
+        "open_cf_records",
+        "read_records"
       ]
     },
     {
@@ -44001,7 +44108,8 @@
       "callee": "python:crs_tools.exports.cf_projection",
       "functions": [
         "recovery_export",
-        "scoped_members"
+        "scoped_members",
+        "stock_context"
       ]
     },
     {
@@ -44560,7 +44668,7 @@
       "caller": "python:crs_tools.exports.partial_baseline",
       "callee": "python:crs_tools.compiler.compiler_report",
       "functions": [
-        "require_export_disk_space"
+        "storage_inventory"
       ]
     },
     {
@@ -45359,7 +45467,8 @@
         "normalize_text_property",
         "reference_properties",
         "stored_collections",
-        "structural_common_properties"
+        "structural_common_properties",
+        "version85_interface_field"
       ]
     },
     {
@@ -45401,9 +45510,17 @@
     },
     {
       "caller": "python:crs_tools.exports.scoped_cf_export",
+      "callee": "python:crs_tools.compiler.compiler_report",
+      "functions": [
+        "storage_inventory"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.scoped_cf_export",
       "callee": "python:crs_tools.exports.cf_projection",
       "functions": [
-        "scoped_members"
+        "scoped_members",
+        "selected_export"
       ]
     },
     {
@@ -45435,6 +45552,14 @@
       "callee": "python:crs_tools.exports.object_view_context",
       "functions": [
         "bind_children"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.scoped_cf_export",
+      "callee": "python:crs_tools.exports.root_prefix_projection",
+      "functions": [
+        "project_interface",
+        "restore_property"
       ]
     },
     {
@@ -46279,7 +46404,8 @@
       "callee": "python:crs_tools.runtime.platform_profiles",
       "functions": [
         "configuration_layout",
-        "legacy"
+        "legacy",
+        "version_parts"
       ]
     },
     {

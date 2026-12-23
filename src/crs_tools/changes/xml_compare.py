@@ -693,17 +693,39 @@ def role_object_order(root,scopes):
         root[3:end]=[objects[name] for name in sorted(objects)]
 
 
+def adjacent_scalars(fields,left,right):
+    pair=[index for index,child in enumerate(fields) if child.tag in (left,right)]
+    if len(pair)!=2 or pair[1]!=pair[0]+1:
+        return None
+    first,second=(fields[index] for index in pair)
+    if {first.tag,second.tag}=={left,right} and all(
+            not node.attrib and not len(node) and not (node.tail or '').strip() for node in (first,second)):
+        return pair[0],first,second
+    return None
+
+
+def adopted_document_form_order(root):
+    """Direct export and the restored form assignment straddle an empty register list."""
+    doc=root[0]
+    fields=doc.find(Q+'Properties')
+    if (fields is None or fields.findtext(Q+'ObjectBelonging')!='Adopted'
+            or any(node.get('{http://www.w3.org/XML/1998/namespace}space')=='preserve' for node in (root,doc,fields))):
+        return
+    pair=adjacent_scalars(fields,Q+'DefaultObjectForm',Q+'RegisterRecords')
+    if pair:
+        position,first,second=pair
+        if first.tag==Q+'DefaultObjectForm' and not second.text:
+            fields[position:position+2]=[second,first]
+
+
 def integration_channel_pairs(root):
     """Find adjacent, independent channel scalars in either verified order."""
     if root.tag!=Q+'MetaDataObject' or len(root)!=1 or root[0].tag!=Q+'IntegrationService':return
     handler,direction=(Q+name for name in ('ReceiveMessageProcessing','MessageDirection'))
     for fields in root[0].findall(f'{Q}ChildObjects/{Q}IntegrationServiceChannel/{Q}Properties'):
-        pair=[index for index,child in enumerate(fields) if child.tag in (handler,direction)]
-        if len(pair)!=2 or pair[1]!=pair[0]+1:continue
-        first,second=(fields[index] for index in pair)
-        if {first.tag,second.tag}=={handler,direction} and all(
-                not node.attrib and not len(node) and not (node.tail or '').strip() for node in (first,second)):
-            yield fields,pair[0],first,second
+        pair=adjacent_scalars(fields,handler,direction)
+        if pair:
+            yield fields,*pair
 
 
 def integration_channel_property_order(root):
@@ -859,6 +881,8 @@ def document(text,*,document_form=False,standard_filter_owner=None,role_rights=F
     if known and root.tag==Q+'MetaDataObject' and len(root)==1 and root[0].tag in (Q+'Catalog', Q+'Document'):
         from crs_tools.compiler import owner_type_links
         owner_type_links.normalize_xml(root[0])
+        if root[0].tag==Q+'Document':
+            adopted_document_form_order(root)
     containers=({'ExchangePlanContent':('ExchangePlanContent',),'HomePageWorkArea':('HomePageWorkArea','Column'),
         'CommandInterface':('CommandInterface',*COMMAND_SECTIONS)}
         .get(root.tag.removeprefix(EXTERNAL),()) if known and root.tag.startswith(EXTERNAL) else ())

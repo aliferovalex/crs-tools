@@ -6,7 +6,6 @@ import test_owned_templates as fixtures
 import test_template_resources as templates
 import test_partial_resources as partial_fixtures
 from crs_tools.formats import cf_records
-from crs_tools.ibcmd import Driver
 from crs_tools.metadata import metadata_identifiers, metadata_structure
 from crs_tools.formats import native_metadata as native
 from crs_tools.exports import object_view_context
@@ -120,6 +119,7 @@ class TemplateGraphTests(unittest.TestCase):
 
     def test_new_report_schemas_and_typed_default_form_share_one_package(self):
         parent,schema,form=self.write_report_with_form()
+        self.report_form_id=form
         dto=self.life.prepare();self.assertEqual(set(dto['new_ids']),{parent,schema,form})
         sent=packet_objects(dto);self.assertEqual(native.val(sent[form][0][0][3]),parent)
         self.assertEqual(native.val(sent[form][0][0][2]),metadata_identifiers.class_id('ReportForm'))
@@ -223,12 +223,20 @@ class TemplateGraphTests(unittest.TestCase):
         owner.write_text(xml_namespaces.render(tree,raw,scopes),encoding='utf-8')
         return parent,schema,form
 
-    def changed_inventory(self,mutate):
+    def changed_inventory(self,mutate,*,fallback=False):
+        """Exercise the counted-child contract even when discovery counts only the report."""
         run=object_xml_changes.subprocess.run
         def compiler(args,**kwargs):
+            selected='--object' in args and args[args.index('--object')+1]=='Report.TemplateOwnerReport'
+            if selected and fallback and args[1:3]==['objects','export']:
+                return subprocess.CompletedProcess(args,1,b'',b'Error: selected source asset conversion is incomplete: 0 opaque, 1 missing')
             result=run(args,**kwargs)
-            if args[1]=='mssql-dump-config' and args[args.index('--object')+1]=='Report.TemplateOwnerReport' and result.returncode==0:
+            if selected and args[1]=='mssql-dump-config' and result.returncode==0:
                 report=json.loads(result.stdout.decode('utf-8-sig'));inventory=report['tables'][0]['metadata_root_inventory']
+                if inventory.get('expected')==inventory.get('emitted')==len(inventory['entries'])==1:
+                    inventory['entries'].append(dict(uuid=self.report_form_id,
+                        emitted_path='Reports/TemplateOwnerReport/Forms/ReportForm.xml'))
+                    inventory.update(expected=2,emitted=2)
                 if inventory.get('expected',0)>1:
                     mutate(inventory);return subprocess.CompletedProcess(args,0,json.dumps(report).encode(),result.stderr)
             return result
@@ -251,29 +259,24 @@ class TemplateGraphTests(unittest.TestCase):
                 self.test_new_report_schemas_and_typed_default_form_share_one_package()
 
     def reject_fallback_form(self,alter,message):
-        run=object_xml_changes.subprocess.run;export=Driver.export_configuration
+        from crs_tools.exports import scoped_cf_export
+        export=scoped_cf_export.selected_export
         changed=[];report_path='Reports/TemplateOwnerReport.xml'
         form_path='Reports/TemplateOwnerReport/Forms/ReportForm.xml';counts_form=False
-        def compiler(args,**kwargs):
+        def counted(inventory):
             nonlocal counts_form
-            report_selected='--object' in args and args[args.index('--object')+1]=='Report.TemplateOwnerReport'
-            if report_selected and args[1:3]==['objects','export']:
-                return subprocess.CompletedProcess(args,1,b'',b'Error: selected source asset conversion is incomplete: 0 opaque, 1 missing')
-            result=run(args,**kwargs)
-            if report_selected and args[1]=='mssql-dump-config' and result.returncode==0:
-                inventory=json.loads(result.stdout.decode('utf-8-sig'))['tables'][0]['metadata_root_inventory']
-                counts_form=any(row.get('emitted_path','').replace('\\','/')==form_path for row in inventory['entries'])
-            return result
-        def fragment(driver,source,target,platform,**kwargs):
-            report=export(driver,source,target,platform,**kwargs)
-            if source.name!='fragment.cf' or changed or not counts_form:return report
+            counts_form=any(row.get('emitted_path','').replace('\\','/')==form_path for row in inventory['entries'])
+        def fragment(driver,source,target,*args,**kwargs):
+            result=export(driver,source,target,*args,**kwargs)
+            report=result[0]
+            if source.name!='fragment.cf' or changed or not counts_form:return result
             rows=report['export']['storage']['entries']
-            if not any(report_path in row['outputs'] for row in rows):return report
+            if not any(report_path in row['outputs'] for row in rows):return result
             row,=(row for row in rows if form_path in row['outputs'])
             alter(report['export'],row,target/form_path);changed.append(True)
-            return report
-        with patch.object(object_xml_changes.subprocess,'run',side_effect=compiler), \
-             patch.object(Driver,'export_configuration',fragment), \
+            return result
+        with self.changed_inventory(counted,fallback=True), \
+             patch.object(scoped_cf_export,'selected_export',fragment), \
              patch.object(packet_builder,'assemble',wraps=packet_builder.assemble) as assemble:
             with self.assertRaisesRegex(object_xml_changes.ExportUnavailable,message):
                 self.test_new_report_schemas_and_typed_default_form_share_one_package()
@@ -283,6 +286,7 @@ class TemplateGraphTests(unittest.TestCase):
     def test_counted_owned_form_must_have_an_exported_whole_declaration(self):
         def omit(report,row,path):
             path.unlink();row.update(disposition='opaque',outputs=[]);report['files_written']-=1
+            report['storage']['opaque']+=1;report['storage']['supported']-=1
         self.reject_fallback_form(omit,'omitted a proven')
 
     def test_counted_owned_form_in_fallback_must_match_the_proven_identity(self):

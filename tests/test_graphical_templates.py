@@ -641,8 +641,8 @@ class GraphicalTemplateTests(unittest.TestCase):
             self.assertIn(b'<Shape>None', source)
             self.assertTrue(file_equal(path, source.replace(b'<Shape>None', b'<Shape>Ellipse'),
                                        (output / path).read_bytes()))
-            index = (output / '.ibcmd/index.tsv').read_text(encoding='utf-8')
-            self.assertIn('\t'+key+'\t0.0\t'+path+'\n', index)
+            from compiler_fixtures import assert_index_entry
+            assert_index_entry(self, output, cf, key, path)
 
             target_xml = source.replace(b'<Shape>None', b'<Shape>Ellipse')
             self.primary.write_bytes(target_xml)

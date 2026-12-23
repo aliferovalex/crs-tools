@@ -96,7 +96,14 @@ class ProcessorFillExportTests(unittest.TestCase):
         with ibcmd_backend.Compiler(options, base_free=True) as compiler:
             report = compiler.export_configuration(source, target, self.life.request['platform'], indexed=True)
         row = next(row for row in report['export']['storage']['entries'] if row['logical_key'] == self.oid)
-        self.assertEqual(row['message'], 'Recovered verified native export')
+        self.assertEqual(row['disposition'], 'supported')
+        definition = 'DataProcessors/' + self.path.name
+        self.assertEqual(row['outputs'], [definition])
+        declaration = ET.parse(target/definition).getroot()[0]
+        self.assertEqual(declaration.get('uuid'), self.oid)
+        fill = declaration.find('.//'+fills.Q+'Attribute/'+fills.Q+'Properties/'+fills.Q+'FillValue')
+        self.assertEqual(fill.attrib, {fills.XSI+'type': 'xr:DesignTimeRef'})
+        self.assertFalse((fill.text or '').strip())
         self.assertEqual(cf_records.read_records(source, [self.oid])[self.oid], self.source)
         original_version = repository_cache.versions(image['versions'])[self.oid]
         index = ET.parse(target/'ConfigDumpInfo.xml').getroot()

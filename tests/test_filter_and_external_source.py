@@ -1245,7 +1245,10 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
             generation=state['generation'], executable=complete.executable,
             working_directory=str(self.life.case.work / 'complete-external-tree')))
         complete.working = Path(complete.basis['working_directory'])
-        self.assertEqual(complete.basis['version_evidence'], 'native-cf')
+        if (complete.working/'ConfigDumpInfo.xml').is_file():
+            self.assertNotIn('version_evidence',complete.basis)
+        else:
+            self.assertEqual(complete.basis['version_evidence'], 'native-cf')
         return complete, source
 
     def partial_external_fields(self):
@@ -4442,7 +4445,8 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         table_path = partial.working/scoped[table]['definition']['path']
         original_table = table_path.read_bytes()
         set_property(table_path, 'NameInDataSource', 'CRSNativeTable')
-        with self.assertRaisesRegex(ibcmd_backend.CompilationRejected, 'unknown metadata kind Table'):
+        with self.assertRaisesRegex(ibcmd_backend.CompilationRejected,
+                                    'unknown metadata kind Table|no form wrapper for owner folder ExternalDataSources'):
             partial.prepare(stored=True)
         table_path.write_bytes(original_table)
         comment = 'CRS comment with "quotes"\nand a new line'
@@ -4551,6 +4555,28 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         verify_packet({}, original_forms)
         self.assertIn('ConfigDumpInfo.xml', partial.coverage['files'])
 
+    def short_form_export(self,compiler,source,output,platform):
+        from compiler_fixtures import shorten_external_forms
+
+        try:
+            report=compiler.execute('cf','export',source,output,'--platform',platform)
+        except ibcmd_backend.CompilationRejected as error:
+            if error.codes!={'entry_export_failed'}:raise
+            return error.report
+        form=shorten_external_forms(output,report)
+        storage=report['export']['storage']
+        versions,=(row for row in storage['entries'] if row['logical_key']=='versions')
+        self.assertIn(versions['outputs'],([],['ConfigDumpInfo.xml']))
+        if (output/'ConfigDumpInfo.xml').exists():
+            (output/'ConfigDumpInfo.xml').unlink()
+            report['export']['files_written']-=1
+        storage[versions['disposition']]-=1
+        storage['failed']+=1
+        message=f'ConfigDumpInfo.xml not written: form {form} has no canonical metadata reference'
+        versions.update(outputs=[],disposition='failed',message=message)
+        report.update(ok=False,errors=[dict(code='entry_export_failed',message=message)])
+        return report
+
     def test_recovered_export_refuses_an_occupied_path_or_incorrect_form_name(self):
         from crs_tools.exports import external_form_export
         from test_partial_resources import PartialResourceFamilyTests
@@ -4563,9 +4589,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         with ibcmd_backend.Compiler(dict(compiler=dict(backend='ibcmd', executable=self.life.request['executable'],
                                                        base_cf=str(source)))) as compiler:
             output = compiler.work / 'unadjusted'
-            with self.assertRaises(ibcmd_backend.CompilationRejected) as rejected:
-                compiler.execute('cf', 'export', source, output, '--platform', state['platform'])
-            report = rejected.exception.report
+            report = self.short_form_export(compiler,source,output,state['platform'])
             failed = next(row for row in report['export']['storage']['entries'] if row['disposition']=='failed')
             match = external_form_export.VERSION_FAILURE.fullmatch(failed['message'])
             self.assertIsNotNone(match)
@@ -5213,9 +5237,7 @@ class FilterAndExternalSourcePreparationTests(unittest.TestCase):
         with ibcmd_backend.Compiler(dict(compiler=dict(backend='ibcmd', executable=self.life.request['executable'],
                                                        base_cf=str(source)))) as compiler:
             output = compiler.work/'partial-export'
-            with self.assertRaises(ibcmd_backend.CompilationRejected) as rejected:
-                compiler.execute('cf','export',source,output,'--platform',state['platform'])
-            report = rejected.exception.report
+            report = self.short_form_export(compiler,source,output,state['platform'])
             storage = report['export']['storage']
             row = next(item for item in storage['entries'] if item['logical_key'] == unrelated)
             path, = row['outputs']

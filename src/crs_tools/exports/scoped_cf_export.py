@@ -1,8 +1,9 @@
 """Stock CF exports over addressed records or retained declaration context."""
 from collections import Counter
 from xml.etree import ElementTree as E
-from crs_tools.exports.cf_projection import scoped_members
-from crs_tools.exports import export_files
+from crs_tools.compiler.compiler_report import storage_inventory
+from crs_tools.exports.cf_projection import scoped_members, selected_export
+from crs_tools.exports import export_files, root_prefix_projection
 from crs_tools.exports import export_coverage
 from crs_tools.formats import cf_records
 from crs_tools.metadata import native_predefined_reader
@@ -21,13 +22,20 @@ def selected(executable,platform,image,oid,keys,plan,descriptions,*,compiler_fac
     aggregate=oid+'.3' if kind=='AccumulationRegister' and oid+'.3' in keys else None
     if project_root and kind!='Configuration':raise ValueError('Scoped root projection requires a configuration declaration')
     members=scoped_members(image,platform,root=oid if project_root else None)
+    interface = None
+    if project_root and extension_root is None:
+        interface = root_prefix_projection.project_interface(members[oid], oid, platform)
+        if interface is not None:
+            members[oid] = interface
     options = dict(compiler=dict(backend='ibcmd', executable=str(executable)), compiler_timeout_seconds=120)
     with compiler_factory(options, base_free=True) as compiler:
         target=compiler.work/'xml'
+        missing_root=False
         if extension_root is None:
             source=compiler.work/'fragment.cf'
             cf_records.write_cf(source,members)
-            report=compiler.export_configuration(source,target,platform)
+            report,missing_root=selected_export(compiler,source,target,platform,members['root'],members.keys(),
+                                                required if kind!='Configuration' else ())
         else:
             from crs_tools.changes import extension_image
             from crs_tools.exports.extension_export import reverse_export
@@ -36,14 +44,17 @@ def selected(executable,platform,image,oid,keys,plan,descriptions,*,compiler_fac
             members={key:value for key,value in members.items() if key not in {'root','version','versions'}}
             extension_image.write_compiler_scope(source,members,extension_root,platform)
             _,report=reverse_export(compiler,source,platform,target)
-        rows={}
-        for row in report['export']['storage']['entries']:
-            key=row['logical_key']
-            manifest=(extension_root is not None and key=='configinfo'
-                      and row['disposition']=='supported' and not row['outputs'])
-            if key in rows or (key not in members and not manifest):
-                raise ValueError('Scoped CF export changed its input inventory')
-            rows[key]=row
+        if missing_root:
+            rows,_=storage_inventory(report,source,target,members.keys(),missing_root=True)
+        else:
+            rows={}
+            for row in report['export']['storage']['entries']:
+                key=row['logical_key']
+                manifest=(extension_root is not None and key=='configinfo'
+                          and row['disposition']=='supported' and not row['outputs'])
+                if key in rows or (key not in members and not manifest):
+                    raise ValueError('Scoped CF export changed its input inventory')
+                rows[key]=row
         if not required<=rows.keys():raise ValueError('Scoped CF export did not report every selected record')
         opaque_owner=(native_owner_xml is not None and bool(keys) and rows[oid]['disposition']=='opaque' and not rows[oid]['outputs'])
         routes=native_streams.routes(kind)
@@ -85,6 +96,12 @@ def selected(executable,platform,image,oid,keys,plan,descriptions,*,compiler_fac
                 raw=read_output(path)
                 xml_compare.document(raw.decode('utf-8-sig'))
                 export_coverage.declaration_node(E.fromstring(raw),key,child_kind,name)
+        if missing_root:
+            reported=Counter(name for names in outputs.values() for name in names)
+            if (any(name.casefold()=='configuration.xml' for name in physical)
+                    or set(reported)!=physical.keys()-{'ConfigDumpInfo.xml'}
+                    or any(count!=1 for count in reported.values())):
+                raise ValueError('Scoped CF export has inconsistent file ownership')
         files={};owners={}
         for key in required:
             for name in outputs[key]:
@@ -99,6 +116,9 @@ def selected(executable,platform,image,oid,keys,plan,descriptions,*,compiler_fac
             declared={}
         else:
             if rows[oid]['outputs']!=[definition]:raise ValueError('Scoped CF declaration path differs')
+            if interface is not None:
+                files[definition] = root_prefix_projection.restore_property(
+                    files[definition], oid, root_prefix_projection.INTERFACE_MODE, 'Taxi', 'Version8_5')
             node=export_coverage.declaration_node(E.fromstring(files[definition]),oid,kind,expected_name)
             files[definition]=object_view_context.bind_children(files[definition],oid,plan['collections'],descriptions)
             declared={definition:oid}

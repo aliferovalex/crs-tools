@@ -794,7 +794,11 @@ def normalize_empty_exports(resources,expected,rendered,image,records):
             content=image[key];codec=resources['routes'][key]['codec']
             if codec=='Module':return export_coverage._module(content)==''
             if codec=='ManagedForm':return not export_coverage._form_module(content)
-            if codec=='Template':return content==b'' or resources['routes'][key]['path'].endswith('.txt') and content==b'\xef\xbb\xbf'
+            if codec=='Template':
+                route=resources['routes'][key]
+                if route.get('template_type')=='BinaryData':
+                    return content in (b'',b'\xef\xbb\xbf{1,\r\n{#base64:}\r\n}')
+                return content==b'' or route['path'].endswith('.txt') and content==b'\xef\xbb\xbf'
             if codec=='Predefined':return not native_predefined_reader.read(content,records[info['owner_id']]['kind'])
             if codec=='AdditionalIndexes':
                 indexes=set();native_resource_references.additional_indexes(content,index_ids=indexes);return not indexes

@@ -5,7 +5,7 @@ from crs_tools.runtime import tool_version
 
 
 MINIMUM_VERSION = (0, 9, 0)
-SUPPORTED_PREVIEW = '0.0.13-alpha'
+SUPPORTED_PREVIEW = '0.0.14-alpha'
 
 
 @lru_cache(maxsize=32)

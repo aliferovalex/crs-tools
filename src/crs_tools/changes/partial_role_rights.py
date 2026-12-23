@@ -416,9 +416,7 @@ def compiler_owner_context(data,inputs,source,platform,plans,*,extra_targets=(),
                 native_owner_paths.write_generated_types(node,runtime,name,oid,read(oid)[1],layout)
             else:
                 properties=CONTEXT_PROPERTIES[kind]
-            props=ET.SubElement(node,q+'Properties')
-            ET.SubElement(props,q+'Name').text=name
-            for prop,value in properties.items():ET.SubElement(props,q+prop).text=value
+            props=native_owner_paths.compiler_properties(node,kind,name,properties)
             if kind=='ChartOfCharacteristicTypes':
                 types=ET.SubElement(props,q+'Type',{'xmlns:xs':'http://www.w3.org/2001/XMLSchema'})
                 ET.SubElement(types,'{http://v8.1c.ru/8.1/data/core}Type').text='xs:string'

@@ -183,7 +183,7 @@ python tools/crs.py setup --config C:/work/sample/crs.config.json --client codex
 
 ## 4. Настройте ibcmd-rs для XML
 
-Для XML установите [ibcmd-rs 0.0.13-alpha](https://github.com/Untru/ibcmd-rs/releases/tag/v0.0.13-alpha)
+Для XML установите [ibcmd-rs 0.0.14-alpha](https://github.com/Untru/ibcmd-rs/releases/tag/v0.0.14-alpha)
 или стабильный выпуск от 0.9.0. Проверьте `ibcmd-rs --version` по пути к выбранной сборке.
 Добавьте в корень `crs.config.json` раздел `runtime` из фрагмента ниже.
 Если раздел уже есть, добавьте только недостающий ключ.
@@ -200,7 +200,7 @@ python tools/crs.py doctor --config C:/work/sample/crs.config.json --profile mai
 Проверьте `result.representation.status=available` и список файлов. Если используете MCP,
 перезапустите сервер после изменения настроек.
 
-Из предварительных выпусков CRS принимает только `0.0.13-alpha`. Возможны отказы
+Из предварительных выпусков CRS принимает только `0.0.14-alpha`. Возможны отказы
 адресного экспорта, выгрузки графических схем и форм внешних источников.
 Сохраните стабильную сборку от `0.9.0` отдельно. Для отката верните прежний
 `runtime.ibcmd` и перезапустите MCP. Автоматического переключения при ошибке нет.

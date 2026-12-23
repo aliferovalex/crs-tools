@@ -38,8 +38,8 @@
 | `DefinedType` | [П](../research/coverage-classes.md#definedtype) | [П](../research/coverage-classes.md#definedtype) | — | [П](../research/coverage-classes.md#definedtype) | — | — | — |
 | `CommonCommand` | [П](../research/coverage-classes.md#commoncommand) | [П](../research/coverage-classes.md#commoncommand) | [П](../research/coverage-dependencies.md#case-150) | [П](../research/coverage-classes.md#commoncommand) | [П](../research/coverage-classes.md#commoncommand) | — | — |
 | `CommandGroup` | [П](../research/coverage-classes.md#commandgroup) | [П](../research/coverage-classes.md#commandgroup) | [П](../research/coverage-dependencies.md#case-150) | [П](../research/coverage-classes.md#commandgroup) | — | — | — |
-| `Constant` | [С](../research/coverage-classes.md#constant) | [С](../research/coverage-classes.md#constant) | — | [С](../research/coverage-classes.md#constant) | — | — | — |
-| `CommonForm` | [С](../research/coverage-classes.md#commonform) | — | [П](../research/coverage-classes.md#commonform) | [С](../research/coverage-classes.md#commonform) | [С](../research/coverage-classes.md#commonform) | — | — |
+| `Constant` | [С](../research/coverage-classes.md#constant) | [С](../research/coverage-classes.md#constant) [П](../research/workspace-storage.md#прямая-компиляция-xml-в-записи-config) | — | [С](../research/coverage-classes.md#constant) | — | — | — |
+| `CommonForm` | [С](../research/coverage-classes.md#commonform) | — | [П](../research/coverage-classes.md#commonform) | [С](../research/coverage-classes.md#commonform) | [С](../research/coverage-classes.md#commonform) [О](../research/workspace-storage.md#прямая-компиляция-xml-в-записи-config) | — | — |
 | `Catalog` | [С](../research/coverage-classes.md#catalog) | [С](../research/coverage-classes.md#catalog) | [П](../research/coverage-classes.md#catalog) [К](../research/coverage-classes.md#catalog) | [С](../research/coverage-classes.md#catalog) | [С](../research/coverage-classes.md#catalog) | [П](../research/coverage-rules.md#автоматические-и-явные-изменения) | [П](../research/coverage-rules.md#общая-сборка-и-регистрация) |
 | `Document` | [С](../research/coverage-classes.md#document) | [С](../research/coverage-classes.md#document) | [С](../research/coverage-classes.md#document) [К](../research/rename.md#нативный-запрос-при-переименовании-документа-с-формой) | [С](../research/coverage-classes.md#document) | [Н](../research/coverage-classes.md#document) | — | — |
 | `DocumentNumerator` | [П](../research/coverage-classes.md#documentnumerator) | [П](../research/coverage-classes.md#documentnumerator) | [П](../research/coverage-dependencies.md#case-146) | [П](../research/coverage-classes.md#documentnumerator) | — | — | — |
@@ -96,6 +96,7 @@
 ### Условия отдельных проверок
 
 - [`Catalog` · Имя · К](../research/coverage-classes.md#catalog) — Запрос Конфигуратора принят сервером. Для пакета CRS подтверждена локальная проверка.
+- [`CommonForm` · Ресурс · О](../research/workspace-storage.md#прямая-компиляция-xml-в-записи-config) — Только прямой вывод записей audit-empty-stage 0.0.13-alpha на 8.3.27.1936. При AutoTitle=false нативный поток отличается от overlay даже при одинаковом XML. Для этой формы проверена подготовка через CF с 0.9.0.
 - [`Document` · Имя · К](../research/rename.md#нативный-запрос-при-переименовании-документа-с-формой) — Отдельно изучен запрос Конфигуратора. Помещение пакетов CRS проверено в версиях 25 и 26.
 - [`EnumValue` · Порядок · Г](../research/coverage-rules.md#как-переносить-результаты-на-новые-сценарии) — Гипотеза для сохранения состава. Сверить позиции и запрос на реальном перечислении до переноса правила языков.
 - [`Form` · Замена UUID · П](../research/coverage-forms.md#case-217) — Перенос между справочниками с новым UUID.

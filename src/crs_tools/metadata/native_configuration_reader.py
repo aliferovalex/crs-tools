@@ -162,6 +162,21 @@ def reference_properties(documents, object_id, platform, *, include_extension=Fa
     return props if props is not None else configuration_properties(documents, platform)
 
 
+def version85_interface_field(documents, object_id, platform):
+    """Recognize the Designer-confirmed InterfaceCompatibilityMode pair, not other layouts."""
+    if platforms.version_parts(platform)[:3] != (8, 5, 1):
+        return None
+    try:
+        common_properties(documents, object_id, platform)
+        props = configuration_properties(documents, platform)
+    except (ValueError, IndexError):
+        return None
+    pair = props[38], props[62]
+    if all(isinstance(node, Atom) and not node.quoted for node in pair) and tuple(map(val, pair)) == ('3', '5'):
+        return pair[1]
+    return None
+
+
 def settings_storage_assignments(documents, object_id, platform):
     """Read settings storage references in the measured Configuration envelope."""
     structural_common_properties(documents, object_id, platform)

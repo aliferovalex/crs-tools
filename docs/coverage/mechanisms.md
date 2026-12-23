@@ -42,7 +42,7 @@
 
 ## Ресурс
 
-- **Основная конфигурация** — [Catalog · С](../research/coverage-classes.md#catalog), [AccumulationRegister · П](../research/coverage-classes.md#accumulationregister), [ChartOfAccounts · Н](../research/coverage-classes.md#chartofaccounts)
+- **Основная конфигурация** — [Catalog · С](../research/coverage-classes.md#catalog), [AccumulationRegister · П](../research/coverage-classes.md#accumulationregister), [ChartOfAccounts · Н](../research/coverage-classes.md#chartofaccounts), [CommonForm · О](../research/workspace-storage.md#прямая-компиляция-xml-в-записи-config)
 - **Собственные объекты CFE** — [CommonForm · С](../research/coverage-observations.md#общая-форма-cfe), [BusinessProcess · П](../research/coverage-formats.md#case-021)
 - **Заимствованные объекты CFE** — [AccountingRegister · П](../research/coverage-adoption.md#case-054)
 

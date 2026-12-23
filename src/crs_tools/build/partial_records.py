@@ -9,7 +9,7 @@ from crs_tools.formats import cf_records
 from crs_tools.exports.export_snapshot import write_bootstrap_source
 from crs_tools.repository import cf_versions
 from crs_tools.repository.cf_versions import updated_record_versions
-from crs_tools.compiler.compiler_report import CompilationRejected
+from crs_tools.compiler.compiler_report import CompilationRejected, storage_inventory
 from crs_tools.exports.export_files import export_paths
 from crs_tools.metadata import native_streams, native_asset_owners
 from crs_tools.exports import partial_vendor_support
@@ -250,30 +250,23 @@ def sources(data,frozen,working,wanted,*,snapshot=None,aliases=None,originals=No
     return snapshot,arguments,expected,sorted(changed),edits
 
 
-def verify_export(report,directory,output,entries,data,selected,expected,routed,*,platform,cleared=None,selected_records=(),root_routes=None,help_routes=None,retained_records=(),verified_types=None):
-    if (report.get('schema_version')!=1 or report.get('command')!='export'
-            or Path(report.get('input','')).resolve()!=output.resolve()
-            or Path(report.get('output_dir','')).resolve()!=directory.resolve()):
-        raise ValueError('Partial compiler export belongs to another CF or directory')
-    storage=report.get('export',{}).get('storage',{});rows=storage.get('entries')
-    if storage.get('schema_version')!=1 or not isinstance(rows,list):raise ValueError('Missing partial compiler storage report')
-    found={};counts=dict(supported=0,opaque=0,failed=0);actual=set();unrepresented=set()
+def verify_export(report,directory,output,entries,data,selected,expected,routed,*,platform,cleared=None,selected_records=(),root_routes=None,help_routes=None,retained_records=(),verified_types=None,missing_root=False):
+    if 'errors' not in report:
+        raise ValueError('Incomplete or inconsistent partial compiler export')
+    found,_=storage_inventory(report,output,directory,entries.keys(),missing_root=missing_root)
+    actual=set();unrepresented=set()
     protected={key:name for name,key in data.get('vendor_support',{}).items()}
     support_paths=set(protected.values())
     def selected_output(key):
         if key in protected or key in retained_records:return False
         source=data['entries'][key]
         return (source['owner_id'] in selected or key in selected_records) and (key in routed or source['status']=='supported' and bool(source['outputs']))
-    for row in rows:
-        key=row.get('logical_key');status=row.get('disposition');paths=row.get('outputs')
-        if (key not in entries or key in found or row.get('logical_name')!=key or row.get('part_count')!=1
-                or status not in counts or not isinstance(paths,list) or len(paths)!=len(set(paths))):
-            raise ValueError('Partial compiler export record inventory mismatch')
+    for key,row in found.items():
+        status=row['disposition'];paths=row['outputs']
         for name in paths:
             relative_path(name);path=directory/name
             if path.is_symlink() or directory.resolve() not in path.resolve().parents or not path.is_file():
                 raise ValueError('Missing or unsafe partial compiler output: '+name)
-        found[key]=row;counts[status]+=1
         if key in protected:
             if status!='supported' or paths!=[protected[key]]:
                 raise ValueError('Compiler changed vendor support file ownership: '+key)
@@ -287,14 +280,9 @@ def verify_export(report,directory,output,entries,data,selected,expected,routed,
         if selected_output(key):
             if status!='supported' or not paths:unrepresented.add(key)
             actual.update(paths)
-    errors=report.get('errors')
-    if (set(found)!=set(entries) or storage.get('logical_entries')!=len(entries)
-            or storage.get('physical_entries')!=len(entries) or any(storage.get(k)!=v for k,v in counts.items())
-            or not isinstance(report.get('ok'),bool) or report['ok']!=(counts['failed']==0)
-            or not isinstance(errors,list) or bool(errors)!=(counts['failed']!=0)
-            or any(not isinstance(row,dict) or row.get('code')!='entry_export_failed' for row in errors)):
-        raise ValueError('Incomplete or inconsistent partial compiler export')
     physical={path.relative_to(directory).as_posix() for path in export_paths(directory)}-{'.ibcmd/index.tsv'}
+    if missing_root and any(name.casefold()=='configuration.xml' for name in physical):
+        raise ValueError('Unexpected Configuration output for an opaque root')
     if report.get('export',{}).get('files_written')!=len(physical):raise ValueError('Partial compiler physical file inventory differs from report')
     def read_output(name):
         path=directory/name
@@ -405,13 +393,6 @@ def confirmed_search_aliases(data,frozen,working,snapshot,source,platform):
     bodies=cf_records.read_records(source,set(candidates)) if candidates else {}
     return {path:before for oid,(path,name,before) in candidates.items()
             if calculation_register_search.from_native(bodies[oid],platform,oid,name)==calculation_register_search.DEFAULT}
-
-
-def compiler_export(compiler,source,directory,platform,*,indexed=False):
-    """An opaque/failed unselected entry does not erase the checked report."""
-    # The intermediate cf load must receive exactly the compiler's indexed tree.
-    return compiler.export_configuration(source,directory,platform,allow_partial=True,indexed=indexed,
-                                         recover_configuration_assets=not indexed)
 
 
 def resource_bootstrap(arguments):
@@ -729,7 +710,9 @@ def compile_regular_records(compiler,source,output,platform,arguments,data,selec
         # proves it. Never overwrite an unrepresented nonempty source module.
         partial_form_files.omitted_modules(source,data,{name:b'' for name,_ in modules if name not in data['files']},set())
         directory=output.parent/'form-module-source'
-        report=compiler_export(compiler,current,directory,platform,indexed=True)
+        # Intermediate cf load requires the compiler's own indexed tree.
+        report=compiler.export_configuration(current,directory,platform,allow_partial=True,indexed=True,
+                                             recover_configuration_assets=False)
         previous=dict(expected)
         for name,_ in modules:
             if name in data['files']:previous[name]=frozen_bytes(frozen,name,data['files'][name])

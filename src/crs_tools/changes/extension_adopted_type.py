@@ -1,7 +1,6 @@
 """Verify Type additions and their controls in adopted CFE registrations."""
 from pathlib import PurePosixPath
 from xml.etree import ElementTree as ET
-import re
 from typing import NamedTuple, Optional
 
 from crs_tools.metadata.native_object_profiles import generated_layout
@@ -9,6 +8,7 @@ from crs_tools.metadata.native_object_profiles import common_path
 from crs_tools.metadata.native_inline import at as native_at
 from crs_tools.compiler import common_attribute_references
 from crs_tools.changes import metadata_type_references
+from crs_tools.changes.extension_registration import FAILED_PROPERTY
 from crs_tools.metadata.native_configuration_reader import normalize_text_property
 from crs_tools.formats import native_metadata as native
 from crs_tools.metadata import native_identity
@@ -27,9 +27,6 @@ TYPE_OWNERS={'DefinedType','CommonAttribute','ChartOfCharacteristicTypes'}
 FIRST_TYPE_OWNERS={'CommonAttribute','ChartOfCharacteristicTypes'}
 UNCHECKED_PATTERN='{"Pattern",{"S",10,1}}'
 SEPARATION_PROPERTY='07d2661d-9884-4100-b9ac-f09cdebc1424'
-FAILED_CONTROL=re.compile(
-    r'failed to project (CommonAttributes/[^/\\]+\.xml): adopted CommonAttribute ([0-9a-f-]{36}) '
-    r'lists property '+SEPARATION_PROPERTY+r', which the extension export does not know')
 
 
 class TypeRegistration(NamedTuple):
@@ -192,8 +189,15 @@ def declared_separation(node):
 
 
 def rejected_property(key,row):
-    match=FAILED_CONTROL.fullmatch(row.get('message') or '')
-    return match[1] if match and match[2]==key else None
+    match=FAILED_PROPERTY.fullmatch(row.get('message') or '')
+    if not match:
+        return None
+    path,kind,owner,prop,state=match.groups()
+    if (kind=='CommonAttribute' and owner==key and prop==SEPARATION_PROPERTY
+            and state in (None,'2') and path.startswith('CommonAttributes/')
+            and path.count('/')==1 and '\\' not in path):
+        return path
+    return None
 
 
 def projection(key,path,raw):

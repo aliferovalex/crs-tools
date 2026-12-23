@@ -157,6 +157,7 @@ def write_members(node,owner_kind,owner_name,chains,owner_layout):
                     for prop,value in rule.get('defaults',{}).items():ET.SubElement(props,MD+prop).text=value[2]
             else:
                 for prop in ('FillChecking','Use','LineNumberLength'):
+                    if prop=='Use' and owner_kind=='Document':continue
                     ET.SubElement(props,MD+prop).text=layout['defaults'][prop][2]
             elements[row['id']]=member
             parent=member

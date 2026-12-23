@@ -105,7 +105,7 @@ class AddressedCfeTemplateTests(unittest.TestCase):
                         file=work/('snapshot-'+str(next(snapshot_number))+'.bin')
                         file.write_bytes(native.decode_storage(encoded))
                         return external_data.VersionIndex(FileStorage(file))
-                    repository=mock.Mock()
+                    repository=mock.Mock(work=work)
                     repository.session.platform=platform
                     repository.session.alias='fixture'
                     repository.session.version.return_value=NEW

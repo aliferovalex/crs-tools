@@ -595,7 +595,8 @@ def compile_adopted_templates(compiler,source,image,target,platform,templates,ex
                 extension_properties.verify(*declarations,body,updated,oid,before['name'],before['kind'],platform)
                 updates[oid]=updated
             if remaining:
-                proof=extension_property_states.projection(oid,(definition,extension_property_states.STATE_IDS['Template']),body)
+                request=extension_property_states.PropertyProjection(definition,extension_property_states.STATE_IDS['Template'])
+                proof=extension_property_states.projection(oid,request,body)
                 if proof is None:
                     return None
                 projected_bodies[oid]=proof[0]
@@ -792,7 +793,7 @@ def compile_with_template_projection(compiler,source,image,target,platform,paths
     write_files(directory,target,target.keys()-paths)
     write_files(directory,files,files.keys()&paths)
     compiled=work/'template-projection-result.cfe'
-    after=compile_remainder(base,directory,compiled)
+    after=compile_remainder(base,directory,compiled,projected_templates=bodies)
     protected={key for key in projected.records.keys()|after.records.keys() if key.partition('.')[0] in bodies}
     if any(projected.records.get(key)!=after.records.get(key) for key in protected):
         raise ValueError('Compilation changed a retained projected template record')
@@ -856,55 +857,71 @@ def compile_reordered_children(compiler, source, before, previous, target, worki
     return True
 
 
-def compile_adopted_table_forms(compiler,source,before,previous,target,working,candidate,platform,tables,*,
-                                compile_remainder,export_target):
-    """Compile local forms and update the proven registrations on retained external tables."""
+def compile_adopted_children(compiler,source,before,previous,target,working,candidate,platform,*,
+                          tables,include_owners,compile_remainder,export_target):
+    """Compile own forms and templates and update the retained native owner once."""
     from crs_tools.changes import external_form_creation
     from crs_tools.metadata.forms import native_form_roles
 
     old,new=(configuration_inventory.inventory(files.base,file_backed=True,files=files)[2] for files in (previous,target))
     root=before.manifest.root_id
-    form_class=metadata_identifiers.class_id('TableForm')
-    roles=extension_lifecycle.form_assignment_edits(old,new,tables.keys(),root)
+    owners=tables & old.keys() & new.keys()
+    if include_owners:
+        owners.update(oid for oid in old.keys() & new.keys()
+                      if old[oid]['kind'] in extension_property_states.FORM_OWNER_ADOPTION_KINDS
+                      and old[oid]['parent_id']==root and not extension_lifecycle.is_own(old[oid])
+                      and not configuration_inventory.file_equal(old[oid]['path'],previous,target))
+    # Root owner assignments are handled by the enclosing property projection.
+    roles=extension_lifecycle.form_assignment_edits(old,new,tables,root)
     updates={}
     omitted=set()
     compiled_owners=set()
-    q=configuration_inventory.Q
     with extension_image.open_records(source,before) as original:
-        for owner in tables.keys()&old.keys()&new.keys():
+        for owner in sorted(owners):
             scopes=tuple(extension_lifecycle.adopted_owner_scope(inventory,owner,root,'Form') for inventory in (old,new))
             if not scopes[0] or scopes[0]!=scopes[1] or old[owner]['path']!=new[owner]['path']:
                 continue
-            prior,desired=(extension_lifecycle.collection_order(inventory,owner,'Form') for inventory in (old,new))
-            if prior==desired and owner not in roles:
+            orders={}
+            additions={}
+            kinds=('Form',) if owner in tables else ('Form','Template')
+            for child_kind in kinds:
+                prior,desired=(extension_lifecycle.collection_order(inventory,owner,child_kind) for inventory in (old,new))
+                if prior==desired:
+                    continue
+                added=set(desired)-set(prior)
+                removed=set(prior)-set(desired)
+                if added&old.keys() or removed&new.keys():
+                    return False
+                cls=bound_class_id(dict(kind=child_kind,parent_id=owner),new)
+                for inventory,keys in ((new,added),(old,removed)):
+                    for key in keys:
+                        row=inventory[key]
+                        if (not extension_lifecycle.is_own(row) or bound_class_id(row,inventory)!=cls
+                                or not external_form_creation.supports_extension_child(row)):
+                            return False
+                orders[cls]=desired
+                additions.update(dict.fromkeys(added,cls))
+                omitted.update(key for key in before.records if key.partition('.')[0] in removed)
+            if not orders and owner not in roles:
                 continue
-            added=set(desired)-set(prior)
-            removed=set(prior)-set(desired)
-            if added&old.keys() or removed&new.keys() or any(
-                    not extension_lifecycle.is_own(inventory[key])
-                    or inventory[key]['node'].findtext(q+'Properties/'+q+'FormType')!='Managed'
-                    for inventory,keys in ((new,added),(old,removed)) for key in keys):
-                return False
-            for key in sorted(added):
-                records,_=external_form_creation.compile_form(
+            for key in sorted(additions):
+                records,_=external_form_creation.compile_child(
                     compiler,root,original[root],platform,new[key],target,new,{},include_extension=True)
                 if records.keys()&(before.records.keys()|updates.keys()):
-                    raise ValueError('Compiled external form collides with existing CFE records: '+key)
+                    raise ValueError('Compiled child collides with existing CFE records: '+key)
                 updates.update(records)
                 compiled_owners.add(key)
-            omitted.update(key for key in before.records if key.partition('.')[0] in removed)
             children={key:bound_class_id(row,old) for key,row in old.items() if row['parent_id']==owner}
             kind=old[owner]['kind']
-            body=native_collections.replace_members(original[owner],owner,kind,platform,children,
-                                                    {form_class:desired},dict.fromkeys(added,form_class))
+            body=native_collections.replace_members(original[owner],owner,kind,platform,children,orders,additions)
             if owner in roles:
                 body=native_form_roles.rebind_default_forms(body,kind,owner,roles[owner])
             updates[owner]=body
     if not updates:
         return False
-    staged=compiler.work/'adopted-table-forms.cfe'
+    staged=compiler.work/'adopted-children.cfe'
     extension_image.install_records(source,before,staged,updates,omitted=omitted,new_owners=compiled_owners)
-    actual,_=export_target(compiler,staged,platform,compiler.work/'adopted-table-forms-export')
+    actual,_=export_target(compiler,staged,platform,compiler.work/'adopted-children-export')
     if actual.keys()==target.keys() and all(configuration_inventory.file_equal(path,actual,target) for path in target):
         shutil.copyfile(staged,candidate)
     else:

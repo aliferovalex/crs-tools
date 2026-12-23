@@ -146,8 +146,9 @@ class Driver:
                 report['output']=str(Path(output).resolve())
             return report
 
-    def bootstrap_extension(self, source, output, platform):
-        return self._compile_extension_source('bootstrap',source,output,'--platform',platform)
+    def bootstrap_extension(self, source, output, platform, *, source_cfe=None):
+        baseline=('--source-cfe',source_cfe) if source_cfe is not None else ()
+        return self._compile_extension_source('bootstrap',source,output,'--platform',platform,*baseline)
 
     def _compile_extension_source(self, operation, source, output, *arguments):
         def compile_tree(directory):
@@ -164,25 +165,59 @@ class Driver:
             diagnostic = str(error)
             layout_mismatch = diagnostic.startswith('ibcmd failed: '+message)
             xdto_prefix = 'WebServices/' in diagnostic and 'undeclared XML prefix' in diagnostic
-            if error.codes != {code} or not (layout_mismatch or xdto_prefix) or Path(output).exists():
+            if Path(output).exists():
                 raise
+            reported=None
+            if operation=='bootstrap' and error.codes in ({code,'extension_roundtrip_file_changed'},
+                                                         {code,'extension_row_compile_failed'}):
+                report=error.report or {}
+                errors=report.get('errors',())
+                if (report.get('command')!=operation or not isinstance(errors,list)
+                        or any(not isinstance(row,dict) or row.get('code') not in error.codes for row in errors)):
+                    raise
+                rows=[row for row in errors if row['code']!=code]
+                if 'extension_row_compile_failed' in error.codes and any(
+                        'undeclared XML prefix' not in row.get('message','') or
+                        not str(row.get('element','')).startswith('WebServices/') for row in rows):
+                    raise
+                paths=[row.get('element') for row in rows]
+                if not paths or any(not isinstance(path,str) or not path.endswith('.xml')
+                                    or path.startswith('.ibcmd/') for path in paths):
+                    raise
+                reported=set(paths)
+                layout_mismatch=True
+            elif error.codes != {code} or not (layout_mismatch or xdto_prefix):
+                raise
+
             def stage(name, raw):
                 if layout_mismatch and name.endswith('/Ext/Form.xml') and not name.startswith('.ibcmd/'):
                     return xml_compare.stage_form_layout(name,raw)
                 return xml_compare.stage_metadata_layout(name, raw, xdto_types=True, child_groups=True)
 
             files = configuration_export.index_files(source)
-            for name in files:
-                if name.endswith('.xml') and not name.startswith('.ibcmd/'):
-                    raw = files[name]
-                    if stage(name, raw) != raw:
-                        break
+            transform=stage
+            if reported is not None:
+                if not reported<=files.keys():
+                    raise
+                replacements={}
+                for name in reported:
+                    raw=files[name]
+                    replacements[name]=stage(name,raw)
+                    if replacements[name]==raw:
+                        raise
+                transform=replacements.get
             else:
-                raise
+                for name in files:
+                    if name.endswith('.xml') and not name.startswith('.ibcmd/'):
+                        raw = files[name]
+                        if stage(name, raw) != raw:
+                            break
+                else:
+                    raise
             from crs_tools.exports.export_snapshot import write_files
 
             with tempfile.TemporaryDirectory(prefix='cfe-xml-layout-',dir=self.work) as directory:
-                write_files(directory,files,exclusive=True,file_backed=True,transform=stage)
+                write_files(directory,files,exclusive=True,file_backed=True,transform=transform)
                 return compile_tree(directory)
 
     def export_extension(self, source, output, platform):
@@ -290,6 +325,25 @@ class Driver:
                 masked_xml = root_prefix_projection.bind_export(report, source, projected, directory, projection, indexed=indexed)
                 if root_prefix_projection.source_stamp(source) != projection.stamp:
                     raise ValueError('The source CF changed during Configuration export')
+        report = self.supplement_export(source, directory, platform, report, indexed=indexed,
+                                        allow_partial=allow_partial, recover_standalone=recover_standalone,
+                                        recover_configuration_assets=recover_configuration_assets)
+        if indexed:
+            from crs_tools.runtime import platform_profiles
+            from crs_tools.changes import root_dynamic_settings_compilation
+
+            if platform_profiles.legacy(platform):
+                key = (Path(source).resolve(), Path(directory).resolve())
+                proof = root_dynamic_settings_compilation.indexed_source(source,directory,masked_xml,projection)
+                if proof is not None:
+                    self.indexed_roots[key] = proof
+                else:
+                    self.indexed_roots.pop(key,None)
+        return report
+
+    def supplement_export(self, source, directory, platform, report, *, indexed, allow_partial,
+                          recover_configuration_assets, recover_standalone=True, require_whole_forms=False):
+        """Complete verified native resources after the stock CF export."""
         from crs_tools.exports import calculation_form_export
         from crs_tools.exports import chart_flag_export
         from crs_tools.exports import calculation_predefined_export
@@ -301,7 +355,8 @@ class Driver:
         from crs_tools.exports import module_asset_export
         from crs_tools.exports import native_export_recovery
         from crs_tools.changes import zero_subkonto_predefined
-        legacy_form_visual_export.supplement(self,source,directory,platform,report,indexed=indexed,allow_partial=allow_partial)
+        legacy_form_visual_export.supplement(self,source,directory,platform,report,indexed=indexed,
+                                             allow_partial=allow_partial and not require_whole_forms)
         native_export_recovery.supplement(self,source,directory,platform,report,indexed=indexed)
         if not allow_partial and report.get('ok') is False:
             projected_index_export.supplement(source,directory,report,indexed=indexed,failed_only=True)
@@ -319,17 +374,6 @@ class Driver:
         if recover_configuration_assets:
             from crs_tools.exports import root_asset_export
             report = root_asset_export.supplement(self,source,directory,platform,report,recover_standalone=recover_standalone)
-        if indexed:
-            from crs_tools.runtime import platform_profiles
-            from crs_tools.changes import root_dynamic_settings_compilation
-
-            if platform_profiles.legacy(platform):
-                key = (Path(source).resolve(), Path(directory).resolve())
-                proof = root_dynamic_settings_compilation.indexed_source(source,directory,masked_xml,projection)
-                if proof is not None:
-                    self.indexed_roots[key] = proof
-                else:
-                    self.indexed_roots.pop(key,None)
         return report
 
     def _stock_export(self, source, directory, platform, *, allow_partial, indexed):

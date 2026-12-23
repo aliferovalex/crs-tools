@@ -17,6 +17,7 @@ from crs_tools.formats import xml_namespaces
 
 
 PROPERTY = 'NamePrefix'
+INTERFACE_MODE = 'InterfaceCompatibilityMode'
 DYNAMIC_STORAGE = 'DynamicListsUserSettingsStorage'
 Q = '{http://v8.1c.ru/8.3/MDClasses}'
 
@@ -112,12 +113,23 @@ def xml_value(raw, root):
     return (nodes[0].text or '') if nodes else ''
 
 
-def restore_dynamic_storage(raw, root, expected):
+def project_interface(body, root, platform):
+    """Project only the Designer-confirmed v76 pair for a scoped CF declaration."""
+    text = body.decode('utf-8-sig')
+    documents = native.Parser(text).documents()
+    field = reader.version85_interface_field(documents, root, platform)
+    if field is None:
+        return None
+    return splice(body, text, [(field.start, field.end, '3')])
+
+
+def restore_property(raw, root, name, temporary, expected):
     text = raw.decode('utf-8-sig')
     tree, scopes = xml_namespaces.parse(text)
-    fields = tree.findall(f'{Q}Configuration[@uuid="{root}"]/{Q}Properties/{Q}{DYNAMIC_STORAGE}')
-    if len(fields) != 1 or fields[0].attrib or len(fields[0]) or (fields[0].text or '').strip():
-        raise ValueError('Temporary Configuration XML did not export an empty dynamic list settings storage')
+    fields = tree.findall(f'{Q}Configuration[@uuid="{root}"]/{Q}Properties/{Q}{name}')
+    if (len(fields) != 1 or fields[0].attrib or len(fields[0])
+            or (fields[0].text or '').strip() != temporary):
+        raise ValueError('Unexpected temporary Configuration property: ' + name)
     fields[0].text = expected
     return xml_namespaces.render(tree, text, scopes).encode('utf-8')
 
@@ -145,7 +157,7 @@ def bind_export(report, source, projection, directory, proof, *, indexed):
         if xml_value(original, root) != reader.normalize_text_property(proof.prefix):
             raise ValueError('Exported Configuration NamePrefix differs from the native root')
         if proof.dynamic_storage is not None:
-            replacement = restore_dynamic_storage(original, root, proof.dynamic_storage)
+            replacement = restore_property(original, root, DYNAMIC_STORAGE, '', proof.dynamic_storage)
     elif row['outputs'] or declaration.exists():
         raise ValueError('Configuration export returned an ambiguous root declaration')
     if indexed:

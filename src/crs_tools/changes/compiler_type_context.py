@@ -79,9 +79,10 @@ def _generated_types(node,kind,name,pairs):
         ET.SubElement(generated,compiled_graph.XR+'ValueId').text=value_id
 
 
-def _attribute_defaults(props):
-    defaults={'Indexing':'DontIndex','FillChecking':'DontCheck','FullTextSearch':'Use','DataHistory':'Use',
-              'Use':'ForItem','ChoiceFoldersAndItems':'Items'}
+def _attribute_defaults(props, *, catalog_item):
+    defaults={'Indexing':'DontIndex','FillChecking':'DontCheck','FullTextSearch':'Use','DataHistory':'Use'}
+    if catalog_item:defaults['Use']='ForItem'
+    defaults['ChoiceFoldersAndItems']='Items'
     for field,value in defaults.items():
         ET.SubElement(props,Q+field).text=value
 
@@ -97,7 +98,7 @@ def _field_members(owner,proof,members):
         props=ET.SubElement(section,Q+'Properties')
         ET.SubElement(props,Q+'Name').text=name
         ET.SubElement(props,Q+'FillChecking').text='DontCheck'
-        ET.SubElement(props,Q+'Use').text='ForItem'
+        if proof.kind==CATALOG:ET.SubElement(props,Q+'Use').text='ForItem'
         ET.SubElement(props,Q+'LineNumberLength').text='9'
         groups[name]=ET.SubElement(section,Q+'ChildObjects')
     for path,oid,pairs in sorted(members.values()):
@@ -106,7 +107,7 @@ def _field_members(owner,proof,members):
         if scope not in groups:raise ValueError('Missing field scope: '+path)
         props=ET.SubElement(ET.SubElement(groups[scope],Q+'Attribute',uuid=oid),Q+'Properties')
         ET.SubElement(props,Q+'Name').text=name
-        _attribute_defaults(props)
+        _attribute_defaults(props,catalog_item=proof.kind==CATALOG and not scope)
 
 
 def add_field_owners(files,bindings,platform,*,root_selected):
@@ -163,7 +164,7 @@ def compile_attribute_presentations(compiler,configuration_xml,fields,platform):
         primitive=ET.SubElement(props,Q+'Type')
         ET.SubElement(primitive,xml_type_text.Q+'Type',{'xmlns:xs':xml_qnames.XSD}).text='xs:boolean'
         props.extend(deepcopy(node) for node in properties.values())
-        _attribute_defaults(props)
+        _attribute_defaults(props,catalog_item=True)
     files={'Configuration.xml':ET.tostring(config,encoding='utf-8'),
            'Catalogs/'+name+'.xml':ET.tostring(owner,encoding='utf-8')}
     with TemporaryDirectory(prefix='compiled-field-presentations-',dir=compiler.work) as temporary:

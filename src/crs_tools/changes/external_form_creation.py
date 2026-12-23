@@ -1,4 +1,4 @@
-"""Compile managed form changes under external data source owners."""
+"""Compile external forms and owned CFE children in an isolated Task context."""
 from crs_tools.changes.external_owner_headers import (
     EDITABLE_KINDS as OWNERS, default_form_names, default_form_rebindings,
     HEADER_PROPERTIES, owner_xml, header_value,
@@ -57,12 +57,12 @@ def select(plan, source, target):
     return forms, removed
 
 
-def task_inputs(root_id, root_body, platform, form, files, records, objects, work, *, include_extension=False):
-    """Supply an isolated owner with the same native envelope as an external form."""
+def task_inputs(root_id, root_body, platform, child, files, records, objects, work, *, include_extension=False):
+    """Supply an isolated owner for a managed form or a single-stream template."""
     context = dict(root_id=root_id, objects={root_id: {}})
     _, inputs = bootstrap_context.root_context_inputs(context,root_body,platform,{},with_dependencies=False,
                                                        include_extension=include_extension)
-    name = 'CRSFormCompilerTask_'+form['id'].replace('-', '')
+    name = 'CRSFormCompilerTask_'+child['id'].replace('-', '')
     task_id = str(uuid4())
     root = ET.fromstring(inputs['Configuration.xml'])
     root_children = root[0].find(export.Q+'ChildObjects')
@@ -78,14 +78,14 @@ def task_inputs(root_id, root_body, platform, form, files, records, objects, wor
     for key, value in {'Name': name, **TASK_PROPERTIES}.items():
         ET.SubElement(properties, export.Q+key).text = value
     children = ET.SubElement(task, export.Q+'ChildObjects')
-    ET.SubElement(children, export.Q+'Form').text = form['name']
+    ET.SubElement(children, export.Q+child['kind']).text = child['name']
     folder = 'Tasks/'+name
     inputs[folder+'.xml'] = ET.tostring(declaration, encoding='utf-8')
-    target = folder+'/Forms/'+form['name']
-    prefix = form['path'].removesuffix('.xml')
-    for path in form['files']:
+    target = folder+'/'+child['kind']+'s/'+child['name']
+    prefix = child['path'].removesuffix('.xml')
+    for path in child['files']:
         inputs[target+path.removeprefix(prefix)] = files[path]
-    with_dependencies = any(
+    with_dependencies = child['kind']=='Form' and any(
         any(xml_metadata_references.read(inputs[path].decode('utf-8-sig')))
         for path in (target+'.xml', target+'/Ext/Form.xml') if path in inputs)
     if with_dependencies:
@@ -96,9 +96,9 @@ def task_inputs(root_id, root_body, platform, form, files, records, objects, wor
     inputs['Configuration.xml'] = ET.tostring(root, encoding='utf-8')
     if not with_dependencies:
         return inputs
-    scope = dependency_context(records, objects, form['id'], task_id, name, folder, target)
+    scope = dependency_context(records, objects, child['id'], task_id, name, folder, target)
     result, _ = bootstrap_context.build(
-        scope, work, set(), inputs, owners={form['id']}, available_files=files,
+        scope, work, set(), inputs, owners={child['id']}, available_files=files,
         project_subsystems=True, platform=platform)
     return result
 
@@ -121,32 +121,53 @@ def dependency_context(records, objects, form, task, name, folder, path):
     return data
 
 
-def compile_form(compiler, root, root_body, platform, form, files, target, objects, *,
-                 compile_layout=True, include_extension=False):
+def supports_extension_child(child):
+    properties=child['node'].find(export.Q+'Properties')
+    if properties is None:
+        return False
+    if child['kind']=='Form':
+        return properties.findtext(export.Q+'FormType')=='Managed'
+    return child['kind']=='Template' and (
+        properties.findtext(export.Q+'TemplateType') in ('TextDocument','BinaryData')
+        or set(child['files'])=={child['path']})
+
+
+def compile_child(compiler, root, root_body, platform, child, files, target, objects, *,
+                  compile_layout=True, include_extension=False):
     from crs_tools.formats import cf_records
     from crs_tools.exports.export_snapshot import write_files
 
-    oid = form['id']
-    directory = compiler.work/('new-form-'+oid)
+    kind = child['kind']
+    if kind!='Form' and not (include_extension and compile_layout and supports_extension_child(child)):
+        raise ValueError('Unsupported isolated child: '+child['path'])
+    oid = child['id']
+    directory = compiler.work/('new-child-'+oid)
     cf = directory.with_suffix('.cf')
     required = {oid, oid+'.0'} if compile_layout else {oid}
+    declaration_only = kind=='Template' and set(child['files'])=={child['path']}
+    if declaration_only:
+        required={oid}
     if not compile_layout:
-        prefix = form['path'].removesuffix('.xml')+'/Ext/'
-        form = dict(form, files=[path for path in form['files'] if path not in {prefix+'Form.xml', prefix+'Form/Module.bsl'}])
-    inputs = task_inputs(root,root_body,platform,form,files,target,objects,compiler.work,
+        prefix = child['path'].removesuffix('.xml')+'/Ext/'
+        child = dict(child, files=[path for path in child['files'] if path not in {prefix+'Form.xml', prefix+'Form/Module.bsl'}])
+    inputs = task_inputs(root,root_body,platform,child,files,target,objects,compiler.work,
                          include_extension=include_extension)
     write_files(directory, inputs, exclusive=True)
     compiler.execute('cf', 'bootstrap', directory, cf, '--platform', platform, '--base-free')
     with cf_records.open_compiler_image(cf) as compiled:
         keys = {key for key in compiled if key == oid or key.startswith(oid+'.')}
-        allowed = {oid+suffix for suffix in native_streams.routes('Form')}
-        if not required <= keys or keys-{oid}-allowed:
-            raise ValueError('Unexpected compiler records for a new external form: '+form['path'])
+        allowed = {oid+suffix for suffix in native_streams.routes(kind)}
+        if not required <= keys or keys-{oid}-allowed or (declaration_only and keys!=required):
+            raise ValueError('Unexpected compiler records for a new child: '+child['path'])
         body = native.Parser(compiled[oid].decode('utf-8-sig')).documents()
-        native_identity.common_identity(body, oid, form['name'])
+        native_identity.common_identity(body, oid, child['name'])
+        if kind=='Template':
+            code=native_streams.template_content_code(kind,compiled[oid])
+            if native_streams.TEMPLATE_TYPES.get(code)!=child['node'].findtext(export.Q+'Properties/'+export.Q+'TemplateType'):
+                raise ValueError('Compiler changed the template type: '+child['path'])
         versions = cf_versions.versions(compiled['versions'])
         if keys-versions.keys():
-            raise ValueError('Compiler omitted a new external form version: '+form['path'])
+            raise ValueError('Compiler omitted a new child version: '+child['path'])
         return ({key: compiled[key] for key in keys}, {key: versions[key] for key in keys})
 
 
@@ -160,7 +181,7 @@ def compile_existing_layouts(compiler, root, root_body, platform, routes, files,
         if key != oid+'.0' or records[form['parent_id']]['kind'] not in OWNERS:
             raise ValueError('Expected an existing managed external source form layout')
         selected = dict(form,files=[form['path'],*route['paths']])
-        compiled, built = compile_form(compiler,root,root_body,platform,selected,files,records,objects)
+        compiled, built = compile_child(compiler,root,root_body,platform,selected,files,records,objects)
         updates[key],versions[key] = compiled[key],built[key]
     return updates,versions
 
@@ -198,7 +219,7 @@ def compile_projection(compiler, before, platform, root, source, target, files, 
     versions = cf_versions.versions(before['versions'])
     classes = {oid: bound_class_id(target[oid], target) for oid in forms}
     for oid in sorted(forms):
-        records, built_versions = compile_form(compiler, root, before[root], platform, target[oid], files, target, objects,
+        records, built_versions = compile_child(compiler, root, before[root], platform, target[oid], files, target, objects,
                                               compile_layout=oid not in supplied_form_ids)
         if records.keys() & (image.keys() | versions.keys()):
             raise ValueError('New external form collides with existing records: '+oid)
@@ -577,7 +598,7 @@ def compile_partial(compiler, source, output, platform, structure, files, frozen
         updates[owner] = partial_group(original,owner,platform,rule,registered=registered.get(owner))
         versions[owner] = original_versions[owner] if updates[owner] == original else str(uuid4())
         for oid in sorted(rule['additions']):
-            compiled, built = compile_form(compiler, root, updates[root], platform, records[oid], files, records, {},
+            compiled, built = compile_child(compiler, root, updates[root], platform, records[oid], files, records, {},
                                           compile_layout=oid not in supplied_form_ids)
             updates.update(compiled)
             versions.update(built)

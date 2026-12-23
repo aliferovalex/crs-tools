@@ -495,7 +495,7 @@ class ObjectInterfaceTests(unittest.TestCase):
         execute=object_xml_changes.subprocess.run;changed=[]
         def corrupt(args,**kwargs):
             result=execute(args,**kwargs)
-            if result.returncode or changed:return result
+            if changed:return result
             if args[1:3]==['objects','export']:folder=Path(args[args.index('--target-dir')+1])
             elif args[1:3]==['cf','export']:folder=Path(args[4])
             else:return result

@@ -639,6 +639,19 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
         and coverage.get('reasons')==expected_reasons and coverage.get('missing')==len(template_misses)
         and coverage.get('expected')==coverage.get('emitted',0)+len(template_misses)
         and not any(coverage.get(key,0) for key in ('opaque','opaque_property_count')))
+    # A stream is selected by its full name, but its declaration is diagnosed
+    # by UUID even when the converter was invoked on the template's parent.
+    if declaration_only or scoped_assets is not None:
+        owner_diagnostics=[row for row in affected_rows if row.get('source_row_id')==oid]
+        if owner_diagnostics:
+            if parent is not None:
+                proven=template_discovery_complete and oid in template_misses
+            else:
+                proven=(len(owner_diagnostics)==1 and owner_diagnostics[0].get('code')==family_code
+                    and owner_diagnostics[0].get('classification')=='source_asset_candidate_missing'
+                    and coverage.get('reasons',{}).get(family_code)==1)
+            if not proven:
+                raise ExportUnavailable('Compiler cannot render the complete scoped metadata declaration: unexpected diagnostics')
     owner_verified=False
     owner_code='source_asset.form_owner_resolution.uncertain'
     owner_rows=[row for row in affected_rows if row.get('code')==owner_code]
@@ -667,7 +680,7 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
         raise ExportUnavailable('Compiler reports incomplete selected source assets')
     roundtrip_proofs=set()
     if scoped_assets is not None:
-        affected=[row for row in coverage.get('affected_assets',[]) if row.get('source_row_id') in scoped_assets
+        affected=[row for row in affected_rows if row.get('source_row_id') in scoped_assets
             and row not in help_rows and not (owner_verified and row.get('code')=='source_asset.form_owner_resolution.uncertain')]
         if diagnostic_verifier is not None:
             reversible={'source_asset.discovery.predefined_data_decoder_failed':'Predefined',
@@ -749,7 +762,10 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
                                   'metadata_source.unknown.unknown.legacy_option_none'),
                 'SettingsStorage': ('metadata_source.settingsstorage.unknown.legacy_option_none',),
             }.get(kind, ())
-            if single_missing and code in empty_option_diagnostics:
+            interface_pair=(kind=='Configuration'
+                            and code=='metadata_source.configuration.malformed.interface_compatibility_pair'
+                            and diagnostic.get('structural_signature')=='unknown_v76_interface_pair')
+            if single_missing and (code in empty_option_diagnostics or interface_pair):
                 try:
                     if kind=='Configuration':
                         return verified_fragment(project_root=True)
@@ -763,7 +779,7 @@ def export(executable, platform, snapshots, oid, work, *, overrides=None, verify
                     files[path]=native_form_roles.restore_settings_storage_export(files[path],roles)
                     return files
                 except ValueError as error:
-                    raise ExportUnavailable('Compiler cannot render the scoped metadata fragment: '+str(error)) from error
+                    raise ExportUnavailable('Compiler cannot render the scoped metadata fragment: '+code+': '+str(error)) from error
             raise ExportUnavailable('Compiler cannot render the complete scoped metadata declaration'+(': '+str(code) if code else ''))
     for row in inventory.get('entries', []):
         if row.get('uuid') == converter_oid and not row.get('emitted_path'):

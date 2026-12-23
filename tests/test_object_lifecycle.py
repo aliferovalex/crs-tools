@@ -247,22 +247,60 @@ class ObjectLifecycleTests(unittest.TestCase):
         self.root_source().unlink()
         self.make_root_opaque()
 
-    def make_root_opaque(self):
+    def root_interface_probe(self, mode):
         from crs_tools.metadata import native_configuration_reader as reader
         from crs_tools.changes import object_bootstrap
-        from crs_tools.exports import object_xml_changes
 
         root=self.oid;platform=self.request['platform']
         docs=native.Parser(self.model.image[root].decode('utf-8-sig')).documents()
         props=reader.configuration_properties(docs,platform)
         self.assertEqual([native.val(props[i]) for i in (0,38,62)],['76','3','3'])
-        # This is the Version8_5 pair from the independent Designer sample.
-        props[62]=native.atom(5)
+        props[62]=native.atom(mode)
         self.model.image[root]=native.text_bytes(docs)
-        probe=object_bootstrap.Context(self.request,root,None,None,self.case.work/'opaque-probe',self.model.fetch)
-        with self.assertRaisesRegex(object_xml_changes.ExportUnavailable,'interface_compatibility_pair'):
-            probe.declaration(root)
+        return object_bootstrap.Context(self.request,root,None,None,self.case.work/('probe-'+uuid.uuid4().hex),self.model.fetch)
+
+    def make_root_opaque(self):
+        from crs_tools.exports import object_xml_changes
+
+        probe=self.root_interface_probe(5)
+        with self.assertRaisesRegex(object_xml_changes.ExportUnavailable, 'interface_compatibility_pair'):
+            probe.declaration(self.oid)
+        self.assertFalse((probe.frozen/'Configuration.xml').exists())
         self.calls.clear()
+
+    def read_interface(self,probe):
+        from crs_tools.exports import object_xml_changes
+        return object_xml_changes.export(Path(self.request['executable']),self.request['platform'],
+            probe.sources(),self.oid,probe.folder/'read',declaration_only=True,current_read=True)
+
+    def test_unknown_root_interface_is_not_projected(self):
+        from crs_tools.exports import object_xml_changes
+        self.root_source()
+        probe=self.root_interface_probe(99)
+        probe.prerequisites(self.oid)
+        with self.assertRaisesRegex(object_xml_changes.ExportUnavailable,
+                r'interface_compatibility_pair|legacy_option_none: .*CF export did not produce Configuration.xml'):
+            self.read_interface(probe)
+
+    def test_scoped_root_restores_designer_interface_and_keeps_native_snapshot(self):
+        from crs_tools.exports import root_prefix_projection as projection
+
+        original=self.root_source().read_bytes()
+        field,=re.findall(rb'<(?:\w+:)?InterfaceCompatibilityMode>Taxi</(?:\w+:)?InterfaceCompatibilityMode>',original)
+        self.assertTrue(field)
+        probe=self.root_interface_probe(5)
+        image=dict(self.model.image)
+        probe.prerequisites(self.oid)
+        actual=self.read_interface(probe)['Configuration.xml']
+        self.assertEqual(actual,original.replace(field,field.replace(b'>Taxi<',b'>Version8_5<')))
+        self.assertEqual(self.model.image,image)
+        self.assertEqual(probe.rows[self.oid]['externals'],self.root_view.rows[self.oid]['externals'])
+        self.assertIsNone(projection.project_interface(image[self.oid],self.oid,'8.3.27.1936'))
+        self.assertIsNone(projection.project_interface(image[self.oid],str(uuid.uuid4()),self.request['platform']))
+        for replacement in (b'',field+field,field.replace(b'Taxi',b'Other')):
+            with self.subTest(field=replacement),self.assertRaisesRegex(ValueError,'InterfaceCompatibilityMode'):
+                projection.restore_property(original.replace(field,replacement),self.oid,
+                                            projection.INTERFACE_MODE,'Taxi','Version8_5')
 
     def add_catalog(self):
         root=self.root_source()

@@ -146,12 +146,12 @@ class CharacteristicTypeFillTests(unittest.TestCase):
         self.assert_packet(result, '{"Pattern",{"B"}}')
         self.assertIn(b'Prepared ValueType comment', packet_objects(result)[self.oid][1])
 
-    def indexed_export(self, inspect):
+    def indexed_export(self, inspect, *, simulate_omission=False):
         image = dict(self.life.model.image)
         _, rows, _ = repository_cache.inventory(self.life.case.fixture['context'])
         image['versions'] = repository_cache.service_versions(image, rows)
         source = self.life.case.work/'value-type.cf'
-        output = self.life.case.work/'value-type-xml'
+        output = self.life.case.work/('omitted-xml' if simulate_omission else 'value-type-xml')
         cf_records.write_cf(source, image)
 
         options = dict(compiler=dict(backend='ibcmd', executable=self.life.request['executable']))
@@ -160,16 +160,45 @@ class CharacteristicTypeFillTests(unittest.TestCase):
 
             def observe(source, directory, platform, **options):
                 report = original(source, directory, platform, **options)
-                if source.name in ('scoped-types.cf', 'types.cf'):
-                    inspect(source, directory, report, original, platform)
+                if simulate_omission and source.name == 'value-type.cf':
+                    # Exercise recovery even when the native exporter now emits this chart.
+                    from crs_tools.exports.calculation_form_export import replace_index
+                    export = report['export']
+                    storage = export['storage']
+                    row, = [r for r in storage['entries'] if r['logical_key'] == self.oid]
+                    if row['disposition'] == 'supported':
+                        self.assertEqual(row['outputs'], [self.definition])
+                        declaration = directory/self.definition
+                        index, lines = replace_index(directory, source,
+                            {self.definition: (self.oid, declaration.read_bytes(), None)})
+                        index.write_bytes(lines.encode())
+                        declaration.unlink()
+                        storage['supported'] -= 1
+                        storage['opaque'] += 1
+                        export['files_written'] -= 1
+                        row.update(disposition='opaque', outputs=[],
+                                   message='metadata_source.chartofcharacteristictypes.unknown.legacy_option_none')
                 return report
 
-            with patch.object(compiler, '_stock_export', observe):
+            from crs_tools.exports import native_export_recovery
+            stock = native_export_recovery.stock_context
+
+            def observe_donor(driver, source, directory, platform, members, selected):
+                report = stock(driver, source, directory, platform, members, selected)
+                inspect(source, directory, report, original, platform)
+                return report
+
+            with patch.object(compiler, '_stock_export', observe), patch.object(
+                    native_export_recovery, 'stock_context', observe_donor):
                 report = compiler.export_configuration(source, output, self.life.request['platform'], indexed=True)
 
         row = next(row for row in report['export']['storage']['entries'] if row['logical_key'] == self.oid)
-        self.assertEqual(row['message'], 'Recovered verified native export')
+        self.assertEqual(row['disposition'], 'supported')
+        self.assertEqual(row['outputs'], [self.definition])
+        if simulate_omission:
+            self.assertEqual(row['message'], 'Recovered verified native export')
         parsed = ET.parse(output/self.definition).getroot()[0]
+        self.assertEqual(parsed.get('uuid'), self.oid)
         self.assertEqual(parsed.findtext(fills.Q+'Properties/'+fills.Q+'Type/'+fills.CORE+'Type'), 'xs:string')
         self.assertEqual(parsed.findtext(fills.FILL_PATH+'/'+fills.CORE+'Type'), 'xs:boolean')
         version = repository_cache.versions(image['versions'])[self.oid]
@@ -194,6 +223,8 @@ class CharacteristicTypeFillTests(unittest.TestCase):
             self.assertEqual((directory/self.definition).read_bytes(), (target/self.definition).read_bytes())
 
         self.indexed_export(compare)
+        if not calls:
+            self.indexed_export(compare, simulate_omission=True)
         self.assertTrue(calls)
         for exports in calls.values():
             self.assertEqual(exports, ['scoped-types.cf'])
@@ -207,7 +238,7 @@ class CharacteristicTypeFillTests(unittest.TestCase):
                 row = next(r for r in report['export']['storage']['entries'] if r['logical_key'] == self.oid)
                 row['outputs'] = []
 
-        self.indexed_export(omit)
+        self.indexed_export(omit, simulate_omission=True)
         self.assertTrue(calls)
         for exports in calls.values():
             self.assertEqual(exports, ['scoped-types.cf', 'types.cf'])

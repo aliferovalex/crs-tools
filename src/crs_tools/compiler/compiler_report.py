@@ -1,6 +1,7 @@
 """Classify ibcmd-rs conversion failures and export diagnostics."""
 import errno
 import os
+from pathlib import Path
 
 
 def _export_entries(report):
@@ -47,3 +48,48 @@ def require_export_disk_space(report):
 
 class ExportUnavailable(ValueError):
     pass
+
+
+def storage_inventory(report, cf, xml, expected, *, missing_root=False, recover_entries=False):
+    """Bind a partial export to its input, output and complete logical record set."""
+    if (not isinstance(report,dict) or report.get('schema_version')!=1
+            or report.get('command')!='export'
+            or Path(report.get('input','')).resolve()!=cf.resolve()
+            or Path(report.get('output_dir','')).resolve()!=xml.resolve()):
+        raise ValueError('Partial export report belongs to another CF or directory')
+    require_export_disk_space(report)
+    export=report.get('export')
+    storage=export.get('storage') if isinstance(export,dict) else None
+    if not isinstance(storage,dict):
+        raise ValueError('Partial export needs a complete storage report')
+    rows=storage.get('entries')
+    if storage.get('schema_version')!=1 or not isinstance(rows,list):
+        raise ValueError('Partial export needs a complete storage report')
+    errors=report.get('errors',[])
+    if not isinstance(report.get('ok'),bool) or not isinstance(errors,list):
+        raise ValueError('Invalid partial export report status')
+    if missing_root:
+        codes = [item.get('code') if isinstance(item,dict) else None for item in errors]
+        if codes != ['missing_root_descriptor'] and not (
+                recover_entries and len(codes)==2 and 'missing_root_descriptor' in codes and 'entry_export_failed' in codes):
+            raise ValueError('Expected only the missing root diagnostic')
+    elif any(not isinstance(row,dict) or row.get('code')!='entry_export_failed' for row in errors):
+        raise ValueError('Partial export has a non-entry compiler failure')
+    entries={};counts=dict(supported=0,opaque=0,failed=0)
+    for row in rows:
+        if not isinstance(row,dict):
+            raise ValueError('Invalid partial storage row')
+        name=row.get('logical_key');status=row.get('disposition');outputs=row.get('outputs')
+        if (name not in expected or name in entries or row.get('logical_name')!=name
+                or row.get('part_count')!=1 or status not in counts or not isinstance(outputs,list)
+                or not all(isinstance(path,str) for path in outputs) or len(outputs)!=len(set(outputs))):
+            raise ValueError('Partial report inventory differs from native cache')
+        entries[name]=row
+        counts[status]+=1
+    if (set(entries)!=expected or storage.get('logical_entries')!=len(entries)
+            or storage.get('physical_entries')!=len(entries)
+            or any(storage.get(k)!=v for k,v in counts.items())
+            or report['ok']!=(counts['failed']==0 and not missing_root)
+            or bool(counts['failed'])!=any(item.get('code')=='entry_export_failed' for item in errors)):
+        raise ValueError('Partial storage report is incomplete or inconsistent')
+    return entries,counts

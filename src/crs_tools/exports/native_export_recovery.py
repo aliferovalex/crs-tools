@@ -6,7 +6,7 @@ from xml.etree import ElementTree as ET
 from crs_tools.exports import export_coverage
 from crs_tools.exports import module_asset_export
 from crs_tools.exports import export_files
-from crs_tools.exports.cf_projection import recovery_export, scoped_members
+from crs_tools.exports.cf_projection import recovery_export, scoped_members, stock_context
 from crs_tools.repository import cf_versions
 from crs_tools.exports.export_files import output_bytes
 from crs_tools.exports.root_prefix_projection import source_stamp
@@ -78,15 +78,15 @@ def declaration_projection(raw, oid, kind, *, defined_types=None):
     return replacement, (f'{folder}/{proof[1]}.xml', proof, decoder)
 
 
-def alternate_types(compiler, projection, platform, context, versions, candidates, output, outputs):
+def alternate_types(compiler, projection, platform, context, versions, candidates, output, outputs, members):
     """Use a small donor image when every requested type is independent."""
     from crs_tools.formats import cf_records
 
     bodies = {key: proof.alternate for key, (_, proof, _) in candidates.items()}
 
-    def recover(source):
+    def recover(source, keys):
         base = source.with_suffix('')
-        report = compiler._stock_export(source, base, platform, allow_partial=True, indexed=False)
+        report = stock_context(compiler, source, base, platform, keys, candidates)
         recovered = {}
         for row in report['export']['storage']['entries']:
             key = row['logical_key']
@@ -110,13 +110,13 @@ def alternate_types(compiler, projection, platform, context, versions, candidate
         else:
             source = projection.with_name('scoped-types.cf')
             cf_records.write_cf(source, scoped, file_backed=True)
-            recovered = recover(source)
+            recovered = recover(source, scoped.keys())
             if recovered.keys() == candidates.keys():
                 return recovered
 
     source = projection.with_name('types.cf')
     cf_records.replace_records(projection, source, bodies, file_backed=True)
-    return recover(source)
+    return recover(source, members)
 
 
 def supplement(compiler, source, directory, platform, report, *, indexed):
@@ -252,7 +252,7 @@ def supplement(compiler, source, directory, platform, report, *, indexed):
                                                     physical, lambda name: output_bytes(output, name))
         if alternates:
             recovered.update(alternate_types(compiler, projection, platform, context, versions,
-                                             alternates, output, outputs))
+                                             alternates, output, outputs, {row['logical_key'] for row in generated_rows}))
         for row in generated_rows:
             key = row['logical_key']
             if key not in candidates or key in alternates or row['disposition'] != 'supported':

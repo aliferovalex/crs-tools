@@ -271,6 +271,9 @@ class RegisteredFieldTests(unittest.TestCase):
                     self.assertEqual(len(files),2)
                     merged=ET.fromstring(files[case.coverage['objects'][owner]['definition']['path']])
                     fields=merged.findall('.//'+q+'Attribute')
+                    for field in fields:
+                        self.assertEqual(field.findtext(q+'Properties/'+q+'Use'),
+                                         'ForItem' if kind=='Catalog' else None)
                     self.assertEqual([(node.findtext(q+'Properties/'+q+'Name'),node.get('uuid'))
                                       for node in fields],list(members.items()))
                     for pair in ((initial,members[following]),(following,members[initial])):
@@ -327,3 +330,8 @@ class RegisteredFieldTests(unittest.TestCase):
         self.assertEqual({row.get('uuid'):[a.get('uuid') for a in row.iter(q+'Attribute')]
                           for row in merged.iter(q+'TabularSection')},
                          {members[name]:[members[name+'.Text']] for name in ('Rows','OtherRows')})
+        for section in merged.iter(q+'TabularSection'):
+            self.assertEqual(section.findtext(q+'Properties/'+q+'Use'),
+                             'ForItem' if merged[0].tag==q+'Catalog' else None)
+            for field in section.iter(q+'Attribute'):
+                self.assertIsNone(field.find(q+'Properties/'+q+'Use'))

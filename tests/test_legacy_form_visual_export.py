@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 from tempfile import TemporaryDirectory
 import unittest
 import uuid
@@ -231,16 +232,25 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         self.form,self.sample = next((oid,row) for oid,row in self.data['expected'].items() if 'ОбщиеНастройки' in row['path'])
         self.call,self.call_sample = next((oid,row) for oid,row in self.data['expected'].items() if oid!=self.form)
 
-    def export(self, *, partial, indexed=False):
-        output = self.work/('partial-export' if partial else 'whole-export')
+    def export(self, *, partial, indexed=False, forms_only=False):
+        output = self.work/('partial-export' if partial else 'selected-export' if forms_only else 'whole-export')
         options = dict(compiler=dict(backend='ibcmd',executable=EXE))
         with ibcmd_backend.Compiler(options,base_free=True) as backend:
-            report = backend.export_configuration(self.source,output,self.platform,allow_partial=partial,indexed=indexed)
+            if forms_only:
+                from crs_tools.exports.cf_projection import selected_export
+                selected = {oid+'.0' for oid in self.data['expected']}
+                report, missing = selected_export(backend, self.source, output, self.platform,
+                    self.records['root'], self.records.keys(), selected, allow_partial=partial, indexed=indexed)
+                if missing:
+                    self.assertFalse(report['ok'])
+                    self.assertFalse((output/'Configuration.xml').exists())
+            else:
+                report = backend.export_configuration(self.source,output,self.platform,allow_partial=partial,indexed=indexed)
         return output,report
 
     def test_partial_export_recovers_whole_xml_and_keeps_native_versions_and_modules(self):
         checksum = repository_cache.digest(self.source.read_bytes())
-        output,report = self.export(partial=True,indexed=True)
+        output,report = self.export(partial=True,indexed=True,forms_only=True)
         self.assertEqual(repository_cache.digest(self.source.read_bytes()),checksum)
         path = self.sample['path']
         actual = (output/path).read_bytes()
@@ -258,15 +268,42 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         self.assertIn('base\t'+checksum+'\n',index)
         self.assertIn(repository_cache.digest(actual)+'\t'+self.form+'.0\t',index)
         self.assertIn(repository_cache.digest(call_xml)+'\t'+self.call+'.0\t',index)
+        versions = repository_cache.versions(self.records['versions'])
+        for key in (self.call, self.call+'.0', self.form, self.form+'.0'):
+            self.assertIn('version\t'+key+'\t'+uuid.UUID(versions[key]).bytes_le.hex()+'00000000\n',index)
+        self.assertIn(repository_cache.digest((output/module).read_bytes())+'\t'+self.call+'.0\t',index)
+        count = report['export']['files_written']
+        selected = {self.call+'.0',self.form+'.0'}
+        isolated = self.work/'isolated'
+        shutil.copytree(output,isolated,ignore=shutil.ignore_patterns('.ibcmd'))
+        for issue in ('owner', 'duplicate', 'extra'):
+            altered = deepcopy(rows)
+            if issue == 'owner':
+                altered[self.call]['outputs'],altered[self.form]['outputs'] = (
+                    altered[self.form]['outputs'],altered[self.call]['outputs'])
+            elif issue == 'duplicate':
+                altered[self.form+'.0']['outputs'].append(module)
+            else:
+                (isolated/'Unreported.xml').write_bytes(b'<extra/>')
+            with self.subTest(issue=issue), self.assertRaisesRegex(ValueError, 'identity|ownership|inventory'):
+                module_asset_export.index_selected_forms(isolated,self.source,self.platform,altered,selected,count)
+            self.assertFalse((isolated/module_asset_export.INDEX).exists())
 
     def test_full_export_rejects_the_unresolved_legacy_form_layout(self):
         stream = self.call+'.0'
         self.records[stream] = self.records[stream].replace(
             b'e7f605f9-53d4-4e07-b56a-4715dc3a3e50',b'e7f605f9-53d4-4e07-b56a-4715dc3a3e51')
         cf_records.write_cf(self.source,self.records)
-        with self.assertRaisesRegex(ibcmd_backend.ExportMismatch,'Cannot verify whole legacy managed form XML'):
+        # Entire CF and selected forms must both fail, possibly at different stages.
+        with self.assertRaises((ibcmd_backend.ExportMismatch,ibcmd_backend.CompilationRejected)) as rejected:
             self.export(partial=False)
-        output,report = self.export(partial=True)
+        if isinstance(rejected.exception,ibcmd_backend.CompilationRejected):
+            self.assertEqual(rejected.exception.codes, {'missing_root_descriptor'})
+        else:
+            self.assertIn('Cannot verify whole legacy managed form XML', str(rejected.exception))
+        with self.assertRaisesRegex(ibcmd_backend.ExportMismatch,'Cannot verify whole legacy managed form XML'):
+            self.export(partial=False,forms_only=True)
+        output,report = self.export(partial=True,forms_only=True)
         row = next(row for row in report['export']['storage']['entries'] if row['logical_key']==stream)
         self.assertEqual(row['disposition'],'opaque')
         self.assertFalse((output/self.call_sample['path']).exists())
@@ -1211,7 +1248,7 @@ class LegacyFormVisualExportTests(unittest.TestCase):
         return model.basis['base_cf'],path,changed
 
     def prepare_whole_form(self, oid, sample, tooltip_path):
-        output,_ = self.export(partial=True)
+        output,_ = self.export(partial=True,forms_only=True)
         model = complete_tests.CompleteStandaloneTests()
         self.addCleanup(model.doCleanups)
         model.setUp()

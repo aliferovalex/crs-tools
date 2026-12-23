@@ -65,7 +65,7 @@ def subsystem_context(data,source,platform,targets,submitted):
             if set(members[oid])!=registered[oid]:
                 raise ValueError('Native subsystem registration differs from coverage: '+oid)
 
-    from crs_tools.changes.native_owner_paths import stored_path
+    from crs_tools.changes.native_owner_paths import compiler_properties, stored_path
     paths={root:'Configuration.xml'}
 
     def path_for(oid):
@@ -95,7 +95,7 @@ def subsystem_context(data,source,platform,targets,submitted):
             raise ValueError('Native subsystem context collides with an existing declaration: '+path)
         document=E.Element('MetaDataObject',xmlns=xml_namespaces.MD,version=xml_version)
         owner=E.SubElement(document,'Subsystem',uuid=oid)
-        E.SubElement(E.SubElement(owner,'Properties'),'Name').text=names[oid]
+        compiler_properties(owner,'Subsystem',names[oid],{},namespace='')
         children=E.SubElement(owner,'ChildObjects')
         for child in members[oid]:
             if child not in scope:continue

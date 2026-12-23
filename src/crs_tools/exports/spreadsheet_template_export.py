@@ -31,8 +31,10 @@ def format_slot(raw):
         return None
     tail = body[-trailer_length:]
     if (tuple(map(render, body[-trailer_length-3:-trailer_length])) != ('1','0','1')
-            or tuple(map(render, tail[:13])) != (
-                '0','0','0','0','0','2','{3,3,{-1}}','{3,3,{-3}}','0','0','0','""','0')
+            or tuple(map(render, tail[:6])) != ('0','0','0','0','0','2')
+            or tuple(map(render, tail[6:8])) not in (
+                ('{3,3,{-1}}','{3,3,{-3}}'), ('{4,3,{-1},3}','{4,3,{-3},3}'))
+            or tuple(map(render, tail[8:13])) != ('0','0','0','""','0')
             or not isinstance(tail[13], Group) or len(tail[13]) != 29 or render(tail[13][0]) != '3'
             or tuple(map(render, tail[14:])) != ('{0}','0','0','0','1','0','0')+('0',)*extra):
         return None

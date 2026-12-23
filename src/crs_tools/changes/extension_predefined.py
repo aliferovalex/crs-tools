@@ -439,9 +439,11 @@ def recompile(compiler, original, target, output, platform, resources, *, source
     introduced=updates.keys()-retained.keys()
     omitted=(resources.keys()-submitted.keys())&image.records.keys()
     paths={record['route']['path'] for record in resources.values()}
+    settings={record['route']['path'].removesuffix('/Ext/Predefined.xml')+'.xml'
+              for record in resources.values() if record['id'] in (account_bodies or {})}
     if not introduced and (retained or omitted) and all(configuration_inventory.file_equal(path,original,target)
-            for path in (original.keys()|target.keys())-paths):
-        extension_image.install_records(source,image,output,retained,omitted=omitted)
+            for path in (original.keys()|target.keys())-paths-settings):
+        extension_image.install_records(source,image,output,{**retained,**(account_bodies or {})},omitted=omitted)
         return
     calc_paths={**(recovered_calculations or {}),**{key:resources[key]['route']['path'] for key in retained
                                                    if resources[key]['kind']==CALCULATION}}

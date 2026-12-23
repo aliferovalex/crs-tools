@@ -128,6 +128,48 @@ class BackendTests(unittest.TestCase):
                 self.compiler().execute('cf','export',self.base,self.root/'xml','--platform',version)
                 self.assertEqual(run.call_args.args[0][-1],expected)
 
+    def test_extension_roundtrip_retry_only_stages_reported_equivalent_xml(self):
+        source=self.root/'xml'
+        source.mkdir()
+        output=self.root/'compiled.cfe'
+        raw=(f'<MetaDataObject xmlns="{ibcmd.xml_compare.Q[1:-1]}" version="2.21">'
+             '<IntegrationService><ChildObjects>\n\t\n\t<IntegrationServiceChannel>'
+             '<Properties><Name>Outgoing</Name></Properties></IntegrationServiceChannel>'
+             '</ChildObjects></IntegrationService></MetaDataObject>').encode()
+        for path in ('Changed.xml','Other.xml'):
+            (source/path).write_bytes(raw)
+        expected=ibcmd.xml_compare.stage_metadata_layout('Changed.xml',raw)
+        self.assertNotEqual(raw,expected)
+        (source/'Unchanged.xml').write_bytes(expected)
+        summary=dict(code='extension_compile_failed',message='extension build found 1 errors')
+        changed=dict(code='extension_roundtrip_file_changed',element='Changed.xml')
+
+        def rejection(*errors):
+            return ibcmd.CompilationRejected.from_report(dict(command='bootstrap',errors=[summary,*errors]))
+
+        def execute(command,operation,folder,*args,**kwargs):
+            if folder==source:
+                raise rejection(changed)
+            self.assertEqual((Path(folder)/'Changed.xml').read_bytes(),expected)
+            self.assertEqual((Path(folder)/'Other.xml').read_bytes(),raw)
+            return {'ok':True}
+
+        with self.compiler() as compiler:
+            with mock.patch.object(compiler,'_execute',side_effect=execute) as run:
+                self.assertTrue(compiler.bootstrap_extension(source,output,'8.5.1.1529')['ok'])
+                self.assertEqual(run.call_count,2)
+            self.assertEqual((source/'Changed.xml').read_bytes(),raw)
+            for other in (dict(code='unknown'),dict(changed,element='../Changed.xml'),
+                          dict(changed,element='Unchanged.xml'),dict(changed,element=None)):
+                with self.subTest(other=other),mock.patch.object(compiler,'_execute',side_effect=rejection(changed,other)) as run:
+                    with self.assertRaises(ibcmd.CompilationRejected):
+                        compiler.bootstrap_extension(source,output,'8.5.1.1529')
+                    self.assertEqual(run.call_count,1)
+            with mock.patch.object(compiler,'_execute',side_effect=rejection(changed)) as run:
+                with self.assertRaises(ibcmd.CompilationRejected):
+                    compiler.bootstrap_extension(source,output,'8.5.1.1529')
+                self.assertEqual(run.call_count,2)
+
     def test_extension_retries_older_build_without_xml_profile_only_on_argument_error(self):
         version = '8.3.24.1819'
         message = (f"error: invalid value '{version}' for '--platform <VERSION>': "

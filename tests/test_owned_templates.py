@@ -157,16 +157,28 @@ class OwnedTemplateTests(unittest.TestCase):
 
     def test_unknown_compiler_discovery_error_is_not_admitted(self):
         _,oid,_=self.create();run=object_xml_changes.subprocess.run
+        family='source_asset.discovery.metadata_decode_miss.family'
         def compiler(args,**kwargs):
             result=run(args,**kwargs)
             if args[1]=='mssql-dump-config' and result.returncode==0:
                 report=json.loads(result.stdout.decode('utf-8-sig'));coverage=report['tables'][0]['source_assets']
-                for row in coverage['affected_assets']:row['code']='unknown.error'
+                rows=coverage['affected_assets']
+                owner,=[row for row in rows if row['source_row_id']==oid]
+                self.assertEqual(owner['code'],family)
+                mutate(coverage,owner)
                 return subprocess.CompletedProcess(args,0,json.dumps(report).encode(),result.stderr)
             return result
-        with patch.object(object_xml_changes.subprocess,'run',side_effect=compiler):
-            with self.assertRaisesRegex(object_xml_changes.ExportUnavailable,'declaration'):
-                self.resource.source_resource(oid,{oid+'.0'})
+        cases={
+            'unknown':lambda report,row:row.update(code='unknown.error'),
+            'duplicate':lambda report,row:report['affected_assets'].append(dict(row)),
+            'extra':lambda report,row:report['affected_assets'].append(dict(row,code='unknown.error')),
+            'classification':lambda report,row:row.update(classification='unexpected'),
+            'count':lambda report,row:report['reasons'].update({family:2}),
+        }
+        for case,mutate in cases.items():
+            with self.subTest(case=case), patch.object(object_xml_changes.subprocess,'run',side_effect=compiler):
+                with self.assertRaisesRegex(object_xml_changes.ExportUnavailable,'declaration'):
+                    self.resource.source_resource(oid,{oid+'.0'})
 
     def test_exporter_must_emit_the_proven_template_declaration(self):
         _,oid,_=self.create();run=object_xml_changes.subprocess.run

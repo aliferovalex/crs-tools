@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from crs_tools.formats import cf_records
+from crs_tools.exports.cf_projection import selected_export
 from crs_tools.compiler.compiler_report import CompilationRejected, ExportMismatch
 from crs_tools.build import ibcmd_backend, partial_records
 from crs_tools.changes import partial_cf
@@ -287,10 +288,13 @@ def compile_xml(request,*,plan_only=False):
                         omitted=set()
                         break
                     exported=attempt_dir/'exported'
-                    report=partial_records.compiler_export(compiler,output,exported,basis['platform'])
+                    selected=set(wanted)|set(arguments)
+                    if any(data['entries'][key]['owner_id']==root for key in arguments):selected.add(root)
+                    report,missing_root=selected_export(compiler,output,exported,basis['platform'],
+                                                        new_service['root'],after.keys(),selected,allow_partial=True)
                     verified_types={}
                     omitted=partial_records.verify_export(report,exported,output,after,data,set(wanted),expected,set(arguments),
-                                          platform=basis['platform'],verified_types=verified_types)
+                                          platform=basis['platform'],verified_types=verified_types,missing_root=missing_root)
                     if verified_types:result['verified_return_types']=verified_types
                 except ValueError as error:
                     mismatch='Compiled partial owner differs from whole target file: '

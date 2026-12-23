@@ -4,7 +4,6 @@ import os
 import re
 import shutil
 import unittest
-from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -122,14 +121,8 @@ class CompositeConstantTests(unittest.TestCase):
                 self.assertEqual(row['disposition'],'supported',row)
                 self.assertTrue(output.is_file())
                 self.assertTrue(xml_compare.file_equal('Constants/'+constant.name,constant.read_bytes(),output.read_bytes()))
-                index=(exported/module_asset_export.INDEX).read_text(encoding='utf-8').splitlines()
-                self.assertIn('base\t'+sha256(cf.read_bytes()).hexdigest(),index)
-                fingerprint=sha256(output.read_bytes()).hexdigest()
-                if primitive:
-                    self.assertIn(f'{fingerprint}\t{oid}\t0.0\t{relative}',index)
-                else:
-                    entry,=[line.split('\t') for line in index if line.endswith('\t'+relative)]
-                    self.assertEqual((entry[0],entry[1],entry[3]),(fingerprint,oid,relative))
+                from compiler_fixtures import assert_index_entry
+                assert_index_entry(self,exported,cf,oid,relative)
                 self.assertEqual(cf_records.read_records(cf,{oid}),records)
 
                 if reference_ids:
@@ -139,8 +132,25 @@ class CompositeConstantTests(unittest.TestCase):
                     cf_records.replace_records(cf,unregistered,{oid:raw})
                     result=compiler.export_configuration(unregistered,folder/'unregistered-xml',platform)
                     row=next(row for row in result['export']['storage']['entries'] if row['logical_key']==oid)
-                    self.assertEqual(row['disposition'],'opaque')
-                    self.assertFalse((folder/'unregistered-xml'/relative).exists())
+                    unknown=folder/'unregistered-xml'
+                    if row['disposition']=='opaque':
+                        self.assertFalse((unknown/relative).exists())
+                    else:
+                        self.assertEqual(row['disposition'],'supported')
+                        self.assertEqual(row['outputs'],[relative])
+                        field=ET.parse(unknown/relative).find('./{*}Constant/{*}Properties/{*}Type')
+                        self.assertEqual([node.text for node in field.findall('{*}TypeId')],[missing.decode()])
+                        rebuilt=folder/'unregistered-rebuilt.cf'
+                        compiler.execute('cf','bootstrap',unknown,rebuilt,'--platform',platform,'--base-free')
+                        restored=cf_records.read_records(rebuilt,{oid})[oid]
+                        def type_arms(body):
+                            docs=native.Parser(body.decode('utf-8-sig')).documents()
+                            parts=native_object_reader.declaration_type_pattern(docs,oid,'Constant')
+                            self.assertEqual(native.val(parts[0]),'Pattern')
+                            return [native.render(arm) for arm in parts[1:]]
+                        # A base-free bootstrap writes explicit TypeId arms first.
+                        # Editing the real baseline below must still preserve its exact pattern.
+                        self.assertCountEqual(type_arms(restored),type_arms(raw))
 
                 text=output.read_text(encoding='utf-8-sig')
                 tree,scopes=xml_namespaces.parse(text)
