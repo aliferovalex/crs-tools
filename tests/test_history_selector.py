@@ -32,6 +32,10 @@ class Fixture(History):
             refs = [row.get('value') for row in f.find('crs:objRefs')]
             if mask == '4' and refs == [OID] and f.find('crs:recursive').get('value') == 'false':
                 numbers = [3, 80]
+            elif mask == '1' and not refs:
+                first = int(f.find('crs:beginVerNum').get('value'))
+                last = int(f.find('crs:endVerNum').get('value'))
+                numbers = range(first, 101 if last == -1 else last + 1)
             elif mask == '0' and not refs:
                 numbers = range(1, 101)
             else:
@@ -50,6 +54,17 @@ class Fixture(History):
 
 
 class HistorySelectorTests(unittest.TestCase):
+    def test_workspace_range_and_exact_revision_preserve_labels(self):
+        history = Fixture('8.3.27.1936')
+        complete = history.versions(include_file=False)
+        tail = history.versions(include_file=False,since=80)
+        self.assertEqual(tail, [v for v in complete if v['number']>=80])
+        self.assertTrue(tail[0]['labels'])
+        self.assertEqual(history.versions(80, include_file=False, since=80),tail[:1])
+        for invalid in (False,0,-1,'80'):
+            with self.assertRaises(ValueError):
+                history.versions(since=invalid)
+
     def test_filter_numbers_only_change_for_8325_reads(self):
         from crs_tools.repository.repository_connection import _request
         from crs_tools.changes.native_history import version_filter
@@ -60,6 +75,12 @@ class HistorySelectorTests(unittest.TestCase):
             root = request(VERSION_LIST, version_filter)
             self.assertEqual(root.get('version'), platform)
             self.assertEqual(root.find('.//'+Q+'mask').get('value'), '0')
+            tail = request(VERSION_LIST,lambda p:version_filter(p,since=80))
+            self.assertEqual(tail.find('.//'+Q+'mask').get('value'),'1')
+            for field,value in (('beginVerNum','80'),('endVerNum','-1')):
+                node = tail.find('.//'+Q+field)
+                self.assertEqual((node.text,node.get('value')),
+                                 (value,None) if platform=='8.3.25.1445' else (None,value))
             for field in ('beginVerNum', 'endVerNum'):
                 node = root.find('.//'+Q+field)
                 self.assertEqual((node.text, node.get('value')),

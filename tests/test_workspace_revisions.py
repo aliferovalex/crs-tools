@@ -23,6 +23,30 @@ class RevisionTests(unittest.TestCase):
         self.repo.repository_id.return_value = self.repository
         self.repo.session.version.return_value = self.version
 
+    def test_preview_serves_native_delta_only_for_checked_repository_platform_and_tip(self):
+        from crs_tools.changes.native_history import version_scope, preview_numbers
+        from crs_tools.cache.repository_cache import read_delta
+        old = str(uuid4())
+        prior = dict(repository_id=self.repository, repository_version=old, number=6)
+        binding = dict(repository_id=self.repository,repository_version=self.version,
+                       platform=self.repo.session.platform)
+        rows = [dict(number=6,id=old),dict(number=7,id=self.version)]
+        self.repo.context_delta.return_value = ({},[],0)
+        with version_scope(), patch.object(History,'versions',return_value=rows) as calls, \
+                patch('crs_tools.changes.native_history.RepositoryObjects',return_value=self.repo):
+            sync.read_head(self.repo.session,self.work,prior)
+            info = read_delta(self.repo,prior,binding)[2]
+            self.assertEqual((info['base_number'],info['target_number']),(6,7))
+            calls.assert_called_once_with(include_file=False,since=6)
+            for field in binding:
+                self.assertFalse(preview_numbers(dict(binding,**{field:str(uuid4())})))
+            with version_scope():
+                self.assertFalse(preview_numbers(binding))
+            with self.assertRaisesRegex(ValueError,'earlier version'):
+                read_delta(self.repo,dict(prior,repository_number=5),binding)
+            self.repo.context_delta.assert_called_once_with(old,self.version,7)
+        self.assertFalse(preview_numbers(binding))
+
     def test_revision_headers_read_names_labels_and_validate_every_number(self):
         old = str(uuid4())
         prior = dict(repository_id=self.repository, repository_version=old, number=6)
@@ -69,7 +93,7 @@ class RevisionTests(unittest.TestCase):
                       ibcmd=os.environ.get('CRS_IBCMD_TEST_EXE'), designer=designer, compiler_timeout_seconds=120)
         with patch.object(History, 'versions', return_value=[dict(number=7, id=self.version)]) as versions:
             result = environment_export.export_component(self.repo, row, config, self.work)
-            versions.assert_called_once_with(7, include_file=False, candidate_object=None)
+            versions.assert_called_once_with(7, include_file=False, candidate_object=None, since=7)
         self.repo.check_version.assert_not_called()
         self.repo.session.version.assert_not_called()
         return result[0]

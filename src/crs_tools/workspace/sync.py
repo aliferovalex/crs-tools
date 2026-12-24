@@ -12,28 +12,32 @@ from crs_tools.workspace import environment as agent_environment
 
 def read_head(session, folder, prior, *, include_revisions=False):
     """Use only depot information, current version and (when needed) version headers."""
-    from crs_tools.changes.native_history import History, HistoryStateError, version_identities
+    from crs_tools.changes.native_history import History, HistoryStateError, version_identities, remember_versions
     history = History(session, folder)
     revisions = []
     repository = history.repository.repository_id()
     version = session.version()
     snapshot.snapshot_id(repository)
     snapshot.snapshot_id(version)
-    if prior and prior['repository_id'] == repository and prior['repository_version'] == version:
+    same = prior and prior['repository_id'] == repository
+    ids = None
+    if same and prior['repository_version'] == version:
         number = prior['number']
     else:
-        versions = history.versions(include_file=False)
+        versions = history.versions(include_file=False, since=prior['number'] if same else None)
         number = max((v['number'] for v in versions), default=0)
         ids = version_identities(versions, last=number)
         if ids.get(number) != version or list(ids.values()).count(version) != 1:
             raise HistoryStateError('Inconsistent repository head')
-        if prior and prior['repository_id'] == repository:
+        if same:
             if ids.get(prior['number']) != prior['repository_version']:
                 raise HistoryStateError('Snapshot revision missing or replaced', 'history_diverged')
             if include_revisions and number > prior['number'] and prior.get('coverage') != 'selected-objects-only':
                 revisions = revision_history.read(session, versions, ids, prior['number'], number)
     if session.version() != version:
         raise HistoryStateError('Repository advanced during preview')
+    if ids is not None:
+        remember_versions(repository, session.platform, version, ids)
     result = dict(repository_id=repository, repository_version=version, number=number)
     if revisions:
         result['revisions'] = revisions
@@ -245,6 +249,7 @@ def designer_available(settings):
 
 def run(config, params, resolve, dispatch, error_type, *, main=None, init_request=None):
     """One checked plan, from component heads through projection and retention."""
+    from crs_tools.changes.native_history import version_scope
     from crs_tools.workspace import environment_sources
     from crs_tools.workspace import repository_baseline
     from crs_tools.runtime import resource_limits
@@ -295,8 +300,9 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
             main = dict(main or resolve(profile, 'workspace.init'), role_projections={})
             environment_sources.validate(config, main)
         linked = managed and main.get('environment_sync', {}).get('environment') == config['environment']
-        result = synchronize(config, params, probe, export, error_type,
-                             prepare_main=prepare_main if init_request is not None or linked else None)
+        with version_scope():
+            result = synchronize(config, params, probe, export, error_type,
+                                 prepare_main=prepare_main if init_request is not None or linked else None)
     except repository_baseline.WorkspaceBindingError as exc:
         raise error_type('workspace_conflict', str(exc)) from exc
     except (ValueError, KeyError, TypeError, OSError) as exc:

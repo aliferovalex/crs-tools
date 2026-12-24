@@ -324,6 +324,12 @@
       "path": "src/crs_tools/cache/cf_retention.py",
       "purpose": "После успешного обновления среды освобождает временную сборку CF и проверенные предыдущие CF по настройке."
     },
+    "python:crs_tools.cache.extension_dependencies": {
+      "name": "crs_tools.cache.extension_dependencies",
+      "language": "Python",
+      "path": "src/crs_tools/cache/extension_dependencies.py",
+      "purpose": "Обновляет индекс нативных связей расширения по изменённым записям и выбирает владельцев и зависимости контрольных потоков."
+    },
     "python:crs_tools.cache.repository_cache": {
       "name": "crs_tools.cache.repository_cache",
       "language": "Python",
@@ -4946,7 +4952,7 @@
     {
       "module": "python:crs_tools.cache.repository_cache",
       "function": "Cache.update",
-      "signature": "Cache.update(self, request, *, native_snapshots=None, reused=None, verify=None, delta=None, plan_only=False)",
+      "signature": "Cache.update(self, request, *, native_snapshots=None, reused=None, verify=None, delta=None, plan_only=False, target_number=None)",
       "inputs": "План, контекст, подтверждённая версия и индексы файловых снимков по UUID либо прежний base64",
       "outputs": "Путь base_cf нового поколения после сверки состава снимков, контекста и поштучной проверки изменённых записей"
     },
@@ -6199,14 +6205,14 @@
     {
       "module": "python:crs_tools.build.extension_refresh",
       "function": "from_archive",
-      "signature": "from_archive(repository, output, binding, storage, *, expected_root=None, compiler_scope=False, history_number=None)",
+      "signature": "from_archive(repository, output, binding, storage, *, expected_root=None, compiler_scope=False, history_number=None, delta=None)",
       "inputs": "Проверяемый архив ревизии 6, привязка версии и ожидаемый корень",
       "outputs": "Исходный CFE с проверенными записями для подготовки задачи или обновления среды"
     },
     {
       "module": "python:crs_tools.build.extension_refresh",
       "function": "refresh",
-      "signature": "refresh(repository, source, output, *, source_archive=None, expected=None, config=None)",
+      "signature": "refresh(repository, source, output, *, source_archive=None, expected=None, config=None, cached_only=False)",
       "inputs": "Хранилище расширения, необязательный исходный CFE, новый выходной файл и ожидаемая версия",
       "outputs": "Проверенный CFE, версия, SHA-256 и списки загруженных и повторно использованных потоков"
     },
@@ -8192,6 +8198,10 @@
     },
     {
       "caller": "python:crs_tools.agent.preparation",
+      "callee": "python:crs_tools.cache.shared_extension"
+    },
+    {
+      "caller": "python:crs_tools.agent.preparation",
       "callee": "python:crs_tools.changes.direct_packet_graph"
     },
     {
@@ -9312,6 +9322,10 @@
     },
     {
       "caller": "python:crs_tools.build.extension_refresh",
+      "callee": "python:crs_tools.changes.serialization_context"
+    },
+    {
+      "caller": "python:crs_tools.build.extension_refresh",
       "callee": "python:crs_tools.formats.cf_records"
     },
     {
@@ -9325,6 +9339,10 @@
     {
       "caller": "python:crs_tools.build.extension_refresh",
       "callee": "python:crs_tools.metadata.metadata_identifiers"
+    },
+    {
+      "caller": "python:crs_tools.build.extension_refresh",
+      "callee": "python:crs_tools.metadata.native_object_reader"
     },
     {
       "caller": "python:crs_tools.build.extension_refresh",
@@ -11251,6 +11269,14 @@
       "callee": "python:crs_tools.cache.shared_native"
     },
     {
+      "caller": "python:crs_tools.cache.extension_dependencies",
+      "callee": "python:crs_tools.formats.native_metadata"
+    },
+    {
+      "caller": "python:crs_tools.cache.extension_dependencies",
+      "callee": "python:crs_tools.metadata.metadata_identifiers"
+    },
+    {
       "caller": "python:crs_tools.cache.repository_cache",
       "callee": "python:crs_tools.changes.native_history"
     },
@@ -11317,6 +11343,10 @@
     {
       "caller": "python:crs_tools.cache.repository_cache",
       "callee": "python:crs_tools.storage.workspace_index"
+    },
+    {
+      "caller": "python:crs_tools.cache.shared_extension",
+      "callee": "python:crs_tools.cache.extension_dependencies"
     },
     {
       "caller": "python:crs_tools.cache.shared_extension",
@@ -19616,6 +19646,10 @@
     },
     {
       "caller": "python:crs_tools.exports.platform_extension",
+      "callee": "python:crs_tools.metadata.native_collections"
+    },
+    {
+      "caller": "python:crs_tools.exports.platform_extension",
       "callee": "python:crs_tools.metadata.native_configuration_reader"
     },
     {
@@ -23852,6 +23886,13 @@
     },
     {
       "caller": "python:crs_tools.agent.preparation",
+      "callee": "python:crs_tools.cache.shared_extension",
+      "functions": [
+        "ExtensionCache"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.agent.preparation",
       "callee": "python:crs_tools.changes.direct_packet_graph",
       "functions": [
         "guid"
@@ -26004,6 +26045,7 @@
       "functions": [
         "check_packed_stream",
         "digest",
+        "read_delta",
         "repository_binding"
       ]
     },
@@ -26042,7 +26084,8 @@
       "caller": "python:crs_tools.build.extension_refresh",
       "callee": "python:crs_tools.changes.native_history",
       "functions": [
-        "History"
+        "History",
+        "preview_numbers"
       ]
     },
     {
@@ -26050,6 +26093,13 @@
       "callee": "python:crs_tools.changes.packet_builder",
       "functions": [
         "describe_header"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.build.extension_refresh",
+      "callee": "python:crs_tools.changes.serialization_context",
+      "functions": [
+        "validate_metadata"
       ]
     },
     {
@@ -26064,8 +26114,12 @@
       "caller": "python:crs_tools.build.extension_refresh",
       "callee": "python:crs_tools.formats.native_metadata",
       "functions": [
+        "Parser",
+        "atom",
         "inflate",
         "inflated_fingerprint",
+        "render",
+        "text_bytes",
         "val"
       ]
     },
@@ -26074,20 +26128,30 @@
       "callee": "python:crs_tools.formats.native_storage_file",
       "functions": [
         "FileStorage",
-        "publish_new"
+        "publish_new",
+        "write"
       ]
     },
     {
       "caller": "python:crs_tools.build.extension_refresh",
       "callee": "python:crs_tools.metadata.metadata_identifiers",
       "functions": [
-        "class_id"
+        "class_id",
+        "class_labels"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.build.extension_refresh",
+      "callee": "python:crs_tools.metadata.native_object_reader",
+      "functions": [
+        "stored_collections"
       ]
     },
     {
       "caller": "python:crs_tools.build.extension_refresh",
       "callee": "python:crs_tools.metadata.native_streams",
       "functions": [
+        "family",
         "select"
       ]
     },
@@ -26095,6 +26159,7 @@
       "caller": "python:crs_tools.build.extension_refresh",
       "callee": "python:crs_tools.repository.external_data",
       "functions": [
+        "VersionIndex",
         "iter_native",
         "version_index"
       ]
@@ -26103,7 +26168,11 @@
       "caller": "python:crs_tools.build.extension_refresh",
       "callee": "python:crs_tools.repository.metadata_context",
       "functions": [
-        "iter_context_objects"
+        "child_group_proof",
+        "children",
+        "children_row",
+        "iter_context_objects",
+        "reconcile_children"
       ]
     },
     {
@@ -30235,10 +30304,25 @@
       ]
     },
     {
+      "caller": "python:crs_tools.cache.extension_dependencies",
+      "callee": "python:crs_tools.formats.native_metadata",
+      "functions": [
+        "inflate"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.cache.extension_dependencies",
+      "callee": "python:crs_tools.metadata.metadata_identifiers",
+      "functions": [
+        "class_id"
+      ]
+    },
+    {
       "caller": "python:crs_tools.cache.repository_cache",
       "callee": "python:crs_tools.changes.native_history",
       "functions": [
-        "History"
+        "History",
+        "preview_numbers"
       ]
     },
     {
@@ -30389,6 +30473,15 @@
     },
     {
       "caller": "python:crs_tools.cache.shared_extension",
+      "callee": "python:crs_tools.cache.extension_dependencies",
+      "functions": [
+        "read",
+        "select",
+        "update"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.cache.shared_extension",
       "callee": "python:crs_tools.cache.shared_native",
       "functions": [
         "SharedCache._selected",
@@ -30403,6 +30496,7 @@
       "caller": "python:crs_tools.cache.shared_extension",
       "callee": "python:crs_tools.formats.native_metadata",
       "functions": [
+        "inflate",
         "inflated_fingerprint",
         "record"
       ]
@@ -45838,7 +45932,8 @@
         "open_records",
         "read",
         "stamp",
-        "validate_root"
+        "validate_root",
+        "write_compiler_scope"
       ]
     },
     {
@@ -45896,6 +45991,13 @@
       "callee": "python:crs_tools.formats.native_metadata",
       "functions": [
         "val"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.platform_extension",
+      "callee": "python:crs_tools.metadata.native_collections",
+      "functions": [
+        "project_members"
       ]
     },
     {
@@ -48671,6 +48773,7 @@
       "callee": "python:crs_tools.build.extension_refresh",
       "functions": [
         "descriptor_rows",
+        "module_inputs",
         "prepare_members",
         "target_records"
       ]
@@ -49938,7 +50041,9 @@
       "functions": [
         "History",
         "HistoryStateError",
-        "version_identities"
+        "remember_versions",
+        "version_identities",
+        "version_scope"
       ]
     },
     {

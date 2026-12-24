@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 
 from crs_tools.cache import shared_native as shared
+from crs_tools.cache import extension_dependencies
 from crs_tools.formats import native_metadata as native
 from crs_tools.formats.native_storage_file import FileStorage, publish_new
 from crs_tools.runtime import resource_limits as limits
@@ -26,10 +27,15 @@ class ExtensionCache:
         scope = (*config.get('extension_scope', ()), config['url'], binding['repository_id'], binding['platform'])
         self.env = 'cfe:' + hashlib.sha256('\0'.join(scope).encode()).hexdigest()
         self.previous = None
-        self.removed = ()
+        self.needs_index = False
+        self.prior = None
+        self.restored = False
 
-    def restore(self, output, *, root=None):
-        """A missing or different version is a miss. Damage to a matching version is fatal."""
+    def restore(self, output, *, root=None, previous_output=None):
+        """Restore the requested version, or explicitly stage a verified delta base."""
+        self.previous = self.prior = None
+        self.restored = False
+        self.needs_index = False
         if not self.path.is_file():
             return False
         with shared.database(self.path) as db:
@@ -37,12 +43,19 @@ class ExtensionCache:
             if not self.previous:
                 return False
             state, _ = shared._inventory(db, self.env)
-            self.removed = state['entries'].keys()
-            if any(state[k] != v for k,v in self.binding.items()):
-                return False
+            self.prior = state
+            if any(state[k] != self.binding[k] for k in ('repository_id','platform')):
+                raise ValueError('Cached CFE belongs to another repository or platform')
+            hit = state['repository_version'] == self.binding['repository_version']
+            if not hit:
+                if previous_output is None:
+                    return False
+                output = previous_output
             if root is not None and state['root_id'] != root:
                 raise ValueError('Cached CFE belongs to another configuration root')
             info = state['objects']
+            self.needs_index = ('dependencies' not in info or
+                (info['dependencies'] is not None and info['dependencies']['format'] != extension_dependencies.FORMAT))
             size = info['size']
             budget = limits.get('storage_bytes', file_backed=True)
             if budget is not None and size > budget:
@@ -63,14 +76,16 @@ class ExtensionCache:
                 if staged.stat().st_size != size or limits.file_digest(staged) != info['sha256']:
                     raise ValueError('Cached CFE archive checksum mismatch')
                 publish_new(staged, output)
-        return True
+        self.restored = True
+        return hit
 
-    def publish(self, verified):
+    def publish(self, verified, *, number=None):
         """Keep exact archive framing and share payloads, including duplicate stream bytes."""
         storage = FileStorage(verified.path, retain_layout=True)
         header, order, tail = storage.layout
         info = dict(header=header.hex(), order=order, tail=tail.hex(), sha256=verified.sha256,
                     size=storage.fingerprint[0])
+        previous = self.prior['packed_entries'] if self.prior else {}
         entries = {}
         # The wire index addresses payloads by SHA-1. Bodies and streams are
         # compressed, metadata headers and the manifest are already decoded.
@@ -85,6 +100,13 @@ class ExtensionCache:
         def rows():
             for key in storage:
                 raw = storage[key]
+                # A version probe without an output for the old archive only
+                # checked the inventory. In that case _put must recheck the blobs.
+                if self.restored and key in previous:
+                    if hashlib.sha256(raw).hexdigest() != previous[key]['sha256']:
+                        raise ValueError('CFE payload differs for the same wire key')
+                    entries[key] = self.prior['entries'][key]
+                    continue
                 entries[key] = (native.inflated_fingerprint(raw)[1] if key in compressed
                                 else hashlib.sha256(raw).hexdigest())
                 yield from shared._changes({}, {key:raw})
@@ -93,5 +115,40 @@ class ExtensionCache:
             if limits.file_digest(verified.path) != verified.sha256:
                 raise ValueError('CFE archive changed before publication')
 
-        return shared._write(self.path, self.env, dict(self.binding, root_id=verified.root_id, objects=info),
-                             entries, rows(), previous=self.previous, removed=self.removed, verify=check)
+        def index(db, prior):
+            return extension_dependencies.update(db, self.env, prior, verified, storage, entries)
+
+        state = dict(self.binding, root_id=verified.root_id, objects=info)
+        if number is not None:
+            state['repository_number'] = number
+        result = shared._write(self.path, self.env, state,
+                               entries, rows(), previous=self.previous, removed=previous.keys()-storage.keys(), verify=check,
+                               index=index)
+        return dict(result, dependencies=info.get('dependencies'))
+
+    def reference_records(self, root, archive_sha256, keys):
+        """Return verified original members of a conservative scope, or decline a cache miss."""
+        if not self.path.is_file():
+            return None
+        with shared.database(self.path) as db:
+            if not shared._head(db, self.env):
+                return None
+            state, _ = shared._inventory(db, self.env)
+            if (any(state[k] != v for k,v in self.binding.items()) or state['root_id'] != root
+                    or state['objects']['sha256'] != archive_sha256):
+                return None
+            rows = extension_dependencies.read(db, self.env, state)
+            selected = rows and extension_dependencies.select(rows, root, set(keys))
+            if not selected or len(selected) >= len(rows):
+                return None
+            raw = {}
+            for name in selected:
+                wire, digest = rows[name][:2]
+                payload = shared.SharedCache._selected(db, self.env, state, (wire,)).get(wire)
+                if payload is None or hashlib.sha1(payload).hexdigest() != wire:
+                    raise ValueError('Invalid indexed CFE payload')
+                value = native.inflate(payload)
+                if digest != state['entries'][wire] or hashlib.sha256(value).hexdigest() != digest:
+                    raise ValueError('Invalid indexed CFE content')
+                raw[name] = value
+            return raw

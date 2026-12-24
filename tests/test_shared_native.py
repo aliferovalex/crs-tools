@@ -9,6 +9,7 @@ import test_repository_cache as fx
 from crs_tools.cache import baseline_state as baseline, shared_native as shared
 from crs_tools.cache import repository_cache as cache
 from crs_tools.cache import shared_extension
+from crs_tools.cache import extension_dependencies as dependencies
 from test_repository_cache import ROOT, CHILD, OTHER, OLD, NEW, REPO
 
 
@@ -100,6 +101,82 @@ class SharedNativeTests(unittest.TestCase):
         self.assertEqual(self.store.load_metadata()[0],cf)
         self.assertEqual(before[2:],self.table_counts()[2:])
 
+    def test_indexed_cfe_reuses_facts_and_checks_generation(self):
+        config, binding, verified = self.extension()
+        cache = shared_extension.ExtensionCache(config, binding)
+        first = cache.publish(verified)['dependencies']
+        self.assertEqual(first['scanned'], len(verified.records))
+        second = shared_extension.ExtensionCache(config,dict(binding,repository_version=NEW))
+        self.assertFalse(second.restore(self.root/'miss.bin'))
+        with mock.patch.object(dependencies,'extract',side_effect=AssertionError('rescanned')):
+            reused = second.publish(verified)['dependencies']
+        self.assertEqual((reused['scanned'],reused['written']), (0,0))
+        self.assertEqual(first['sha256'],reused['sha256'])
+        args = (verified.root_id,verified.sha256,verified.records.keys())
+        self.assertIsNone(cache.reference_records(*args))
+        with shared.database(second.path,write=True) as db:
+            db.execute("UPDATE cfe_dependencies SET facts=X'00' WHERE env=?", (second.env,))
+        self.assertIsNone(second.reference_records('foreign',*args[1:]))
+        self.assertIsNone(second.reference_records(args[0],'other',args[2]))
+        with self.assertRaisesRegex(ValueError,'dependency index checksum'):
+            second.reference_records(*args)
+
+    def test_existing_archive_builds_index_without_downloading(self):
+        from crs_tools.build import extension_refresh
+        config,binding,verified = self.extension()
+        cache = shared_extension.ExtensionCache(config,binding)
+        original = shared._write
+        def legacy(*args,**kwargs):
+            kwargs.pop('index')
+            return original(*args,**kwargs)
+        with mock.patch.object(shared,'_write',side_effect=legacy):
+            cache.publish(verified)
+        extension_refresh.current_archive(self.repo,binding,config,self.root,
+            output=self.root/'unused.cfe',base=Path(__file__).with_name('fixtures')/'cfe_adopted_forms_typed_851.cfe')
+        self.repo.version_storage.assert_not_called()
+        with shared.database(cache.path) as db:
+            state,_ = shared._inventory(db,cache.env)
+            self.assertEqual(set(dependencies.read(db,cache.env,state)),set(verified.records))
+
+    def test_index_delta_updates_only_new_facts_and_rolls_back(self):
+        from crs_tools.changes import extension_image, extension_repository_base
+        from test_extension_repository_base import archive_for_cfe
+        config,binding,first = self.extension()
+        cache = shared_extension.ExtensionCache(config,binding)
+        original = cache.publish(first)['dependencies']
+        target = self.root/'edited.cfe'
+        source = Path(__file__).with_name('fixtures')/'cfe_adopted_forms_typed_851.cfe'
+        key = next(k for k in first.records if '.' in k)
+        extension_image.install_records(source, first.image, target, {key:b'changed'})
+        wire = self.root/'edited.bin'
+        archive_for_cfe(target,wire)
+        edited = extension_repository_base.bind(extension_image.read(target),wire,source=target)
+        newer = shared_extension.ExtensionCache(config,dict(binding,repository_version=NEW))
+        self.assertFalse(newer.restore(self.root/'not-current.bin'))
+        with mock.patch.object(shared.limits,'file_digest',return_value='broken'), self.assertRaises(ValueError):
+            newer.publish(edited)
+        with shared.database(cache.path) as db:
+            state,_ = shared._inventory(db,cache.env)
+            self.assertEqual(state['objects']['dependencies'],original)
+            self.assertEqual(set(dependencies.read(db,cache.env,state)),set(first.records))
+        updated = newer.publish(edited)['dependencies']
+        self.assertEqual((updated['written'],updated['scanned']),(1,1))
+        self.assertNotEqual(updated['sha256'],original['sha256'])
+
+    def test_dependency_selection_follows_nested_ids_types_cycles_and_changed_owners(self):
+        root,owner,other,third,child,tid,unused = [f'{i:08x}-0000-0000-0000-000000000001' for i in range(7)]
+        key = owner+'.0'
+        def row(oid,text,body=True):
+            return ['wire','decoded',oid,root,'class',dependencies.extract(text.encode(),body)]
+        rows = {root:row(root,''),owner:row(owner,''),key:row(owner,child+','+tid,False),
+                other:row(other,'{1,0,'+child+'},"Field",'+owner),
+                third:row(third,'{1,{40,'+tid+',{}},0}'),unused:row(unused,'')}
+        self.assertEqual(dependencies.select(rows,root,{key}),set(rows)-{unused})
+        rows[other],rows[unused] = row(other,''),row(unused,'{1,0,'+child+'},"Moved"')
+        self.assertEqual(dependencies.select(rows,root,{key}),set(rows)-{other})
+        rows[owner][3] = owner
+        self.assertIsNone(dependencies.select(rows,root,{key}))
+
     def test_cfe_hit_avoids_download_and_corruption_is_fatal(self):
         from crs_tools.build import extension_refresh
         config, binding, verified = self.extension()
@@ -119,6 +196,127 @@ class SharedNativeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'checksum'):
             shared_extension.ExtensionCache(config,binding).restore(target)
         self.assertFalse(target.exists())
+
+    def cfe_transition(self, config, binding, target, changed, removed, folder):
+        from crs_tools.build import extension_refresh
+        start = 2 if binding['repository_version']==NEW else 1
+        history = [dict(id=binding['repository_version'],number=start),dict(id=target,number=start+1)]
+        folder.mkdir()
+        self.repo.context_delta.return_value = (changed, list(removed), 123)
+        self.repo.session.platform = binding['platform']
+        self.repo.session.version.return_value = target
+        self.repo.repository_id.return_value = binding['repository_id']
+        with mock.patch.object(fx.History,'versions',return_value=history) as versions:
+            result = extension_refresh.refresh(self.repo,None,folder/'new.cfe',config=config)
+        versions.assert_called_once_with(include_file=False, since=start if start==2 else None)
+        self.repo.context_delta.assert_called_with(binding['repository_version'],target,start+1)
+        self.repo.version_storage.assert_not_called()
+        self.repo.context_graph.assert_not_called()
+        return result
+
+    def test_cfe_delta_rebuilds_child_registrations_and_removes_then_adds_a_module(self):
+        from crs_tools.repository import metadata_context
+        config,binding,original = self.extension()
+        shared_extension.ExtensionCache(config,binding).publish(original)
+        root = original.root_id
+        docs = original.documents()
+        oid,cls = next((oid,cls) for oid,cls in metadata_context.children(docs[root][0])
+                       if cls==fx.metadata_identifiers.class_id('CommonModule'))
+        key = oid+'.0'
+        s = fx.s
+        def raw(name):
+            return s.inflate(original.index.payloads[original.index.entries[name][1][2]])
+        def omit(group):
+            if not isinstance(group,list):
+                return
+            if group and isinstance(group[0],s.Atom) and s.val(group[0])==cls:
+                self.assertEqual([s.val(item) for item in group[2:]],[oid])
+                group[1:] = [s.atom(0)]
+                return
+            for item in group:
+                omit(item)
+        body = s.Parser(raw(root).decode('utf-8-sig')).documents()
+        omit(body)
+        # Both updateInfo and the addressed snapshot omit unaffected registrations.
+        docs[root][0][12] = [s.atom(0)]
+        def snapshot(name, data, streams=None):
+            return fx.external_data.VersionIndex(base64.b64decode(fx.snapshot(name,docs[name],data,streams)))
+        self.repo.cache_snapshots.return_value = {root:snapshot(root,s.text_bytes(body))}
+        result = self.cfe_transition(config,binding,NEW,{root:docs[root]},[oid],self.root/'remove')
+        self.assertEqual(result['removed_ids'],[oid])
+        newer = dict(binding,repository_version=NEW)
+        store = shared_extension.ExtensionCache(config,newer)
+        with shared.database(store.path) as db:
+            state,_ = shared._inventory(db,store.env)
+            self.assertEqual(set(dependencies.read(db,store.env,state)),original.records.keys()-{oid,key})
+        stream = original.index.entries[oid][1][3][key]
+        self.repo.cache_snapshots.return_value = {root:snapshot(root,raw(root)),
+            oid:snapshot(oid,raw(oid),{key:s.inflate(original.index.payloads[stream])})}
+        result = self.cfe_transition(config,newer,OTHER,{root:docs[root],oid:docs[oid]},[],self.root/'add')
+        self.assertEqual((result['fetched_bodies'],result['fetched_streams']),(2,[key]))
+        restored = self.root/'restored.bin'
+        self.assertTrue(shared_extension.ExtensionCache(config,dict(binding,repository_version=OTHER)).restore(restored))
+        index = fx.external_data.VersionIndex(fx.FileStorage(restored))
+        self.assertEqual({k:v[1][2:] for k,v in index.entries.items()},
+                         {k:v[1][2:] for k,v in original.index.entries.items()})
+        from crs_tools.repository import repository_metadata
+        header = repository_metadata.documents(index.payloads[index.entries[root][1][1]],root)[0]
+        self.assertEqual(metadata_context.child_groups(header),metadata_context.child_groups(original.documents()[root][0]))
+
+    def test_cfe_delta_skips_retained_stream_and_rejects_bad_snapshot_and_stale_head(self):
+        config,binding,first = self.extension()
+        store = shared_extension.ExtensionCache(config,binding)
+        store.publish(first)
+        key = next(k for k in first.records if '.' in k)
+        oid = first.records[key]['object_id']
+        docs = first.documents()[oid]
+        packed = first.index.payloads[first.index.entries[oid][1][2]]
+        def reply(streams=None):
+            data = fx.snapshot(oid,docs,fx.s.inflate(packed)+b'\r\n',streams)
+            return {oid:fx.external_data.VersionIndex(base64.b64decode(data))}
+        self.repo.cache_snapshots.return_value = reply({key:b'unrequested'})
+        with self.assertRaisesRegex(ValueError,'unexpected stream'):
+            self.cfe_transition(config,binding,NEW,{oid:docs},[],self.root/'invalid')
+        self.repo.cache_snapshots.return_value = reply()
+        self.repo.check_version.side_effect = ValueError('head changed')
+        with self.assertRaisesRegex(ValueError,'head changed'):
+            self.cfe_transition(config,binding,NEW,{oid:docs},[],self.root/'stale')
+        self.assertTrue(store.restore(self.root/'still.bin'))
+        self.assertEqual((self.root/'still.bin').read_bytes(),first.path.read_bytes())
+        self.repo.check_version.side_effect = None
+        result = self.cfe_transition(config,binding,NEW,{oid:docs},[],self.root/'valid')
+        self.assertEqual(self.repo.cache_snapshots.call_args.args[2],[dict(object_id=oid,streams=[])])
+        self.assertEqual(result['fetched_streams'],[])
+        self.assertIn(key,result['reused_streams'])
+        self.assertEqual(result['fetched_bodies'],1)
+        self.assertEqual(self.repo.context_delta.call_count,3)
+        from crs_tools.build import extension_refresh
+        updated, fetch = extension_refresh.module_inputs(self.root/'valid',result)
+        self.assertEqual(set(updated),{oid})
+        self.assertEqual(fetch(True,{},set())[oid](),packed)
+        self.assertEqual(fx.s.inflate(fetch(False,{},set())[oid]()),fx.s.inflate(packed)+b'\r\n')
+        self.assertEqual(set(fetch(False,{}, {key})),{oid})
+
+    def test_cfe_delta_rejects_bad_history_and_incomplete_removal(self):
+        config,binding,first = self.extension()
+        store = shared_extension.ExtensionCache(config,binding)
+        store.publish(first)
+        child = next(k for k in first.index.entries if k!=first.root_id)
+        self.repo.cache_snapshots.return_value = {}
+        with self.assertRaisesRegex(ValueError,'registrations'):
+            self.cfe_transition(config,binding,NEW,{},[child],self.root/'orphan')
+        with self.assertRaisesRegex(ValueError,'removals'):
+            self.cfe_transition(config,binding,NEW,{},[first.root_id],self.root/'no-root')
+        with self.assertRaisesRegex(ValueError,'removals'):
+            self.cfe_transition(config,binding,NEW,{child:first.documents()[child]},[child],self.root/'ambiguous')
+        with self.assertRaisesRegex(ValueError,'earlier version'):
+            self.cfe_transition(config,dict(binding,repository_version=OTHER),NEW,{},[],self.root/'foreign')
+        with mock.patch.object(fx.History,'versions',return_value=[dict(id=OLD,number=1),dict(id=NEW,number=1)]):
+            with self.assertRaisesRegex(ValueError,'Ambiguous'):
+                cache.read_delta(self.repo,binding,dict(binding,repository_version=NEW))
+        self.assertTrue(store.restore(self.root/'kept.bin'))
+        self.repo.version_storage.assert_not_called()
+        self.repo.context_graph.assert_not_called()
 
     def test_import_reads_descriptors_once_in_both_formats(self):
         image = dict(root=b'root', version=b'v', versions=b'vs', body=b'content')
@@ -242,6 +440,7 @@ class SharedNativeTests(unittest.TestCase):
             result = self.refresh()
             self.store.publish_index_only(result['shared_generation'], lambda: None)
             current = local.load_index()
+            self.assertEqual(current['repository_number'],519)
             self.assertIsNone(current['cf_sha256'])
             self.assertTrue(shared.available(self.directory, current['generation'], self.pool))
             self.store.release_previous(NEW)

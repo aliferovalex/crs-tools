@@ -288,7 +288,8 @@ class InactiveExtensionTests(unittest.TestCase):
             folder=Path(temp).resolve()
             source=folder/'source.cfe'
             source.write_bytes(b'archive')
-            pinned=SimpleNamespace(records=dict(self.entries),stamp=platform_extension.extension_image.stamp(source.stat()))
+            pinned=SimpleNamespace(records=dict(self.entries),manifest=self.image.manifest,
+                                   stamp=platform_extension.extension_image.stamp(source.stat()))
             bound=SimpleNamespace(root_id=self.base,image=pinned)
             proof=(bound,source)
             calls=[]
@@ -300,14 +301,29 @@ class InactiveExtensionTests(unittest.TestCase):
                     output.parent.mkdir()
                     output.write_bytes(raw)
                 yield config
-            def verify(proof, relative=path, data=raw):
+            def verify(proof, relative=path, data=raw, cache=None):
                 with TemporaryDirectory(dir=temp) as stage:
                     platform_extension.verify_references(self.image,proof,{relative:self.key},
-                        self.records,{relative:data},self.platform,Path(stage),None,10)
+                        self.records,{relative:data},self.platform,Path(stage),None,10,cache=cache)
             with patch.object(platform_extension,'extension_identity',return_value=(pinned,'Example')), \
                     patch.object(platform_export,'database',database):
                 verify(proof)
                 self.assertEqual(calls,[(('export','objects'),('Document.Example',))])
+                def scope(cache, binding, keys, platform, candidate):
+                    candidate.write_bytes(b'scope')
+                    return SimpleNamespace(stamp=platform_extension.extension_image.stamp(candidate.stat()))
+                with patch.object(platform_extension,'reference_scope',side_effect=scope):
+                    calls.clear()
+                    verify(proof, cache=object())
+                    self.assertEqual(len(calls),1)
+                    calls.clear()
+                    with self.assertRaisesRegex(ValueError,'Unresolved'):
+                        verify(proof,data=raw+b' ',cache=object())
+                    self.assertEqual(len(calls),2)
+                with patch.object(platform_extension,'reference_scope',side_effect=ValueError('bad index')):
+                    calls.clear()
+                    verify(proof, cache=object())
+                    self.assertEqual(len(calls),1)
                 with self.assertRaisesRegex(ValueError,'Unresolved'):
                     verify(proof, data=raw+b' ')
                 with self.assertRaisesRegex(ValueError,'Unresolved'):

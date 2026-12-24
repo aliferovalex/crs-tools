@@ -44,7 +44,7 @@ class AgentCLITests(unittest.TestCase):
             session.version.return_value = newer
             h.versions.return_value = [dict(number=7, id=newer), dict(number=6, id=OID)]
             self.assertEqual(agent_sync.read_head(session, 'unused', prior)['number'], 7)
-            h.versions.assert_called_once_with(include_file=False)
+            h.versions.assert_called_once_with(include_file=False, since=6)
             h.versions.return_value.pop()
             with self.assertRaises(HistoryStateError):
                 agent_sync.read_head(session, 'unused', prior)

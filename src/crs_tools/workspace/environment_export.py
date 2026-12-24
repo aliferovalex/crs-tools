@@ -243,15 +243,22 @@ def export_component(repository, row, config, folder):
         result = repository_baseline.initialize_workspace(repository, params, config)
         return partial_component(cache.directory / 'baselines' / result['baseline_id'], **args), {}
 
+    source = folder / 'source.cfe'
+    binding = None
+    if row.get('prior') and config.get('shared_native_directory'):
+        # Advance a warm native cache even when only BSL must be projected to Git.
+        with timed('native.' + row['path']):
+            binding = extension_refresh.refresh(repository, None, source, expected=row, config=config,
+                                                cached_only=True)
     if row.get('prior'):
         from crs_tools.workspace import extension_module_delta
         with timed('delta.' + row['path']):
-            result = extension_module_delta.refresh(repository, row, config, folder)
+            result = extension_module_delta.refresh(repository, row, config, folder, native_delta=binding)
         if result is not None:
             return module_tree(row['prior'], row, *result)
-    source = folder / 'source.cfe'
-    with timed('native.' + row['path']):
-        binding = extension_refresh.refresh(repository, None, source, expected=row, config=config)
+    if binding is None:
+        with timed('native.' + row['path']):
+            binding = extension_refresh.refresh(repository, None, source, expected=row, config=config)
     return _extension_xml(row, config, folder, args, source, binding)
 
 

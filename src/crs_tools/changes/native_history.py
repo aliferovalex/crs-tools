@@ -1,5 +1,7 @@
 """Repository versions, labels and native snapshots without XML comparison."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 
@@ -11,7 +13,9 @@ from crs_tools.repository.repository_objects import Q, RepositoryObjects, checke
 
 VERSION_LIST = 'DevDepot_devDepotVersions'
 VERSION_OBJECTS = 'DevDepot_versionObjects'
+VERSION_RANGE_MASK = 1
 OBJECT_FILTER_MASK = 4
+_preview = ContextVar('checked_workspace_versions', default=None)
 DIFF_FIELDS = {'Имя': 'name', 'ИдентификаторКласса': 'class_id', 'Позиция': 'pos',
                'ИдентификаторРодителя': 'parent_id', 'ИдентификаторВладельца': 'owner_id'}
 
@@ -34,12 +38,43 @@ def version_identities(rows, *, last, first=1):
     return versions
 
 
-def version_filter(root, number=-1, *, only_labels=False, object_id=None):
+@contextmanager
+def version_scope():
+    """Keep only verified UUID/number pairs until this synchronization finishes."""
+    token = _preview.set({})
+    try:
+        yield
+    finally:
+        _preview.reset(token)
+
+
+def remember_versions(repository, platform, head, identities):
+    scope = _preview.get()
+    if scope is not None:
+        numbers = {oid: number for number, oid in identities.items()}
+        if len(numbers) != len(identities):
+            raise HistoryStateError('Ambiguous repository version identity', 'invalid_history')
+        scope[repository, platform, head] = numbers
+
+
+def preview_numbers(binding):
+    scope = _preview.get()
+    if not scope:
+        return {}
+    return scope.get((binding['repository_id'], binding['platform'], binding['repository_version']), {})
+
+
+def version_filter(root, number=-1, *, only_labels=False, object_id=None, since=None):
+    if since is not None:
+        require(type(since) is int and since > 0 and number in (-1, since)
+                and object_id is None and not only_labels, 'Неверная граница истории версий.')
+    mask = VERSION_RANGE_MASK if since is not None else (OBJECT_FILTER_MASK if object_id is not None else 0)
     group = _element(root, 'filter')
     for key, arg in (
-        ('mask', OBJECT_FILTER_MASK if object_id is not None else 0),
+        ('mask', mask),
         ('beginDate', '0001-01-01T00:00:00'), ('endDate', '0001-01-01T00:00:00'),
-        ('beginVerNum', number), ('endVerNum', number), ('userIDs', None), ('objRefs', None),
+        ('beginVerNum', since if since is not None else number), ('endVerNum', number),
+        ('userIDs', None), ('objRefs', None),
         ('recursive', 'false'), ('labels', 'true'), ('onlyLabels', 'true' if only_labels else 'false'),
         ('configVersion', ''), ('externals', None), ('noExternals', None),
     ):
@@ -149,18 +184,18 @@ class History:
         # on a build verified against the full CF and CFE change lists.
         return self.platform == '8.5.1.1529'
 
-    def versions(self, number=None, *, only_labels=False, include_file=True, candidate_object=None):
+    def versions(self, number=None, *, only_labels=False, include_file=True, candidate_object=None, since=None):
         if number is not None:
             require(type(number) is int and number > 0, 'Нужен положительный целый номер версии метки.')
         require(type(only_labels) is bool, 'Нужен булев фильтр меток.')
         selector = candidate_object if self.supports_object_filter() else None
         root = self.response(VERSION_LIST, lambda p: version_filter(
-            p, -1 if number is None else number, only_labels=only_labels, object_id=selector), bind=False)
+            p, -1 if number is None else number, only_labels=only_labels, object_id=selector, since=since), bind=False)
         return parse_versions(root, number, include_file=include_file)
 
     def check_version_identities(self, expected, *, last, first=1, candidate_object=None):
         number = first if first == last and candidate_object is None else None
-        rows = self.versions(number, include_file=False, candidate_object=candidate_object)
+        rows = self.versions(number, include_file=False, candidate_object=candidate_object, since=number)
         current = version_identities(rows, first=first, last=last)
         if current != expected:
             raise HistoryStateError('The selected version history changed during the read')

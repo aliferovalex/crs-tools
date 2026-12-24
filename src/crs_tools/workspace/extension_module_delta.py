@@ -108,18 +108,23 @@ def project(raw, descriptors, owners, fetch, read):
     return changes
 
 
-def refresh(repository, row, config, folder):
+def refresh(repository, row, config, folder, *, native_delta=None):
     old = row.get('prior')
     if not old or old['kind'] != 'cfe' or old['coverage'] != 'complete' or not config.get('git_directory'):
         return None
     version = row['repository_version']
-    binding = repository_cache.repository_binding(repository)
+    binding = ({key:native_delta[key] for key in ('repository_id','platform','repository_version')}
+               if native_delta else repository_cache.repository_binding(repository))
     if (binding != dict(repository_id=row['repository_id'], platform=config['platform'], repository_version=version)
             or any(old[k] != row[k] for k in ('kind', 'path', 'profile', 'repository_id'))
             or old['endpoint'] != snapshot.snapshot_endpoint(config['url']) or old['platform'] != config['platform']
             or old['number'] >= row['number']):
         raise ValueError('Extension binding changed after preview')
-    changed, removed, size = repository.context_delta(old['repository_version'], version, row['number'])
+    reuse = native_delta and native_delta.get('base_version') == old['repository_version']
+    if reuse:
+        changed, removed, size = (native_delta[key] for key in ('fetched_ids','removed_ids','delta_metadata_bytes'))
+    else:
+        changed, removed, size = repository.context_delta(old['repository_version'], version, row['number'])
     if removed or not changed or len(changed) > SNAPSHOT_BATCH_SIZE or old['root_id'] in changed:
         return None
     source = git_baseline.Tree(git_baseline.Git(config['git_directory']), old['tree'])
@@ -136,6 +141,11 @@ def refresh(repository, row, config, folder):
         return extension_refresh.target_records(repository, rows, tokens, skipped, version, folder)[0]
 
     snapshot.check_root(read('Configuration.xml'), files, old['root_id'])
+    if reuse:
+        cached = extension_refresh.module_inputs(folder, native_delta)
+        if cached is None:
+            return None
+        changed, fetch = cached
     try:
         descriptors, owners, roots = extension_refresh.descriptor_rows(changed.items())
         if roots:

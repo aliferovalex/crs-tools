@@ -453,6 +453,10 @@ class Cache:
             index=external_data.version_index(serialization_context.storage(request,'Oversized initial repository data'))
             image,packed_streams=version_image(index,root,records,objects,request['platform'])
             state=dict(repository_id=identity(request),platform=request['platform'],root_id=root,objects=records,repository_version=version)
+            from crs_tools.changes.native_history import preview_numbers
+            number = preview_numbers(state).get(version)
+            if number is not None:
+                state['repository_number'] = number
             return self.publish(image,state,file_backed=isinstance(index.payloads,FileStorage),packed_streams=packed_streams,headers=objects,verify=verify)
 
     def plan(self,request):
@@ -477,7 +481,7 @@ class Cache:
                     fetch=[dict(object_id=oid,streams=streams.get(oid,[])) for oid in sorted(set(bodies)|set(streams))],
                     repository_version=s.guid(request['repository_version']),base_cf=str(path))
 
-    def update(self,request,*,native_snapshots=None,reused=None,verify=None,delta=None,plan_only=False):
+    def update(self,request,*,native_snapshots=None,reused=None,verify=None,delta=None,plan_only=False,target_number=None):
         with self.locked():
             state,service,path=self.load_metadata()
             if delta is None:
@@ -567,6 +571,9 @@ class Cache:
                 result=dict(base_cf=str(path),generation=state['generation'],repository_version=state['repository_version'])
             else:
                 expected_source=state.get('cf_sha256');state=dict(state,objects=records,repository_version=plan['repository_version'])
+                state.pop('repository_number', None)
+                if target_number is not None:
+                    state['repository_number'] = target_number
                 result=self.publish_delta(path,state,entries,updates,plan['removed_entries'],expected_source,
                                           file_backed=file_backed,packed_streams=packed_streams,verify=verify,headers=objects)
             return dict(result,repository_id=state['repository_id'],root_id=state['root_id'],fetched_ids=sorted(expected),changed_body_ids=plan['body_ids'],removed_ids=plan['removed_ids'],
@@ -711,9 +718,30 @@ def refresh_delta(repository, directory, *, plan_only=False, binding=None):
     return advance_delta(repository, Cache(directory), plan_only=plan_only, binding=binding)
 
 
-def advance_delta(repository, cache, *, plan_only=False, binding=None):
-    from crs_tools.changes.native_history import History
+def read_delta(repository, prior, binding):
+    """Require a forward transition in the same history before reading updateInfo."""
+    from crs_tools.changes.native_history import History, preview_numbers
 
+    base, version = prior['repository_version'], binding['repository_version']
+    base_number = prior.get('repository_number')
+    if base_number is not None and (type(base_number) is not int or base_number <= 0):
+        raise ValueError('Invalid cache revision number')
+    numbers = preview_numbers(binding)
+    if base not in numbers:
+        history = History(repository.session,repository.work).versions(include_file=False, since=base_number)
+        numbers = {row['id']:row['number'] for row in history}
+        if len(numbers)!=len(history) or len(set(numbers.values()))!=len(history):
+            raise ValueError('Ambiguous cache revision history')
+    if (base not in numbers or version not in numbers or numbers[base]>=numbers[version]
+            or numbers[base] <= 0 or numbers[version] != max(numbers.values())
+            or (base_number is not None and numbers[base] != base_number)):
+        raise ValueError('Cache base revision is not an earlier version in the target history')
+    changed,removed,metadata_bytes=repository.context_delta(base,version,numbers[version])
+    return changed,removed,dict(base_number=numbers[base],target_number=numbers[version],
+                                delta_metadata_bytes=metadata_bytes,delta_descriptors=len(changed))
+
+
+def advance_delta(repository, cache, *, plan_only=False, binding=None):
     state,_,path=cache.load_metadata()
     if binding is None:
         binding=repository_binding(repository)
@@ -725,11 +753,7 @@ def advance_delta(repository, cache, *, plan_only=False, binding=None):
         repository.check_version(version)
         return dict(binding,base_version=base,base_cf=str(path),generation=state['generation'],
                     plan_only=plan_only,fetched_ids=[],fetched_streams=[],removed_ids=[],delta_metadata_bytes=0)
-    history=History(repository.session,repository.work).versions(include_file=False)
-    numbers={row['id']:row['number'] for row in history}
-    if base not in numbers or version not in numbers or numbers[base]>=numbers[version]:
-        raise ValueError('Cache base revision is not an earlier version in the target history')
-    changed,removed,metadata_bytes=repository.context_delta(base,version,numbers[version])
+    changed,removed,details=read_delta(repository,state,binding)
     request=dict(binding,base_version=base,repository_version_after=version)
     plan,_,_,objects=cache.plan_delta(request,state,path,changed,removed)
     request.update(generation=plan['generation'],context_sha256=plan['context_sha256'])
@@ -739,9 +763,9 @@ def advance_delta(repository, cache, *, plan_only=False, binding=None):
         snapshots=repository.cache_snapshots(descriptions,version,fetch,Path(temporary))
         repository.check_version(version)
         result=cache.update(request,native_snapshots=snapshots,delta=(changed,removed),
-                            plan_only=plan_only,verify=lambda:repository.check_version(version))
-    return dict(result,base_version=base,base_number=numbers[base],target_number=numbers[version],
-                delta_metadata_bytes=metadata_bytes,delta_descriptors=len(changed))
+                            plan_only=plan_only,verify=lambda:repository.check_version(version),
+                            target_number=details['target_number'])
+    return dict(result,base_version=base,**details)
 
 
 def addressed_cf(repository, version, records, objects, reused, service, directory):

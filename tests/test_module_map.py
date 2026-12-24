@@ -229,7 +229,15 @@ assert sys.path == before
         prefix = 'python:crs_tools.cache.'
         self.assertIn(('python:crs_onescript', prefix+'repository_cache'), imports)
         self.assertIn((prefix+'shared_extension', prefix+'shared_native'), imports)
+        self.assertIn((prefix+'shared_extension', prefix+'extension_dependencies'), imports)
+        self.assertNotIn((prefix+'extension_dependencies', prefix+'shared_extension'), imports)
+        self.assertFalse(any(caller == prefix+'extension_dependencies' and
+                             target.startswith(('python:crs_tools.build.', 'python:crs_tools.exports.'))
+                             for caller,target in imports))
         self.assertIn(('python:crs_tools.build.extension_refresh', prefix+'shared_extension'), imports)
+        self.assertIn(('python:crs_tools.build.extension_refresh',
+                       'python:crs_tools.metadata.native_object_reader'), imports)
+        self.assertNotIn((prefix+'shared_extension', 'python:crs_tools.build.extension_refresh'), imports)
         for consumer in ('shared_native', 'cf_retention'):
             self.assertIn((prefix+consumer, prefix+'baseline_state'), imports)
         for caller, callee in imports:

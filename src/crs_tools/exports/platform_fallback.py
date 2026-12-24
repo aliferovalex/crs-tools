@@ -174,7 +174,8 @@ def extension(driver, source, output, platform, error):
         from crs_tools.changes import extension_image
         def verify(literals):
             platform_extension.verify_references(image, driver.extension_reference, literals, records,
-                                                 files, platform, Path(temp), tool, driver.timeout_seconds or 240)
+                                                 files, platform, Path(temp), tool, driver.timeout_seconds or 240,
+                                                 cache=getattr(driver, 'extension_cache', None))
         with extension_image.open_records(source, image) as native:
             visible = platform_extension.visible_records(image, native, records, files, platform)
             outputs, _ = _ownership(keys, files, records, root, image.manifest.root_id, visible, reference=verify)

@@ -5,7 +5,7 @@ from crs_tools.changes import native_owner_paths
 from crs_tools.compiler import platform_export
 from crs_tools.exports import configuration_inventory, export_coverage, export_snapshot
 from crs_tools.changes import extension_properties
-from crs_tools.metadata import native_configuration_reader
+from crs_tools.metadata import native_collections, native_configuration_reader
 from crs_tools.formats import native_metadata
 
 
@@ -17,7 +17,25 @@ def verify_properties(props, name, image):
         raise ValueError('Platform XML disagrees with the extension compatibility mode')
 
 
-def verify_references(image, proof, literals, records, files, platform, folder, tool, timeout):
+def reference_scope(cache, binding, keys, platform, path):
+    """Project only root registrations. All other decoded members must survive exactly."""
+    root = binding.root_id
+    raw = cache.reference_records(root, binding.sha256, keys)
+    if raw is None:
+        return None
+    raw[root] = native_collections.project_members(
+        raw[root], root, 'Configuration', platform, raw, include_extension=True)
+    extension_image.write_compiler_scope(path, raw, root, platform)
+    image = extension_image.read(path)
+    if image.manifest.root_id != root or image.records.keys() != raw.keys():
+        raise ValueError('Invalid indexed CFE scope')
+    with extension_image.open_records(path, image) as records:
+        if any(records[key] != value for key, value in raw.items()):
+            raise ValueError('Indexed CFE scope changed native content')
+    return image
+
+
+def verify_references(image, proof, literals, records, files, platform, folder, tool, timeout, *, cache=None):
     """Re-export just the affected owners from the independent pinned native source."""
     if proof is None:
         raise ValueError('Unresolved reference without a bound CFE archive')
@@ -38,16 +56,31 @@ def verify_references(image, proof, literals, records, files, platform, folder, 
     pinned, extension = extension_identity(source, platform)
     if pinned != binding.image:
         raise ValueError('CFE source changed before reference verification')
-    target = folder/'reference'
-    target.mkdir()
-    with platform_export.database(source, folder, tool, timeout, extension=extension) as config:
-        config('reference', ('export','objects'), '--out='+str(target), *sorted(names))
+    def compare(candidate, target):
+        target.mkdir()
+        with platform_export.database(candidate, folder, tool, timeout, extension=extension) as config:
+            config('reference', ('export','objects'), '--out='+str(target), *sorted(names))
+        expected = configuration_inventory.index_files(target)
+        return next((p for p in literals if p not in expected or files[p] != expected[p]), None)
+
+    confirmed = False
+    if cache is not None and image.records == original and image.manifest == pinned.manifest:
+        candidate = folder/'reference.cfe'
+        try:
+            scope = reference_scope(cache, binding, literals.values(), platform, candidate)
+            if scope is not None:
+                mismatch = compare(candidate, folder/'scoped-reference')
+                confirmed = mismatch is None and extension_image.stamp(candidate.stat()) == scope.stamp
+        except ValueError:
+            # A cache or projection failure cannot authorize a reference.
+            # Use the independent, verified full source in a fresh database.
+            pass
+    if not confirmed:
+        mismatch = compare(source, folder/'reference')
+        if mismatch is not None:
+            raise ValueError('Unresolved reference in platform export: '+mismatch)
     if extension_image.stamp(source.stat()) != pinned.stamp:
         raise ValueError('CFE source changed during reference verification')
-    expected = configuration_inventory.index_files(target)
-    for path in literals:
-        if path not in expected or files[path] != expected[path]:
-            raise ValueError('Unresolved reference in platform export: '+path)
 
 
 def visible_records(image, native, records, files, platform):

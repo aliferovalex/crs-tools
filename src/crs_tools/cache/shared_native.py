@@ -185,20 +185,23 @@ def _retain(db, env, generation, protected):
                (pinned,env))
 
 
-def _write(path, env, state, entries, rows, *, previous=None, removed=(), verify=None, retain=False):
+def _write(path, env, state, entries, rows, *, previous=None, removed=(), verify=None, retain=False,
+           index=None):
     generation = uuid.uuid4().hex
     meta = {k: state[k] for k in ('objects','platform','root_id','repository_version','repository_id')}
+    if 'repository_number' in state:
+        meta['repository_number'] = state['repository_number']
     meta.update(generation=generation)
     if previous is not None and not env.startswith('cfe:'):
         # Older snapshots reproduce their exact imported CF, including its order.
         meta['cf_order'] = 'name'
-    header = zlib.compress(json.dumps(meta, separators=(',', ':')).encode(), 1)
     space = limits.OutputSpace(path.parent, purpose='shared native cache')
     with database(path, write=True) as db:
         if _head(db, env) != previous:
             raise ValueError('Shared native cache changed before publication')
         if previous is None:
-            db.execute("INSERT INTO snapshots VALUES (?,?,?,X'')", (env, generation, header))
+            prior = None
+            db.execute("INSERT INTO snapshots VALUES (?,?,X'',X'')", (env, generation))
         else:
             prior, _ = _inventory(db, env) if env.startswith('cfe:') else _snapshot(db, env)
             if retain and all(prior[k] == retain[k] for k in _IDENTITY):
@@ -209,6 +212,9 @@ def _write(path, env, state, entries, rows, *, previous=None, removed=(), verify
             db.execute('INSERT INTO records VALUES (?,?,?,?,?) ON CONFLICT(env,name) DO UPDATE SET '
                        'blob=excluded.blob,decoded=excluded.decoded,attr=excluded.attr',
                        (env, name, blob, bytes.fromhex(entries[name]), attr))
+        if index is not None:
+            meta['objects']['dependencies'] = index(db, prior)
+        header = zlib.compress(json.dumps(meta, separators=(',', ':')).encode(), 1)
         proof = _proof(header, env)
         count = 0
         for item in db.execute(_ROWS, (env,)):

@@ -405,6 +405,9 @@ def prepare_extension(repository, params, config):
             expected_root=component['root_id'] if component is not None else None)
         candidate,original_xml=work/'candidate.cfe',work/'original'
         rename_projection=work/'projected-names.cfe'
+        if config.get('shared_native_directory'):
+            from crs_tools.cache.shared_extension import ExtensionCache
+            request['extension_cache'] = ExtensionCache(config, current)
         plan,image,binding=extension_preparation.compile_verified(
             request,source,working,candidate,original_xml=original_xml,rename_projection=rename_projection)
         plan['compiled_cfe_sha256']=plan.pop('output_sha256')

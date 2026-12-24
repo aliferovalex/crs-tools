@@ -1681,6 +1681,7 @@ def _compile_bound(request, inputs, requested, candidate, *, original_xml=None, 
     with ibcmd_backend.Compiler(compiler_request) as compiler:
         if binding is not None:
             compiler.extension_reference = (binding, source)
+            compiler.extension_cache = request.get('extension_cache')
         property_edits,property_paths=(extension_form_properties.plan(source,before,expected)
                                        if donor is None and platform_profiles.legacy(platform) else ({},set()))
         if original_xml is not None or donor is not None or project_xdto or retained_projection_context(expected,before,platform):

@@ -981,6 +981,18 @@ class EnvironmentTests(unittest.TestCase):
             repo.version_storage.assert_not_called()
             repo.context_delta.assert_called_once_with(prior['repository_version'], target['repository_version'], 3)
             row = dict(target, prior=prior)
+            warm = dict(target, base_version=prior['repository_version'], fetched_ids=[oid],
+                        removed_ids=[], delta_metadata_bytes=123)
+            def local(previous, tokens, skipped):
+                return {k:lambda v=v:v for k,v in (before if previous else after).items()}
+            with patch.dict(settings, shared_native_directory=str(self.work)), patch.object(
+                    delta.extension_refresh, 'refresh', return_value=warm) as refresh, patch.object(
+                    delta.extension_refresh, 'module_inputs', return_value=({oid:changed},local)):
+                _, verification = produce(row,self.work)
+                self.assertEqual(verification,proof)
+                self.assertTrue(refresh.call_args.kwargs['cached_only'])
+                self.assertEqual(repo.context_delta.call_count,1)
+                repo.cache_snapshots.assert_not_called()
             for data, member in ((before, key), (after, key), (before, oid), (after, oid)):
                 with self.subTest(version=data is before, member=member), patch.dict(data, {member:native.compress(b'other')}):
                     self.assertIsNone(delta.refresh(repo, row, settings, self.work))

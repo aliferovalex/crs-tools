@@ -168,6 +168,7 @@ class CacheTests(unittest.TestCase):
             result=cache.refresh_delta(repository,self.cache.directory)
         state,image,_=self.cache.load()
         self.assertEqual(state['repository_version'],NEW)
+        self.assertEqual(state['repository_number'],519)
         self.assertNotEqual(result['generation'],self.initial['generation'])
         self.assertEqual({name:image[name] for name in set(image)-cache.SERVICE},
                          {ROOT:self.image[ROOT],OTHER:b'added body',stream:b'added stream'})
@@ -184,6 +185,22 @@ class CacheTests(unittest.TestCase):
                     decode((f'<crs:call_return xmlns:crs="{NS}"><crs:info>{field}'
                             f'<crs:versionID value="{NEW}"/></crs:info><crs:file>YQ==</crs:file>'
                             '<crs:removed/></crs:call_return>').encode())
+
+    def test_known_number_is_a_bound_and_not_proof_of_identity(self):
+        repo=RepositoryObjects(mock.Mock(platform=self.request['platform']),self.work)
+        repo.context_delta=mock.Mock(return_value=({},[],0))
+        prior=dict(repository_version=OLD,repository_number=518)
+        binding=dict(repository_id=REPO,repository_version=NEW,platform=self.request['platform'])
+        good=[dict(id=OLD,number=518),dict(id=NEW,number=519)]
+        with mock.patch.object(History,'versions',return_value=good) as versions:
+            cache.read_delta(repo,prior,binding)
+            versions.assert_called_once_with(include_file=False,since=518)
+            for bad in ([good[1]], [dict(id=OTHER,number=518),good[1]],
+                        [dict(id=OLD,number=517),good[1]], good+[dict(id=OTHER,number=520)]):
+                versions.return_value=bad
+                with self.assertRaises(ValueError):
+                    cache.read_delta(repo,prior,binding)
+        repo.context_delta.assert_called_once_with(OLD,NEW,519)
 
     def test_update_info_delta_rejects_an_unknown_starting_revision(self):
         repository=RepositoryObjects(mock.Mock(platform=self.request['platform']),self.work)
