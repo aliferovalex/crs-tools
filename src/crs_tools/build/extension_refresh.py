@@ -147,7 +147,33 @@ def manifest(source,image,root_body,platform,checksums,*,root=None,compiler_scop
     return raw,features
 
 
-def refresh(repository,source,output,*,source_archive=None,expected=None):
+def current_archive(repository, binding, config, work, *, output=None, base=None,
+                    expected_root=None, compiler_scope=False):
+    """Resolve the current full CFE and its wire evidence in private storage."""
+    version = binding['repository_version']
+    store = None
+    archive = work/'cached-version.bin'
+    if config.get('shared_native_directory'):
+        from crs_tools.cache.shared_extension import ExtensionCache
+        store = ExtensionCache(config, binding)
+    hit = store is not None and store.restore(archive, root=expected_root)
+    if not hit:
+        archive = repository.version_storage(version)
+    result = None
+    if base is None:
+        result = from_archive(repository, output, binding, archive, expected_root=expected_root,
+                              compiler_scope=compiler_scope)
+        base = output
+    if store is not None and not hit:
+        verified = extension_repository_base.bind(extension_image.read(base), archive, source=base)
+        if expected_root is not None and verified.root_id != expected_root:
+            raise ValueError('CFE archive belongs to another configuration root')
+        repository.check_version(version)
+        store.publish(verified)
+    return archive, result
+
+
+def refresh(repository,source,output,*,source_archive=None,expected=None,config=None):
     output=Path(output)
     source=Path(source) if source is not None else None
     image=extension_image.read(source) if source else None
@@ -159,7 +185,8 @@ def refresh(repository,source,output,*,source_archive=None,expected=None):
         raise ValueError('Extension changed after synchronization preview')
     version=binding['repository_version']
     if image is None:
-        return from_archive(repository,output,binding,repository.version_storage(version))
+        return current_archive(repository,binding,config or {},output.parent,output=output,
+                               expected_root=(expected or {}).get('root_id'))[1]
     rows=inventory(repository,version)
     if image.manifest.root_id!=rows[2]:
         raise ValueError('CFE refresh template belongs to another configuration root')

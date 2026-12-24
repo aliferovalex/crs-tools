@@ -74,13 +74,22 @@ def layout_dependencies(original,target):
     return before,after
 
 
-def verify_layout_change(before,after,route,original,target,module,*,retargets=None):
+def verify_layout_change(before,after,route,original,target,module,*,retargets=None,direct_properties=False):
     from crs_tools.changes import external_dependencies
 
     original_refs,target_refs=layout_dependencies(original,target)
     changes_links=original_refs!=target_refs
     old=native_form_reader.bundle(before);new=native_form_reader.bundle(after)
     changed={1,2}|xml_compare.changed_form_sections(route['path'],original,target,native_form_reader.SECTION_SLOTS)
+    if direct_properties:
+        # Designer rewrites the attribute table with the 49 -> 50 layout.
+        # Only titles can change here. Bind each attribute to its ID, name and type.
+        def identities(form):
+            return [native.render(row[:4]+row[5:6]) for row in native_form_reader.attribute_entries(form)]
+        if (changes_links or native.val(old[2]) != native.val(new[2]) or identities(old) != identities(new)):
+            raise ValueError('Direct form edit changed references, BSL or attribute identities')
+        if (native.val(old[1][0]),native.val(new[1][0])) == ('49','50'):
+            changed.add(3)
     if retargets:
         from crs_tools.metadata.native_identity import atoms
 

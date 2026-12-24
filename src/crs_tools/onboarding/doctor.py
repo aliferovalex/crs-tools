@@ -116,6 +116,13 @@ def diagnose(path, *, profiles=(), components=None, mode='native', offline=False
         except (ValueError,OSError,TypeError):
             record('config','invalid','Настройки не прошли проверку.','Проверьте схему и поля конфигурации.')
 
+    if runtime.get('ibcmd_fallback'):
+        try:
+            platform_export.ibcmd_path(runtime['ibcmd_fallback'])
+        except ValueError:
+            record('ibcmd_fallback', 'unavailable', 'Проверьте путь к штатному ibcmd платформы.')
+        else:
+            record('ibcmd_fallback', 'ok', 'Настроен резервный ibcmd платформы.')
     if runtime.get('cf_exporter'):
         try:
             exporter = platform_export.executable_path(runtime['cf_exporter'])

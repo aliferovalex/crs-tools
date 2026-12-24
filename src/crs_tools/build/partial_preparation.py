@@ -51,6 +51,12 @@ class BoundOverlay:
     features: dict=field(default_factory=dict)
 
 
+def verify_source_owner(oid, row, declared):
+    if (row['local'], row['class_id'], row['parent_id']) != (
+            declared['local_version'], declared['class_id'], declared['parent_id']):
+        raise ValueError('Current object differs from frozen partial coverage: '+oid)
+
+
 def bind(request):
     return _bind(request,partial_artifact.read_review(request))
 
@@ -165,9 +171,7 @@ def _bind(request,review):
         for oid in changed:
             if oid not in rows or rows[oid]!=review['source_objects'][oid] or rows[oid]!=state['objects'][oid]:
                 raise ValueError('Partial compilation source object version changed: '+oid)
-            declared=data['objects'][oid]
-            if (rows[oid]['local'],rows[oid]['class_id'],rows[oid]['parent_id'])!=(declared['local_version'],declared['class_id'],declared['parent_id']):
-                raise ValueError('Current object differs from frozen partial coverage: '+oid)
+            verify_source_owner(oid, rows[oid], data['objects'][oid])
         required=set(changed)
         if compilation_context:
             required.update(compilation_context['object_ids'])
@@ -424,8 +428,6 @@ def prepare(request):
     This internal entry neither promotes the baseline nor authorizes transport.
     Unknown unchanged streams remain version references, not empty payloads.
     """
-    from crs_tools.changes import native_content
-    from crs_tools.changes import packet_builder as packets
     from crs_tools.runtime import platform_profiles
     if not platform_profiles.legacy(request['platform']):raise ValueError('Partial preparation requires legacy profile')
     review=partial_artifact.read_review(request)
@@ -433,6 +435,17 @@ def prepare(request):
         from crs_tools.build import partial_structure_preparation
         return partial_structure_preparation.prepare(request,review)
     bound=_bind(request,review)
+    directory=Path(request['compilation_directory'])
+    def verify():
+        for name,expected in [('review.json',request['review_sha256']),('compiled.cf',bound.review['compiled_cf_sha256']),('changes.diff',bound.review['diff_sha256'])]:
+            if limits.file_digest(directory/name)!=expected:raise ValueError('Partial artifacts changed during packet assembly')
+    return assemble(request,bound,directory/'changes.diff',verify)
+
+
+def assemble(request,bound,diff_file,verify):
+    """Serialize a verified change set after checking its backing inputs again."""
+    from crs_tools.changes import native_content
+    from crs_tools.changes import packet_builder as packets
     repository=request['repository']
     if not isinstance(repository,str) or not repository:raise ValueError('Missing repository identity')
     changed={};source_descriptions=[];externals=[];verification=[];version_code='';version_resolved=False
@@ -460,15 +473,13 @@ def prepare(request):
         if s.val(frame.metadata[4])!=s.ZERO:
             verification[-1].update(parent_id=s.val(frame.metadata[3]),owner_id=s.val(frame.metadata[4]))
     descriptions,requested=packets.project_request(kept,changed)
-    directory=Path(request['compilation_directory'])
-    for name,expected in [('review.json',request['review_sha256']),('compiled.cf',bound.review['compiled_cf_sha256']),('changes.diff',bound.review['diff_sha256'])]:
-        if limits.file_digest(directory/name)!=expected:raise ValueError('Partial artifacts changed during packet assembly')
+    verify()
     records=(entry.packet_record() for entry in changed.values())
     fields,payload=packets.preparation_payload(packets.final_graph(bound.objects,kept,list(changed),set()),
                                                 records,request.get('packet_output'))
     fields.update(repository_metadata.source_revision_fields(bound.frames[oid].metadata for oid in changed))
     receipt=dict(bound.receipt,kind='partial-preparation',has_changes=True,packet_ready=True,packet_sha256=packets.payload_digest(payload),
-                 diff_file=str((directory/'changes.diff').resolve()),diff_sha256=bound.review['diff_sha256'])
+                 diff_file=str(diff_file.resolve()),diff_sha256=bound.review['diff_sha256'])
     return dict(**fields,has_changes=True,review=receipt,descriptions=descriptions,
                 requested=requested,source_descriptions=source_descriptions,changed_ids=list(changed),new_ids=[],removed_ids=[],externals=externals,verification=verification,
                 version_code=version_code,version_code_resolved=version_resolved,repository=repository,platform=request['platform'],

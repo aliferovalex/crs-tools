@@ -228,6 +228,8 @@ assert sys.path == before
         imports = {(row['caller'], row['callee']) for row in self.current['imports']}
         prefix = 'python:crs_tools.cache.'
         self.assertIn(('python:crs_onescript', prefix+'repository_cache'), imports)
+        self.assertIn((prefix+'shared_extension', prefix+'shared_native'), imports)
+        self.assertIn(('python:crs_tools.build.extension_refresh', prefix+'shared_extension'), imports)
         for consumer in ('shared_native', 'cf_retention'):
             self.assertIn((prefix+consumer, prefix+'baseline_state'), imports)
         for caller, callee in imports:
@@ -239,7 +241,8 @@ assert sys.path == before
 import sys
 sys.path.insert(0, sys.argv[1])
 before = list(sys.path)
-from crs_tools.cache import baseline_state, cf_retention, repository_cache, shared_native
+from crs_tools.cache import baseline_state, cf_retention, repository_cache, shared_extension, shared_native
+assert 'crs_tools.build.extension_refresh' not in sys.modules
 assert sys.path == before
 service = repository_cache.initial_service('a'*32, {}, '8.5.1.1529')
 assert set(service) == {'root', 'version', 'versions'}
@@ -247,6 +250,13 @@ assert not {'_crs_path', 'repository_cache', 'shared_native', 'cf_retention', 'r
             'partial_baseline', 'partial_workspace', 'crs_tools.workspace.partial_workspace', 'crs_tools.exports.partial_baseline', 'configuration_export', 'crs_tools.exports.configuration_export', 'ibcmd_backend', 'crs_tools.build.ibcmd_backend', 'crs_tools.agent.cli'} & sys.modules.keys()
 """
         subprocess.run([sys.executable, '-I', '-B', '-c', code, str(ROOT / 'src')], check=True)
+
+    def test_platform_fallback_does_not_depend_on_command_or_workspace_handlers(self):
+        helpers = {'python:crs_tools.' + name for name in
+                   ('compiler.platform_export', 'exports.platform_extension', 'exports.platform_fallback')}
+        for row in self.current['imports']:
+            if row['caller'] in helpers:
+                self.assertFalse(row['callee'].startswith(('python:crs_tools.agent.', 'python:crs_tools.workspace.')), row)
 
     def test_scoped_exports_do_not_load_the_driver_or_preparation(self):
         imports = {(row['caller'], row['callee']) for row in self.current['imports']}

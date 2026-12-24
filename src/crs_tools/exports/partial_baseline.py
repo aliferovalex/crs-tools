@@ -20,6 +20,7 @@ from pathlib import Path
 import shutil
 import stat
 from crs_tools.compiler.export_xml import Q, metadata_xml
+from crs_tools.metadata import compiled_graph
 from crs_tools.exports.export_coverage import covered_object
 
 from crs_tools.formats import cf_container
@@ -171,6 +172,19 @@ def check_dump_versions(actual, wanted, permitted=()):
     check_versions(actual,wanted,permitted,error='Partial export versions differ from native cache')
 
 
+def type_scope(data):
+    return [data[key] for key in ('repository_id', 'root_id', 'repository_version', 'cache_generation', 'cf_sha256')]
+
+
+def type_ids(node):
+    return set(compiled_graph.generated_type_aliases(dict(node=node)).values())
+
+
+def register_types(index, oid, values):
+    for value in values:
+        index[value] = sorted({*index.get(value, ()), oid})
+
+
 def coverage(state,cf,xml,report,*,index_file=None,missing_root=False):
     """Bind the complete storage report, XML version map and native cache."""
     owners={oid:oid for oid in state['objects']}
@@ -180,7 +194,13 @@ def coverage(state,cf,xml,report,*,index_file=None,missing_root=False):
             owners[name]=oid
     native=native_versions(cf,state)
     expected=set(owners)|cf_versions.SERVICE
-    entries,counts=storage_inventory(report,cf,xml,expected,missing_root=missing_root)
+    from crs_tools.exports.platform_fallback import PlatformCoverage
+    if isinstance(report, PlatformCoverage):
+        entries, counts = report.inventory(expected)
+        written = report.count
+    else:
+        entries,counts=storage_inventory(report,cf,xml,expected,missing_root=missing_root)
+        written = report.get('export',{}).get('files_written')
     for name,row in entries.items():
         outputs=[relative(path) for path in row['outputs']]
         if MARKER in outputs:raise ValueError('Exporter output collides with workspace marker')
@@ -191,7 +211,7 @@ def coverage(state,cf,xml,report,*,index_file=None,missing_root=False):
         # Preserve the expensive completed phase for crash diagnostics before
         # inspecting metadata. This candidate is never an active baseline.
         json_file(index_file,dict(cf_sha256=state['cf_sha256'],cache_generation=state['generation'],files=files))
-    if report.get('export',{}).get('files_written')!=len(files):
+    if written!=len(files):
         raise ValueError('Partial export file count differs from report')
     root_id=state['root_id']
     root_entry=entries[root_id]
@@ -226,7 +246,7 @@ def coverage(state,cf,xml,report,*,index_file=None,missing_root=False):
         oid,paths=item;definitions=[]
         for name in paths:
             node=metadata(xml/name,oid,files[name]['sha256'])
-            definitions.append(dict(path=name,kind=node.tag.removeprefix(Q),
+            definitions.append(dict(path=name,kind=node.tag.removeprefix(Q),type_ids=type_ids(node),
                                     name=node.findtext(Q+'Properties/'+Q+'Name')))
         if len(definitions)>1:raise ValueError('Ambiguous partial metadata definition: '+oid)
         return oid,definitions
@@ -243,14 +263,18 @@ def coverage(state,cf,xml,report,*,index_file=None,missing_root=False):
             batch.append((oid,paths));batch_bytes+=size
         parsed.update(pool.map(definition,batch))
     objects={}
+    owners={}
     for oid,record in state['objects'].items():
         definitions = parsed[oid]
+        if definitions:
+            register_types(owners, oid, definitions[0].pop('type_ids'))
         objects[oid] = covered_object(oid, record, entries, definitions[0] if definitions else None)
     for name,row in files.items():row['owner_ids']=sorted(file_owners[name])
     result=dict(schema=1,repository_id=state['repository_id'],repository_version=state['repository_version'],
                 cache_generation=state['generation'],cf_sha256=state['cf_sha256'],root_id=state['root_id'],
                 counts=counts,objects=objects,entries=entries,files=files,
                 compilation='existing_identity_preserving_overlay',automatic_deletion=False)
+    result.update(type_owners=owners, type_scope=type_scope(result))
     if vendor_support:result['vendor_support']=vendor_support
     if opaque_support:result['opaque_vendor_streams']=opaque_support
     return result

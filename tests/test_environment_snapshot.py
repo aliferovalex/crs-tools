@@ -2977,7 +2977,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[2]), 'workspace.prepare', 
         digest = review['diff_sha256']
         with self.assertRaisesRegex(ValueError, 'exactly one'):
             self.task_prepare(digest, self.fail)
-        with patch.object(Driver, 'execute', autospec=True, side_effect=case.overlay):
+        with patch.object(Driver, 'execute', autospec=True, side_effect=case.pack):
             main = self.task_prepare(digest, invoke, component='src/cf')
         self.assertEqual(main['task_files'], [module])
         self.assertEqual(main['other_components'], [row['path']])
@@ -2987,7 +2987,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[2]), 'workspace.prepare', 
         doc['runtime'] = dict(ibcmd=exe)
         doc['repositories']['extra'].update(username='reader', password_env='CRS_FAKE_PASSWORD')
         preview = self.preview(self.main, self.extra)
-        def run(name, **options):
+        def run(name, *, cached=False, **options):
             output = self.work / name
             params = dict(task=self.task['task'], component=row['path'], output_directory=str(output),
                           expected_diff_sha256=digest, **options)
@@ -3003,7 +3003,10 @@ with agent_worktree.guard(dict(git_directory=sys.argv[2]), 'workspace.prepare', 
             self.assertEqual(result['other_components'], ['src/cf'])
             self.assertEqual(result['task_files'], sorted(name[len(row['path'])+1:] for name in paths))
             self.assert_local_plan(result, row)
-            repo.version_storage.assert_called_once_with(row['repository_version'])
+            if cached:
+                repo.version_storage.assert_not_called()
+            else:
+                repo.version_storage.assert_called_once_with(row['repository_version'])
             repo.context_graph.assert_not_called()
             self.assertFalse(list(output.rglob('*.cfe')))
             return (output/'packet.bin').read_bytes()
@@ -3015,6 +3018,10 @@ with agent_worktree.guard(dict(git_directory=sys.argv[2]), 'workspace.prepare', 
         with patch.object(packet_builder, 'content_version', fixed):
             explicit = run('explicit',base_cfe=str(source))
             self.assertEqual(run('automatic'), explicit)
+            primary = doc['repositories'][self.config['components']['src/cf']]
+            with patch.dict(primary,shared_native_directory=str(self.work/'pool')):
+                self.assertEqual(run('populate'), explicit)
+                self.assertEqual(run('cached',cached=True), explicit)
         # A stale Git export must fail even when the version identifiers match.
         from crs_tools.agent import preparation as agent_preparation
         prepared = self.work/'mismatch'
@@ -3109,7 +3116,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[2]), 'workspace.prepare', 
         self.task_checkout(['src/cf/'+name])
         (self.directory/'src/cf'/name).write_bytes(case.request['module_text'].encode())
         digest = self.task_diff()['diff_sha256']
-        with mock.patch.object(Driver, 'execute', autospec=True, side_effect=case.overlay):
+        with mock.patch.object(Driver, 'execute', autospec=True, side_effect=case.pack):
             repository.repository_id.return_value = str(uuid.uuid4())
             with self.assertRaisesRegex(ValueError, 'another repository'):
                 self.task_prepare(digest, invoke)
@@ -3262,7 +3269,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[2]), 'workspace.prepare', 
         def sync(**options):
             self.assertTrue(options['dry_run'])
             return preview
-        with patch.object(Driver, 'execute', autospec=True, side_effect=case.overlay):
+        with patch.object(Driver, 'execute', autospec=True, side_effect=case.pack):
             with self.assertRaisesRegex(ValueError, 'reviewed'):
                 export.run(self.config, dict(request['params'],expected_diff_sha256='0'*64),sync,self.fail)
             with self.assertRaisesRegex(ValueError, 'outside'):

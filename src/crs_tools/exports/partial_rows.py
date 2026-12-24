@@ -14,7 +14,7 @@ from crs_tools.runtime import resource_limits as limits
 from crs_tools.storage.frozen_inputs import frozen_bytes, relative
 
 
-def _coverage(table, roots, files, predefined, templates):
+def _coverage(table, roots, files, predefined, templates, retained_help=None):
     """Classify only diagnostics independently proven by the caller."""
     assets = table['source_assets']
     inventory = table['metadata_root_inventory']
@@ -44,6 +44,8 @@ def _coverage(table, roots, files, predefined, templates):
         return False
     return ((code == 'source_asset.discovery.predefined_data_decoder_failed'
              and key in predefined and assets['missing'] == 0)
+            or (code == 'source_asset.discovery.form_help_decoder_failed'
+                and retained_help is not None and key == retained_help and assets['missing'] == 0)
             or (code == 'source_asset.discovery.metadata_decode_miss.family'
                 and key in templates and assets['missing'] == 1))
 
@@ -64,7 +66,7 @@ def _convert(driver, folder, image, selected, platform):
     return report, target
 
 
-def _verify(report, target, declarations, paths, image, before, previous, root_owners):
+def _verify(report, target, declarations, paths, image, before, previous, root_owners, *, retained_help=None):
     index = partial_baseline.scan(target)
     index.pop('manifest.json', None)
     if set(index) != set(paths) | {d['path'] for d in declarations.values()}:
@@ -92,11 +94,34 @@ def _verify(report, target, declarations, paths, image, before, previous, root_o
                 if native_predefined_reader.read(raw, kind) != dict(predefined_rebinding.xml_values(xml).values()):
                     return None
             predefined.add(key)
+    if retained_help:
+        # A single help asset expands to an XML descriptor and localized HTML.
+        # Count it once only after proving the whole compound output unchanged.
+        help_paths = {p for p,k in externals.items() if k == retained_help}
+        if (not help_paths or previous[retained_help] != image[retained_help]
+                or any(files[p] != before[p] for p in help_paths)):
+            return None
+        externals = {p:k for p,k in externals.items() if p not in help_paths}
+        externals[retained_help] = retained_help
     table, = report['tables']
     if (table['metadata_xml_rows'] != len(records)
-            or not _coverage(table, roots, externals, predefined, templates)):
+            or not _coverage(table, roots, externals, predefined, templates, retained_help)):
         return None
     return {path: files[path] for path in paths}
+
+
+def verify_owner(driver, data, oid, target, files, before, platform):
+    """Require a complete exact readback, including untouched owner files."""
+    owner = data['objects'][oid]
+    keys = set(owner['entries'])
+    help_key = oid+'.1' if owner['definition']['kind'] == 'CommonForm' and oid+'.1' in keys else None
+    paths = {p:k for k in keys for p in data['entries'][k]['outputs']}
+    with TemporaryDirectory(dir=driver.work) as work:
+        report, xml = _convert(driver, Path(work), target, set(paths.values()), platform)
+        actual = _verify(report, xml, {oid: owner['definition']}, paths, target, files, before, {oid},
+                         retained_help=help_key)
+    if actual != {p:files[p] for p in paths}:
+        raise ValueError('Direct XML readback differs from requested owner files')
 
 
 def project(driver, data, source, prior, state, old, new, bodies, selected, paths):

@@ -25,7 +25,7 @@
 
 ## Правка
 
-- **Основная конфигурация** — [Attribute · С](../research/coverage-classes.md#attribute), [AccountingRegister · П](../research/coverage-classes.md#accountingregister)
+- **Основная конфигурация** — [Attribute · С](../research/coverage-classes.md#attribute), [AccountingRegister · П](../research/coverage-classes.md#accountingregister), [CommonForm · Н](../research/workspace-storage.md#независимая-сверка-нативных-свойств-с-конфигуратором)
 - **Собственные объекты CFE** — [Attribute · П](../research/coverage-observations.md#настройки-и-типы-cfe)
 - **Заимствованные объекты CFE** — [AddressingAttribute · П](../research/coverage-adoption.md#case-047)
 

@@ -16,6 +16,8 @@ from crs_tools.formats import cf_records
 from crs_tools.exports import export_snapshot
 from crs_tools.build import ibcmd_backend
 from crs_tools.exports import partial_baseline
+from crs_tools.metadata import compiled_graph
+from crs_tools.storage import workspace_index
 from crs_tools.workspace import partial_delta
 from crs_tools.exports import partial_delta_export as scoped
 from crs_tools.changes import partial_refresh
@@ -313,6 +315,7 @@ class SchemaDeltaTests(unittest.TestCase):
                          objects={self.root: dict(definition=None), self.template: dict(
                              parent_id=self.root, definition=dict(kind='Template', path='template.xml'))})
         self.xml = {}
+        self.data.update(repository_id=str(uuid.uuid4()), repository_version='v1', cache_generation='gen1', cf_sha256='1'*64)
         self.source = mock.Mock()
         self.source.blob.side_effect = self.xml.__getitem__
         self.store('template.xml', b'<template/>')
@@ -326,7 +329,7 @@ class SchemaDeltaTests(unittest.TestCase):
     def declare(self, oid, identity):
         path = oid + '.xml'
         self.data['objects'][oid] = dict(parent_id=self.root, definition=dict(kind='DefinedType', path=path))
-        self.store(path, (f'<MetaDataObject xmlns="{partial_baseline.Q[1:-1]}" xmlns:x="{scoped.compiled_graph.XR[1:-1]}">'
+        self.store(path, (f'<MetaDataObject xmlns="{partial_baseline.Q[1:-1]}" xmlns:x="{compiled_graph.XR[1:-1]}">'
                           f'<DefinedType uuid="{oid}"><InternalInfo><x:GeneratedType name="DefinedType.A">'
                           f'<x:TypeId>{identity}</x:TypeId><x:ValueId>{self.b}</x:ValueId></x:GeneratedType>'
                           f'</InternalInfo></DefinedType></MetaDataObject>').encode())
@@ -349,7 +352,7 @@ class SchemaDeltaTests(unittest.TestCase):
                 objects[self.a]['externals'][self.a+'.0'] = 'another'
                 state = dict(objects=objects, platform='8.3.27.1936')
                 def read(identity):
-                    values = {self.template: body, self.key: self.stream(identity)}
+                    values = {self.template: body, self.key: self.stream(identity), self.b: b'owner'}
                     return lambda key: (None, values[key])
                 keys = {self.key}
                 groups = scoped._projection_groups(self.data, state, objects, read(self.x), read(self.y),
@@ -357,6 +360,48 @@ class SchemaDeltaTests(unittest.TestCase):
                 base = {self.template, self.root}
                 self.assertEqual(groups, [(keys, base | {self.a}, base | {self.b})])
                 self.assertEqual(scoped._fragment_keys(self.data, objects, groups[0][1], keys), keys)
+                self.data['cache_index_sha256'] = '1'*64
+                with self.assertRaisesRegex(scoped.ProjectionError, 'target schema type owner'):
+                    scoped._projection_groups(self.data, state, objects, read(self.x),
+                        lambda key: (None, b'changed') if key == self.b else read(self.y)(key),
+                        keys, {}, self.source, set(), set(), set())
+                self.assertEqual(self.data['type_owners'][self.x], [self.a])
+
+    def test_type_index_is_bound_to_snapshot_and_tracks_added_changed_and_removed_owners(self):
+        scoped.rebuild_types(self.data, self.source)
+        with tempfile.TemporaryDirectory() as work:
+            def snapshot():
+                path = Path(work)/'baselines'/uuid.uuid4().hex/workspace_index.XML
+                raw = workspace_index.store(path, self.data, inline=True)
+                return workspace_index.decode(path, raw, keyed=('objects',))
+            before = snapshot()
+            other, added = str(uuid.uuid4()), str(uuid.uuid4())
+            del self.data['objects'][self.b]
+            self.declare(self.a, other)
+            self.declare(added, self.x)
+            self.data.update(cache_generation='gen2', repository_version='v2')
+            changes = {oid+'.xml': self.xml[oid+'.xml'] for oid in (self.a, added)}
+            scoped.update_types(self.data, changes)
+            after = snapshot()
+            with mock.patch.object(scoped, '_read_sources', side_effect=AssertionError):
+                self.assertEqual(scoped._type_owners(before, self.source, {self.x}), {self.x: self.a})
+                self.assertEqual(scoped._type_owners(after, self.source, {self.x, other}),
+                                 {self.x: added, other: self.a})
+            self.assertNotIn(self.y, after['type_owners'])
+            self.assertEqual(before['type_owners'][self.y], [self.b])
+            with self.assertRaisesRegex(ValueError, 'checksum'):
+                scoped.update_types(self.data, {self.a+'.xml': b'changed'})
+
+    def test_stale_incomplete_and_duplicate_type_index(self):
+        scoped.rebuild_types(self.data, self.source)
+        self.data['type_owners'][self.x] = [self.a, self.b]
+        with self.assertRaisesRegex(scoped.ProjectionError, 'Ambiguous'):
+            scoped._type_owners(self.data, self.source, {self.x})
+        for key in ('repository_id', 'root_id', 'cache_generation', 'repository_version', 'cf_sha256'):
+            stale = dict(self.data, **{key: 'different'})
+            self.assertEqual(scoped._type_owners(stale, self.source, {self.x}), {self.x: self.a})
+        del self.data['type_owners'][self.x]
+        self.assertEqual(scoped._type_owners(self.data, self.source, {self.x}), {self.x: self.a})
 
     def test_only_unique_frozen_type_declarations_are_accepted(self):
         with self.assertRaisesRegex(scoped.ProjectionError, 'Missing schema TypeId'):

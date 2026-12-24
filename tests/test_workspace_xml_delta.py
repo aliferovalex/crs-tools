@@ -100,6 +100,119 @@ class WorkspaceDeltaTests(unittest.TestCase):
              mock.patch('crs_tools.compiler.ibcmd_runtime.require', side_effect=AssertionError('Compiler')):
             return baseline.initialize_workspace(self.repository, self.params, self.config)
 
+    def complete_git(self):
+        from crs_tools.repository.cf_versions import expected_versions
+        from crs_tools.cache.baseline_state import git_layout
+        from xml.etree import ElementTree as ET
+        c = self.case
+        shutil.copytree(Path(__file__).parent/'fixtures/ibcmd_document/baseline/Constants',
+                        c.xml/'Constants', dirs_exist_ok=True)
+        self.cache.publish(self.image, c.state)
+        state = self.cache.load_index()
+        self.dump = c.xml/'ConfigDumpInfo.xml'
+        tree = ET.parse(self.dump)
+        for node in tree.iter(export.D+'Metadata'):
+            if node.get('id') == self.stream:
+                node.set('name', 'Document.CRSAPI_TestDocument.ObjectModule')
+        tree.write(self.dump, encoding='utf-8')
+        index = export.index_files(c.xml)
+        settings = dict(git_directory=c.work/'snapshot.git', environment='sample')
+        manifest = dict(schema=1, kind='complete', baseline_id=c.identity,
+                        cache_generation=state['generation'], xml_fingerprint=export.fingerprint(index),
+                        file_count=len(index), **git_layout(), **{k:state[k] for k in
+                        ('repository_id','repository_version','root_id','platform','cf_sha256')})
+        baseline_publication.publish_initial_git(self.cache, c.folder, manifest, settings, c.xml,
+                                                 baseline._file_rows(index))
+        tool = c.work/'1cv8.exe'
+        tool.touch()
+        self.params = {}
+        self.config.update(environment_sync=settings, designer=str(tool))
+        self.advance()
+        target = expected_versions(self.cache.load_index())
+        for node in tree.iter(export.D+'Metadata'):
+            if node.get('configVersion'):
+                node.set('configVersion', target[node.get('id')])
+        self.incoming = ET.tostring(tree.getroot(), encoding='utf-8')
+
+    def selective_designer(self, work, exe, timeout, step, *args):
+        if step in ('create','load'):
+            return
+        target = Path(args[args.index('/DumpConfigToFiles')+1])
+        if step == 'inventory':
+            self.assertIn('-configDumpInfoOnly', args)
+            (target/self.dump.name).write_bytes(self.incoming)
+            return
+        self.assertEqual(step, 'selection')
+        lines = Path(args[args.index('-listFile')+1]).read_text(encoding='utf-8-sig').splitlines()
+        self.assertEqual(lines, ['Document.CRSAPI_TestDocument','Document.CRSAPI_TestDocument.ObjectModule'])
+        declaration = 'Documents/CRSAPI_TestDocument.xml'
+        (target/self.module).parent.mkdir(parents=True)
+        shutil.copyfile(self.case.xml/declaration, target/declaration)
+        (target/self.module).write_bytes(b'\xef\xbb\xbf// changed\r\n')
+
+    def test_complete_git_uses_only_selected_outputs_and_reuses_version(self):
+        from crs_tools.workspace.git_baseline import Source
+        self.complete_git()
+        original = Source(baseline.header(self.case.cache))
+        with mock.patch.object(baseline.platform_export,'_run',side_effect=self.selective_designer) as run:
+            result = self.run_init()
+            self.assertTrue(result['incremental'])
+            self.assertEqual(result['kind'], 'complete')
+            self.assertEqual(result['changed_files'], sorted([self.module, self.dump.name]))
+            current = Source(result)
+            self.assertEqual(current.changed(original.tree), set(result['changed_files']))
+            self.assertEqual(current.blob(self.module), b'\xef\xbb\xbf// changed\r\n')
+            self.assertTrue(self.run_init()['reused'])
+            self.assertEqual(run.call_count, 4)
+
+    def test_complete_git_does_not_activate_bad_or_incomplete_selection(self):
+        self.complete_git()
+        original = baseline.header(self.case.cache)
+        for fault in ('versions','missing','foreign','compiler'):
+            def invalid(work, exe, timeout, step, *args):
+                self.selective_designer(work, exe, timeout, step, *args)
+                if step not in ('inventory','selection'):
+                    return
+                target = Path(args[args.index('/DumpConfigToFiles')+1])
+                if step == 'inventory' and fault == 'versions':
+                    shutil.copyfile(self.dump, target/self.dump.name)
+                if step == 'selection':
+                    if fault == 'missing':
+                        (target/self.module).unlink()
+                    if fault == 'foreign':
+                        (target/'Configuration.xml').write_bytes(b'foreign')
+                    if fault == 'compiler':
+                        raise ValueError('failed')
+            with self.subTest(fault=fault), mock.patch.object(baseline.platform_export,'_run',side_effect=invalid):
+                with self.assertRaises(partial_delta.UnsupportedDelta):
+                    self.run_init()
+                self.assertEqual(baseline.header(self.case.cache), original)
+
+    def test_complete_selection_checks_new_object_registration_and_rejects_rebinding(self):
+        from crs_tools.workspace import complete_delta as delta
+        self.complete_git()
+        state, cf = self.cache.load_state()
+        root, added = state['root_id'], self.case.missing
+        names = {root:'Configuration.Конфигурация', added:'Constant.CRSAPI_XML851Constant'}
+        selected = {root, added}
+        prior = copy.deepcopy(state)
+        del prior['objects'][added], prior['entries'][added]
+        other = self.case.selected
+        previous = ('2', {root:names[root], other:'Document.Existing'}, {root:'old', other:'old'})
+        target = ('2', {**names, other:'Document.Existing'}, {root:'new', added:'new', other:'old'})
+        self.assertEqual(delta._selection(previous, target, prior, state),
+                         (selected, set(), sorted(names.values())))
+        output = export.index_files(self.case.xml)
+        paths = {delta._declaration(name)[0] for name in names.values()}
+        chosen = output.select(paths)
+        before = {'Configuration.xml': {}}
+        self.assertEqual(set(delta._outputs(chosen, before, names, selected, set(), state, cf, {added})), paths)
+        chosen['Configuration.xml'] = chosen['Configuration.xml'].replace(b'CRSAPI_XML851Constant', b'Other')
+        with self.assertRaisesRegex(ValueError, 'registration'):
+            delta._outputs(chosen, before, names, selected, set(), state, cf, {added})
+        with self.assertRaisesRegex(ValueError, 'metadata paths'):
+            delta._selection(('2', names, {}), ('2', {root:names[root]}, {}), state, state)
+
     def assert_original(self):
         c = self.case
         self.assertEqual(baseline.read(c.cache)['baseline_id'], c.identity)

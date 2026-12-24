@@ -11,7 +11,7 @@ DATABASE = 'workspace.sqlite3'
 NATIVE = 'repository-state.json'
 XML = 'coverage.json'
 _FORMAT = 'crs-sqlite-1'
-_SECTIONS = ('objects', 'entries', 'packed_entries', 'files', 'shared_directories')
+_SECTIONS = ('objects', 'entries', 'packed_entries', 'files', 'shared_directories', 'type_owners')
 _SCHEMA = (
     'CREATE TABLE snapshots (id TEXT PRIMARY KEY, header BLOB NOT NULL)',
     'CREATE TABLE blocks (id INTEGER PRIMARY KEY, hash BLOB UNIQUE NOT NULL, payload BLOB NOT NULL)',
@@ -262,6 +262,8 @@ def resolve_reference(path, ref, *, keyed=()):
 
 
 def _read_sections(db, root, identity, header, keyed, ref):
+    if keyed:
+        keyed = (*keyed, 'type_owners')
     data, sections = json.loads(header)
     for key in sections:
         data[key] = _Section(root) if key in keyed else {}

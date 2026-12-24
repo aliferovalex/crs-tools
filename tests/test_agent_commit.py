@@ -19,7 +19,6 @@ from xml.etree import ElementTree as E
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
-from crs_tools.formats import cf_records
 from crs_tools.agent import cli
 from crs_tools.agent.mcp import PROTOCOL
 from crs_tools.agent.reports import publish_packet
@@ -78,13 +77,15 @@ def artifact(folder,url='tcp://127.0.0.1:1/test',*,relations=None):
     case=module_tests.ModuleCommitTests();case.setUp()
     try:
         compiled={}
-        def overlay(compiler,*args):
-            reply=case.overlay(compiler,*args);compiled.update(cf_records.read_fragment(args[3]));return reply
+        def pack(compiler,*args):
+            reply=case.pack(compiler,*args)
+            compiled[case.name]=s.inflate(args[-1].read_bytes())
+            return reply
         if relations is not None:
             case.saved[0][14]=[s.atom(len(relations)),*(s.atom(key) for key in relations),
                                *(s.atom(value) for value in relations.values())]
             case.request['snapshot']=snapshot(CHILD,case.saved,case.body,case.streams)
-        result=case.prepare(overlay=overlay)
+        result=case.prepare(execute=pack)
         if relations is not None:
             result['verification'][0]['relations']=relations
         original=case.request['source']

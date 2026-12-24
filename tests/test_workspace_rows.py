@@ -38,6 +38,21 @@ class SingleConversionTests(unittest.TestCase):
     def test_complete_zero_does_not_cover_missing_module(self):
         self.assertIsNone(self.verify({'CommonModules/Example/Ext/Module.bsl': self.oid + '.0'}))
 
+    def test_form_help_diagnostic_requires_exact_retained_stream_and_zero_missing(self):
+        key = self.oid+'.1'
+        code = 'source_asset.discovery.form_help_decoder_failed'
+        issue = dict(code=code, classification='source_asset_candidate_missing', table='Config',
+                     source_row_id=key)
+        self.assets.update(status='unknown', candidate_set_complete=False, expected=1, emitted=1,
+                           affected_assets=[issue], reasons={code:1})
+        self.table.update(source_asset_rows=1)
+        args = (self.table, {self.oid:self.path}, {key:key}, set(), set())
+        self.assertFalse(rows._coverage(*args))
+        self.assertFalse(rows._coverage(*args, retained_help=self.oid+'.0'))
+        self.assertTrue(rows._coverage(*args, retained_help=key))
+        self.assets.update(expected=2, missing=1)
+        self.assertFalse(rows._coverage(*args, retained_help=key))
+
     def test_identity_diagnostics_and_extra_files(self):
         paths = {self.path: self.oid}
         self.assertEqual(self.verify(paths)[self.path], (self.target/self.path).read_bytes())

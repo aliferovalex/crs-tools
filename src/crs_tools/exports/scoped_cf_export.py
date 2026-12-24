@@ -1,7 +1,8 @@
 """Stock CF exports over addressed records or retained declaration context."""
 from collections import Counter
 from xml.etree import ElementTree as E
-from crs_tools.compiler.compiler_report import storage_inventory
+from crs_tools.compiler import platform_export
+from crs_tools.compiler.compiler_report import CompilationRejected, storage_inventory
 from crs_tools.exports.cf_projection import scoped_members, selected_export
 from crs_tools.exports import export_files, root_prefix_projection
 from crs_tools.exports import export_coverage
@@ -34,8 +35,14 @@ def selected(executable,platform,image,oid,keys,plan,descriptions,*,compiler_fac
         if extension_root is None:
             source=compiler.work/'fragment.cf'
             cf_records.write_cf(source,members)
-            report,missing_root=selected_export(compiler,source,target,platform,members['root'],members.keys(),
-                                                required if kind!='Configuration' else ())
+            try:
+                report,missing_root=selected_export(compiler,source,target,platform,members['root'],members.keys(),
+                                                    required if kind!='Configuration' else ())
+            except CompilationRejected as error:
+                if not platform_export.fallback_tool() or interface is not None or error.codes != {'entry_export_failed'}:
+                    raise
+                from crs_tools.exports.platform_fallback import scoped_configuration
+                report = scoped_configuration(compiler, source, target, platform, members, error)
         else:
             from crs_tools.changes import extension_image
             from crs_tools.exports.extension_export import reverse_export

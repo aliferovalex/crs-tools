@@ -13,7 +13,7 @@ from crs_tools.changes.partial_cf import (
     ProjectionError, catalog_context, context, context_groups, fragment_image, provider_ids,
     provider_paths, with_parents, xml_providers,
 )
-from crs_tools.metadata import compiled_graph, metadata_identifiers, native_collections, native_streams
+from crs_tools.metadata import metadata_identifiers, native_collections, native_streams
 from crs_tools.changes import partial_delta_inventory as inventory
 from crs_tools.repository.cf_versions import digest
 from crs_tools.runtime import resource_limits as limits
@@ -89,9 +89,12 @@ def export_fragment(driver, folder, data, state, read, versions, bodies, keys, *
     image, objects = fragment_image(read, versions, bodies, selected, budget=budget)
     cf_records.write_cf(fragment, image, file_backed=True)
     del image
+    from crs_tools.exports import platform_fallback
+    fragment_state = dict(state, objects=objects, cf_sha256=limits.file_digest(fragment))
     missing_root = False
     try:
-        report = driver.export_configuration(fragment, target, state['platform'], allow_partial=True)
+        report = platform_fallback.configuration(driver, fragment, target, fragment_state, partial=True,
+                                                 fragment=state['root_id'] not in keys)
     except CompilationRejected as error:
         # Only a context root may be opaque. The caller verifies any separately
         # projected root registration and compares the source files before publication.
@@ -101,7 +104,6 @@ def export_fragment(driver, folder, data, state, read, versions, bodies, keys, *
             raise
         report = error.report
         missing_root = True
-    fragment_state = dict(state, objects=objects, cf_sha256=limits.file_digest(fragment))
     view = partial.coverage(fragment_state, fragment, target, report, missing_root=missing_root)
     for key in keys:
         row = view['entries'][key]
@@ -196,38 +198,70 @@ def _read_sources(data, paths, source, add):
             add(path, frozen_bytes(source, path, row))
 
 
+def _read_types(data, source, paths=None):
+    declarations = {}
+    for oid, row in data['objects'].items():
+        definition = row['definition']
+        if not definition or (paths is not None and definition['path'] not in paths):
+            continue
+        path = definition['path']
+        if path in declarations:
+            raise ProjectionError('Ambiguous type declaration: ' + path)
+        declarations[path] = oid
+    index = {}
+
+    def consume(path, raw):
+        if b'GeneratedType' in raw:
+            oid = declarations[path]
+            partial.register_types(index, oid, partial.type_ids(partial.metadata_xml(raw, oid)))
+
+    _read_sources(data, declarations, source, consume)
+    return index
+
+
+def rebuild_types(data, source):
+    """Upgrade an older coverage snapshot once, using its verified XML."""
+    data.update(type_owners=_read_types(data, source), type_scope=partial.type_scope(data))
+
+
+def update_types(data, changes):
+    """Replace only changed declarations. Never edit a previous snapshot's owner lists."""
+    objects = data['objects']
+    updated = {oid: row['definition']['path'] for oid, row in objects.items()
+               if row['definition'] and row['definition']['path'] in changes}
+    index = {}
+    for value, owners in data['type_owners'].items():
+        retained = [oid for oid in owners if oid in objects and oid not in updated]
+        if retained:
+            index[value] = retained
+    for oid, path in updated.items():
+        raw = changes[path]
+        if digest(raw) != data['files'][path]['sha256']:
+            raise ProjectionError('Changed type declaration checksum: ' + path)
+        partial.register_types(index, oid, partial.type_ids(partial.metadata_xml(raw, oid)))
+    data.update(type_owners=index, type_scope=partial.type_scope(data))
+
+
 def _type_owners(data, source, wanted):
     """Only a verified GeneratedType declaration can establish TypeId ownership."""
     if not wanted:
         return {}
     from crs_tools.workspace import git_baseline
 
-    paths = _git_xml_matches(source, wanted, declarations=True) if isinstance(source, git_baseline.Tree) else None
-    candidates = {}
-    for oid, row in data['objects'].items():
-        definition = row['definition']
-        if not definition:
-            continue
-        path = definition['path']
-        if paths is None or path in paths:
-            if path in candidates:
-                raise ProjectionError('Ambiguous type declaration: ' + path)
-            candidates[path] = oid
-
+    index = data.get('type_owners')
+    if (index is None or data.get('type_scope') != partial.type_scope(data)
+            or any(not index.get(value) or any(not data['objects'].get(oid, {}).get('definition')
+                                               for oid in index[value]) for value in wanted)):
+        paths = _git_xml_matches(source, wanted, declarations=True) if isinstance(source, git_baseline.Tree) else None
+        index = _read_types(data, source, paths)
     owners = {}
-
-    def add(path, raw):
-        if b'GeneratedType' not in raw:
-            return
-        oid = candidates[path]
-        node = partial.metadata_xml(raw, oid)
-        for value in compiled_graph.generated_type_aliases(dict(node=node)).values():
-            if value in wanted and owners.setdefault(value, oid) != oid:
-                raise ProjectionError('Ambiguous schema TypeId: ' + value)
-
-    _read_sources(data, candidates, source, add)
-    if missing := wanted - owners.keys():
-        raise ProjectionError('Missing schema TypeId declaration: ' + min(missing))
+    for value in sorted(wanted):
+        ids = index.get(value)
+        if not ids:
+            raise ProjectionError('Missing schema TypeId declaration: ' + value)
+        if len(ids) != 1:
+            raise ProjectionError('Ambiguous schema TypeId: ' + value)
+        owners[value] = ids[0]
     return owners
 
 
@@ -316,7 +350,16 @@ def _projection_groups(data, state, previous, old, new, keys, paths, source, add
     bodies |= providers(data,paths,source,read=old,platform=state['platform'])
     before = _schema_types(keys | removed, previous, old)
     after = before if old is new and not (added or removed) else _schema_types(keys | added, current, new)
+    # Older snapshots pay for an initial scan only when a schema actually needs it.
+    if (before or after) and 'type_owners' not in data and data.get('cache_index_sha256'):
+        with timed('coverage.type_owners'):
+            rebuild_types(data, source)
     owners = _type_owners(data, source, before | after)
+    # A previous declaration proves a target owner only while its body is unchanged.
+    if old is not new:
+        for oid in {owners[value] for value in after}:
+            if oid not in current or oid not in previous or old(oid)[1] != new(oid)[1]:
+                raise ProjectionError('Cannot prove target schema type owner: ' + oid)
 
     def closed(records, read, selection, types):
         if not selection:

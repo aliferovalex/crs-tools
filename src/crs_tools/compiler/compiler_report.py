@@ -50,7 +50,7 @@ class ExportUnavailable(ValueError):
     pass
 
 
-def storage_inventory(report, cf, xml, expected, *, missing_root=False, recover_entries=False):
+def storage_inventory(report, cf, xml, expected, *, missing_root=False, recover_entries=False, refused_opaque=False):
     """Bind a partial export to its input, output and complete logical record set."""
     if (not isinstance(report,dict) or report.get('schema_version')!=1
             or report.get('command')!='export'
@@ -68,7 +68,10 @@ def storage_inventory(report, cf, xml, expected, *, missing_root=False, recover_
     errors=report.get('errors',[])
     if not isinstance(report.get('ok'),bool) or not isinstance(errors,list):
         raise ValueError('Invalid partial export report status')
-    if missing_root:
+    if refused_opaque:
+        if len(errors)!=1 or not isinstance(errors[0],dict) or errors[0].get('code')!='opaque_export_refused':
+            raise ValueError('Expected only the opaque export diagnostic')
+    elif missing_root:
         codes = [item.get('code') if isinstance(item,dict) else None for item in errors]
         if codes != ['missing_root_descriptor'] and not (
                 recover_entries and len(codes)==2 and 'missing_root_descriptor' in codes and 'entry_export_failed' in codes):
@@ -89,7 +92,8 @@ def storage_inventory(report, cf, xml, expected, *, missing_root=False, recover_
     if (set(entries)!=expected or storage.get('logical_entries')!=len(entries)
             or storage.get('physical_entries')!=len(entries)
             or any(storage.get(k)!=v for k,v in counts.items())
-            or report['ok']!=(counts['failed']==0 and not missing_root)
+            or report['ok']!=(counts['failed']==0 and not missing_root and not refused_opaque)
+            or (refused_opaque and not counts['opaque'])
             or bool(counts['failed'])!=any(item.get('code')=='entry_export_failed' for item in errors)):
         raise ValueError('Partial storage report is incomplete or inconsistent')
     return entries,counts

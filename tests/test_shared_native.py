@@ -1,12 +1,14 @@
 """Offline shared-cache regressions over the existing CF and updateInfo fixtures."""
 import base64
 import json
+from pathlib import Path
 import unittest
 from unittest import mock
 
 import test_repository_cache as fx
 from crs_tools.cache import baseline_state as baseline, shared_native as shared
 from crs_tools.cache import repository_cache as cache
+from crs_tools.cache import shared_extension
 from test_repository_cache import ROOT, CHILD, OTHER, OLD, NEW, REPO
 
 
@@ -56,6 +58,67 @@ class SharedNativeTests(unittest.TestCase):
         with shared.database(self.store.path) as db:
             return tuple(db.execute('SELECT count(*) FROM '+table).fetchone()[0]
                          for table in ('snapshots','records','blobs','chunks'))
+
+    def extension(self):
+        from test_extension_repository_base import archive_for_cfe
+        from crs_tools.changes import extension_image, extension_repository_base
+        source = Path(__file__).with_name('fixtures')/'cfe_adopted_forms_typed_851.cfe'
+        archive = self.root/'wire.bin'
+        archive_for_cfe(source,archive)
+        verified = extension_repository_base.bind(extension_image.read(source),archive,source=source)
+        config = dict(url='tcp://localhost/example')
+        env = dict(environment='test',components={'src/cf':'main'},config_path=self.root/'config.json',
+                   document=dict(repositories=dict(main=dict(shared_native_directory='pool'))))
+        shared_extension.settings(env,'extra',config)
+        return config, dict(self.binding,platform='8.5.1.1529'), verified
+
+    def test_cf_and_cfe_coexist_and_isolate_revisions(self):
+        self.refresh()
+        cf = self.store.load_metadata()[0]
+        config, binding, verified = self.extension()
+        a = shared_extension.ExtensionCache(config,binding)
+        out = self.root/'out.bin'
+        self.assertFalse(a.restore(out))
+        a.publish(verified)
+        before = self.table_counts()
+        self.assertEqual(before[0],2)
+        other = shared_extension.ExtensionCache(dict(config,extension_scope=('release','extra')),binding)
+        self.assertFalse(other.restore(out))
+        other.publish(verified)
+        self.assertEqual(before[2:],self.table_counts()[2:])
+        with self.assertRaisesRegex(ValueError,'root'):
+            a.restore(out,root='foreign')
+        b = shared_extension.ExtensionCache(config,dict(binding,repository_version=NEW))
+        self.assertFalse(b.restore(out))
+        with mock.patch.object(shared.limits,'file_digest',return_value='broken'), self.assertRaises(ValueError):
+            b.publish(verified)
+        self.assertTrue(a.restore(out))
+        self.assertEqual(out.read_bytes(),verified.path.read_bytes())
+        b.publish(verified)
+        self.assertFalse(a.restore(out))
+        self.assertTrue(other.restore(self.root/'still.bin'))
+        self.assertEqual(self.store.load_metadata()[0],cf)
+        self.assertEqual(before[2:],self.table_counts()[2:])
+
+    def test_cfe_hit_avoids_download_and_corruption_is_fatal(self):
+        from crs_tools.build import extension_refresh
+        config, binding, verified = self.extension()
+        repo = mock.Mock()
+        repo.repository_id.return_value = binding['repository_id']
+        repo.session.platform = binding['platform']
+        repo.session.version.return_value = binding['repository_version']
+        repo.version_storage.return_value = verified.path
+        extension_refresh.refresh(repo,None,self.root/'sync.cfe',config=config,expected=binding)
+        path,_ = extension_refresh.current_archive(repo,binding,config,self.root,
+            output=self.root/'task.cfe',compiler_scope=True,expected_root=verified.root_id)
+        self.assertEqual(path.read_bytes(),verified.path.read_bytes())
+        repo.version_storage.assert_called_once_with(binding['repository_version'])
+        with shared.database(self.store.path,write=True) as db:
+            db.execute('UPDATE chunks SET data=zeroblob(length(data))')
+        target = self.root/'corrupt.bin'
+        with self.assertRaisesRegex(ValueError,'checksum'):
+            shared_extension.ExtensionCache(config,binding).restore(target)
+        self.assertFalse(target.exists())
 
     def test_import_reads_descriptors_once_in_both_formats(self):
         image = dict(root=b'root', version=b'v', versions=b'vs', body=b'content')
@@ -220,6 +283,20 @@ class SharedNativeTests(unittest.TestCase):
             db.execute("UPDATE chunks SET data=X'00' WHERE blob=(SELECT blob FROM records WHERE name=?)", (CHILD,))
         with self.assertRaisesRegex(ValueError, 'checksum'), self.store.reader(state) as read:
             read(CHILD)
+
+    def test_new_cf_members_sort_before_versions_and_restore_identically(self):
+        self.refresh()
+        self.delta()
+        self.refresh(materialize=True)
+        state, cf = self.fixture.cache.load_state()
+        self.assertEqual(state['cf_order'], 'name')
+        names = list(cache.cf_records.record_fingerprints(cf)[0])
+        self.assertIn(OTHER+'.0', names)
+        self.assertEqual(names, sorted(names))
+        self.assertEqual(names[-1], 'versions')
+        cf.unlink()
+        self.refresh(materialize=True)
+        self.assertEqual(cache.cf_digest(cf), state['cf_sha256'])
 
     def pointer(self):
         return json.loads((self.directory/'current.json').read_bytes())

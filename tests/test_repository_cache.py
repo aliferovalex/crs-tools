@@ -139,12 +139,15 @@ class CacheTests(unittest.TestCase):
             params=ET.Element('params',{'xmlns:crs':NS})
             build_params(params)
             self.assertEqual(params[0].get('value'),OLD)
-            response=(f'<crs:call_return xmlns:crs="{NS}"><crs:info><crs:verNum value="519"/>'
+            field='<crs:verNum value="519"/>' if repository.session.receive.call_count==1 else '<crs:verNum>519</crs:verNum>'
+            response=(f'<crs:call_return xmlns:crs="{NS}"><crs:info>{field}'
                       f'<crs:versionID value="{NEW}"/></crs:info><crs:file>{delta}</crs:file>'
                       f'<crs:removed><crs:value><crs:first value="{CHILD}"/>'
                       f'<crs:second><crs:_super><crs:id value="{CHILD}"/></crs:_super>'
                       '<crs:removed value="true"/></crs:second></crs:value></crs:removed></crs:call_return>')
-            write(response.encode())
+            cut=response.find('519')+1
+            write(response[:cut].encode())
+            write(response[cut:].encode())
 
         def snapshot_reply(path,rows,version):
             self.assertEqual(version,NEW)
@@ -169,6 +172,18 @@ class CacheTests(unittest.TestCase):
         self.assertEqual({name:image[name] for name in set(image)-cache.SERVICE},
                          {ROOT:self.image[ROOT],OTHER:b'added body',stream:b'added stream'})
         repository.context_graph.assert_not_called()
+
+    def test_update_info_rejects_ambiguous_or_mismatched_target(self):
+        from crs_tools.repository.file_exchange import storage_decoder
+        for field in ('<crs:verNum>518</crs:verNum>', '<crs:verNum value="519">519</crs:verNum>',
+                      '<crs:verNum>519<crs:x/></crs:verNum>', '<crs:verNum>519</crs:verNum>'*2,
+                      '<crs:verNum>'+'0'*100+'</crs:verNum>'):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                with storage_decoder(self.work/'invalid.bin',context=True,context_target=(519,NEW),
+                                     validate_storage=False) as (decode,_):
+                    decode((f'<crs:call_return xmlns:crs="{NS}"><crs:info>{field}'
+                            f'<crs:versionID value="{NEW}"/></crs:info><crs:file>YQ==</crs:file>'
+                            '<crs:removed/></crs:call_return>').encode())
 
     def test_update_info_delta_rejects_an_unknown_starting_revision(self):
         repository=RepositoryObjects(mock.Mock(platform=self.request['platform']),self.work)

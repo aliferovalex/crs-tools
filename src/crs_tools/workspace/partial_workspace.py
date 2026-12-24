@@ -7,6 +7,7 @@ import uuid
 
 from crs_tools.build import ibcmd_backend
 from crs_tools.cache import repository_cache
+from crs_tools.exports import platform_fallback
 from crs_tools.storage.frozen_inputs import require_snapshot_id as key
 from crs_tools.exports.partial_baseline import (
     MARKER, copy_files, coverage, json_file, verify, verify_working_directory,
@@ -56,14 +57,16 @@ def initialize(request,*,adopt=False):
                          compiler_timeout_seconds=request.get('compiler_timeout_seconds'))
             with ibcmd_backend.Compiler(options) as compiler:
                 try:
-                    report=compiler.export_configuration(cf,xml,state['platform'],allow_partial=True)
+                    report=platform_fallback.configuration(compiler, cf, xml, state, partial=True)
                 except ibcmd_backend.CompilationRejected as error:
                     if error.report is not None:
                         with suppress(OSError):
                             json_file(report_path,error.report)
                     raise
                 if not inline:
-                    json_file(report_path,report)
+                    summary = (dict(tool='ibcmd', reason=report.reason, files=report.count)
+                               if isinstance(report, platform_fallback.PlatformCoverage) else report)
+                    json_file(report_path,summary)
                 data=coverage(state,cf,xml,report,index_file=None if inline else folder/'file-index.json')
                 restore_standalone(data,state,cf,xml,compiler)
         # This mode intentionally never decodes/rebuilds the complete CF.

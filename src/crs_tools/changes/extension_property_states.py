@@ -194,18 +194,49 @@ def opaque_task(row):
             and 'metadata_source.task.unknown.legacy_option_none' in (row.get('message') or ''))
 
 
-def native_state(raw,key,name=None):
+def native_state(raw,key,name=None,*,allow_by_name=False):
     """Validate the shared native registrations of an adopted object."""
     docs=native.Parser(raw.decode('utf-8-sig')).documents()
     common=native_identity.common_identity(docs,key,name)
     target=native_identity.extension_registration_target(common)
     if ([native.render(value) for value in (common[0],*common[1][:2])]!=['3','1','0']
-            or target in (None,native.ZERO,key)):
+            or target in (None,key) or target==native.ZERO and not allow_by_name):
         return None
     flags=registration_flags(common)
     if flags is None:
         return None
     return docs,common,target,flags
+
+
+def inactive_stream(record, suffix, files, native_records, platform):
+    """Prove that a retained stream has no override in this platform export."""
+    kind = record['kind']
+    if kind not in ('Catalog', 'Document', 'Template'):
+        return False
+    route = native_streams.routes(kind).get(suffix)
+    if not route or route['codec'] not in ('Module', 'Template'):
+        return False
+    node, oid = record['node'], record['id']
+    props = node.find(Q+'Properties')
+    if props is None or props.findtext(Q+'ObjectBelonging') != 'Adopted':
+        return False
+    if kind == 'Template':
+        if props.findtext(Q+'TemplateType') != 'DataCompositionSchema':
+            return False
+        path = native_streams.export_path(record, route)
+        if path in files or not native_records[oid+suffix]:
+            return False
+        return bool(verify_template_override(record, native_records[oid], False, platform))
+    role = PurePosixPath(route['path']).stem
+    if role not in ('ObjectModule', 'ManagerModule'):
+        return False
+    path = native_streams.export_path(record, route)
+    if (path in files or str(PurePosixPath(path).with_suffix('.bin')) in files
+            or props.find(Q+'ExtendedConfigurationObject') is not None
+            or any(row.findtext(XR+'Property') == role for row in node.findall(Q+'InternalInfo/'+XR+'PropertyState'))):
+        return False
+    state = native_state(native_records[oid], oid, record['name'], allow_by_name=True)
+    return bool(state and state[2] == native.ZERO and OWNER_STATES[kind][role] not in state[3])
 
 
 def verify_template_override(record,body,has_resource,platform):

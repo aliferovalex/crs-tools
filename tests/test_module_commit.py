@@ -77,19 +77,37 @@ class ModuleCommitTests(unittest.TestCase):
                             module_path='Ext/ObjectModule.bsl', module_text='Процедура НовыйТест()\r\nКонецПроцедуры\r\n',
                             compiler=dict(backend='ibcmd', executable=str(self.exe)))
 
-    def overlay(self, compiler, *args):
-        self.assertEqual(args[:2], ('cf', 'overlay'))
-        before = cf_records.read_fragment(args[2])
-        self.assertEqual(set(before), {self.name, 'versions'})
-        name, path = args[-1].split('=', 1)
-        self.assertEqual(name, self.name)
-        target = Path(path).read_bytes().decode('utf-8-sig')
-        cf_records.write_fragment(args[3], dict(before, **{name: native_module(target)}))
-        return dict(ok=True)
+    def pack(self, compiler, *args, info=None, target=None):
+        self.assertEqual(args[0], 'module-blob-pack')
+        self.assertIsNone(compiler.base)
+        source = args[args.index('--text')+1].read_bytes()
+        if '--base-blob' in args:
+            base = s.inflate(args[args.index('--base-blob')+1].read_bytes())
+            self.assertEqual(base, self.streams[self.name])
+        # Two independent fake compiler runs must not encode the wall clock in member headers.
+        with mock.patch.object(cf_container, 'epoch2int', return_value=638000000000000):
+            raw = native_module(target or source.decode('utf-8-sig'), **({} if info is None else dict(info=info)))
+        payload = s.compress(raw)
+        args[-1].write_bytes(payload)
+        return dict(output_bytes=len(payload), text_bytes=len(source), inner_bytes=len(raw),
+                    info_bytes=len(module.module_companions(raw)['info']),
+                    output_sha256=hashlib.sha256(payload).hexdigest())
 
-    def prepare(self, request=None, overlay=None):
-        with mock.patch.object(Driver, 'execute', autospec=True, side_effect=overlay or self.overlay):
+    def prepare(self, request=None, execute=None):
+        with mock.patch.object(Driver, 'execute', autospec=True, side_effect=execute or self.pack):
             return module.prepare(request or self.request)
+
+    def test_plain_bsl_and_container_pack_without_cf(self):
+        for plain in (False, True):
+            streams = dict(self.streams)
+            if plain:
+                streams[self.name] = self.source_text.encode('utf-8-sig')
+            request = dict(self.request, snapshot=snapshot(CHILD, self.saved, self.body, streams))
+            with mock.patch.object(cf_records, 'write_fragment', side_effect=AssertionError), \
+                    mock.patch.object(Driver, 'execute', autospec=True, side_effect=self.pack) as run:
+                self.assertTrue(module.prepare(request)['has_changes'])
+                run.assert_called_once()
+                self.assertEqual('--base-blob' in run.call_args.args, not plain)
 
     def test_default_companions_reject_non_default_module_info_and_other_files(self):
         self.assertTrue(module.default_module_companions({}))
@@ -246,8 +264,10 @@ class ModuleCommitTests(unittest.TestCase):
         self.assertEqual(stream, self.name)
         self.assertNotEqual(expected, s.compress(raw))
 
+        request['executable'] = str(self.exe)
         with mock.patch.object(addressed_modules,'bind_module_paths',return_value=bindings), \
-             mock.patch.object(addressed_modules,'compile_module_edits',return_value={CHILD:self.body,self.name:raw}), \
+             mock.patch.object(cf_records,'write_fragment',side_effect=AssertionError), \
+             mock.patch.object(Driver,'execute',autospec=True,side_effect=self.pack), \
              mock.patch.object(addressed_content,'finalize') as finalize:
             addressed_modules.prepare_module_group(request,context,working,addressed_modules.partial_baseline.scan(working),
                                                {path},working,{})
@@ -406,7 +426,7 @@ class ModuleCommitTests(unittest.TestCase):
                     expected_source_sha256=hashlib.sha256(self.source_text.encode('utf-8')).hexdigest(),
                     output_directory=output)
         config=dict(ibcmd=str(self.exe),url='tcp://127.0.0.1:1/test')
-        with mock.patch.object(Driver,'execute',autospec=True,side_effect=self.overlay), \
+        with mock.patch.object(Driver,'execute',autospec=True,side_effect=self.pack), \
                 mock.patch.object(s,'decode_storage',side_effect=AssertionError('Unexpected base64 snapshot')):
             prepared=agent_preparation.prepare_module(repository,params,config)
         repository.read_snapshot.assert_called_once_with(descriptor,OLD,with_streams=False,stream_names={self.name})
@@ -430,7 +450,7 @@ class ModuleCommitTests(unittest.TestCase):
         output = Path(self.tmp.name) / 'direct-packet.bin'
         data = dict(object=descriptor, module_path=self.request['module_path'],
                     module_text=self.request['module_text'], compiler=self.request['compiler'], packet_output=output)
-        with mock.patch.object(Driver, 'execute', autospec=True, side_effect=self.overlay):
+        with mock.patch.object(Driver, 'execute', autospec=True, side_effect=self.pack):
             result = direct_workspace.prepare_module(repository, data)
         self.assertTrue(result['has_changes'])
         self.assertNotIn('data', result)
@@ -452,7 +472,7 @@ class ModuleCommitTests(unittest.TestCase):
 
         rejected = output.with_name('rejected.bin')
         repository.check_version.side_effect = ValueError('Repository changed')
-        with mock.patch.object(Driver, 'execute', autospec=True, side_effect=self.overlay):
+        with mock.patch.object(Driver, 'execute', autospec=True, side_effect=self.pack):
             with self.assertRaisesRegex(ValueError,'Repository changed'):
                 direct_workspace.prepare_module(repository,dict(data,packet_output=rejected))
         self.assertFalse(rejected.exists())
@@ -572,7 +592,7 @@ class ModuleCommitTests(unittest.TestCase):
 
         output=Path(self.tmp.name)/'forbidden.bin'
         with self.assertRaisesRegex(ValueError,'changed native layout'):
-            self.prepare(dict(request,packet_output=output),overlay=altered_layout)
+            self.prepare(dict(request,packet_output=output),execute=altered_layout)
         self.assertFalse(output.exists())
 
     def test_historical_embedded_module_reads_the_form_stream(self):
@@ -629,20 +649,13 @@ class ModuleCommitTests(unittest.TestCase):
             with mock.patch.object(module, 'MAX_MODULE_BYTES', 16), self.assertRaises(ValueError):
                 self.prepare(dict(self.request, module_text=target))
 
-    def test_compiler_errors_readback_mismatches_and_extra_members_do_not_produce_packets(self):
-        def extra(compiler, *args):
-            image = cf_records.read_fragment(args[2])
-            image['unexpected'] = b'foreign'
-            cf_records.write_fragment(args[3], image)
-        def unchanged(compiler, *args):
-            cf_records.write_fragment(args[3], cf_records.read_fragment(args[2]))
-        def companion(compiler, *args):
-            image = cf_records.read_fragment(args[2])
-            image[self.name] = native_module(self.request['module_text'], info=b'changed companion')
-            cf_records.write_fragment(args[3], image)
-        for callback in (extra, unchanged, companion, mock.Mock(side_effect=ValueError('compiler refused'))):
+    def test_compiler_errors_readback_mismatches_and_changed_companions_do_not_produce_packets(self):
+        for callback in (lambda *args: self.pack(*args, target=self.source_text),
+                         lambda *args: self.pack(*args, info=b'changed companion'),
+                         mock.Mock(side_effect=ValueError('compiler refused'))):
             with mock.patch.object(module.packet_builder, 'assemble') as assemble:
-                with self.assertRaises(ValueError): self.prepare(overlay=callback)
+                with self.assertRaises(ValueError):
+                    self.prepare(execute=callback)
             assemble.assert_not_called()
 
     def test_fragment_never_passes_as_complete_cf_and_compiler_requires_no_supplied_base(self):

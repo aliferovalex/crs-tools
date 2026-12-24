@@ -262,6 +262,8 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
                 if not designer_available(settings):
                     raise error_type('configuration_error', 'CFE sync requires runtime.designer')
                 settings = dict(settings, git_directory=config['git_directory'])
+                from crs_tools.cache.shared_extension import settings as extension_settings
+                extension_settings(config, name, settings)
                 settings.setdefault('compiler_timeout_seconds', 420)
         with resource_limits.scope(settings['limits']):
             return dispatch(dict(action='workspace.sync', profile=name, params=args), settings)

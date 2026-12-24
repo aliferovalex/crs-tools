@@ -360,7 +360,10 @@ def configuration(path, profile, action, params, *, document=None):
     if action in ('workspace.sync', 'workspace.diagnostics', 'workspace.status', 'workspace.instructions', *STORAGE_ACTIONS, *TASK_ACTIONS):
         from crs_tools.workspace import environment as agent_environment
         try:
-            return agent_environment.settings(config, path, profile)
+            settings = agent_environment.settings(config, path, profile)
+            if isinstance(config.get('runtime'), dict) and config['runtime'].get('ibcmd_fallback'):
+                settings['ibcmd_fallback'] = agent_config.runtime_paths(config, path)['ibcmd_fallback']
+            return settings
         except ValueError as exc:
             fail(str(exc), 'configuration_error')
     with_alias = python_repository_action(action) or action in ('changes.plan','changes.status','changes.commit','changes.cleanup')
@@ -636,6 +639,8 @@ def _task_backend(request, config):
         settings = configuration(config['config_path'], profile, action, child['params'],
                                  document=config['document'])
         if workspace_extension is not None:
+            from crs_tools.cache.shared_extension import settings as extension_settings
+            extension_settings(config, profile, settings)
             settings['workspace_extension'] = workspace_extension
             if workspace_export is not None:
                 settings['workspace_export'] = workspace_export
@@ -811,6 +816,19 @@ def workspace_instructions(config, interface):
 
 
 def run_configured(request, config):
+    if not config.get('ibcmd_fallback'):
+        return _configured_operation(request, config)
+    from crs_tools.compiler import platform_export
+    if platform_export.fallback_tool() == config['ibcmd_fallback']:
+        return _configured_operation(request, config)
+    with platform_export.fallback_scope(config['ibcmd_fallback']) as events:
+        result = _configured_operation(request, config)
+    if events and isinstance(result, dict):
+        result = dict(result, platform_conversions=events)
+    return result
+
+
+def _configured_operation(request, config):
     if request['action'] == 'workspace.instructions':
         return workspace_instructions(config, request['params']['interface'])
     if request['action'] in ('workspace.init', 'workspace.sync'):

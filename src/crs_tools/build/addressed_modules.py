@@ -174,38 +174,31 @@ def prepare_module_group(request, context, directory, snapshot, paths, work, rem
 
 
 def compile_module_edits(request, selected, records, bindings, originals, targets, changed, work):
-    from crs_tools.changes.module_commit import pack_default_module, recover_modules
+    from crs_tools.changes.module_commit import pack_standalone_module
 
-    platform = request['platform']
-    fragment=addressed_content.fragment_records(selected,records)
-    base,output,indexed=work/'form-source.cf',work/'form-target.cf',work/'form-module'
-    cf_records.write_fragment(base,fragment)
-    packed_paths = {}
-    for path in changed:
-        _, key, embedded = bindings[path]
-        if not embedded and (key not in records or records[key].startswith(b'\xef\xbb\xbf')):
-            packed_paths[path] = key
-    indexed_paths = [path for path in changed if path not in packed_paths]
-    if indexed_paths:
-        partial_form_files.module_index(indexed,base,{path:originals[path] for path in indexed_paths},
-            {path:bindings[path][1] for path in indexed_paths},platform)
-        for path in indexed_paths:
+    fragment = addressed_content.fragment_records(selected, records)
+    embedded = {path: bindings[path][1] for path in changed if bindings[path][2]}
+    options = dict(backend='ibcmd', executable=request['executable'])
+    if embedded:
+        base, output, indexed = work/'form-source.cf', work/'form-target.cf', work/'form-module'
+        cf_records.write_fragment(base, fragment)
+        options['base_cf'] = str(base)
+        partial_form_files.module_index(indexed, base, {path: originals[path] for path in embedded},
+                                        embedded, request['platform'])
+        for path in embedded:
             (indexed/path).write_bytes(targets[path])
-    config=dict(compiler=dict(backend='ibcmd',executable=request['executable'],base_cf=str(base)),
-                compiler_timeout_seconds=request.get('compiler_timeout_seconds'))
-    with ibcmd_backend.Compiler(config) as compiler:
+    config = dict(compiler=options, compiler_timeout_seconds=request.get('compiler_timeout_seconds'))
+    with ibcmd_backend.Compiler(config, base_free=not embedded) as compiler:
         after = dict(fragment)
-        if indexed_paths:
-            compiler.execute('cf','load',indexed,output,'--base',base,'--platform',platform)
-            after=cf_records.read_fragment(output)
-        untouched = records.keys() - {bindings[path][1] for path in indexed_paths}
-        if set(after)!=set(fragment) or any(after[key]!=records[key] for key in untouched):
-            raise ValueError('Module compiler changed native fragment content')
-        ordinary_paths = {bindings[path][1]: (path, path) for path in indexed_paths if not bindings[path][2]}
-        recovered = recover_modules(compiler, compiler.work, records, after.get,
-            ordinary_paths, originals, targets)
-        after.update((key, native.inflate(blob.read_bytes())) for key, blob in recovered.items())
-        for path, key in packed_paths.items():
-            blob = pack_default_module(compiler, compiler.work/key, targets[path].decode('utf-8-sig'))
-            after[key] = native.inflate(blob.read_bytes())
+        if embedded:
+            compiler.execute('cf', 'load', indexed, output, '--base', base, '--platform', request['platform'])
+            after = cf_records.read_fragment(output)
+            untouched = records.keys() - set(embedded.values())
+            if set(after) != set(fragment) or any(after[key] != records[key] for key in untouched):
+                raise ValueError('Module compiler changed native fragment content')
+        for path in changed:
+            if path not in embedded:
+                key = bindings[path][1]
+                after[key] = pack_standalone_module(compiler, compiler.work/key, records.get(key),
+                                                    targets[path].decode('utf-8-sig'))
     return after

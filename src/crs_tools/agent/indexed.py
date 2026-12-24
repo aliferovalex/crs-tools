@@ -7,7 +7,8 @@ from crs_tools.formats import cf_records
 from crs_tools.exports import configuration_export as export
 from crs_tools.storage import frozen_inputs
 from crs_tools.workspace import git_baseline
-from crs_tools.build import indexed_cf
+from crs_tools.build import indexed_cf, direct_xml, partial_preparation
+from crs_tools.agent import reports
 from crs_tools.exports import partial_baseline as partial
 from crs_tools.changes import partial_cf
 from crs_tools.storage import partial_snapshot
@@ -138,6 +139,82 @@ def _project(directory, basis, state, data, image, packed, edited, ids, working,
     return local.directory, target
 
 
+def _verify_context(data, keys, records, ids):
+    def read(key):
+        return None, records[key]
+    if not partial_cf.context(data, keys, read, read) <= ids:
+        raise ValueError('Compiled edit needs additional native context')
+
+
+def _direct(directory, basis, state, data, image, current, owners, working, scan, params, config, check):
+    if len(owners) != 1 or not state['platform'].startswith('8.3.27.'):
+        return None
+    oid, = owners
+    root = data['root_id']
+    owner = data['objects'][oid]
+    definition = owner['definition']
+    kind = definition['kind']
+    if kind not in ('Constant', 'CommonForm') or owner['parent_id'] != root:
+        return None
+    changed = [p for p in scan if scan[p]['sha256'] != data['files'][p]['sha256']]
+    if len(changed) != 1:
+        return None
+    name, = changed
+    if name == definition['path']:
+        key = oid
+    elif kind == 'CommonForm' and name == definition['path'][:-4]+'/Ext/Form.xml':
+        key, kind = oid+'.0', 'Form'
+    else:
+        return None
+    if key not in owner['entries'] or name not in data['entries'][key]['outputs']:
+        raise ValueError('Direct XML edit has no verified owner record')
+    source = git_baseline.source(Path(basis['manifest_file']).parent, basis)
+    edited = frozen_inputs.frozen_bytes(working, name, scan[name])
+    original = frozen_inputs.frozen_bytes(source, name, data['files'][name])
+    if not direct_xml.supports(kind, original, edited):
+        return None
+    files = _files(data, image)
+    files.pop('ConfigDumpInfo.xml', None)
+    if 'Configuration.xml' not in files:
+        return None
+    folder = directory/'direct'
+    _write_file(folder/'xml', name, original)
+    _project_files(source, folder/'xml', {p:row for p,row in files.items() if p != name})
+    names = {p for k in owner['entries'] for p in data['entries'][k]['outputs']}
+    submitted = {p:frozen_inputs.frozen_bytes(folder/'xml', p, files[p]) for p in names if p != name}
+    submitted[name] = edited
+    for p,raw in submitted.items():
+        _write_file(folder/'submitted', p, raw)
+    scoped = dict(data, files=files, objects={k:data['objects'][k] for k in current['snapshots']},
+                  entries={k:data['entries'][k] for k in image})
+    root_xml = frozen_inputs.frozen_bytes(folder/'xml', 'Configuration.xml', files['Configuration.xml'])
+    bound = direct_xml.bind(current, state, scoped, image, folder, config, oid, key,
+                            {**submitted, 'Configuration.xml':root_xml})
+    if bound is None:
+        return None
+    _verify_context(data, set(owner['entries']), bound.after, set(current['snapshots']))
+    output = Path(params['output_directory']).resolve()
+    if not output.is_dir() or any(output.iterdir()):
+        raise ValueError('Direct preparation output must be a new empty directory')
+    diff = reports.complete_diff(output, {name:original}, {name:edited})
+    bound.review['diff_sha256'] = diff['diff_sha256']
+    bound.receipt['baseline_id'] = basis['baseline_id']
+    def verify():
+        if reports.diff_info(output/'plan.diff')['diff_sha256'] != diff['diff_sha256']:
+            raise ValueError('Direct XML diff changed')
+    with TemporaryDirectory(prefix='crs-packet-',dir=output) as stage:
+        dto = partial_preparation.assemble(dict(current, packet_output=Path(stage)/'packet.bin'),
+                                           bound, output/'plan.diff', verify)
+        check()
+        packet = reports.publish_packet(output, dto, current['repository_id'], dto['source_descriptions'], config)
+    result = dict(diff, baseline_kind='partial', baseline_directory=basis['baseline_directory'],
+                  baseline_id=basis['baseline_id'], has_changes=True, captured=False, committed=False,
+                  packet_file=packet, baseline_updated=False, baseline_refresh_required=True,
+                  baseline_update_planned=False, plan=dto['review'])
+    reports.publish_review(output, result)
+    return result
+
+
 def prepare(repository, params, config):
     source = cache.Cache(config['cache_directory'])
     with source.locked(), TemporaryDirectory(prefix='crs-indexed-') as scratch:
@@ -164,6 +241,21 @@ def prepare(repository, params, config):
             shared=config.get('shared_native_directory'), anchor=params['object_id'],
             expected_version=params['expected_version'])
         ids = set(current['snapshots'])
+        def check():
+            if (partial.scan(working) != scan
+                    or agent_partial.baseline(config) != basis or source.index_checksum(state['generation']) != checksum):
+                raise ValueError('Indexed source or working files changed during preparation')
+            # Reopen the original coverage independently of any compiler projection.
+            with partial.preparation_coverage():
+                partial.lookup(folder,basis)
+            repository.check_version(state['repository_version'])
+            return basis
+
+
+        result = _direct(Path(scratch), basis, state, data, image, current, owners, working, scan,
+                         params, config, check)
+        if result is not None:
+            return result
         directory, target = _project(Path(scratch),basis,state,data,image,packed,owners,ids,working,scan)
         local = dict(config, cache_directory=str(directory))
         projected = dict(directory=str(target), output_directory=params['output_directory'])
@@ -185,17 +277,6 @@ def prepare(repository, params, config):
                     raise ValueError('Unsupported indexed compilation scope')
                 keys = {key for oid in owners for key in data['objects'][oid]['entries']}
                 records = cf_records.read_records(Path(params['output_directory'])/'compiled/compiled.cf',keys)
-                def read(key):
-                    return None,records[key]
-                if not partial_cf.context(data,keys,read,read) <= ids:
-                    raise ValueError('Compiled edit needs additional native context')
-            if (partial.scan(working) != scan
-                    or agent_partial.baseline(config) != basis or source.index_checksum(state['generation']) != checksum):
-                raise ValueError('Indexed source or working files changed during preparation')
-            # The compiler's verified coverage belongs to the temporary generation.
-            with partial.preparation_coverage():
-                partial.lookup(folder,basis)
-            repository.check_version(state['repository_version'])
-            return basis
-
+                _verify_context(data, keys, records, ids)
+            return check()
         return agent_partial.prepare(projected,local,agent_partial.baseline(local),reader,verify_source=verify)

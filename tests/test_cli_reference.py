@@ -214,7 +214,7 @@ class ReferenceTests(unittest.TestCase):
         self.check_bootstrap(start, path, components, selection)
 
     def test_onboarding_registry(self):
-        document, selection, https, status, storage = json_examples("../ONBOARDING.md")
+        document, selection, https, fallback, status, storage = json_examples("../ONBOARDING.md")
         config = ROOT / "crs.config.json"
         profiles = document["repositories"]
         environments = document["environments"]
@@ -222,6 +222,10 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(set(environments), {"dev", "test", "release"})
         self.assertEqual(len(profiles), 9)
         self.assertEqual(document["runtime"].keys(), {"ibcmd", "designer"})
+        runtime = dict(document["runtime"], **fallback["runtime"])
+        setup.profiles(config, json.dumps(dict(document, runtime=runtime)).encode(), None, "main-dev")
+        self.assertEqual(set(runtime), {"ibcmd", "designer", "ibcmd_fallback"})
+        self.assertEqual(Path(runtime["ibcmd_fallback"]).name, "ibcmd.exe")
 
         # Compare the source table independently of both JSON documents.
         body = (ROOT / "ONBOARDING.md").read_text(encoding="utf-8")
@@ -283,7 +287,7 @@ class ReferenceTests(unittest.TestCase):
         root = "C:/work/Project/"
         path = root + "crs.config.json"
         components = root + "components.json"
-        document, selection, _, local, disk = json_examples("../ONBOARDING.md")
+        document, selection, _, _, local, disk = json_examples("../ONBOARDING.md")
         self.check_doctor(initial, path, "workspace", [], True, None)
         self.check_session(session, path)
         self.check_doctor(native, path, "native", ["main-test"], False, None)

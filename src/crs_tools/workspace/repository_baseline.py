@@ -331,11 +331,12 @@ def initialize_workspace(repository, params, config):
         result = reuse_current(cache, directory, allow_partial=allow_partial, shared=shared, **binding)
     if result is not None:
         repository.check_version(binding['repository_version'])
-    elif allow_partial and prior and not (git_only and directory is not None):
+    elif prior and not (git_only and directory is not None):
         from crs_tools.workspace import partial_delta
-        if (prior.get('kind') == 'partial'
-                and (git_only or (prior.get('working_directory') and
-                     editable_directory(prior) == Path(directory).resolve()))):
+        complete_git = git_only and 'git_xml' in prior and prior.get('kind') == 'complete'
+        if complete_git or (allow_partial and prior.get('kind') == 'partial'
+                            and (git_only or (prior.get('working_directory') and
+                                 editable_directory(prior) == Path(directory).resolve()))):
             result = partial_delta.refresh(repository, cache, prior, binding, config)
             result['reused'] = False
     if result is not None and git_only and result.get('working_directory'):
@@ -422,7 +423,9 @@ def initialize(request, *, require_dump_info=False):
             require_dump_info = True
         else:
             with ibcmd_backend.Compiler(options) as compiler:
-                compiler.export_configuration(cf,xml,state['platform'])
+                from crs_tools.exports import platform_fallback
+                if platform_fallback.configuration(compiler, cf, xml, state) is None and platform_export.fallback_tool():
+                    require_dump_info = True
         verified,verified_cf=cache.load_state()
         if verified!=state or verified_cf!=cf:raise ValueError('Cache changed during baseline export')
         _,files,records,root=export.inventory(xml,file_backed=True)

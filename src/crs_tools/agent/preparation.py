@@ -390,21 +390,19 @@ def prepare_extension(repository, params, config):
         raise ValueError('Extension changed after workspace.diff')
     if component is None and 'base_cfe' not in params:
         raise ValueError('Standalone extension preparation requires base_cfe')
-    archive=repository.version_storage(version)
     output=Path(params['output_directory'])
     working=configuration_export.complete_directory(params['directory'])
-    request=dict(platform=platform,executable=config['ibcmd'],base_version_storage=archive,
+    request=dict(platform=platform,executable=config['ibcmd'],
                  compiler_timeout_seconds=config.get('compiler_timeout_seconds'))
     request.update({name:params[name] for name in ('resource_cf','main_cf') if name in params})
     with TemporaryDirectory(prefix='crs-extension-',dir=output) as stage:
         work=Path(stage)
-        if 'base_cfe' in params:
-            source=Path(params['base_cfe'])
-        else:
-            from crs_tools.build import extension_refresh
-            source=work/'source.cfe'
-            extension_refresh.from_archive(repository,source,current,archive,
-                                           expected_root=component['root_id'],compiler_scope=True)
+        from crs_tools.build import extension_refresh
+        base = Path(params['base_cfe']) if 'base_cfe' in params else None
+        source = base or work/'source.cfe'
+        request['base_version_storage'], _ = extension_refresh.current_archive(
+            repository, current, config, work, output=source, base=base, compiler_scope=True,
+            expected_root=component['root_id'] if component is not None else None)
         candidate,original_xml=work/'candidate.cfe',work/'original'
         rename_projection=work/'projected-names.cfe'
         plan,image,binding=extension_preparation.compile_verified(

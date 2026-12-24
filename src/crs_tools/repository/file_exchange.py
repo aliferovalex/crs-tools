@@ -399,6 +399,7 @@ def storage_decoder(output, *, context=False, snapshot=False, expected_version=N
     } if expected_version is not None else {}
     version_values={}
     delta_fields={}
+    delta_number=''
     removed=set()
     removal_row={}
 
@@ -445,6 +446,8 @@ def storage_decoder(output, *, context=False, snapshot=False, expected_version=N
                 if len(stack)==2 and local in envelope: results+=1
                 if context_target is not None:
                     suffix=tuple(stack[1:])
+                    if suffix[:2]==('info','verNum') and (len(suffix)>2 or attrs.keys()-{'value'}):
+                        raise ValueError('Invalid updateInfo version number')
                     if suffix in (('info','versionID'),('info','verNum'),('removed',)):
                         if local in delta_fields:raise ValueError('Duplicate updateInfo delta field')
                         delta_fields[local]=attrs.get('value')
@@ -473,7 +476,11 @@ def storage_decoder(output, *, context=False, snapshot=False, expected_version=N
                 elif field in stack[:-1] and (not snapshot or stack[1:2]==['snapshots']):
                     raise ValueError('Nested element in base64 data')
             def characters(value):
-                nonlocal pending,padded,count
+                nonlocal pending,padded,count,delta_number
+                if context_target is not None and stack==['call_return','info','verNum']:
+                    if len(delta_number)+len(value)>64:
+                        raise ValueError('Oversized updateInfo version number')
+                    delta_number+=value
                 if context_target is not None and stack[1:2]==['removed'] and value.strip():
                     raise ValueError('Invalid updateInfo removal text')
                 if stack[-1:] == [field] and (len(stack)==2 if context else len(stack)==3 and stack[1] in envelope):
@@ -520,7 +527,8 @@ def storage_decoder(output, *, context=False, snapshot=False, expected_version=N
             if context_target is not None:
                 number,identifier=context_target
                 if (set(delta_fields)!={'versionID','verNum','removed'}
-                        or delta_fields['verNum']!=str(number) or delta_fields['versionID']!=identifier):
+                        or numeric_value(delta_fields['verNum'],delta_number)!=str(number)
+                        or delta_fields['versionID']!=identifier):
                     raise ValueError('updateInfo delta does not match the pinned target')
             if version_fields:
                 number,identifier=expected_version

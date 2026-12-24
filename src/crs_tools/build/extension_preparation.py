@@ -25,7 +25,6 @@ from crs_tools.changes import extension_form_properties
 from crs_tools.changes import extension_identity_projection
 from crs_tools.changes import extension_image
 from crs_tools.changes import extension_lifecycle
-from crs_tools.formats import module_stream
 from crs_tools.changes import extension_property_states
 from crs_tools.changes import extension_properties
 from crs_tools.changes import extension_repository_base
@@ -459,6 +458,8 @@ def export_bindings(report,actual,selected,*,source=None,image=None):
         key=row['logical_key']
         if key not in selected:
             continue
+        if row.get('disposition') == 'inactive':
+            raise ValueError('Changed CFE stream has no active XML override: '+key)
         paths=[name.replace('\\','/') for name in row['outputs']]
         if key in outputs or any(path not in actual for path in paths):
             raise ValueError('Invalid CFE export bindings for record: '+key)
@@ -1505,17 +1506,12 @@ def pack_adopted_modules(request,source,files,routes,original,work):
             raw=files[path]
             target=raw.decode('utf-8-sig')
             prior=original[key] if key in original else None
-            if prior is None:
-                packed=module_commit.pack_default_module(compiler,work/key,target)
-            else:
+            if prior is not None:
                 old=module_commit.source_text(prior)
                 if xml_compare.file_equal(path,old.encode('utf-8'),raw):
                     updates[key]=prior
                     continue
-                packed,companions=module_commit.pack_module_blob(compiler,work/key,target,original=prior)
-                if companions!=module_stream.module_companions(prior):
-                    raise ValueError('Compiled module changed non-text companions: '+path)
-            updates[key]=native_metadata.inflate(packed.read_bytes())
+            updates[key]=module_commit.pack_standalone_module(compiler,work/key,prior,target)
     return updates
 
 
@@ -1683,6 +1679,8 @@ def _compile_bound(request, inputs, requested, candidate, *, original_xml=None, 
     original_files=None
     command_paths=configuration_export.CommandModulePaths()
     with ibcmd_backend.Compiler(compiler_request) as compiler:
+        if binding is not None:
+            compiler.extension_reference = (binding, source)
         property_edits,property_paths=(extension_form_properties.plan(source,before,expected)
                                        if donor is None and platform_profiles.legacy(platform) else ({},set()))
         if original_xml is not None or donor is not None or project_xdto or retained_projection_context(expected,before,platform):

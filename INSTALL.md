@@ -183,6 +183,8 @@ python tools/crs.py setup --config C:/work/sample/crs.config.json --client codex
 
 ## 4. Настройте ibcmd-rs для XML
 
+При наличии совместимого штатного ibcmd можно включить [автоматический резерв для отдельных преобразований](ONBOARDING.md#автоматический-резерв-при-преобразовании). Для этого добавьте `runtime.ibcmd_fallback`, сохранив основной `runtime.ibcmd`.
+
 Для XML установите [ibcmd-rs 0.0.14-alpha](https://github.com/Untru/ibcmd-rs/releases/tag/v0.0.14-alpha)
 или стабильный выпуск от 0.9.0. Проверьте `ibcmd-rs --version` по пути к выбранной сборке.
 Добавьте в корень `crs.config.json` раздел `runtime` из фрагмента ниже.

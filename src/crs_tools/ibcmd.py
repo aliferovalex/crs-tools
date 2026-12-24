@@ -85,6 +85,7 @@ class Driver:
         self.temp = None
         self.indexed_roots = {}
         self.indexed_subsystems = {}
+        self.extension_reference = None
         self.timeout_seconds=request.get('compiler_timeout_seconds')
 
     def with_base(self, base):
@@ -274,7 +275,13 @@ class Driver:
         except subprocess.TimeoutExpired:
             raise ValueError('ibcmd compilation timed out') from None
         try:
-            payload = (result.stdout or (result.stderr if result.returncode else b'')).decode('utf-8-sig')
+            audit = args[:1] == ['audit-empty-stage'] and '--output' in args
+            if audit and not result.returncode:
+                # This command writes a human summary to stdout and JSON to --output.
+                from crs_tools.compiler.export_xml import read
+                payload = read(args[args.index('--output') + 1])
+            else:
+                payload = (result.stdout or (result.stderr if result.returncode else b'')).decode('utf-8-sig')
             # cf load also runs model export when verifying the compiled tree.
             if result.returncode and not result.stdout and args[:2] in (['cf', 'export'], ['cf', 'load']):
                 payload = re.sub(r'\A(?:model export: [^\r\n]*\r?\n)+', '', payload, count=1)
@@ -285,6 +292,7 @@ class Driver:
             raise ValueError('ibcmd returned an invalid JSON report')
         # Local row dumps and module packs return structured evidence without an ok flag.
         implicit_ok = (args[:1] == ['module-blob-pack'] or
+                       (audit and report.get('failures') == 0) or
                        (args[:2] == ['mssql-dump-config', '--rows-dir'] and
                         isinstance(report.get('tables'), list)))
         if result.returncode or report.get('ok', implicit_ok) is not True:

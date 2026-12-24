@@ -8,7 +8,7 @@ import uuid
 from crs_tools.workspace.timing import stage as timed
 
 from crs_tools.formats import cf_records
-from crs_tools.workspace import git_baseline
+from crs_tools.workspace import complete_delta, git_baseline
 from crs_tools.storage.frozen_inputs import frozen_bytes
 from crs_tools.build import ibcmd_backend
 from crs_tools.changes import module_commit
@@ -202,6 +202,18 @@ def freeze(source, target, old_files, changes, files, *, shared=None):
         raise ValueError('Frozen XML inventory changed')
 
 
+def _check_base(cache, basis, manifest):
+    if (baseline_reader.header(cache.directory) != basis
+            or cache.load_index(keyed=True)['generation'] != manifest['cache_generation']):
+        raise ValueError('Cache changed while building XML delta')
+
+
+def _publish_git(cache, basis, folder, manifest, verify):
+    _check_base(cache, basis, manifest)
+    verify()
+    return baseline_publication.publish(cache, folder, manifest)
+
+
 def publish(cache, basis, folder, data, old_files, updates, verify, *, retention=None, staged=None, ref=None):
     checksum = native.digest(ref) if ref else limits.file_digest(folder / 'coverage.json')
     marker = dict(schema=1, baseline_id=folder.name, coverage_sha256=checksum)
@@ -220,13 +232,10 @@ def publish(cache, basis, folder, data, old_files, updates, verify, *, retention
         manifest['coverage_ref'] = ref.decode()
         manifest.pop('coverage_file')
     partial.verify(folder, manifest)
-    prior = folder.parent / basis['baseline_id']
-    if (baseline_reader.header(cache.directory) != basis
-            or cache.load_index()['generation'] != manifest['cache_generation']):
-        raise ValueError('Cache changed while building XML delta')
     if basis.get('workspace_layout') == 'git':
-        verify()
-        return baseline_publication.publish(cache, folder, manifest)
+        return _publish_git(cache, basis, folder, manifest, verify)
+    _check_base(cache, basis, manifest)
+    prior = folder.parent / basis['baseline_id']
     working = baseline_reader.editable_directory(basis)
     partial.verify_working_directory(prior, working)
     path = working / partial.MARKER
@@ -274,13 +283,28 @@ def advance(repository, cache, basis, binding, config, check):
     prior = cache.directory / 'baselines' / basis['baseline_id']
     if (basis.get('workspace_layout') not in ('sparse', 'git')
             or any(binding[k] != basis[k] for k in ('repository_id', 'platform'))):
-        raise ValueError('Partial workspace belongs to another repository or layout')
+        raise ValueError('XML workspace belongs to another repository or layout')
     if working is not None:
         partial.verify_working_directory(prior, working)
     store = None
     if 'git_xml' in basis and config.get('shared_native_directory'):
         store = shared_native.SharedCache(cache.directory, config['shared_native_directory'])
-    if cache.load_index(keyed=True)['repository_version'] != binding['repository_version']:
+    complete = basis.get('kind') == 'complete'
+    current = cache.load_index(keyed=True)
+    if complete:
+        if 'git_xml' not in basis or working is not None:
+            raise UnsupportedDelta('Complete delta requires a pinned Git baseline')
+        if basis.get('version_evidence'):
+            raise UnsupportedDelta('Complete Git delta requires a versioned hierarchical dump')
+        try:
+            complete_delta.designer(config)
+        except ValueError as exc:
+            raise UnsupportedDelta(str(exc)) from exc
+        if current['repository_version'] != binding['repository_version'] or not (
+                cache.directory/'generations'/current['generation']/'base.cf').is_file():
+            with timed('native.refresh'):
+                shared_native.refresh_workspace(repository, cache.directory, binding, config, temporary_cf=bool(store))
+    elif current['repository_version'] != binding['repository_version']:
         with timed('native.refresh'):
             if store:
                 info = shared_native.refresh(repository, cache.directory, config['shared_native_directory'], binding=binding)
@@ -292,7 +316,7 @@ def advance(repository, cache, basis, binding, config, check):
             raise ValueError('Active XML baseline changed')
         state = cache.load_index(keyed=True)
         cf = cache.directory/'generations'/state['generation']/'base.cf'
-        if not store or cf.exists():
+        if complete or not store or cf.exists():
             state, cf = cache.load_state()
         else:
             state = cache.load_index()
@@ -302,14 +326,23 @@ def advance(repository, cache, basis, binding, config, check):
         if (not store or old_cf.exists()) and native.cf_digest(old_cf) != basis['cf_sha256']:
             raise ValueError('Frozen baseline CF was modified')
         with timed('coverage.read'):
-            data = partial.verify(prior, basis)
+            data = (dict(files=baseline_reader.complete_inventory(prior, basis)) if complete
+                    else partial.verify(prior, basis))
         old_files = data['files'].copy()
         proofs = {}
         try:
             source = git_baseline.source(prior, basis)
+            if not complete and data.get('type_scope') != partial.type_scope(data):
+                data.pop('type_owners', None)
+                data.pop('type_scope', None)
             with timed('native.compare'):
-                changes = replacements(data, source, old_cf, state, cf,
-                                       dict(config, role_projections=proofs), store=store)
+                if complete:
+                    changes = complete_delta.replacements(source, old_files, basis, old_cf, state, cf, config)
+                    if cache.load_state() != (state, cf):
+                        raise ValueError('Native cache changed during selective XML export')
+                else:
+                    changes = replacements(data, source, old_cf, state, cf,
+                                           dict(config, role_projections=proofs), store=store)
         except UnsupportedDelta:
             raise
         except partial_delta_export.ProjectionError as exc:
@@ -317,7 +350,8 @@ def advance(repository, cache, basis, binding, config, check):
         except ValueError as exc:
             if 'Insufficient disk space' in str(exc):
                 raise
-            raise UnsupportedDelta('Cannot verify native records or scoped XML export') from exc
+            detail = ': '+str(exc) if complete else ''
+            raise UnsupportedDelta('Cannot verify native records or scoped XML export'+detail) from exc
         files = data['files']
         data['cache_index_sha256'] = cache.index_checksum(state['generation'])
         for name in list(changes):
@@ -326,15 +360,18 @@ def advance(repository, cache, basis, binding, config, check):
             if name in old_files and digest == old_files[name]['sha256']:
                 del changes[name]
             else:
-                files[name] = dict(files[name], bytes=len(raw), sha256=digest)
+                files[name] = dict(files.get(name, {}), bytes=len(raw), sha256=digest)
         data.update(files=files, repository_version=state['repository_version'],
                     cache_generation=state['generation'], cf_sha256=state['cf_sha256'])
+        if 'type_owners' in data:
+            partial_delta_export.update_types(data, changes)
         data.pop('refresh', None)
-        versions = native.record_versions(state['objects'])
-        for key, entry in data['entries'].items():
-            entry['version'] = versions.get(key)
-        for oid, obj in data['objects'].items():
-            obj['local_version'] = versions[oid]
+        if not complete:
+            versions = native.record_versions(state['objects'])
+            for key, entry in data['entries'].items():
+                entry['version'] = versions.get(key)
+            for oid, obj in data['objects'].items():
+                obj['local_version'] = versions[oid]
         updates = [] if working is None else partial_refresh.plan(working, dict(files=old_files), data, {}, include_dump=True)
         folder = prior.parent / uuid.uuid4().hex
         if not isinstance(source, git_baseline.Source):
@@ -366,15 +403,23 @@ def advance(repository, cache, basis, binding, config, check):
             else:
                 freeze(prior / 'xml', folder / 'xml', old_files, changes, files, shared=previous)
             elapsed = time.monotonic()-started
-            with timed('coverage.write'):
-                ref = workspace_index.write_coverage(folder, data, inline=bool(staged))
             def verify():
                 repository.check_version(binding['repository_version'])
                 check()
             retention = dict(age=0 if compact else age,
                              origins=sorted(set(data.get('shared_directories', {}).values()))) if interval else None
             with timed('baseline.publish'):
-                result = publish(cache, basis, folder, data, old_files, updates, verify, retention=retention, staged=staged, ref=ref)
+                if complete:
+                    from crs_tools.exports import configuration_export as export
+                    index = export.ExportFiles(None, {k:(v['bytes'],v['sha256']) for k,v in files.items()})
+                    manifest = dict(basis, baseline_id=folder.name, git_xml=staged, file_count=len(files),
+                                    xml_fingerprint=export.fingerprint(index), cache_generation=state['generation'],
+                                    cf_sha256=state['cf_sha256'], repository_version=state['repository_version'])
+                    result = _publish_git(cache, basis, folder, manifest, verify)
+                else:
+                    with timed('coverage.write'):
+                        ref = workspace_index.write_coverage(folder, data, inline=bool(staged))
+                    result = publish(cache, basis, folder, data, old_files, updates, verify, retention=retention, staged=staged, ref=ref)
         except Exception:
             if staged:
                 git_baseline.discard(folder.name, staged)

@@ -230,11 +230,15 @@ def verify_fragment_inventory(before, after, name):
         raise ValueError('Compiler changed fragment versions member set')
 
 
-def verify_fragment(before, after, name, target):
-    verify_fragment_inventory(before, after, name)
-    if export_coverage._module(after[name]) != target:
-        raise ValueError('Compiled module readback differs from requested BSL')
-    verify_companions(before[name],after[name])
+def pack_standalone_module(compiler, work, original, target):
+    # Plain BSL is not a base blob. A container must retain all its companions.
+    if original is None or original.startswith(b'\xef\xbb\xbf'):
+        packed = pack_default_module(compiler, work, target)
+    else:
+        packed, actual = pack_module_blob(compiler, work, target, original=original)
+        if actual != module_companions(original):
+            raise ModuleCompanionMismatch('Compiled module blob changed non-text module companions')
+    return s.inflate(packed.read_bytes())
 
 
 def compile_embedded_module(compiler, base, output, image, name, original, target, platform):
@@ -307,27 +311,17 @@ def prepare(request, *, snapshot_index=None):
     from pathlib import Path
     with tempfile.TemporaryDirectory(prefix='crs-module-') as temporary:
         work = Path(temporary)
-        base, output, source = work/'fragment.cf', work/'changed.cf', work/'module.bsl'
-        image = fragment(name, selected, None if revision6 else versions[name])
-        cf_records.write_fragment(base, image)
-        with Driver(dict(compiler=dict(options, base_cf=str(base)),
-                                         compiler_timeout_seconds=request.get('compiler_timeout_seconds'))) as compiler:
-            if embedded:
-                # The index needs the full platform version to choose its XML dialect.
-                after = compile_embedded_module(compiler, base, output, image, name, before_text, target, request['platform'])
-            else:
-                source.write_bytes(target.encode('utf-8-sig'))
-                compiler.execute('cf', 'overlay', base, output, '--platform', compiler_platform, '--module', name+'='+str(source))
-                after = cf_records.read_fragment(output)
-                try:
-                    verify_fragment(image, after, name, target)
-                except ModuleCompanionMismatch:
-                    packed = pack_with_source_info(compiler, work/'source-info', selected, target)
-                    recovered = work/'with-source-info.cf'
-                    compiler.execute('cf', 'overlay', base, recovered, '--platform', compiler_platform,
-                                     '--compiled-asset', name+'='+str(packed))
-                    after = cf_records.read_fragment(recovered)
-                    verify_fragment(image, after, name, target)
+        timeout = request.get('compiler_timeout_seconds')
+        if embedded:
+            base = work/'fragment.cf'
+            image = fragment(name, selected, None if revision6 else versions[name])
+            cf_records.write_fragment(base, image)
+            with Driver(dict(compiler=dict(options, base_cf=str(base)), compiler_timeout_seconds=timeout)) as compiler:
+                after = compile_embedded_module(compiler, base, work/'changed.cf', image, name,
+                                                before_text, target, request['platform'])
+        else:
+            with Driver(dict(compiler=options, compiler_timeout_seconds=timeout), base_free=True) as compiler:
+                after = {name: pack_standalone_module(compiler, work/'direct', selected, target)}
     docs = copy.deepcopy(saved)
     content = native_content.compiled_stream_updates(
         docs,saved,body,oid,{name:after[name]},packed_versions=revision6,platform=request['platform'])

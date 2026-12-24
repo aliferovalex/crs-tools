@@ -41,7 +41,22 @@ def recoverable_extension_export(compiler,candidate,platform,output):
 
 
 def reverse_export(compiler,candidate,platform,output):
-    report=recoverable_extension_export(compiler,candidate,platform,output)
+    from crs_tools.compiler import platform_export
+    from crs_tools.exports import platform_fallback
+    from crs_tools.storage.frozen_inputs import file_stamp
+    fresh = platform_export.fallback_tool() and not output.exists() and not output.is_symlink()
+    prior = file_stamp(candidate) if fresh else None
+    try:
+        report=recoverable_extension_export(compiler,candidate,platform,output)
+    except CompilationRejected as error:
+        if not fresh or error.codes not in ({'entry_export_failed'}, {'opaque_export_refused'}):
+            raise
+        if file_stamp(candidate) != prior:
+            raise ValueError('CFE changed during primary export') from error
+        report = platform_fallback.extension(compiler, candidate, output, platform, error)
+        # The platform already emitted its own property states. Only ibcmd-rs
+        # projections need the XML repairs below.
+        return extension_files(output),report
     report=external_form_export.recover_cfe(candidate,output,platform,report)
     files = extension_files(output)
     restored=extension_property_states.restore_assignment_states(candidate,files,report)

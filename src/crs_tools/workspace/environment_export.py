@@ -2,7 +2,6 @@
 import base64
 import json
 from hashlib import sha256
-import re
 from crs_tools.compiler import platform_export
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,41 +9,11 @@ from xml.etree import ElementTree as ET
 
 from crs_tools.workspace import environment_snapshot as snapshot
 from crs_tools.workspace import git_baseline
-from crs_tools.changes import extension_image
+from crs_tools.exports.platform_extension import extension_identity as _extension_identity, verify_extension
 from crs_tools.build import extension_refresh
-from crs_tools.changes import extension_properties
-from crs_tools.metadata import native_configuration_reader
-from crs_tools.formats import native_metadata
+from crs_tools.exports.platform_extension import verify_properties
 from crs_tools.exports import partial_baseline
 from crs_tools.workspace.timing import stage as timed
-
-
-def verify_extension(source, image, saved):
-    """Designer may recompress members. It must preserve every decoded record."""
-    after = extension_image.read(saved)
-    if (after.manifest.root_id != image.manifest.root_id
-            or after.manifest.storage_format != image.manifest.storage_format
-            or after.records.keys() != image.records.keys()):
-        raise ValueError('Designer changed extension identity or record set')
-    changed = [key for key, digest in image.records.items() if after.records[key] != digest]
-    if changed:
-        with extension_image.open_records(source, image) as left, extension_image.open_records(saved, after) as right:
-            if any(left[key] != right[key] for key in changed):
-                raise ValueError('Designer changed native record contents')
-    return dict(records=len(image.records), recompressed=len(changed))
-
-
-def _extension_identity(source, platform):
-    image = extension_image.read(source)
-    root = image.manifest.root_id
-    with extension_image.open_records(source, image) as records:
-        docs = extension_image.validate_root(records[root], root)
-        common = native_configuration_reader.structural_common_properties(
-            docs, root, platform, include_extension=True)
-        name = native_metadata.val(common[2])
-    if not re.fullmatch(r'[^\W\d]\w*', name):
-        raise ValueError('Invalid native extension name')
-    return image, name
 
 
 def check_extensions(main, extensions, executable, timeout):
@@ -79,11 +48,7 @@ def designer_export(source, xml, platform, executable, timeout):
         run('load', *args, '/LoadCfg', str(source), '-Extension', name)
         run('export', *args, '/DumpConfigToFiles', str(xml), '-Extension', name, '-Format', 'Hierarchical')
         props = ET.parse(xml / 'Configuration.xml').find('{*}Configuration/{*}Properties')
-        if props is None or props.findtext('{*}Name') != name:
-            raise ValueError('Designer returned another extension')
-        mode = props.findtext('{*}ConfigurationExtensionCompatibilityMode', '')
-        if extension_properties.compatibility_number(mode) != image.manifest.storage_format:
-            raise ValueError('Designer XML disagrees with the extension compatibility mode')
+        verify_properties(props, name, image)
         run('verify', *args, '/DumpCfg', str(saved), '-Extension', name)
         return verify_extension(source, image, saved)
 
@@ -286,7 +251,7 @@ def export_component(repository, row, config, folder):
             return module_tree(row['prior'], row, *result)
     source = folder / 'source.cfe'
     with timed('native.' + row['path']):
-        binding = extension_refresh.refresh(repository, None, source, expected=row)
+        binding = extension_refresh.refresh(repository, None, source, expected=row, config=config)
     return _extension_xml(row, config, folder, args, source, binding)
 
 

@@ -1,6 +1,7 @@
-"""Shared packed CF records. Each cache directory owns an independent snapshot."""
+"""Shared packed records. CF and CFE own independent snapshot bindings."""
 from contextlib import closing, contextmanager
 import hashlib
+import heapq
 import json
 import mmap
 import os
@@ -29,8 +30,8 @@ _SCHEMA = (
     'blob INTEGER NOT NULL REFERENCES blobs, decoded BLOB NOT NULL, attr BLOB NOT NULL, UNIQUE(env,name))',
     'CREATE INDEX record_users ON records(blob)',
 )
-_ROWS = ('SELECT name,decoded,attr,blob,sha,size FROM records JOIN blobs ON blobs.id=records.blob '
-         'WHERE env=? ORDER BY records.rowid')
+_SELECT = 'SELECT name,decoded,attr,blob,sha,size FROM records JOIN blobs ON blobs.id=records.blob WHERE env=?'
+_ROWS = _SELECT + ' ORDER BY records.rowid'
 
 
 @contextmanager
@@ -126,7 +127,7 @@ def _service(db, records, state):
     return service
 
 
-def _snapshot(db, env):
+def _inventory(db, env):
     row = db.execute('SELECT generation,state,proof FROM snapshots WHERE env=?', (env,)).fetchone()
     if not row:
         raise ValueError('Missing shared native snapshot')
@@ -140,12 +141,19 @@ def _snapshot(db, env):
         packed[name] = dict(sha256=sha.hex(), bytes=size)
         if name in cache.SERVICE:
             records[name] = (blob, sha, size)
-    if proof.digest() != expected or records.keys() != cache.SERVICE:
+    if proof.digest() != expected:
         raise ValueError('Shared native snapshot checksum mismatch')
     state = json.loads(zlib.decompress(header))
     if state['generation'] != generation:
         raise ValueError('Shared native generation mismatch')
     state.update(entries=entries, packed_entries=packed)
+    return state, records
+
+
+def _snapshot(db, env):
+    state, records = _inventory(db, env)
+    if records.keys() != cache.SERVICE:
+        raise ValueError('Shared native snapshot checksum mismatch')
     return state, _service(db, records, state)
 
 
@@ -181,6 +189,9 @@ def _write(path, env, state, entries, rows, *, previous=None, removed=(), verify
     generation = uuid.uuid4().hex
     meta = {k: state[k] for k in ('objects','platform','root_id','repository_version','repository_id')}
     meta.update(generation=generation)
+    if previous is not None and not env.startswith('cfe:'):
+        # Older snapshots reproduce their exact imported CF, including its order.
+        meta['cf_order'] = 'name'
     header = zlib.compress(json.dumps(meta, separators=(',', ':')).encode(), 1)
     space = limits.OutputSpace(path.parent, purpose='shared native cache')
     with database(path, write=True) as db:
@@ -189,7 +200,7 @@ def _write(path, env, state, entries, rows, *, previous=None, removed=(), verify
         if previous is None:
             db.execute("INSERT INTO snapshots VALUES (?,?,?,X'')", (env, generation, header))
         else:
-            prior, _ = _snapshot(db, env)
+            prior, _ = _inventory(db, env) if env.startswith('cfe:') else _snapshot(db, env)
             if retain and all(prior[k] == retain[k] for k in _IDENTITY):
                 _retain(db, env, previous, retain.get('protected_versions'))
         db.executemany('DELETE FROM records WHERE env=? AND name=?', ((env, k) for k in removed))
@@ -242,10 +253,14 @@ def _changes(updates, packed):
         yield name, dict(bytes=len(data), sha256=cache.digest(data)), (data,), attr
 
 
-def _members(db, env, sizes, replacements):
-    for name, _, attr, blob, sha, size in db.execute(_ROWS, (env,)):
+def _members(db, env, sizes, replacements, ordered):
+    query = _SELECT + ' ORDER BY records.name' if ordered else _ROWS
+    for name, _, attr, blob, sha, size in db.execute(query, (env,)):
         if name in sizes and name not in replacements:
             yield name, attr, size, _parts(db, blob, sha, size)
+
+
+def _replacements(replacements):
     for name, info, parts, attr in _changes({}, replacements):
         yield name, attr, info['bytes'], parts
 
@@ -265,7 +280,11 @@ def _restore(db, env, state, target, *, replacements=None):
         f.write(prefix)
         writer.file = cf_records._OffsetWriter(f, len(prefix)) if prefix else f
         writer.write_header(len(sizes))
-        for name, attr, size, chunks in _members(db, env, sizes, replacements or {}):
+        # Designer can stall on new members appended after the versions table.
+        members = _members(db, env, sizes, replacements or {}, bool(replacements) or state.get('cf_order') == 'name')
+        if replacements:
+            members = heapq.merge(members, _replacements(replacements), key=lambda row: row[0])
+        for name, attr, size, chunks in members:
             cf_records._reserve_cf_member(writer, name, size, space)
             header = cf_container.Document(writer).write_chunks((attr,), len(attr), doc_size=len(attr), append=True)
             offset = cf_container.Document(writer).write_chunks(

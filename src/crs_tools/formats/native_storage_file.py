@@ -27,7 +27,7 @@ def publish_new(temporary,path):
 
 class FileStorage(Mapping):
     """Map a verified record hash to a bounded disk read, never a whole-file read."""
-    def __init__(self, path):
+    def __init__(self, path, *, retain_layout=False):
         self.path = Path(path).resolve()
         initial=self.path.stat();self.fingerprint=(initial.st_size,initial.st_mtime_ns,initial.st_ino)
         size = initial.st_size
@@ -75,6 +75,10 @@ class FileStorage(Mapping):
                 self.entries[key.hex()] = (start,length)
             if actual != indexed or len(actual) != count or trailer[8:28].hex() not in self.entries:
                 raise ValueError('Storage file records do not match index')
+            if retain_layout:
+                # The wire archive can repeat a payload. Its original index also
+                # preserves the order of equal hashes, unlike a fresh writer.
+                self.layout = (header, tuple(k.hex() for k in actual.values()), s.record(index)+trailer)
         self.manifest = s.Parser(self[trailer[8:28].hex()].decode('utf-8-sig')).documents()[0]
 
     @staticmethod

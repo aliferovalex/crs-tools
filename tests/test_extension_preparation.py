@@ -24,6 +24,7 @@ from crs_tools.metadata import native_identity
 from crs_tools.metadata.forms.native_form_profiles import role_profiles
 
 from crs_tools.changes import extension_image
+from crs_tools.exports import platform_extension
 from crs_tools.build import extension_preparation
 from crs_tools.changes import extension_commit
 from crs_tools.changes import extension_properties
@@ -57,6 +58,15 @@ def build(path, *, manifest_records=None, descriptor=None, root_id=ROOT,
 
 
 class CfeImageTests(unittest.TestCase):
+    def test_platform_save_cannot_modify_a_retained_stream(self):
+        with TemporaryDirectory() as folder:
+            source, saved = Path(folder)/'base.cfe', Path(folder)/'saved.cfe'
+            build(source, **{MODULE:b'original'})
+            build(saved, **{MODULE:b'changed'})
+            image = extension_image.read(source)
+            with self.assertRaisesRegex(ValueError,'changed native record contents'):
+                platform_extension.verify_extension(source,image,saved)
+
     def test_only_adjacent_form_and_empty_register_list_of_adopted_document_commute(self):
         from crs_tools.changes import xml_compare
 
