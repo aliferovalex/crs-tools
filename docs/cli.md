@@ -30,6 +30,7 @@
 
 | JSON CLI | MCP | Доступ |
 | --- | --- | --- |
+| [`auth.set_password`](#authset_password) | `crs_auth_set_password` | Локально |
 | [`changes.cleanup`](#changescleanup) | `crs_changes_cleanup` | `--allow-configuration-writes` |
 | [`changes.commit`](#changescommit) | `crs_changes_commit` | `--allow-configuration-writes` |
 | [`changes.plan`](#changesplan) | `crs_changes_plan` | Локально |
@@ -80,6 +81,46 @@
 | [`workspace.sync`](#workspacesync) | `crs_workspace_sync` | Локально |
 | [`workspace.transfer`](#workspacetransfer) | `crs_workspace_transfer` | Локально |
 | [`workspace.update`](#workspaceupdate) | `crs_workspace_update` | Локально |
+
+## auth.set_password
+
+Открывает локальное окно сохранения пароля подключения для профиля Windows. Запись требует отдельного подтверждения в окне.
+
+MCP `crs_auth_set_password` · Локально · [Указатель](#указатель)
+
+| Поле | Тип | Обязательно | По умолчанию |
+| --- | --- | --- | --- |
+| `profile` | string | да | — |
+| `execute` | `true` | да | — |
+
+```json
+{"schema": 1, "action": "auth.set_password", "profile": "main-test", "params": {"execute": true}}
+```
+
+<details><summary>Схема аргументов MCP</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "profile": {
+      "type": "string",
+      "minLength": 1
+    },
+    "execute": {
+      "type": "boolean",
+      "const": true
+    }
+  },
+  "required": [
+    "profile",
+    "execute"
+  ],
+  "additionalProperties": false
+}
+```
+
+</details>
 
 ## changes.cleanup
 
@@ -1757,6 +1798,7 @@ MCP `crs_users_apply` · `--allow-user-writes` · [Указатель](#указ
 | `name` | string | нет | — |
 | `role` | `read_only`, `developer`, `developer_extended`, `admin` | нет | — |
 | `password_env` | string | нет | — |
+| `password_prompt` | `true` | нет | — |
 | `execute` | `true` | да | — |
 | `expected` | object | нет | — |
 
@@ -1801,6 +1843,11 @@ MCP `crs_users_apply` · `--allow-user-writes` · [Указатель](#указ
       "type": "string",
       "minLength": 1,
       "description": "Name of an environment variable inherited by the server; never a password."
+    },
+    "password_prompt": {
+      "type": "boolean",
+      "const": true,
+      "description": "Prompt locally at apply time for a new password. Default on create without password_env. On update omit both to keep the current password. Mutually exclusive with password_env."
     },
     "execute": {
       "type": "boolean",
@@ -1973,7 +2020,7 @@ MCP `crs_users_list` · Чтение · [Указатель](#указатель
 
 ## users.plan
 
-Показывает состояние пользователя до и после изменения. Для создания нужны name и password_env, для остальных действий — user_id.
+Показывает состояние до и после изменения. Для создания нужно name, для остальных действий — user_id. Для смены пароля через окно укажите password_prompt=true.
 
 MCP `crs_users_plan` · Чтение · [Указатель](#указатель)
 
@@ -1985,9 +2032,10 @@ MCP `crs_users_plan` · Чтение · [Указатель](#указатель
 | `name` | string | нет | — |
 | `role` | `read_only`, `developer`, `developer_extended`, `admin` | нет | — |
 | `password_env` | string | нет | — |
+| `password_prompt` | `true` | нет | — |
 
 ```json
-{"schema": 1, "action": "users.plan", "profile": "main-test", "params": {"operation": "create", "role": "read_only", "name": "reader", "password_env": "NEW_USER_PASSWORD"}}
+{"schema": 1, "action": "users.plan", "profile": "main-test", "params": {"operation": "create", "role": "read_only", "name": "reader"}}
 ```
 
 <details><summary>Схема аргументов MCP</summary>
@@ -2031,6 +2079,11 @@ MCP `crs_users_plan` · Чтение · [Указатель](#указатель
       "type": "string",
       "minLength": 1,
       "description": "Name of an environment variable inherited by the server; never a password."
+    },
+    "password_prompt": {
+      "type": "boolean",
+      "const": true,
+      "description": "Prompt locally at apply time for a new password. Default on create without password_env. On update omit both to keep the current password. Mutually exclusive with password_env."
     }
   },
   "required": [

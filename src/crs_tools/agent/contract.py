@@ -27,11 +27,16 @@ def operations(allow_user_writes=False,allow_configuration_writes=False):
     user = dict(operation=dict(type='string', enum=['create', 'update', 'delete', 'restore']),
                 user_id=uuid, name=text_schema(),
                 role=dict(type='string', enum=['read_only', 'developer', 'developer_extended', 'admin']),
-                password_env=text_schema(description='Name of an environment variable inherited by the server; never a password.'))
+                password_env=text_schema(description='Name of an environment variable inherited by the server; never a password.'),
+                password_prompt=dict(type='boolean', const=True, description=(
+                    'Prompt locally at apply time for a new password. Default on create without password_env. '
+                    'On update omit both to keep the current password. Mutually exclusive with password_env.')))
     expected = obj(dict(id=uuid, name=dict(type='string'), role=dict(type='string'),
                         rights=dict(type='string'), deleted=dict(type='boolean')),
                    ('id', 'name', 'role', 'rights', 'deleted'))
     rows = [
+        ('auth.set_password', 'Only on explicit request. Ask locally to save a Windows profile password in Credential Manager or the configured user environment variable. Requires confirmation in the dialog. No repository connection.',
+         dict(execute=dict(type='boolean', const=True)), ('execute',), False),
         ('connect', 'Check repository authorization and current version. Does not retain a session.', {}, (), True),
         ('history.versions', 'List repository versions from newest to oldest. Combine author, dates, label, inclusive repository version bounds, an exact configuration version string, and an object UUID (including deletions).',
          dict(pagination, user=text_schema(), date_from=text_schema(format='date'),

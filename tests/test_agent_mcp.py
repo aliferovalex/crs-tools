@@ -172,6 +172,10 @@ class MCPTests(unittest.TestCase):
         self.assertTrue(mcp.tool_definitions()['crs_users_plan']['annotations']['readOnlyHint'])
         self.assertFalse(mcp.tool_definitions()['crs_changes_prepare']['annotations']['readOnlyHint'])
         self.assertTrue(mcp.tool_definitions(True,True)['crs_users_apply']['annotations']['destructiveHint'])
+        for name in ('crs_users_plan', 'crs_users_apply'):
+            properties = mcp.tool_definitions(True)[name]['inputSchema']['properties']
+            self.assertIs(properties['password_prompt']['const'], True)
+            self.assertIn('password_env', properties)
         for tool in mcp.tool_definitions(True,True).values():
             self.assertFalse(tool['inputSchema']['additionalProperties'])
             self.assertIn('profile', tool['inputSchema']['required'])

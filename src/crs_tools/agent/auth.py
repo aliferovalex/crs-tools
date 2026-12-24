@@ -5,6 +5,7 @@ from contextvars import ContextVar
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import sys
@@ -33,12 +34,61 @@ def identity(settings):
     return hashlib.sha256(json.dumps(key, ensure_ascii=False).encode()).hexdigest()
 
 
+def password_target(document, path, profile):
+    settings = agent_config.repository(document, path, profile, require_password=False)
+    if settings.get('authentication') == 'interactive':
+        agent_config.fail('Interactive profiles do not persist passwords', 'configuration_error')
+    name = settings.get('password_env')
+    if name and (not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', name)
+                 or 'PASSWORD' not in name.upper().split('_')):
+        agent_config.fail('Local setup requires a dedicated PASSWORD variable', 'configuration_error')
+    profiles = []
+    for key, row in document['repositories'].items():
+        if not isinstance(row, dict):
+            continue
+        if name:
+            if str(row.get('password_env')).casefold() == name.casefold():
+                profiles.append(key)
+        elif row.get('authentication') == 'credential_manager':
+            other = agent_config.repository(document, path, key, require_password=False)
+            if identity(other) == identity(settings):
+                profiles.append(key)
+    return dict(url=settings['url'], repository=settings['repository'], username=settings['username'],
+                operation='save', profiles=profiles, password_env=name)
+
+
+def set_password(target):
+    from crs_tools.runtime import windows_passwords
+
+    if sys.platform != 'win32':
+        agent_config.fail('Local password storage requires Windows', 'configuration_error')
+    try:
+        value = dialog(target, False)
+    except Exception:
+        agent_config.fail('Local password dialog unavailable', 'password_unavailable')
+    if value is None:
+        agent_config.fail('Password entry cancelled', 'password_cancelled')
+    name = target['password_env']
+    result = dict(saved=True, profiles=target['profiles'], restart_required=bool(name))
+    try:
+        if name:
+            notified = windows_passwords.set_environment(name, value)
+            return dict(result, storage='user_environment', password_env=name, notified=notified)
+        windows_passwords.save(identity(target), target['username'], value)
+        return dict(result, storage='credential_manager')
+    except (OSError, ValueError):
+        agent_config.fail('Cannot confirm local password storage', 'password_unavailable')
+
+
 def dialog(settings, rejected):
     from tkinter import Tk, simpledialog
 
     root = Tk()
     try:
         root.withdraw()
+        if 'operation' in settings:
+            from crs_tools.agent.password_dialog import PasswordDialog
+            return PasswordDialog(root, settings).result
         label = 'Вход отклонён. Повторите ввод.\n' if rejected else ''
         label += (f"Адрес: {settings['url']}\nХранилище: {settings['repository']}\n"
                   f"Пользователь: {settings['username']}\nПароль")
@@ -57,11 +107,13 @@ def _dialog_worker(channel, profile, rejected):
             return  # EOF, without printing any dialog data.
 
 
-def prompt(settings, rejected):
+def prompt(settings, rejected, *, operation=None):
     from multiprocessing import get_context
 
     ctx = get_context('spawn')
     profile = {k: settings[k] for k in ('url', 'repository', 'username')}
+    if operation is not None:
+        profile['operation'] = operation
     receive, send = ctx.Pipe(duplex=False)
     with receive, send:
         process = ctx.Process(target=_dialog_worker, args=(send, profile, rejected), daemon=True)
@@ -192,7 +244,15 @@ def open_session(settings, session_type):
     args = (settings['url'], settings.get('repository'), settings['platform'], settings['username'])
     timeout = settings.get('operation_timeout_seconds', 600)
     if settings.get('authentication') != 'interactive':
-        session = session_type(*args, os.environ[settings['password_env']], timeout)
+        if settings.get('authentication') == 'credential_manager':
+            from crs_tools.runtime import windows_passwords
+            try:
+                password = windows_passwords.read(identity(settings), settings['username'])
+            except (OSError, ValueError):
+                agent_config.fail('Windows credential unavailable. Use auth.set_password.', 'missing_secret')
+        else:
+            password = os.environ[settings['password_env']]
+        session = session_type(*args, password, timeout)
         session.authenticate()
         return session
     for attempt in range(2):

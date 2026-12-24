@@ -50,6 +50,8 @@ def validate(request, *, recovery=False, workspace_extension=False):
     string(request.get('profile'), 'profile')
     params = request.setdefault('params', {})
     keys(params, actions[action], 'params')
+    if action == 'auth.set_password' and params.get('execute') is not True:
+        fail('auth.set_password requires execute=true and local confirmation')
     if action in ('workspace.init', 'workspace.sync') and 'commit_mode' in params:
         from crs_tools.workspace.revision_history import MODES
         if params['commit_mode'] not in MODES:
@@ -320,11 +322,17 @@ def validate(request, *, recovery=False, workspace_extension=False):
             if 'user_id' in params: fail('create does not accept user_id')
         else: params['user_id'] = guid(params.get('user_id'), 'user_id')
         if 'name' in params: string(params['name'], 'name')
-        if operation in ('delete', 'restore') and set(params) & {'name', 'role', 'password_env'}: fail('delete/restore only accept user_id and expected')
-        if operation == 'create': params.setdefault('role', 'read_only')
+        changes = set(params) & {'name', 'role', 'password_env', 'password_prompt'}
+        if operation in ('delete', 'restore') and changes: fail('delete/restore only accept user_id and expected')
+        if operation == 'create':
+            params.setdefault('role', 'read_only')
+            if 'password_env' not in params:
+                params.setdefault('password_prompt', True)
         if 'role' in params and string(params['role'],'role') not in ROLES: fail('Unknown user role')
-        if operation == 'create' or 'password_env' in params: string(params.get('password_env'), 'password_env')
-        if operation == 'update' and not set(params) & {'name', 'role', 'password_env'}: fail('Empty user update')
+        if 'password_env' in params: string(params['password_env'], 'password_env')
+        if 'password_prompt' in params and (params['password_prompt'] is not True or 'password_env' in params):
+            fail('Use password_prompt=true or password_env for a new password')
+        if operation == 'update' and not changes: fail('Empty user update')
         if action == 'users.apply':
             if params.get('execute') is not True: fail('users.apply requires execute=true after approval')
             if operation != 'create':
@@ -367,6 +375,9 @@ def configuration(path, profile, action, params, *, document=None):
         except ValueError as exc:
             fail(str(exc), 'configuration_error')
     with_alias = python_repository_action(action) or action in ('changes.plan','changes.status','changes.commit','changes.cleanup')
+    if action == 'auth.set_password':
+        from crs_tools.agent import auth
+        return auth.password_target(config, path, profile)
     result = agent_config.repository(config, path, profile, with_alias=with_alias, require_password=not local_only)
     if action == 'workspace.init':
         agent_config.bind_workspace(config, path, profile, result)
@@ -829,6 +840,9 @@ def run_configured(request, config):
 
 
 def _configured_operation(request, config):
+    if request['action'] == 'auth.set_password':
+        from crs_tools.agent import auth
+        return auth.set_password(config)
     if request['action'] == 'workspace.instructions':
         return workspace_instructions(config, request['params']['interface'])
     if request['action'] in ('workspace.init', 'workspace.sync'):

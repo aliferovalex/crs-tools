@@ -108,6 +108,12 @@
       "path": "src/crs_tools/agent/partial.py",
       "purpose": "Проверяет временную частичную проекцию адресной подготовки, компиляцию, снимки, неизменность файлов, пакет и diff."
     },
+    "python:crs_tools.agent.password_dialog": {
+      "name": "crs_tools.agent.password_dialog",
+      "language": "Python",
+      "path": "src/crs_tools/agent/password_dialog.py",
+      "purpose": "Одноразовый ввод и подтверждение нового пароля пользователя с явной вставкой из буфера обмена."
+    },
     "python:crs_tools.agent.preparation": {
       "name": "crs_tools.agent.preparation",
       "language": "Python",
@@ -1745,6 +1751,12 @@
       "language": "Python",
       "path": "src/crs_tools/runtime/tool_version.py",
       "purpose": "Проверяет имя и минимальную стабильную версию индексатора RLM и компилятора ibcmd-rs по выводу настроенной программы."
+    },
+    "python:crs_tools.runtime.windows_passwords": {
+      "name": "crs_tools.runtime.windows_passwords",
+      "language": "Python",
+      "path": "src/crs_tools/runtime/windows_passwords.py",
+      "purpose": "Чтение и сохранение учётных данных CRS в диспетчере Windows и установка пользовательской переменной пароля."
     },
     "python:crs_tools.storage": {
       "name": "crs_tools.storage",
@@ -7472,11 +7484,19 @@
     },
     {
       "caller": "python:crs_tools.agent.auth",
+      "callee": "python:crs_tools.agent.password_dialog"
+    },
+    {
+      "caller": "python:crs_tools.agent.auth",
       "callee": "python:crs_tools.repository.repository_connection"
     },
     {
       "caller": "python:crs_tools.agent.auth",
       "callee": "python:crs_tools.runtime.session_ipc"
+    },
+    {
+      "caller": "python:crs_tools.agent.auth",
+      "callee": "python:crs_tools.runtime.windows_passwords"
     },
     {
       "caller": "python:crs_tools.agent.cli",
@@ -8345,6 +8365,10 @@
     {
       "caller": "python:crs_tools.agent.reports",
       "callee": "python:crs_tools.runtime.resource_limits"
+    },
+    {
+      "caller": "python:crs_tools.agent.users",
+      "callee": "python:crs_tools.agent.auth"
     },
     {
       "caller": "python:crs_tools.agent.users",
@@ -22619,6 +22643,13 @@
     },
     {
       "caller": "python:crs_tools.agent.auth",
+      "callee": "python:crs_tools.agent.password_dialog",
+      "functions": [
+        "PasswordDialog"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.agent.auth",
       "callee": "python:crs_tools.repository.repository_connection",
       "functions": [
         "password_digest"
@@ -22634,11 +22665,22 @@
       ]
     },
     {
+      "caller": "python:crs_tools.agent.auth",
+      "callee": "python:crs_tools.runtime.windows_passwords",
+      "functions": [
+        "read",
+        "save",
+        "set_environment"
+      ]
+    },
+    {
       "caller": "python:crs_tools.agent.cli",
       "callee": "python:crs_tools.agent.auth",
       "functions": [
         "command",
-        "open_session"
+        "open_session",
+        "password_target",
+        "set_password"
       ]
     },
     {
@@ -24130,6 +24172,13 @@
       "functions": [
         "OutputSpace",
         "file_digest"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.agent.users",
+      "callee": "python:crs_tools.agent.auth",
+      "functions": [
+        "prompt"
       ]
     },
     {

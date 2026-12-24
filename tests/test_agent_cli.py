@@ -440,6 +440,16 @@ class AgentCLITests(unittest.TestCase):
         expected=dict(id=OID,name='bot',role='read_only',rights='0',deleted=False)
         cli.validate(self.request('users.apply',operation='delete',user_id=OID,execute=True,expected=expected))
 
+    def test_user_password_sources(self):
+        create = dict(operation='create', name='bot')
+        self.assertTrue(cli.validate(self.request('users.plan', **create))['params']['password_prompt'])
+        for args in (dict(create, password_prompt=True, password_env='SYNTHETIC'),
+                     dict(create, password_prompt=False), dict(create, password_prompt='text'),
+                     dict(operation='delete', user_id=OID, password_prompt=True),
+                     dict(operation='restore', user_id=OID, password_prompt=True)):
+            with self.assertRaises(cli.CLIError):
+                cli.validate(self.request('users.plan', **args))
+
     def test_unknown_roles_and_password_fields_are_not_forwarded(self):
         for changes in (dict(role='administrator'),dict(password='plaintext'),dict(password_hash='hash')):
             with self.assertRaises(cli.CLIError):cli.validate(self.request('users.plan',operation='update',user_id=OID,**changes))

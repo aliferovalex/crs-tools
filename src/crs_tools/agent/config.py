@@ -92,11 +92,12 @@ def repository(config, path, profile, *, with_alias=True, require_password=True)
     if not re.fullmatch(r'\d+\.\d+\.\d+\.\d+', platform): fail('platform must contain four numeric components')
     string(selected.get('username'), 'username')
     result = dict(selected, python=sys.executable, limits=policy)
-    if selected.get('authentication') == 'interactive':
+    if selected.get('authentication') in ('interactive', 'credential_manager'):
         if 'password_env' in selected:
-            fail('Use either interactive authentication or password_env', 'configuration_error')
-        from crs_tools.runtime.session_ipc import scope, MCP_SCOPE
-        result['auth_scope'] = scope(path, os.environ.get(MCP_SCOPE, ''))
+            fail('Use either authentication or password_env', 'configuration_error')
+        if selected['authentication'] == 'interactive':
+            from crs_tools.runtime.session_ipc import scope, MCP_SCOPE
+            result['auth_scope'] = scope(path, os.environ.get(MCP_SCOPE, ''))
     else:
         if 'authentication' in selected:
             fail('Unknown authentication mode', 'configuration_error')

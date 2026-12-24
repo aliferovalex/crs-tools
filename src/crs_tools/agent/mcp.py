@@ -31,7 +31,7 @@ def tool_definitions(allow_user_writes=False, allow_configuration_writes=False):
         result[name] = dict(name=name, description=description,
                             inputSchema=obj(dict(profile=text_schema(), **properties), ('profile',) + required),
                             annotations=dict(readOnlyHint=read_only,
-                                             destructiveHint=action in WRITE_ACTIONS or action in ('workspace.close','workspace.cleanup','workspace.compact'),
+                                             destructiveHint=action in WRITE_ACTIONS or action in ('auth.set_password','workspace.close','workspace.cleanup','workspace.compact'),
                                              idempotentHint=read_only, openWorldHint=True))
     return result
 

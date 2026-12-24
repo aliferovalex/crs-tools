@@ -57,7 +57,8 @@ RESULTS = {
     "changes.commit": "Выполняет одну подтверждённую попытку помещения с проверкой результата.",
     "changes.cleanup": "Завершает подтверждённую операцию по журналу. Может снять захваты операции и установить согласованную метку.",
     "users.list": "Возвращает логины, идентификаторы, роли, права и признак удаления без паролей.",
-    "users.plan": "Показывает состояние пользователя до и после изменения. Для создания нужны name и password_env, для остальных действий — user_id.",
+    "auth.set_password": "Открывает локальное окно сохранения пароля подключения для профиля Windows. Запись требует отдельного подтверждения в окне.",
+    "users.plan": "Показывает состояние до и после изменения. Для создания нужно name, для остальных действий — user_id. Для смены пароля через окно укажите password_prompt=true.",
     "users.apply": "Применяет согласованное изменение. Для существующего пользователя передайте before из плана в expected.",
     "users.copy.plan": "Показывает кандидатов, пропущенные логины и SHA-256 плана. Выберите профиль получателя.",
     "users.copy.apply": "Копирует согласованных пользователей с паролями и правами в хранилище получателя.",
@@ -78,10 +79,11 @@ SAMPLES = {
     "expected_source_sha256": "0" * 64, "expected_diff_sha256": "0" * 64,
 }
 EXAMPLES = {
+    "auth.set_password": {"execute": True},
     "objects.search": {"kind": "CommonModule", "query": "Exchange", "limit": 10},
     "history.label.plan": {"operation": "create"},
     "history.maintenance_preview": {"operation": "rollback", "version": 10},
-    "users.plan": {"operation": "create", "role": "read_only", "name": "reader", "password_env": "NEW_USER_PASSWORD"},
+    "users.plan": {"operation": "create", "role": "read_only", "name": "reader"},
     "changes.prepare": {"object_id": UUID, "expected_version": 10},
     "workspace.edit": {"paths": ["src/cf/Catalogs/Items.xml"]},
     "workspace.refresh": {"plan_only": True},

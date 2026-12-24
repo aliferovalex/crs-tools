@@ -195,6 +195,63 @@ class AgentUsersTests(unittest.TestCase):
         self.assertNotIn(OLD_DIGEST, json.dumps(plan))
         self.assertEqual(self.server.calls, [DEPOT_INFO, users.STATISTICS]*2)
 
+    @mock.patch('crs_tools.agent.auth.prompt')
+    def test_prompt_is_one_shot_only_for_approved_password_changes(self, prompt):
+        create = dict(operation='create', name='New account')
+        plan = self.call('plan', **create)
+        self.assertTrue(plan['password_change'])
+        prompt.assert_not_called()
+        prompt.side_effect = [password_digest(self.password), password_digest('')]
+        created = self.call('apply', **create, execute=True)
+        account = created['user']
+        identifier = account['id']
+        self.assertEqual(self.server.accounts[identifier]['password'], password_digest(self.password))
+        self.assertEqual(prompt.call_args.args[0]['username'], create['name'])
+        self.assertEqual(prompt.call_args.kwargs['operation'], 'create')
+        change = dict(operation='update', user_id=identifier, password_prompt=True)
+        self.assertTrue(self.call('plan', **change)['password_change'])
+        self.assertEqual(prompt.call_count, 1)
+        changed = self.call('apply', **change, execute=True, expected=account)
+        self.assertTrue(changed['password_changed'])
+        self.assertEqual(prompt.call_args.kwargs['operation'], 'update')
+        self.assertEqual(self.server.accounts[identifier]['password'], password_digest(''))
+        self.assertEqual(self.server.calls.count(users.MUTATIONS['update']), 1)
+        self.assertEqual(self.server.calls.count(users.MUTATIONS['create']), 1)
+        renamed = self.call('apply', operation='update', user_id=identifier, execute=True,
+                            expected=account, name='Renamed')
+        self.assertFalse(renamed['password_changed'])
+        self.assertEqual(prompt.call_count, 2)
+        for value in (self.password, password_digest(self.password), password_digest('')):
+            self.assertNotIn(value, json.dumps([plan, created, changed], ensure_ascii=False))
+
+    @mock.patch('crs_tools.agent.auth.prompt')
+    def test_cancel_timeout_and_missing_dialog_never_send_a_mutation(self, prompt):
+        for answer, code in ((None, 'password_cancelled'), (TimeoutError(), 'password_unavailable'),
+                             (EOFError(), 'password_unavailable'), ('bad', 'password_unavailable')):
+            prompt.side_effect = [answer]
+            with self.assertRaises(cli.CLIError) as failed:
+                self.call('apply', operation='create', name='New', execute=True)
+            self.assertEqual(failed.exception.code, code)
+        self.assertFalse(set(self.server.calls) & set(users.MUTATIONS.values()))
+
+    @mock.patch('crs_tools.agent.auth.prompt')
+    def test_rechecks_account_during_password_prompt(self, prompt):
+        before, = self.call('list')['users']
+        params = dict(operation='update', user_id=ACCOUNT, password_prompt=True, execute=True)
+        with self.assertRaises(cli.CLIError):
+            self.call('apply', expected=dict(before, name='Stale'), **params)
+        prompt.assert_not_called()
+
+        def concurrent_edit(*args, **kwargs):
+            self.server.accounts[ACCOUNT]['password'] = password_digest('another password')
+            return password_digest(self.password)
+
+        prompt.side_effect = concurrent_edit
+        with self.assertRaises(cli.CLIError) as failed:
+            self.call('apply', expected=before, **params)
+        self.assertEqual(failed.exception.code, 'user_conflict')
+        self.assertFalse(set(self.server.calls) & set(users.MUTATIONS.values()))
+
     def test_applies_create_update_delete_and_restore_once_with_readback(self):
         name = 'Bot <&> "quoted"'
         created = self.call('apply', operation='create', name=name, password_env='CRS_USER_NEW', execute=True)

@@ -182,7 +182,7 @@ def check_profile(document,path,name,offline,record):
         record('connection','invalid','Профиль отсутствует или некорректен.',
                'Проверьте адрес, платформу и параметры профиля.',profile=name)
         return
-    if settings.get('authentication') != 'interactive' and settings['password_env'] not in os.environ:
+    if 'password_env' in settings and settings['password_env'] not in os.environ:
         record('connection','missing_secret','Переменная пароля не задана.',
                'Задайте переменную password_env вне чата.',profile=name)
         return
