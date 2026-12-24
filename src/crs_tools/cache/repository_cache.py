@@ -1,8 +1,9 @@
 """Incremental native CF cache. Never compile XML or modify a repository here."""
 import base64
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from functools import partial
 import hashlib
 import json
@@ -100,9 +101,10 @@ def published_digest(path):
         return checksum
 
 
-def advance_versions(service, records, entries):
+def advance_versions(service, records, entries, *, previous=None):
     """Retain root and format tokens, bind header and versions to the new inventory."""
-    previous=versions(service['versions'])
+    if previous is None:
+        previous=versions(service['versions'])
     values={name:repository_metadata.compiler_uuid(value) for name,value in record_versions(records).items()}
     for name in SERVICE|{''}:values[name]=previous[name]
     payload_digest=b''.join(key.encode()+b'\0'+value.encode() for key,value in sorted(entries.items()) if key!='versions')
@@ -252,6 +254,16 @@ class CachedVersionIndex(external_data.VersionIndex):
         return self.image.record(key)[0]
 
 
+@dataclass(frozen=True)
+class DeltaSource:
+    """Local to one operation. Only a store with a freshness check can reuse it."""
+    state: dict
+    service: dict
+    path: Path
+    tokens: dict = None
+    check: Callable = None
+
+
 class Cache:
     def __init__(self, directory, *, auto_remove_previous_cf=False, track_xml=False):
         self.directory = Path(directory).resolve()
@@ -326,6 +338,10 @@ class Cache:
         if {key:digest(raw) for key,raw in image.items()}!=state['entries']:raise ValueError('Cache entry checksum mismatch')
         validate_image(image,state['root_id'],state['objects'])
         return state,image,path
+
+    @contextmanager
+    def delta_source(self):
+        yield DeltaSource(*self.load_metadata())
 
     def load_metadata(self):
         """Use the authenticated CF/state binding without inflating application data."""
@@ -481,9 +497,13 @@ class Cache:
                     fetch=[dict(object_id=oid,streams=streams.get(oid,[])) for oid in sorted(set(bodies)|set(streams))],
                     repository_version=s.guid(request['repository_version']),base_cf=str(path))
 
-    def update(self,request,*,native_snapshots=None,reused=None,verify=None,delta=None,plan_only=False,target_number=None):
+    def update(self,request,*,native_snapshots=None,reused=None,verify=None,delta=None,plan_only=False,target_number=None,
+               basis=None):
         with self.locked():
-            state,service,path=self.load_metadata()
+            if basis is None:
+                state,service,path=self.load_metadata()
+            else:
+                state,service,path=basis.state,basis.service.copy(),basis.path
             if delta is None:
                 context=metadata_context.context_bytes(request['context'])
                 root,records,objects=inventory(context,compact=True)
@@ -557,11 +577,17 @@ class Cache:
             updates={name:value for name,value in changed.items() if name not in packed_streams}
             # Keep all payload records supplied by the server; only service
             # versions are assembled here, without metadata property writers.
-            if changed or plan['removed_entries']:
-                updates['versions'] = advance_versions(service, records, entries)
-            validate_inventory(entries,service,root,records)
+            rebuilt = bool(changed or plan['removed_entries'])
+            if rebuilt:
+                updates['versions'] = advance_versions(service, records, entries,
+                                                       previous=basis.tokens if basis else None)
+            # An empty repository revision can carry exactly the already checked table.
+            if rebuilt or basis is None or records != state['objects']:
+                validate_inventory(entries,service,root,records)
             if plan_only:
                 if verify is not None:verify()
+                if basis:
+                    basis.check()
                 return dict(plan_only=True, generation=state['generation'],
                             repository_version=plan['repository_version'], repository_id=state['repository_id'],
                             root_id=root, fetched_ids=sorted(expected), changed_body_ids=plan['body_ids'],
@@ -574,7 +600,7 @@ class Cache:
                 state.pop('repository_number', None)
                 if target_number is not None:
                     state['repository_number'] = target_number
-                result=self.publish_delta(path,state,entries,updates,plan['removed_entries'],expected_source,
+                result=self.publish_delta(basis or path,state,entries,updates,plan['removed_entries'],expected_source,
                                           file_backed=file_backed,packed_streams=packed_streams,verify=verify,headers=objects)
             return dict(result,repository_id=state['repository_id'],root_id=state['root_id'],fetched_ids=sorted(expected),changed_body_ids=plan['body_ids'],removed_ids=plan['removed_ids'],
                         fetched_streams=sorted(name for name in changed if name not in records and name not in reused))
@@ -742,7 +768,12 @@ def read_delta(repository, prior, binding):
 
 
 def advance_delta(repository, cache, *, plan_only=False, binding=None):
-    state,_,path=cache.load_metadata()
+    with cache.delta_source() as basis:
+        return _advance_delta(repository, cache, basis, plan_only, binding)
+
+
+def _advance_delta(repository, cache, basis, plan_only, binding):
+    state,path=basis.state,basis.path
     if binding is None:
         binding=repository_binding(repository)
     if (binding['repository_id'],binding['platform'])!=(state['repository_id'],state['platform']):
@@ -751,6 +782,8 @@ def advance_delta(repository, cache, *, plan_only=False, binding=None):
     version=binding['repository_version']
     if base==version:
         repository.check_version(version)
+        if basis.check:
+            basis.check()
         return dict(binding,base_version=base,base_cf=str(path),generation=state['generation'],
                     plan_only=plan_only,fetched_ids=[],fetched_streams=[],removed_ids=[],delta_metadata_bytes=0)
     changed,removed,details=read_delta(repository,state,binding)
@@ -764,7 +797,7 @@ def advance_delta(repository, cache, *, plan_only=False, binding=None):
         repository.check_version(version)
         result=cache.update(request,native_snapshots=snapshots,delta=(changed,removed),
                             plan_only=plan_only,verify=lambda:repository.check_version(version),
-                            target_number=details['target_number'])
+                            target_number=details['target_number'],basis=basis if basis.check else None)
     return dict(result,base_version=base,**details)
 
 

@@ -248,7 +248,7 @@ def export_component(repository, row, config, folder):
     if row.get('prior') and config.get('shared_native_directory'):
         # Advance a warm native cache even when only BSL must be projected to Git.
         with timed('native.' + row['path']):
-            binding = extension_refresh.refresh(repository, None, source, expected=row, config=config,
+            binding = extension_refresh.refresh(repository, None, None, expected=row, config=config, work=folder,
                                                 cached_only=True)
     if row.get('prior'):
         from crs_tools.workspace import extension_module_delta
@@ -259,6 +259,9 @@ def export_component(repository, row, config, folder):
     if binding is None:
         with timed('native.' + row['path']):
             binding = extension_refresh.refresh(repository, None, source, expected=row, config=config)
+    else:
+        with timed('container.' + row['path']):
+            binding = extension_refresh.materialize_cached(repository, source, binding)
     return _extension_xml(row, config, folder, args, source, binding)
 
 

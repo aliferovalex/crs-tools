@@ -271,15 +271,37 @@ def module_inputs(work, delta):
     return after, fetch
 
 
+def _native_archive(archive, platform, expected_root):
+    """Validate the prospective configinfo directly from checked wire keys."""
+    verified = extension_repository_base.inspect_archive(archive)
+    root = verified.root_id
+    if expected_root is not None and root != expected_root:
+        raise ValueError('CFE archive belongs to another configuration root')
+    checksums = {}
+    for oid, _, body, streams in verified.index.select(None):
+        checksums[oid] = bytes.fromhex(body)
+        for name, key in streams.items():
+            checksums[name] = bytes.fromhex(key)
+    root_body = native.inflate(verified.index.payloads[checksums[root].hex()])
+    raw, features = manifest(None, None, root_body, platform, checksums, root=root)
+    actual = extension_image.parse_manifest(raw)
+    if actual.root_id != root or actual.entries != checksums or actual.required_features != features:
+        raise ValueError('Native CFE differs from its verified inventory')
+    return verified
+
+
 def current_archive(repository, binding, config, work, *, output=None, base=None,
                     expected_root=None, compiler_scope=False, cached_only=False):
-    """Resolve the current full CFE and its wire evidence in private storage."""
+    """Resolve the wire archive. Without an output or template only update SQLite."""
     version = binding['repository_version']
     store = None
     archive = work/'cached-version.bin'
     if config.get('shared_native_directory'):
         from crs_tools.cache.shared_extension import ExtensionCache
         store = ExtensionCache(config, binding)
+    native_only = base is None and output is None
+    if native_only and store is None:
+        raise ValueError('Native CFE refresh requires a shared cache')
     prior = work/'prior-version.bin'
     hit = store is not None and store.restore(archive, root=expected_root, previous_output=prior)
     delta = None
@@ -291,23 +313,41 @@ def current_archive(repository, binding, config, work, *, output=None, base=None
     elif not hit:
         archive = repository.version_storage(version)
     result = None
-    if base is None:
+    if native_only:
+        result = dict(binding, **(delta or {}))
+        if hit and not store.needs_index:
+            repository.check_version(version)
+            return archive, dict(result, root_id=store.prior['root_id'],
+                                 archive_sha256=store.prior['objects']['sha256'])
+    elif base is None:
         result = from_archive(repository, output, binding, archive, expected_root=expected_root,
                               compiler_scope=compiler_scope, delta=delta)
         base = output
     if store is not None and (not hit or store.needs_index):
-        verified = extension_repository_base.bind(extension_image.read(base), archive, source=base)
+        if native_only:
+            verified = _native_archive(archive, binding['platform'], expected_root)
+            result.update(root_id=verified.root_id, archive_sha256=verified.sha256)
+        else:
+            verified = extension_repository_base.bind(extension_image.read(base), archive, source=base)
         if expected_root is not None and verified.root_id != expected_root:
             raise ValueError('CFE archive belongs to another configuration root')
         repository.check_version(version)
         from crs_tools.changes.native_history import preview_numbers
         number = delta['target_number'] if delta else preview_numbers(binding).get(version)
+        if hit and number is None:
+            number = store.prior.get('repository_number')
         store.publish(verified, number=number)
     return archive, result
 
 
-def refresh(repository,source,output,*,source_archive=None,expected=None,config=None,cached_only=False):
-    output=Path(output)
+def refresh(repository,source,output,*,source_archive=None,expected=None,config=None,cached_only=False,work=None):
+    if output is None:
+        if work is None or source is not None:
+            raise ValueError('Native CFE refresh requires a work directory and no template')
+        work=Path(work)
+    else:
+        output=Path(output)
+        work=output.parent
     source=Path(source) if source is not None else None
     image=extension_image.read(source) if source else None
     if image is None and source_archive is not None:
@@ -318,12 +358,24 @@ def refresh(repository,source,output,*,source_archive=None,expected=None,config=
         raise ValueError('Extension changed after synchronization preview')
     version=binding['repository_version']
     if image is None:
-        return current_archive(repository,binding,config or {},output.parent,output=output,cached_only=cached_only,
-                               expected_root=(expected or {}).get('root_id'))[1]
+        expected = expected or {}
+        root = expected.get('root_id') or (expected.get('prior') or {}).get('root_id')
+        return current_archive(repository,binding,config or {},work,output=output,cached_only=cached_only,
+                               expected_root=root)[1]
     rows=inventory(repository,version)
     if image.manifest.root_id!=rows[2]:
         raise ValueError('CFE refresh template belongs to another configuration root')
     return _assemble(repository,output,binding,rows,source=source,image=image,archive=archive)
+
+
+def materialize_cached(repository, output, result):
+    """Build the Designer input only if the projection could not satisfy the request."""
+    archive = output.parent/'cached-version.bin'
+    if file_digest(archive) != result['archive_sha256']:
+        raise ValueError('CFE archive changed before XML export')
+    binding = {key:result[key] for key in ('repository_id','repository_version','platform')}
+    return from_archive(repository, output, binding, archive, expected_root=result['root_id'],
+                        delta=result if 'base_version' in result else None)
 
 
 def from_archive(repository,output,binding,storage,*,expected_root=None,compiler_scope=False,history_number=None,

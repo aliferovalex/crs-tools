@@ -116,14 +116,14 @@ def _bind(proof, name, decoded, attr, blob, sha, size):
     proof.update(struct.pack('<QQ', len(attr), size) + attr + decoded + sha)
 
 
-def _service(db, records, state):
+def _service(db, records, state, *, tokens=None):
     service = {}
     for name in cache.SERVICE:
         raw = native.inflate(b''.join(_parts(db, *records[name])))
         if cache.digest(raw) != state['entries'][name]:
             raise ValueError('Invalid shared native service record')
         service[name] = raw
-    cache.validate_inventory(state['entries'], service, state['root_id'], state['objects'])
+    cache.validate_inventory(state['entries'], service, state['root_id'], state['objects'], service_tokens=tokens)
     return service
 
 
@@ -150,11 +150,11 @@ def _inventory(db, env):
     return state, records
 
 
-def _snapshot(db, env):
+def _snapshot(db, env, *, tokens=None):
     state, records = _inventory(db, env)
     if records.keys() != cache.SERVICE:
         raise ValueError('Shared native snapshot checksum mismatch')
-    return state, _service(db, records, state)
+    return state, _service(db, records, state, tokens=tokens)
 
 
 def _head(db, env):
@@ -186,7 +186,7 @@ def _retain(db, env, generation, protected):
 
 
 def _write(path, env, state, entries, rows, *, previous=None, removed=(), verify=None, retain=False,
-           index=None):
+           index=None, basis=None):
     generation = uuid.uuid4().hex
     meta = {k: state[k] for k in ('objects','platform','root_id','repository_version','repository_id')}
     if 'repository_number' in state:
@@ -203,7 +203,11 @@ def _write(path, env, state, entries, rows, *, previous=None, removed=(), verify
             prior = None
             db.execute("INSERT INTO snapshots VALUES (?,?,X'',X'')", (env, generation))
         else:
-            prior, _ = _inventory(db, env) if env.startswith('cfe:') else _snapshot(db, env)
+            if basis is not None:
+                basis.check(db)
+                prior = basis.state
+            else:
+                prior, _ = _inventory(db, env) if env.startswith('cfe:') else _snapshot(db, env)
             if retain and all(prior[k] == retain[k] for k in _IDENTITY):
                 _retain(db, env, previous, retain.get('protected_versions'))
         db.executemany('DELETE FROM records WHERE env=? AND name=?', ((env, k) for k in removed))
@@ -341,6 +345,34 @@ class SharedCache(cache.Cache):
         return state, service, None
 
     @contextmanager
+    def delta_source(self):
+        """Watch commits on one connection without holding a read lock across RPC."""
+        path, env = self.path, self.env
+        stamp = cache.cf_stamp(path)
+        with database(path) as observer:
+            version = observer.execute('PRAGMA data_version').fetchone()
+            tokens = {}
+            state, service = _snapshot(observer, env, tokens=tokens)
+            observer.commit()
+
+            def check(writer=None):
+                # The writer already holds BEGIN IMMEDIATE. A preview needs a fresh read view.
+                if writer is None:
+                    observer.execute('BEGIN')
+                db = writer if writer is not None else observer
+                current = cache.cf_stamp(path)
+                if (path != self.path or env != self.env or current[:2] != stamp[:2]
+                        or _head(db, env) != state['generation']):
+                    raise ValueError('Shared native cache changed before publication')
+                # data_version is only comparable on the same connection. A different
+                # component may have committed in the meantime, so validate again.
+                if not version or current != stamp or observer.execute('PRAGMA data_version').fetchone() != version:
+                    if _snapshot(db, env) != (state, service):
+                        raise ValueError('Shared native snapshot changed during delta')
+
+            yield cache.DeltaSource(state, service, None, tokens, check)
+
+    @contextmanager
     def reader(self, index, *, previous=False, verify_chunks=False):
         """Use one verified SQLite snapshot for the whole projection, even on a retry."""
         with database(self.path) as db:
@@ -418,7 +450,7 @@ class SharedCache(cache.Cache):
             if 'git_xml' in active and active.get('kind') == 'partial':
                 retain = dict(active, protected_versions=baseline_state.retained_inputs(self.directory, active).versions)
         return _write(self.path, self.env, state, entries, _changes(updates, packed_streams or {}),
-                      previous=state['generation'], removed=removed, verify=verify, retain=retain)
+                      previous=state['generation'], removed=removed, verify=verify, retain=retain, basis=source)
 
     def release_previous(self, version):
         """Only release a previous snapshot once the new XML pointer is durable."""

@@ -991,6 +991,8 @@ class EnvironmentTests(unittest.TestCase):
                 _, verification = produce(row,self.work)
                 self.assertEqual(verification,proof)
                 self.assertTrue(refresh.call_args.kwargs['cached_only'])
+                self.assertIsNone(refresh.call_args.args[2])
+                self.assertEqual(refresh.call_args.kwargs['work'], self.work)
                 self.assertEqual(repo.context_delta.call_count,1)
                 repo.cache_snapshots.assert_not_called()
             for data, member in ((before, key), (after, key), (before, oid), (after, oid)):

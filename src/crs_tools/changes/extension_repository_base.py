@@ -15,7 +15,8 @@ from crs_tools.runtime import resource_limits as limits
 
 
 @dataclass(frozen=True)
-class RepositoryBase:
+class NativeArchive:
+    """Verified native ownership and version metadata, without a physical CFE."""
     path: Path
     sha256: str
     root_id: str
@@ -23,11 +24,15 @@ class RepositoryBase:
     stamp: tuple
     index: external_data.VersionIndex
     owners: dict
-    image: extension_image.Image
 
     def documents(self):
         return {oid:repository_metadata.documents(self.index.payloads[meta],oid)
                 for oid,meta,_,_ in self.index.select(None)}
+
+
+@dataclass(frozen=True)
+class RepositoryBase(NativeArchive):
+    image: extension_image.Image
 
     def report(self, changes):
         if limits.file_digest(self.path)!=self.sha256 or extension_image.stamp(self.path.stat())!=self.stamp:
@@ -39,10 +44,17 @@ class RepositoryBase:
 
 def bind(image, archive, *, source=None):
     """Prove full native content equality and retain the owners' wire versions."""
+    if image is None:
+        raise ValueError('Missing source CFE image')
+    return inspect_archive(archive, image=image, source=source)
+
+
+def inspect_archive(archive, *, image=None, source=None):
+    """Apply the same revision, ownership and root checks with or without a template."""
     path=Path(archive).resolve()
     before=extension_image.stamp(path.stat())
     digest=limits.file_digest(path)
-    index=external_data.version_index(FileStorage(path))
+    index=external_data.version_index(FileStorage(path, retain_layout=image is None))
     records={}
     roots=[]
     owners={}
@@ -52,6 +64,11 @@ def bind(image, archive, *, source=None):
 
         def check(key, payload, data):
             nonlocal local
+            if key in records:
+                raise ValueError('Duplicate CFE source record: '+key)
+            if image is None:
+                records[key]=data
+                return
             expected = image.records.get(key)
             matches = expected == hashlib.sha256(payload).hexdigest()
             if not matches and expected is not None and source is not None:
@@ -59,7 +76,7 @@ def bind(image, archive, *, source=None):
                 if local is None:
                     local = resources.enter_context(extension_image.open_records(source, image))
                 matches = local[key] == native.inflate(payload)
-            if key in records or not matches:
+            if not matches:
                 raise ValueError('CFE source record differs from repository archive: '+key)
             records[key]=data
 
@@ -67,6 +84,11 @@ def bind(image, archive, *, source=None):
             metadata=docs[0]
             if repository_metadata.revision(metadata)!='6':
                 raise ValueError('Extension repository archive requires metadata revision 6')
+            if image is None:
+                # With no container build, descriptor_rows will not have checked
+                # the name and position of entries outside the fetched delta.
+                native.val(metadata[9])
+                int(native.val(metadata[10]))
             if native.val(metadata[3])==native.ZERO:
                 if native.val(metadata[2])!=metadata_identifiers.class_id('Configuration'):
                     raise ValueError('Invalid extension repository archive root class')
@@ -86,8 +108,11 @@ def bind(image, archive, *, source=None):
             for key,payload in index.stream_records(oid):
                 check(key,payload,dict(owner,stream_version=versions[key]))
 
-    if roots!=[image.manifest.root_id] or records.keys()!=image.records.keys():
+    if len(roots)!=1 or (image is not None and
+            (roots[0]!=image.manifest.root_id or records.keys()!=image.records.keys())):
         raise ValueError('CFE source inventory differs from repository archive')
     if extension_image.stamp(path.stat())!=before:
         raise ValueError('Extension repository archive changed during validation')
+    if image is None:
+        return NativeArchive(path,digest,roots[0],records,before,index,owners)
     return RepositoryBase(path,digest,roots[0],records,before,index,owners,image)

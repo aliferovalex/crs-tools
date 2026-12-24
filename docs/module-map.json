@@ -4952,7 +4952,7 @@
     {
       "module": "python:crs_tools.cache.repository_cache",
       "function": "Cache.update",
-      "signature": "Cache.update(self, request, *, native_snapshots=None, reused=None, verify=None, delta=None, plan_only=False, target_number=None)",
+      "signature": "Cache.update(self, request, *, native_snapshots=None, reused=None, verify=None, delta=None, plan_only=False, target_number=None, basis=None)",
       "inputs": "План, контекст, подтверждённая версия и индексы файловых снимков по UUID либо прежний base64",
       "outputs": "Путь base_cf нового поколения после сверки состава снимков, контекста и поштучной проверки изменённых записей"
     },
@@ -6212,7 +6212,7 @@
     {
       "module": "python:crs_tools.build.extension_refresh",
       "function": "refresh",
-      "signature": "refresh(repository, source, output, *, source_archive=None, expected=None, config=None, cached_only=False)",
+      "signature": "refresh(repository, source, output, *, source_archive=None, expected=None, config=None, cached_only=False, work=None)",
       "inputs": "Хранилище расширения, необязательный исходный CFE, новый выходной файл и ожидаемая версия",
       "outputs": "Проверенный CFE, версия, SHA-256 и списки загруженных и повторно использованных потоков"
     },
@@ -26066,6 +26066,7 @@
         "initial_manifest",
         "manifest_with_features",
         "open_records",
+        "parse_manifest",
         "read",
         "root_storage_format",
         "stamp",
@@ -26077,7 +26078,8 @@
       "caller": "python:crs_tools.build.extension_refresh",
       "callee": "python:crs_tools.changes.extension_repository_base",
       "functions": [
-        "bind"
+        "bind",
+        "inspect_archive"
       ]
     },
     {
@@ -30531,6 +30533,7 @@
       "callee": "python:crs_tools.cache.repository_cache",
       "functions": [
         "Cache",
+        "DeltaSource",
         "advance_delta",
         "cf_digest",
         "cf_stamp",
@@ -48550,6 +48553,7 @@
       "callee": "python:crs_tools.build.extension_refresh",
       "functions": [
         "from_archive",
+        "materialize_cached",
         "refresh"
       ]
     },

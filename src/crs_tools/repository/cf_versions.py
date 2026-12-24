@@ -56,7 +56,7 @@ def versions(raw):
     return result
 
 
-def validate_inventory(names,service,root,records):
+def validate_inventory(names,service,root,records,*,service_tokens=None):
     """Return checked native versions without reading application data."""
     expected=record_versions(records)
     if set(names)!=set(expected)|SERVICE:raise ValueError('CF inventory differs from repository context')
@@ -64,6 +64,8 @@ def validate_inventory(names,service,root,records):
     if set(v)!=set(names)|{''} or any(v.get(key)!=repository_metadata.compiler_uuid(value) for key,value in expected.items()):
         raise ValueError('CF versions differ from repository context')
     cf_records.require_root(service['root'], root)
+    if service_tokens is not None:
+        service_tokens.update({name:v[name] for name in SERVICE|{''}})
     return expected
 
 

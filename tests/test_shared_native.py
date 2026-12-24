@@ -10,6 +10,7 @@ from crs_tools.cache import baseline_state as baseline, shared_native as shared
 from crs_tools.cache import repository_cache as cache
 from crs_tools.cache import shared_extension
 from crs_tools.cache import extension_dependencies as dependencies
+from crs_tools.repository import cf_versions
 from test_repository_cache import ROOT, CHILD, OTHER, OLD, NEW, REPO
 
 
@@ -197,7 +198,7 @@ class SharedNativeTests(unittest.TestCase):
             shared_extension.ExtensionCache(config,binding).restore(target)
         self.assertFalse(target.exists())
 
-    def cfe_transition(self, config, binding, target, changed, removed, folder):
+    def cfe_transition(self, config, binding, target, changed, removed, folder, *, native_only=False):
         from crs_tools.build import extension_refresh
         start = 2 if binding['repository_version']==NEW else 1
         history = [dict(id=binding['repository_version'],number=start),dict(id=target,number=start+1)]
@@ -207,12 +208,124 @@ class SharedNativeTests(unittest.TestCase):
         self.repo.session.version.return_value = target
         self.repo.repository_id.return_value = binding['repository_id']
         with mock.patch.object(fx.History,'versions',return_value=history) as versions:
-            result = extension_refresh.refresh(self.repo,None,folder/'new.cfe',config=config)
+            result = extension_refresh.refresh(self.repo,None,None if native_only else folder/'new.cfe',
+                                               work=folder,config=config,cached_only=native_only)
         versions.assert_called_once_with(include_file=False, since=start if start==2 else None)
         self.repo.context_delta.assert_called_with(binding['repository_version'],target,start+1)
         self.repo.version_storage.assert_not_called()
         self.repo.context_graph.assert_not_called()
         return result
+
+    def test_native_cfe_cold_cache_and_addressed_probe(self):
+        from crs_tools.build import extension_refresh as refresh
+        config,binding,first = self.extension()
+        self.assertEqual(refresh.current_archive(self.repo,binding,config,self.root,cached_only=True),
+                         (None,None))
+        self.repo.version_storage.assert_not_called()
+        self.repo.version_storage.side_effect = None
+        self.repo.version_storage.return_value = first.path
+        with mock.patch.object(refresh,'from_archive',side_effect=AssertionError('unexpected CFE')):
+            archive, result = refresh.current_archive(self.repo,binding,config,self.root)
+        self.assertEqual((archive,result['archive_sha256']),(first.path,first.sha256))
+        self.repo.version_storage.assert_called_once_with(OLD)
+        store = shared_extension.ExtensionCache(config,binding)
+        self.assertTrue(store.restore(self.root/'round-trip.bin'))
+        self.assertEqual((self.root/'round-trip.bin').read_bytes(),first.path.read_bytes())
+
+    def test_native_cfe_delta_matches_full_publication_and_materializes_later(self):
+        from crs_tools.build import extension_refresh as refresh
+        config,binding,first = self.extension()
+        other = dict(config, extension_scope=('control','extra'))
+        for cfg in (config, other):
+            shared_extension.ExtensionCache(cfg,binding).publish(first)
+        key = next(k for k in first.records if '.' in k)
+        oid = first.records[key]['object_id']
+        docs = first.documents()[oid]
+        body = first.index.payloads[first.index.entries[oid][1][2]]
+        raw = fx.snapshot(oid,docs,fx.s.inflate(body)+b'\r\n')
+        self.repo.cache_snapshots.return_value = {oid:fx.external_data.VersionIndex(base64.b64decode(raw))}
+        target = dict(binding,repository_version=NEW)
+        self.cfe_transition(other,binding,NEW,{oid:docs},[],self.root/'full')
+        folder = self.root/'native'
+        with mock.patch.object(refresh,'_assemble',side_effect=AssertionError('unexpected CFE')), \
+                mock.patch.object(refresh.extension_image,'read',side_effect=AssertionError('unexpected CFE read')):
+            result = self.cfe_transition(config,binding,NEW,{oid:docs},[],folder,native_only=True)
+            self.assertNotIn('base_cfe',result)
+            self.assertFalse(list(folder.glob('*.cfe')))
+            again = self.root/'retry'
+            again.mkdir()
+            cached = refresh.refresh(self.repo,None,None,work=again,config=config,cached_only=True)
+            self.assertEqual(cached['archive_sha256'],result['archive_sha256'])
+        self.assertEqual(self.repo.context_delta.call_count,2)
+        self.assertEqual(self.repo.cache_snapshots.call_count,2)
+        def proof(cfg):
+            store = shared_extension.ExtensionCache(cfg,target)
+            with shared.database(store.path) as db:
+                state,_ = shared._inventory(db,store.env)
+                state.pop('generation')
+                return state, dependencies.read(db,store.env,state)
+        self.assertEqual(proof(config),proof(other))
+        self.assertEqual((folder/'cached-version.bin').read_bytes(),(self.root/'full/cached-version.bin').read_bytes())
+        out = self.root/'later.cfe'
+        refresh.refresh(self.repo,None,out,config=config)
+        full = refresh.extension_image.read(self.root/'full/new.cfe')
+        later = refresh.extension_image.read(out)
+        self.assertEqual((later.manifest,later.records),(full.manifest,full.records))
+        self.repo.version_storage.assert_not_called()
+        self.assertEqual(self.repo.context_delta.call_count,2)
+
+    def test_workspace_materializes_verified_archive_only_when_projection_declines(self):
+        from crs_tools.workspace import environment_export, extension_module_delta
+        from crs_tools.build import extension_refresh as refresh
+        config,binding,first = self.extension()
+        shared_extension.ExtensionCache(config,binding).publish(first)
+        self.repo.repository_id.return_value = binding['repository_id']
+        self.repo.session.platform = binding['platform']
+        self.repo.session.version.return_value = binding['repository_version']
+        row = dict(binding,kind='cfe',profile='extra',number=2,path='src/cfe/Extra',
+                   prior=dict(root_id=first.root_id))
+        def decline(repository, item, settings, folder, *, native_delta):
+            self.assertFalse((folder/'source.cfe').exists())
+            self.assertEqual(native_delta['archive_sha256'],first.sha256)
+            return None
+        with mock.patch.object(extension_module_delta,'refresh',side_effect=decline), \
+                mock.patch.object(environment_export,'_extension_xml',side_effect=[ValueError('export failed'), 'ok']):
+            with self.assertRaisesRegex(ValueError,'export failed'):
+                environment_export.export_component(self.repo,row,config,self.root)
+            retry = self.root/'retry'
+            retry.mkdir()
+            self.assertEqual(environment_export.export_component(self.repo,row,config,retry),'ok')
+            self.assertEqual(refresh.extension_image.read(retry/'source.cfe').records,first.image.records)
+        archive = retry/'cached-version.bin'
+        archive.write_bytes(archive.read_bytes()+b'x')
+        with self.assertRaisesRegex(ValueError,'archive changed'):
+            refresh.materialize_cached(self.repo,retry/'bad.cfe',dict(archive_sha256=first.sha256))
+        self.assertFalse((retry/'bad.cfe').exists())
+        self.repo.version_storage.assert_not_called()
+        self.repo.context_delta.assert_not_called()
+
+    def test_native_cfe_refuses_invalid_root_and_changed_stream_without_publication(self):
+        from crs_tools.build import extension_refresh as refresh
+        config,binding,first = self.extension()
+        store = shared_extension.ExtensionCache(config,binding)
+        store.publish(first)
+        with self.assertRaisesRegex(ValueError,'another configuration root'):
+            refresh.current_archive(self.repo,binding,config,self.root,expected_root=OTHER)
+        self.repo.cache_snapshots.return_value = {}
+        with mock.patch.object(refresh.extension_image,'parse_manifest',side_effect=ValueError('bad configinfo')), \
+                self.assertRaisesRegex(ValueError,'bad configinfo'):
+            self.cfe_transition(config,binding,NEW,{},[],self.root/'bad',native_only=True)
+        original = refresh._native_archive
+        def tamper(*args):
+            checked = original(*args)
+            key = next(k for k,v in checked.records.items() if 'stream_version' in v)
+            checked.records[key]['stream_version'] = '0'*40
+            return checked
+        with mock.patch.object(refresh,'_native_archive',side_effect=tamper), \
+                self.assertRaisesRegex(ValueError,'stream version differs'):
+            self.cfe_transition(config,binding,NEW,{},[],self.root/'wrong',native_only=True)
+        self.assertTrue(store.restore(self.root/'unchanged.bin'))
+        self.assertEqual((self.root/'unchanged.bin').read_bytes(),first.path.read_bytes())
 
     def test_cfe_delta_rebuilds_child_registrations_and_removes_then_adds_a_module(self):
         from crs_tools.repository import metadata_context
@@ -424,6 +537,88 @@ class SharedNativeTests(unittest.TestCase):
             dict(id=OLD, number=518), dict(id=NEW, number=519)])
         history.start()
         self.addCleanup(history.stop)
+
+    def test_cf_delta_reads_one_basis_and_validates_the_new_versions_separately(self):
+        self.refresh()
+        self.delta()
+        for preview in (True, False):
+            with mock.patch.object(shared, '_snapshot', wraps=shared._snapshot) as snapshot, \
+                    mock.patch.object(cache, 'versions', side_effect=AssertionError('reparsed basis')), \
+                    mock.patch.object(cf_versions, 'versions', wraps=cf_versions.versions) as parsed:
+                self.refresh(plan_only=preview)
+                self.assertEqual(snapshot.call_count, 1)
+                self.assertEqual(parsed.call_count, 2)
+                self.assertNotEqual(parsed.call_args_list[0].args[0], parsed.call_args_list[1].args[0])
+            self.assertEqual(self.store.load_metadata()[0]['repository_version'], OLD if preview else NEW)
+
+    def test_empty_cf_delta_reuses_verified_table_only_within_the_operation(self):
+        self.refresh()
+        self.delta()
+        self.repo.context_delta.return_value = ({}, [], 0)
+        self.repo.cache_snapshots.side_effect = None
+        self.repo.cache_snapshots.return_value = {}
+        with mock.patch.object(cf_versions, 'versions', wraps=cf_versions.versions) as parsed:
+            self.refresh()
+            self.assertEqual(parsed.call_count, 1)
+            self.repo.context_delta.reset_mock()
+            self.refresh()
+            self.assertEqual(parsed.call_count, 2)
+            self.repo.context_delta.assert_not_called()
+        self.assertEqual(self.store.load_metadata()[0]['repository_version'], NEW)
+
+    def test_cf_delta_observes_commits_without_blocking_another_writer(self):
+        self.refresh()
+        self.delta()
+
+        def unrelated_change(version):
+            self.repo.check_version.side_effect = None
+            with shared.database(self.store.path, write=True) as db:
+                db.execute('CREATE TABLE other_component(value)')
+
+        self.repo.check_version.side_effect = unrelated_change
+        with mock.patch.object(shared, '_snapshot', wraps=shared._snapshot) as snapshot:
+            self.refresh()
+            self.assertEqual(snapshot.call_count, 2)
+        self.assertEqual(self.store.load_metadata()[0]['repository_version'], NEW)
+
+    def test_cf_delta_detects_same_generation_tampering_in_preview_and_publication(self):
+        self.refresh()
+        self.delta()
+        with shared.database(self.store.path) as db:
+            original = db.execute('SELECT decoded FROM records WHERE name=?', (ROOT,)).fetchone()[0]
+
+        def replace(value):
+            with shared.database(self.store.path, write=True) as db:
+                db.execute('UPDATE records SET decoded=? WHERE name=?', (value, ROOT))
+
+        def corrupt(version):
+            self.repo.check_version.side_effect = None
+            replace(bytes(32))
+
+        for preview in (True, False):
+            self.repo.check_version.side_effect = corrupt
+            with mock.patch.object(cache, 'cf_stamp', return_value=(1, 2, 3, 4, 5)), \
+                    self.assertRaisesRegex(ValueError, 'snapshot checksum mismatch'):
+                self.refresh(plan_only=preview)
+            replace(original)
+            self.assertEqual(self.store.load_metadata()[0]['repository_version'], OLD)
+
+    def test_cf_delta_rejects_replaced_generation_and_invalid_output(self):
+        self.refresh()
+        self.delta()
+        with mock.patch.object(cache, 'version_bytes', return_value=b'{1,0}'), \
+                self.assertRaisesRegex(ValueError, 'versions'):
+            self.refresh()
+        self.assertEqual(self.store.load_metadata()[0]['repository_version'], OLD)
+
+        def replace_generation(version):
+            self.repo.check_version.side_effect = None
+            with shared.database(self.store.path, write=True) as db:
+                db.execute("UPDATE snapshots SET generation='other' WHERE env=?", (self.store.env,))
+
+        self.repo.check_version.side_effect = replace_generation
+        with self.assertRaisesRegex(ValueError, 'changed before publication'):
+            self.refresh()
 
     def test_git_delta_pins_native_records_until_xml_is_ready(self):
         self.refresh()

@@ -81,7 +81,9 @@ class ExtensionCache:
 
     def publish(self, verified, *, number=None):
         """Keep exact archive framing and share payloads, including duplicate stream bytes."""
-        storage = FileStorage(verified.path, retain_layout=True)
+        storage = verified.index.payloads
+        if not hasattr(storage, 'layout'):
+            storage = FileStorage(verified.path, retain_layout=True)
         header, order, tail = storage.layout
         info = dict(header=header.hex(), order=order, tail=tail.hex(), sha256=verified.sha256,
                     size=storage.fingerprint[0])
@@ -105,8 +107,12 @@ class ExtensionCache:
                 if self.restored and key in previous:
                     if hashlib.sha256(raw).hexdigest() != previous[key]['sha256']:
                         raise ValueError('CFE payload differs for the same wire key')
-                    entries[key] = self.prior['entries'][key]
-                    continue
+                    # Previously uncompressed metadata must be checked as DEFLATE
+                    # if a new manifest first references it as a body or stream.
+                    decoded = self.prior['entries'][key]
+                    if key not in compressed or decoded != previous[key]['sha256']:
+                        entries[key] = decoded
+                        continue
                 entries[key] = (native.inflated_fingerprint(raw)[1] if key in compressed
                                 else hashlib.sha256(raw).hexdigest())
                 yield from shared._changes({}, {key:raw})
