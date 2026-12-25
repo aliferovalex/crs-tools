@@ -189,10 +189,10 @@ def partial_component(folder, *, profile, endpoint, number, binding=None):
                                   directory=git_baseline.source(folder, binding), files=data['files'], coverage='partial')
 
 
-def _direct_extension(repository, row, config, args, binding, previous):
+def _direct_extension(repository, row, config, args, binding, previous, *, indexed=None):
     from crs_tools.workspace import extension_sqlite_delta
     with timed('sqlite_xml.' + row['path']):
-        projection = extension_sqlite_delta.project(row, config, binding, previous)
+        projection = extension_sqlite_delta.project(row, config, binding, previous, indexed=indexed)
     if isinstance(projection, extension_xml_delta.PendingForms):
         return None, projection
     if projection is None:
@@ -203,34 +203,43 @@ def _direct_extension(repository, row, config, args, binding, previous):
 
 def _historical(repository, row, config, folder, args):
     """Project this revision without publishing an intermediate native generation."""
-    from crs_tools.workspace import revision_delta, extension_module_delta
+    from crs_tools.workspace import revision_delta
     history = revision_delta.check(repository, row, config)
     if row['kind'] == 'cf':
         result = revision_delta.configuration(repository, history, row, config, folder, args)
     else:
         binding = dict(repository_id=row['repository_id'], repository_version=row['repository_version'],
                        platform=config['platform'])
-        archive, delta = revision_delta.extension(repository, history, row, config, folder, binding)
-        if delta and delta['base_version'] == row['preceding']['repository_version']:
-            row = dict(row, prior=row['preceding'])
-        result = pending = None
-        if delta and delta['base_version'] == row['prior']['repository_version']:
-            target = dict(binding, **delta)
-            projected = extension_module_delta.refresh(repository, row, config, folder, native_delta=target)
-            if projected is not None:
-                result = module_tree(row['prior'], row, *projected)
-            elif not delta['removed_ids']:
-                private, indexed, previous = extension_refresh.historical_index(
-                    archive, config, target, row['prior']['root_id'])
-                result, pending = _direct_extension(repository, row, private, args, indexed, previous)
-        if result is None:
-            source = folder / 'source.cfe'
-            result = extension_refresh.from_archive(repository, source, binding, archive,
-                expected_root=row['prior']['root_id'], history_number=row['number'], delta=delta)
-            result = _extension_xml(row, config, folder, args, source, result, pending)
-        revision_delta.keep_extension(row, archive)
+        with revision_delta.extension(repository, history, row, config, folder, binding) as (old, new, delta):
+            result = _historical_extension(repository, row, config, folder, args, binding, old, new, delta)
+            repository.check_version(row['head_version'])
+            return result
     repository.check_version(row['head_version'])
     return result
+
+
+def _historical_extension(repository, row, config, folder, args, binding, old, new, delta):
+    from crs_tools.workspace import extension_module_delta
+    root = row['prior']['root_id']
+    if delta and delta['base_version'] == row['preceding']['repository_version']:
+        row = dict(row, prior=row['preceding'])
+    pending = None
+    if delta and delta['base_version'] == row['prior']['repository_version']:
+        target = dict(binding, root_id=root, **delta)
+        projected = extension_module_delta.refresh(repository, row, config, folder, native_delta=target,
+                                                  indexes=(old, new))
+        if projected is not None:
+            return module_tree(row['prior'], row, *projected)
+        if not delta['removed_ids']:
+            indexed = extension_refresh.projection_records(new, root, binding['platform'])
+            result, pending = _direct_extension(repository, row, config, args, target,
+                                                (delta['base_version'], old), indexed=indexed)
+            if result is not None:
+                return result
+    source = folder / 'source.cfe'
+    result = extension_refresh.from_archive(repository, source, binding, new, expected_root=root,
+                                            history_number=row['number'], delta=delta)
+    return _extension_xml(row, config, folder, args, source, result, pending, previous_index=old)
 
 
 def export_component(repository, row, config, folder):
@@ -309,7 +318,7 @@ def export_component(repository, row, config, folder):
     return result
 
 
-def _extension_xml(row, config, folder, args, source, binding, pending=None):
+def _extension_xml(row, config, folder, args, source, binding, pending=None, *, previous_index=None):
     xml = folder / 'xml'
     if not pending and not row.get('historical') and row.get('preceding'):
         preceding = row['preceding']
@@ -318,6 +327,8 @@ def _extension_xml(row, config, folder, args, source, binding, pending=None):
             raise ValueError('Unverified previous extension tree')
         row = dict(row, prior=preceding)
     basis = pending or extension_xml_delta.baseline(row, config, binding)
+    if basis is not None and previous_index is not None:
+        basis = extension_xml_delta.HistoricalBasis(basis, previous_index)
     tool = platform_export.extension_tool(config)
     with timed(platform_export.tool_name(tool)+'.'+row['path']):
         proof, projection = export_extension(source, xml, binding['platform'], tool,

@@ -87,13 +87,12 @@ class RevisionTests(unittest.TestCase):
         from crs_tools.cache.shared_extension import ExtensionCache
         row, config = self.historical(kind, root)
         config['designer'] = designer
-        def restore(output, **options):
-            output.write_bytes(base64.b64decode(archive))
-            return True
+        from crs_tools.changes.extension_repository_base import inspect_archive
+        ExtensionCache(config, row).publish(inspect_archive(archive), number=7)
 
         version = dict(number=7, id=row['repository_version'])
         with patch.object(History, 'versions', return_value=[version]), \
-                patch.object(ExtensionCache, 'restore', side_effect=restore):
+                patch.object(ExtensionCache, 'restore', side_effect=AssertionError('unexpected archive')):
             result = environment_export.export_component(self.repo, row, config, self.work)
         self.repo.session.receive.assert_not_called()
         self.repo.check_version.assert_called_with(self.version)
@@ -259,14 +258,19 @@ class RevisionTests(unittest.TestCase):
 
     def test_extension_step_rejects_modified_private_data(self):
         from crs_tools.workspace import revision_delta
-        row, config = self.historical('cfe', str(uuid4()))
-        path = self.work/'cached-version.bin'
-        path.write_bytes(b'old')
-        revision_delta.keep_extension(row, path)
+        from crs_tools.cache.shared_extension import ExtensionCache
+        from crs_tools.changes.extension_repository_base import inspect_archive
+        original, archive = self.cfe_fixture()
+        row, config = self.historical('cfe', original.manifest.root_id)
+        cache = ExtensionCache(config, row)
+        cache.publish(inspect_archive(archive), number=7)
+        with revision_delta.extension(self.repo, Mock(), row, config, self.work, row) as (_, index, _):
+            self.assertIn(original.manifest.root_id, index.entries)
         row['preceding'] = dict(row['preceding'], repository_version=row['repository_version'])
-        row['series']['archive'].write_bytes(b'replaced')
-        with self.assertRaisesRegex(ValueError, 'archive changed'):
-            revision_delta.extension(self.repo, Mock(), row, config, self.work, {})
+        row['series']['step']['path'].write_bytes(b'replaced')
+        with self.assertRaisesRegex(ValueError, 'snapshot changed'):
+            with revision_delta.extension(self.repo, Mock(), row, config, self.work, row):
+                self.fail('accepted altered private data')
         self.repo.version_storage.assert_not_called()
 
     def cfe_fixture(self):
@@ -275,7 +279,7 @@ class RevisionTests(unittest.TestCase):
         original = extension_image.read(source)
         archive = self.work/'source.bin'
         archive_for_cfe(source, archive)
-        return original, base64.b64encode(archive.read_bytes()).decode()
+        return original, archive
 
     def test_historical_index_binds_revision_without_touching_shared_head(self):
         from crs_tools.build import extension_refresh
@@ -285,18 +289,29 @@ class RevisionTests(unittest.TestCase):
         row, config = self.historical('cfe',root)
         config['shared_native_directory'] = self.work/'active'
         config['extension_scope'] = ('test','sample')
-        (self.work/'prior-version.bin').write_bytes(base64.b64decode(payload))
-        target = dict(row,base_version=row['prior']['repository_version'],target_number=row['number'])
-        private, indexed, previous = extension_refresh.historical_index(
-            self.work/'source.bin',config,target,root)
-        self.assertEqual(previous[0],target['base_version'])
-        self.assertFalse(ExtensionCache(config,row).path.exists())
-        cache = ExtensionCache(private,indexed)
-        with cache.indexed_records(root,indexed['archive_sha256'],number=7) as (rows,read):
-            self.assertEqual(rows.keys(),original.manifest.entries.keys())
-            self.assertTrue(read(root))
-        with self.assertRaisesRegex(ValueError,'revision differs'):
-            with cache.indexed_records(root,indexed['archive_sha256'],number=8):
+        from crs_tools.changes.extension_repository_base import inspect_archive
+        from crs_tools.workspace import revision_delta
+        cache = ExtensionCache(config, row['prior'])
+        cache.publish(inspect_archive(payload), number=6)
+        before = cache.path.read_bytes()
+        history = Mock()
+        history.objects.return_value = []
+        self.repo.cache_snapshots.return_value = {}
+        with patch.object(extension_refresh, 'write_storage', side_effect=AssertionError('archive')), \
+                patch.object(ExtensionCache, 'restore', side_effect=AssertionError('restore')):
+            for number in (7, 8):
+                with revision_delta.extension(self.repo, history, row, config, self.work, row) as (old, new, info):
+                    self.assertEqual(old.entries, new.entries)
+                    self.assertEqual((info['base_number'], info['target_number']), (number-1, number))
+                    rows, read = extension_refresh.projection_records(new, root, row['platform'])
+                    self.assertEqual(rows.keys(), original.manifest.entries.keys())
+                    self.assertTrue(read(root))
+                row = dict(row, preceding=dict(row), number=number+1, repository_version=str(uuid4()))
+        self.assertEqual(before, cache.path.read_bytes())
+        self.assertFalse((self.work/'cached-version.bin').exists())
+        self.assertFalse((self.work/'prior-version.bin').exists())
+        with self.assertRaisesRegex(ValueError, 'snapshot changed'):
+            with cache.historical(row['series'], root, str(uuid4())):
                 self.fail('accepted a different revision')
 
     def test_cfe_archive_has_the_original_records_before_designer(self):

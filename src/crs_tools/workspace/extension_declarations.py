@@ -164,6 +164,7 @@ def enum_reference(type_id, rows, names, read, xml):
     # Prefix facts narrow the selection. Only a native Ref slot and its XML can prove it.
     slot = profiles.layout('Enum')['generated_slots'][0]
     oid, = (key for key,row in rows.items() if key == row[2] and names[key].startswith('Enum.')
+            and names[key].count('.') == 1
             and type_id in json.loads(row[-1])[2] and n.val(body(read(key))[1][slot]) == type_id)
     path, _, name = declaration(names[oid])
     node = definition(names[oid], oid, xml(path))['node']

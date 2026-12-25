@@ -340,7 +340,7 @@
       "name": "crs_tools.cache.shared_extension",
       "language": "Python",
       "path": "src/crs_tools/cache/shared_extension.py",
-      "purpose": "Сохраняет записи архива расширения в общей SQLite и восстанавливает проверенную версию с исходным порядком и повторами."
+      "purpose": "Хранит записи расширения в общей SQLite, восстанавливает исходное представление и изолирует дельты исторических версий."
     },
     "python:crs_tools.cache.shared_native": {
       "name": "crs_tools.cache.shared_native",
@@ -6230,7 +6230,7 @@
       "module": "python:crs_tools.build.extension_refresh",
       "function": "from_archive",
       "signature": "from_archive(repository, output, binding, storage, *, expected_root=None, compiler_scope=False, history_number=None, delta=None)",
-      "inputs": "Проверяемый архив ревизии 6, привязка версии и ожидаемый корень",
+      "inputs": "Архив или индекс записей ревизии 6, привязка версии и ожидаемый корень",
       "outputs": "Исходный CFE с проверенными записями для подготовки задачи или обновления среды"
     },
     {
@@ -9322,6 +9322,10 @@
     },
     {
       "caller": "python:crs_tools.build.extension_refresh",
+      "callee": "python:crs_tools.cache.extension_dependencies"
+    },
+    {
+      "caller": "python:crs_tools.build.extension_refresh",
       "callee": "python:crs_tools.cache.repository_cache"
     },
     {
@@ -11383,6 +11387,10 @@
     {
       "caller": "python:crs_tools.cache.shared_extension",
       "callee": "python:crs_tools.formats.native_storage_file"
+    },
+    {
+      "caller": "python:crs_tools.cache.shared_extension",
+      "callee": "python:crs_tools.repository.external_data"
     },
     {
       "caller": "python:crs_tools.cache.shared_extension",
@@ -22034,10 +22042,6 @@
     },
     {
       "caller": "python:crs_tools.workspace.revision_delta",
-      "callee": "python:crs_tools.runtime.resource_limits"
-    },
-    {
-      "caller": "python:crs_tools.workspace.revision_delta",
       "callee": "python:crs_tools.storage.frozen_inputs"
     },
     {
@@ -26339,6 +26343,13 @@
     },
     {
       "caller": "python:crs_tools.build.extension_refresh",
+      "callee": "python:crs_tools.cache.extension_dependencies",
+      "functions": [
+        "extract"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.build.extension_refresh",
       "callee": "python:crs_tools.cache.repository_cache",
       "functions": [
         "check_packed_stream",
@@ -26452,6 +26463,7 @@
       "callee": "python:crs_tools.metadata.native_streams",
       "functions": [
         "family",
+        "identities",
         "select"
       ]
     },
@@ -30788,6 +30800,8 @@
         "_changes",
         "_head",
         "_inventory",
+        "_parts",
+        "_put",
         "_write",
         "database"
       ]
@@ -30796,9 +30810,11 @@
       "caller": "python:crs_tools.cache.shared_extension",
       "callee": "python:crs_tools.formats.native_metadata",
       "functions": [
+        "Parser",
         "inflate",
         "inflated_fingerprint",
-        "record"
+        "record",
+        "text_bytes"
       ]
     },
     {
@@ -30807,6 +30823,13 @@
       "functions": [
         "FileStorage",
         "publish_new"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.cache.shared_extension",
+      "callee": "python:crs_tools.repository.external_data",
+      "functions": [
+        "VersionIndex"
       ]
     },
     {
@@ -48882,8 +48905,8 @@
       "callee": "python:crs_tools.build.extension_refresh",
       "functions": [
         "from_archive",
-        "historical_index",
         "materialize_cached",
+        "projection_records",
         "refresh"
       ]
     },
@@ -48961,6 +48984,7 @@
       "caller": "python:crs_tools.workspace.environment_export",
       "callee": "python:crs_tools.workspace.extension_xml_delta",
       "functions": [
+        "HistoricalBasis",
         "baseline",
         "project"
       ]
@@ -48988,8 +49012,7 @@
       "functions": [
         "check",
         "configuration",
-        "extension",
-        "keep_extension"
+        "extension"
       ]
     },
     {
@@ -50595,7 +50618,7 @@
       "caller": "python:crs_tools.workspace.revision_delta",
       "callee": "python:crs_tools.build.extension_refresh",
       "functions": [
-        "apply_delta"
+        "merge_delta"
       ]
     },
     {
@@ -50649,13 +50672,6 @@
         "cached_stream_versions",
         "documents",
         "wire_version"
-      ]
-    },
-    {
-      "caller": "python:crs_tools.workspace.revision_delta",
-      "callee": "python:crs_tools.runtime.resource_limits",
-      "functions": [
-        "file_digest"
       ]
     },
     {

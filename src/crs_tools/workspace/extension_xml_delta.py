@@ -17,6 +17,11 @@ from crs_tools.workspace.complete_delta import DUMP, declaration, designer_inven
 from crs_tools.workspace.extension_module_delta import frozen_tree
 
 
+class HistoricalBasis(NamedTuple):
+    basis: tuple
+    previous: VersionIndex
+
+
 class PendingForms(NamedTuple):
     """Verified direct edits, held back until Designer proves the remaining forms."""
     basis: tuple
@@ -132,6 +137,9 @@ def verify(previous, output, root, tokens, native, files, read, prior_stream=Non
 
 
 def project(basis, source, image, folder, export, *, tool='designer'):
+    historical = basis if isinstance(basis, HistoricalBasis) else None
+    if historical:
+        basis = historical.basis
     pending = basis if isinstance(basis, PendingForms) else None
     if pending:
         basis = pending.basis
@@ -149,6 +157,8 @@ def project(basis, source, image, folder, export, *, tool='designer'):
 
     @lru_cache(maxsize=1)
     def previous_index():
+        if historical:
+            return historical.previous
         if not archive.is_file():
             raise ValueError('No previous native extension archive')
         return VersionIndex(FileStorage(archive))

@@ -416,6 +416,50 @@ class SharedNativeTests(unittest.TestCase):
         self.assertEqual(fx.s.inflate(fetch(False,{},set())[oid]()),fx.s.inflate(packed)+b'\r\n')
         self.assertEqual(set(fetch(False,{}, {key})),{oid})
 
+    def test_historical_sqlite_delta_rolls_back_and_reuses_only_verified_records(self):
+        from crs_tools.build import extension_refresh
+        config, binding, first = self.extension()
+        active = shared_extension.ExtensionCache(config, binding)
+        active.publish(first, number=6)
+        before = active.path.read_bytes()
+        series = dict(work=self.root)
+        target = shared_extension.ExtensionCache(config, dict(binding, repository_version=NEW))
+        key = next(k for k in first.records if '.' in k)
+        oid = first.records[key]['object_id']
+        docs = first.documents()[oid]
+        body = first.index.payloads[first.index.entries[oid][1][2]]
+        changed = fx.s.inflate(body) + b'\r\n'
+        data = fx.snapshot(oid, docs, changed)
+        self.repo.cache_snapshots.return_value = {oid: fx.external_data.VersionIndex(base64.b64decode(data))}
+        root = first.root_id
+
+        def update():
+            return target.historical(series, root, binding['repository_version'])
+
+        def step(state, store):
+            old = store.index()
+            delta = extension_refresh.merge_delta(self.repo, state, old, NEW, self.root, ({oid:docs}, [], {}))
+            self.assertEqual(delta['fetched_streams'], [])
+            self.assertEqual(old.entries[oid][1][3], store.current.entries[oid][1][3])
+            self.assertEqual(old.payloads[old.entries[oid][1][2]], body)
+            rows, read = extension_refresh.projection_records(store.current, root, binding['platform'])
+            self.assertEqual(read(oid), changed)
+            self.assertNotIn(rows[key][0], store.extra)
+            self.assertLess(len(store.extra), len(first.records))
+
+        with self.assertRaisesRegex(ValueError, 'projection failed'):
+            with update() as (state, store):
+                step(state, store)
+                raise ValueError('projection failed')
+        self.assertNotIn('step', series)
+        with update() as (state, store):
+            step(state, store)
+        with target.historical(series, root, NEW) as (_, store):
+            rows, read = extension_refresh.projection_records(store.index(), root, binding['platform'])
+            self.assertEqual(read(oid), changed)
+        self.assertEqual(active.path.read_bytes(), before)
+        self.repo.version_storage.assert_not_called()
+
     def test_cfe_delta_rejects_bad_history_and_incomplete_removal(self):
         config,binding,first = self.extension()
         store = shared_extension.ExtensionCache(config,binding)

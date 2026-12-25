@@ -1,6 +1,6 @@
 """Addressed reads for Git revisions. The RPC client version always names the live head."""
 from hashlib import sha256
-from uuid import uuid4
+from contextlib import contextmanager
 
 from crs_tools.build import extension_refresh
 from crs_tools.cache import repository_cache, shared_native
@@ -9,7 +9,6 @@ from crs_tools.changes.native_history import History
 from crs_tools.exports import partial_baseline
 from crs_tools.formats import native_metadata as native
 from crs_tools.repository import repository_metadata
-from crs_tools.runtime.resource_limits import file_digest
 from crs_tools.storage.frozen_inputs import frozen_bytes
 from crs_tools.workspace import environment_snapshot as snapshot, git_baseline, partial_delta, repository_baseline
 
@@ -81,39 +80,34 @@ def extension_delta(repository, history, base, row, folder):
                                delta_metadata_bytes=sum(len(native.text_bytes(d)) for d in docs.values()))
 
 
+@contextmanager
 def extension(repository, history, row, config, folder, binding):
     if not config.get('shared_native_directory'):
         raise ValueError('Historical CFE delta requires a shared native cache')
-    archive, prior = folder/'cached-version.bin', folder/'prior-version.bin'
     root = row['prior']['root_id']
     series = row['series']
-    if series.get('revision') == row['preceding']['repository_version']:
-        if file_digest(series['archive']) != series['sha256']:
-            raise ValueError('Intermediate extension archive changed')
-        series['archive'].replace(prior)
-        base = dict(row['preceding'], repository_number=row['preceding']['number'])
-    else:
-        cache = ExtensionCache(config, binding)
-        if cache.restore(archive, root=root, previous_output=prior):
-            return archive, None
-        if not cache.prior:
-            raise ValueError('Missing native CFE baseline for historical delta')
-        base = dict(cache.prior)
-    if base['repository_version'] == row['prior']['repository_version']:
-        base['repository_number'] = row['prior']['number']
-    if not base.get('repository_number') or base['repository_number'] > row['head_number']:
-        raise ValueError('Unknown position of the cached extension in history')
-    delta = extension_delta(repository, history, base, row, folder)
-    verified = extension_refresh.apply_delta(repository, base, prior, row['head_version'], archive, delta)
-    return archive, verified
-
-
-def keep_extension(row, archive):
-    """Keep only the last private native step. Never update the shared head here."""
-    series = row['series']
-    path = series['work'] / uuid4().hex
-    archive.replace(path)
-    series.update(revision=row['repository_version'], archive=path, sha256=file_digest(path))
+    previous = row['preceding']
+    cache = ExtensionCache(config, binding)
+    with cache.historical(series, root, previous['repository_version']) as (state, records):
+        old = records.index()
+        if 'step' in series:
+            base = dict(previous, repository_number=previous['number'])
+        else:
+            base = dict(state)
+            if base['repository_version'] == row['repository_version']:
+                if base.get('repository_number', row['number']) != row['number']:
+                    raise ValueError('Cached CFE revision differs from history')
+                yield None, old, None
+                return
+            if base['repository_version'] == row['prior']['repository_version']:
+                if base.get('repository_number', row['prior']['number']) != row['prior']['number']:
+                    raise ValueError('Cached CFE revision differs from Git')
+                base['repository_number'] = row['prior']['number']
+        if not base.get('repository_number') or base['repository_number'] > row['head_number']:
+            raise ValueError('Unknown position of the cached extension in history')
+        delta = extension_delta(repository, history, base, row, folder)
+        verified = extension_refresh.merge_delta(repository, base, old, row['head_version'], folder, delta)
+        yield old, records.current, verified
 
 
 def _configuration_basis(row, config):

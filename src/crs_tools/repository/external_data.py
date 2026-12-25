@@ -72,8 +72,8 @@ def manifest_entries(payloads,manifest):
 
 class VersionIndex:
     """Reuse the verified container and manifest for lookups in one operation."""
-    def __init__(self,data):
-        self.payloads,manifest=records(data)
+    def __init__(self,data,*,manifest=None):
+        self.payloads,manifest=records(data) if manifest is None else (data,manifest)
         self.entries={row[0]:(position,row) for position,row in enumerate(manifest_entries(self.payloads,manifest))}
 
     def select(self,wanted):

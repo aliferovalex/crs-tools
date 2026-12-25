@@ -1,4 +1,5 @@
 """Build a checked extension delta from one SQLite generation and a frozen Git tree."""
+from contextlib import nullcontext
 from hashlib import sha1
 from xml.etree import ElementTree as ET
 
@@ -288,7 +289,7 @@ def _project(root, platform, frozen, names, versions, tokens, rows, prior, recor
     return changes, expected, pending
 
 
-def project(row, config, binding, previous):
+def project(row, config, binding, previous, *, indexed=None):
     """Decline unknown representations. Cache, Git and binding failures remain fatal."""
     base, index = previous
     root = binding['root_id']
@@ -309,8 +310,9 @@ def project(row, config, binding, previous):
         old.update(streams)
     if old != versions:
         return None
-    cache = ExtensionCache(config, binding)
-    with cache.indexed_records(root, binding['archive_sha256'], number=row['number']) as indexed:
+    context = (nullcontext(indexed) if indexed is not None else
+               ExtensionCache(config, binding).indexed_records(root, binding['archive_sha256'], number=row['number']))
+    with context as indexed:
         if not indexed:
             return None
         rows, checked = indexed

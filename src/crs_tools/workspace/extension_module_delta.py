@@ -119,7 +119,7 @@ def frozen_tree(config, old):
     return source, files
 
 
-def refresh(repository, row, config, folder, *, native_delta=None):
+def refresh(repository, row, config, folder, *, native_delta=None, indexes=None):
     old = row.get('prior')
     if not old or old['kind'] != 'cfe' or old['coverage'] != 'complete' or not config.get('git_directory'):
         return None
@@ -151,7 +151,7 @@ def refresh(repository, row, config, folder, *, native_delta=None):
         return extension_refresh.target_records(repository, rows, tokens, skipped, version, folder)[0]
 
     if reuse:
-        cached = extension_refresh.module_inputs(folder, native_delta)
+        cached = extension_refresh.module_inputs(folder, native_delta, indexes)
         if cached is None:
             return None
         changed, fetch = cached

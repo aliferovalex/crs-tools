@@ -143,7 +143,7 @@ class ExtensionXMLTests(unittest.TestCase):
         pending = delta.PendingForms((tree,self.files), {'0':b'new'},dump(self.rows),dump(target),frozenset({key}))
         output = {delta.DUMP:dump(target), xml:b'<Form/>', bsl:b'Stop();'}
 
-        def run(items):
+        def run(items, previous=None):
             def export(folder):
                 self.assertEqual((folder/delta.DUMP).read_bytes(), pending.intermediate)
                 for path,raw in items.items():
@@ -151,9 +151,18 @@ class ExtensionXMLTests(unittest.TestCase):
                     (folder/path).write_bytes(raw)
             with tempfile.TemporaryDirectory() as tmp, patch.object(delta.extension_image,'open_records',
                     return_value=nullcontext({key:b'{3,0,"Stop();"}'})), patch.object(delta,'VersionIndex'), \
-                    patch.object(delta,'FileStorage'), patch.object(delta,'_prior_stream',return_value=b'{3,0,"Run();"}'):
-                (Path(tmp)/'prior-version.bin').touch()
-                return delta.project(pending,Path(tmp)/'image.cfe',image,Path(tmp)/'out',export)
+                    patch.object(delta,'FileStorage') as storage, \
+                    patch.object(delta,'_prior_stream',return_value=b'{3,0,"Run();"}') as prior:
+                basis = pending
+                if previous is None:
+                    (Path(tmp)/'prior-version.bin').touch()
+                else:
+                    basis = delta.HistoricalBasis(pending, previous)
+                result = delta.project(basis,Path(tmp)/'image.cfe',image,Path(tmp)/'out',export)
+                if previous is not None:
+                    storage.assert_not_called()
+                    self.assertIs(prior.call_args.args[0], previous)
+                return result
 
         with patch.object(delta,'stage',side_effect=lambda _,c,r,n,m:(c,r,dict(mode=m,exported_files=n))) as stage:
             for bad in ({k:v for k,v in output.items() if k != xml}, {**output,bsl:b'Other();'},
@@ -162,6 +171,7 @@ class ExtensionXMLTests(unittest.TestCase):
                     run(bad)
             stage.assert_not_called()
             changes, removed, proof = run(output)
+            self.assertEqual(run(output, Mock()), (changes, removed, proof))
             self.assertEqual(changes, {delta.DUMP:dump(target),bsl:b'Stop();','0':b'new'})
             self.assertFalse(removed)
             self.assertEqual(proof,dict(mode='sqlite_xml_forms',direct_files=1,designer_forms=1,exported_files=4))
@@ -394,6 +404,20 @@ class SQLiteProjectionTests(unittest.TestCase):
         def resolve(source=xml):
             return declarations.enum_reference(self.base,rows,names,lambda _:raw,lambda _:source)
         self.assertEqual(resolve(),'EnumRef.Status')
+        from crs_tools.build import extension_refresh
+        index = Mock()
+        index.select.return_value = [(OID, 'meta', 'body', {})]
+        index.payloads = Mock()
+        index.payloads.headers = {'meta': (ROOT, direct.metadata_identifiers.class_id('Enum'))}
+        index.payloads.__getitem__ = Mock(return_value=direct.native.compress(
+            ('{0,{0,' + self.base + ',0}}').encode()))
+        with patch.object(extension_refresh, '_check_manifest'):
+            historical, read = extension_refresh.projection_records(index, ROOT, '8.3.27.1936')
+        # A form of the enumeration has the same name prefix but no generated Ref type.
+        historical[self.new] = ['form', None, self.new, OID, 'form-class', None]
+        names[self.new] = 'Enum.Status.Form.Item'
+        self.assertEqual(declarations.enum_reference(self.base, historical, names, read, lambda _: xml),
+                         'EnumRef.Status')
         with self.assertRaises(ValueError):
             resolve(xml.replace(b'"Ref"',b'"Manager"'))
         rows[self.new] = [*row[:2],self.new,*row[3:]]
@@ -449,7 +473,7 @@ class SQLiteProjectionTests(unittest.TestCase):
                 return environment_export.export_component(repository,row,config,Path('work'))
 
             self.assertEqual(export(),'direct')
-            project.assert_called_once_with(row,config,binding,previous)
+            project.assert_called_once_with(row,config,binding,previous,indexed=None)
             repository.check_version.assert_called_once_with('after')
             repository.check_version.side_effect = ValueError('head changed')
             with self.assertRaisesRegex(ValueError,'head changed'):

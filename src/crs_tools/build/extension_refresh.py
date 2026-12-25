@@ -21,7 +21,7 @@ from crs_tools.formats import native_metadata as native
 from crs_tools.formats.native_storage_file import FileStorage, publish_new, write as write_storage
 from crs_tools.metadata import native_streams
 from crs_tools.changes import packet_builder
-from crs_tools.cache import repository_cache
+from crs_tools.cache import extension_dependencies, repository_cache
 from crs_tools.repository import repository_metadata
 from crs_tools.runtime.resource_limits import file_digest
 
@@ -190,11 +190,28 @@ def _delta_archive(repository, prior, source, binding, archive, retain_previous=
 
 def apply_delta(repository, prior, source, version, archive, delta, retain_previous=None):
     """Rebuild the complete local proof from verified rows and addressed snapshots."""
+    old = external_data.VersionIndex(FileStorage(source))
+    return merge_delta(repository, prior, old, version, archive.parent, delta, archive, retain_previous)
+
+
+def _registration(oid, header, streams):
+    if (repository_metadata.revision(header) != '6' or repository_metadata.stream_versions(header) != streams
+            or native_streams.select(header, streams) != streams.keys()):
+        raise ValueError('Invalid historical CFE stream ownership: ' + oid)
+    packet_builder.describe_header(header)
+    int(native.val(header[5]))
+    int(native.val(header[6]))
+    return (native.val(header[3]), native.val(header[2]), metadata_context.children(header),
+            native_streams.identities(header))
+
+
+def merge_delta(repository, prior, old, version, folder, delta, archive=None, retain_previous=None):
+    """Apply the same registrations and addressed snapshots to a file or a private SQLite step."""
     base = prior['repository_version']
     changed, removed, details = delta
     removed = set(removed)
-    old = external_data.VersionIndex(FileStorage(source))
     root = prior['root_id']
+    store = old.payloads if archive is None else None
     if changed.keys() & removed or root in removed or not removed <= old.entries.keys():
         raise ValueError('Inconsistent CFE updateInfo removals')
     descriptors, owners, roots = descriptor_rows(changed.items())
@@ -210,36 +227,59 @@ def apply_delta(repository, prior, source, version, archive, delta, retain_previ
     def payloads():
         registered = {}
         parents = {}
+        identities = set()
+        names = set(order)
         for oid in order:
             index = snapshots.get(oid, old)
             _, (_, meta, body, streams) = index.entries[oid]
-            raw = index.payloads[meta]
-            header = repository_metadata.documents(raw, oid)[0]
-            packed = index.payloads[body]
-            if oid in changed:
-                serialization_context.validate_metadata(header, changed[oid][0], oid)
-                header, raw = _delta_metadata(oid, changed[oid], packed, old, root)
-                meta = hashlib.sha1(raw).hexdigest()
-                streams = repository_metadata.stream_versions(header)
+            if store is not None and oid not in changed and meta in store.headers:
+                registration = store.headers[meta]
+            else:
+                raw = index.payloads[meta]
+                header = repository_metadata.documents(raw, oid)[0]
+                if oid in changed:
+                    serialization_context.validate_metadata(header, changed[oid][0], oid)
+                    header, raw = _delta_metadata(oid, changed[oid], index.payloads[body], old, root)
+                    meta = hashlib.sha1(raw).hexdigest()
+                    streams = repository_metadata.stream_versions(header)
+                if store is None or oid in changed:
+                    yield meta, raw, False
+                    yield body, index.payloads[body], True
+                if store is None:
+                    registration = native.val(header[3]), native.val(header[2]), metadata_context.children(header), ()
+                else:
+                    registration = store.headers[meta] = _registration(oid, header, streams)
+            parent, cls, children, owned = registration
+            if store is not None:
+                if identities.intersection(owned) or names.intersection(streams):
+                    raise ValueError('Ambiguous historical CFE stream owner')
+                identities.update(owned)
+                names.update(streams)
+                if oid == root and (parent != native.ZERO or cls != metadata_identifiers.class_id('Configuration')):
+                    raise ValueError('Invalid historical CFE root')
             if oid != root:
-                parents[oid] = native.val(header[3]), native.val(header[2])
-            for child, cls in metadata_context.children(header):
+                parents[oid] = parent, cls
+            for child, child_class in children:
                 if child in registered:
                     raise ValueError('Duplicate CFE child registration')
-                registered[child] = oid, cls
-            yield raw
-            yield packed
+                registered[child] = oid, child_class
             manifest.extend((native.atom(oid), native.atom(meta, True), native.atom(body, True),
                              native.atom(len(streams))))
             for key, token in streams.items():
                 manifest.extend((native.atom(key, True), native.atom(token, True)))
-                yield (old if key in reused else index).payloads[token]
+                if store is None or key in fetched:
+                    yield token, (old if key in reused else index).payloads[token], True
         if registered != parents:
             raise ValueError('CFE delta differs from child registrations')
 
-    with TemporaryDirectory(prefix='cfe-delta-', dir=archive.parent) as temp:
+    with TemporaryDirectory(prefix='cfe-delta-', dir=folder) as temp:
         snapshots = _target_snapshots(repository, descriptors, owners, reused, version, Path(temp))
-        write_storage(archive, payloads(), lambda: native.text_bytes([manifest]), file_backed=True)
+        if store is None:
+            write_storage(archive, (raw for _, raw, _ in payloads()), lambda: native.text_bytes([manifest]), file_backed=True)
+        else:
+            for key, raw, compressed in payloads():
+                store.put(key, raw, compressed=compressed)
+            store.advance(manifest)
     if retain_previous and not removed and changed:
         # Keep the existing file-backed index only until this component has been projected.
         retain_previous(base, old)
@@ -247,11 +287,11 @@ def apply_delta(repository, prior, source, version, archive, delta, retain_previ
                 fetched_bodies=len(changed), fetched_streams=sorted(fetched))
 
 
-def module_inputs(work, delta):
-    """Read both sides of a small Git projection from this refresh's private archives."""
+def module_inputs(work, delta, indexes=None):
+    """Read the same pair of pinned versions for SQLite and file-backed projections."""
     ids = set(delta['fetched_ids'])
-    old, new = (external_data.VersionIndex(FileStorage(work/name))
-                for name in ('prior-version.bin','cached-version.bin'))
+    old, new = indexes or (external_data.VersionIndex(FileStorage(work/name))
+                           for name in ('prior-version.bin','cached-version.bin'))
     if not ids <= old.entries.keys():
         return None
 
@@ -284,27 +324,36 @@ def _native_archive(archive, platform, expected_root):
     root = verified.root_id
     if expected_root is not None and root != expected_root:
         raise ValueError('CFE archive belongs to another configuration root')
+    _check_manifest(verified.index, root, platform)
+    return verified
+
+
+def _check_manifest(index, root, platform):
     checksums = {}
-    for oid, _, body, streams in verified.index.select(None):
+    for oid, _, body, streams in index.select(None):
         checksums[oid] = bytes.fromhex(body)
         for name, key in streams.items():
             checksums[name] = bytes.fromhex(key)
-    root_body = native.inflate(verified.index.payloads[checksums[root].hex()])
+    root_body = native.inflate(index.payloads[checksums[root].hex()])
     raw, features = manifest(None, None, root_body, platform, checksums, root=root)
     actual = extension_image.parse_manifest(raw)
     if actual.root_id != root or actual.entries != checksums or actual.required_features != features:
         raise ValueError('Native CFE differs from its verified inventory')
-    return verified
 
 
-def historical_index(archive, config, binding, root):
-    """Keep a single private projection index, never move the active CFE head."""
-    from crs_tools.cache.shared_extension import ExtensionCache
-    verified = _native_archive(archive, binding['platform'], root)
-    private = dict(config, shared_native_directory=archive.parent/'revision-index')
-    ExtensionCache(private, binding).publish(verified, number=binding['target_number'])
-    previous = external_data.VersionIndex(FileStorage(archive.parent/'prior-version.bin'))
-    return private, dict(binding, root_id=root, archive_sha256=verified.sha256), (binding['base_version'], previous)
+def projection_records(index, root, platform):
+    """Only ownership and wire keys are needed for direct XML projection."""
+    _check_manifest(index, root, platform)
+    rows = {}
+    enum_class = metadata_identifiers.class_id('Enum')
+    for oid, meta, body, streams in index.select(None):
+        parent, cls = index.payloads.headers[meta][:2]
+        # enum_reference uses generated type candidates before verifying the Ref slot and XML.
+        facts = extension_dependencies.extract(native.inflate(index.payloads[body]), True) if cls == enum_class else None
+        rows[oid] = [body, None, oid, parent, cls, facts]
+        for name, token in streams.items():
+            rows[name] = [token, None, oid, parent, cls, None]
+    return rows, lambda name: native.inflate(index.payloads[rows[name][0]])
 
 
 def current_archive(repository, binding, config, work, *, output=None, base=None,
@@ -399,7 +448,7 @@ def materialize_cached(repository, output, result):
 def from_archive(repository,output,binding,storage,*,expected_root=None,compiler_scope=False,history_number=None,
                  delta=None):
     # The same pinned archive supplies every member and the commit proof.
-    complete=external_data.version_index(FileStorage(storage))
+    complete=storage if isinstance(storage, external_data.VersionIndex) else external_data.version_index(FileStorage(storage))
     rows=inventory_rows((oid,docs) for oid,docs,_,_ in
         external_data.iter_native(complete,stream_filter=lambda *_:False))
     if expected_root is not None and rows[2]!=expected_root:

@@ -3,12 +3,14 @@ import hashlib
 from contextlib import contextmanager
 from pathlib import Path
 import tempfile
+from uuid import uuid4
 
 from crs_tools.cache import shared_native as shared
 from crs_tools.cache import extension_dependencies
 from crs_tools.formats import native_metadata as native
 from crs_tools.formats.native_storage_file import FileStorage, publish_new
 from crs_tools.runtime import resource_limits as limits
+from crs_tools.repository.external_data import VersionIndex
 
 
 def settings(environment, profile, config):
@@ -31,6 +33,33 @@ class ExtensionCache:
         self.needs_index = False
         self.prior = None
         self.restored = False
+
+    @contextmanager
+    def historical(self, series, root, revision):
+        """Open a private delta over a pinned, read-only extension generation."""
+        if not self.path.is_file():
+            raise ValueError('Missing native CFE baseline for historical delta')
+        step = series.get('step')
+        path = step['path'] if step else series['work'] / (uuid4().hex + '.sqlite3')
+        if step and (step['env'] != self.env or step['revision'] != revision
+                     or limits.file_digest(path) != step['digest']):
+            raise ValueError('Intermediate extension snapshot changed')
+        with shared.database(self.path) as source, shared.database(path, write=True) as db:
+            if step:
+                state = step['state']
+                if shared._head(source, self.env) != state['generation']:
+                    raise ValueError('Active CFE changed during historical projection')
+            else:
+                state, _ = shared._inventory(source, self.env)
+            if (state['root_id'] != root or
+                    any(state[k] != self.binding[k] for k in ('repository_id','platform'))):
+                raise ValueError('Cached CFE belongs to another configuration root or repository')
+            records = HistoricalRecords(source, self.env, state, db, path, step)
+            source.commit()  # Subsequent selected reads still check the pinned hashes.
+            yield state, records
+        series['step'] = dict(path=path, digest=limits.file_digest(path), state=state,
+                              env=self.env, revision=self.binding['repository_version'],
+                              extra=records.extra, manifest=records.manifest, headers=records.headers)
 
     def restore(self, output, *, root=None, previous_output=None):
         """Restore the requested version, or explicitly stage a verified delta base."""
@@ -58,22 +87,13 @@ class ExtensionCache:
             self.needs_index = ('dependencies' not in info or
                 (info['dependencies'] is not None and info['dependencies']['format'] != extension_dependencies.FORMAT))
             size = info['size']
-            budget = limits.get('storage_bytes', file_backed=True)
-            if budget is not None and size > budget:
-                raise ValueError('Oversized cached CFE archive')
+            HistoricalRecords.check_size(size)
             limits.OutputSpace(output.parent, purpose='CFE archive').consume(size)
             with tempfile.TemporaryDirectory(dir=output.parent) as folder:
                 staged = Path(folder)/'archive.bin'
                 with staged.open('xb') as f:
-                    f.write(bytes.fromhex(info['header']))
-                    for key in info['order']:
-                        payload = shared.SharedCache._selected(db, self.env, state, (key,)).get(key)
-                        if payload is None or hashlib.sha1(payload).hexdigest() != key:
-                            raise ValueError('Invalid cached CFE payload')
-                        f.write(native.record(payload))
-                        if f.tell() > size:
-                            raise ValueError('Oversized cached CFE records')
-                    f.write(bytes.fromhex(info['tail']))
+                    for chunk in _archive_parts(db, self.env, state):
+                        f.write(chunk)
                 if staged.stat().st_size != size or limits.file_digest(staged) != info['sha256']:
                     raise ValueError('Cached CFE archive checksum mismatch')
                 publish_new(staged, output)
@@ -156,9 +176,7 @@ class ExtensionCache:
 
             def read(name):
                 wire, digest = rows[name][:2]
-                payload = shared.SharedCache._selected(db, self.env, state, (wire,)).get(wire)
-                if payload is None or hashlib.sha1(payload).hexdigest() != wire:
-                    raise ValueError('Invalid indexed CFE payload')
+                payload = _payload(db, self.env, state, wire)
                 value = native.inflate(payload)
                 if digest != state['entries'][wire] or hashlib.sha256(value).hexdigest() != digest:
                     raise ValueError('Invalid indexed CFE content')
@@ -176,3 +194,90 @@ class ExtensionCache:
             if not selected or len(selected) >= len(rows):
                 return None
             return {name:read(name) for name in selected}
+
+
+def _payload(db, env, state, key):
+    raw = shared.SharedCache._selected(db, env, state, (key,)).get(key)
+    if raw is None or hashlib.sha1(raw).hexdigest() != key:
+        raise ValueError('Invalid cached CFE payload')
+    return raw
+
+
+def _archive_parts(db, env, state):
+    info = state['objects']
+    header = bytes.fromhex(info['header'])
+    yield header
+    size = len(header)
+    for key in info['order']:
+        raw = _payload(db, env, state, key)
+        size += len(raw) + 8
+        if size > info['size']:
+            raise ValueError('Oversized cached CFE records')
+        yield native.record(raw)
+    yield bytes.fromhex(info['tail'])
+
+
+class HistoricalRecords:
+    """VersionIndex payloads backed by shared records and private SQLite additions."""
+    def __init__(self, source, env, state, db, path, step):
+        self.source, self.env, self.state, self.db = source, env, state, db
+        self.space = limits.OutputSpace(path.parent, purpose='CFE history')
+        self.extra = dict(step['extra']) if step else {}
+        self.headers = dict(step['headers']) if step else {}
+        if step:
+            self.manifest = step['manifest']
+        else:
+            info = state['objects']
+            self.check_size(info['size'])
+            digest = hashlib.sha256()
+            size = 0
+            for part in _archive_parts(source, env, state):
+                digest.update(part)
+                size += len(part)
+            if size != info['size'] or digest.hexdigest() != info['sha256']:
+                raise ValueError('Cached CFE archive checksum mismatch')
+            self.manifest = bytes.fromhex(info['tail'])[-56:-36].hex()
+
+    @staticmethod
+    def check_size(size):
+        budget = limits.get('storage_bytes', file_backed=True)
+        if budget is not None and size > budget:
+            raise ValueError('Oversized cached CFE archive')
+
+    def __contains__(self, key):
+        return key in self.extra or key in self.state['packed_entries']
+
+    def __getitem__(self, key):
+        if key in self.extra:
+            return b''.join(shared._parts(self.db, *self.extra[key]))
+        return _payload(self.source, self.env, self.state, key)
+
+    def put(self, key, raw, *, compressed=False):
+        if len(raw) > limits.get('record_bytes') or hashlib.sha1(raw).hexdigest() != key:
+            raise ValueError('Invalid historical CFE record')
+        if compressed:
+            native.inflated_fingerprint(raw)
+        digest = hashlib.sha256(raw).digest()
+        if key in self:
+            if hashlib.sha256(self[key]).digest() != digest:
+                raise ValueError('Different historical payload for the same wire key')
+            return
+        info = dict(sha256=digest.hex(), bytes=len(raw))
+        self.extra[key] = shared._put(self.db, self.space, info, (raw,)), digest, len(raw)
+
+    def index(self):
+        manifest = native.Parser(self[self.manifest].decode('utf-8-sig')).documents()[0]
+        return VersionIndex(self, manifest=manifest)
+
+    def advance(self, manifest):
+        raw = native.text_bytes([manifest])
+        self.manifest = hashlib.sha1(raw).hexdigest()
+        self.put(self.manifest, raw)
+        index = VersionIndex(self, manifest=manifest)
+        keys = {self.manifest}
+        for _, meta, body, streams in index.select(None):
+            keys.update((meta, body, *streams.values()))
+        sizes = self.state['packed_entries']
+        size = sum(self.extra[k][2] if k in self.extra else sizes[k]['bytes'] for k in keys)
+        self.check_size(size + 36 * len(keys) + 136)
+        self.current = index
