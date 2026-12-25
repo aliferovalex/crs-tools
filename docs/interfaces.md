@@ -207,7 +207,7 @@ python tools/crs_mcp.py --config CONFIG --workspace WORKSPACE
 
 ```powershell
 $env:CRS_LIMITS_FILE = 'C:/work/crs-tools/examples/limits.large.json'
-$env:CRS_IO_PYTHON = 'C:/Program Files/Python39/python.exe'
+$env:CRS_IO_PYTHON = 'C:/Program Files/Python311/python.exe'
 ```
 
 ## Совместимость

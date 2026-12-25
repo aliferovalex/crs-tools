@@ -42,14 +42,7 @@ class SetupTests(unittest.TestCase):
         self.profile.pop('password_env')
         self.profile['authentication'] = 'interactive'
         self.save()
-        client = 'codex'
-        if sys.version_info < (3, 11):
-            report = self.launch('--offline', client='codex', expected=1)
-            self.assertEqual(report['error'], 'toml_requires_python_311')
-            self.assertFalse(self.client.exists())
-            self.assertFalse(self.config.exists())
-            client = 'json'
-        self.assertTrue(self.launch('--offline', client=client)['ok'])
+        self.assertTrue(self.launch('--offline', client='codex')['ok'])
         data = self.client.read_text(encoding='utf-8')
         self.assertNotIn('CRS_SETUP_TEST_SECRET', data)
         self.assertNotIn('private-value', data)
@@ -256,7 +249,6 @@ class SetupTests(unittest.TestCase):
         self.assertNotIn(b'private-',self.client.read_bytes())
         self.assertNotIn(b'private-value',self.config.read_bytes())
 
-    @unittest.skipIf(sys.version_info<(3,11),'Standard TOML parser requires Python 3.11')
     def test_codex_preserves_comments_and_adds_optional_rlm_once(self):
         import tomllib
         self.client.parent.mkdir()
@@ -283,8 +275,6 @@ class SetupTests(unittest.TestCase):
                  environments=dict(dev=dict(git_directory='проект с пробелами/xml.git',
                                              source_directory='dev/src',configuration='lab',extensions={})))
         for client in ('json','codex'):
-            if client=='codex' and sys.version_info<(3,11):
-                continue
             with self.subTest(client=client):
                 self.config=self.root/client/'crs.config.json'
                 self.client=self.root/client/'settings'
@@ -312,7 +302,6 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(self.client.read_bytes(),conflict)
                 self.assertFalse(index.exists())
 
-    @unittest.skipIf(sys.version_info<(3,11),'Standard TOML parser requires Python 3.11')
     def test_codex_timeout_covers_the_longest_index_and_preserves_user_settings(self):
         import tomllib
         rlm=dict(directory='src/cf',executable='indexer',index_directory='index')

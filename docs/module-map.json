@@ -1756,7 +1756,7 @@
       "name": "crs_tools.runtime.tool_version",
       "language": "Python",
       "path": "src/crs_tools/runtime/tool_version.py",
-      "purpose": "Проверяет имя и минимальную стабильную версию индексатора RLM и компилятора ibcmd-rs по выводу настроенной программы."
+      "purpose": "Проверяет версию Python при запуске и версии RLM и ibcmd-rs по выводу программ."
     },
     "python:crs_tools.runtime.windows_passwords": {
       "name": "crs_tools.runtime.windows_passwords",
@@ -7443,8 +7443,16 @@
       "callee": "python:crs_tools.onboarding.setup"
     },
     {
+      "caller": "python:crs",
+      "callee": "python:crs_tools.runtime.tool_version"
+    },
+    {
       "caller": "python:crs_mcp",
       "callee": "python:crs_tools.agent.mcp"
+    },
+    {
+      "caller": "python:crs_mcp",
+      "callee": "python:crs_tools.runtime.tool_version"
     },
     {
       "caller": "python:crs_onescript",
@@ -7505,6 +7513,10 @@
     {
       "caller": "python:crs_onescript",
       "callee": "python:crs_tools.runtime.serializer_cli"
+    },
+    {
+      "caller": "python:crs_onescript",
+      "callee": "python:crs_tools.runtime.tool_version"
     },
     {
       "caller": "python:crs_onescript",
@@ -22976,10 +22988,24 @@
       ]
     },
     {
+      "caller": "python:crs",
+      "callee": "python:crs_tools.runtime.tool_version",
+      "functions": [
+        "require_python"
+      ]
+    },
+    {
       "caller": "python:crs_mcp",
       "callee": "python:crs_tools.agent.mcp",
       "functions": [
         "main"
+      ]
+    },
+    {
+      "caller": "python:crs_mcp",
+      "callee": "python:crs_tools.runtime.tool_version",
+      "functions": [
+        "require_python"
       ]
     },
     {
@@ -23002,6 +23028,13 @@
       "callee": "python:crs_tools.runtime.serializer_cli",
       "functions": [
         "run"
+      ]
+    },
+    {
+      "caller": "python:crs_onescript",
+      "callee": "python:crs_tools.runtime.tool_version",
+      "functions": [
+        "require_python"
       ]
     },
     {

@@ -5,6 +5,8 @@ import sys
 
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+    from crs_tools.runtime.tool_version import require_python
+    require_python()
 
 
 def handler(operation):
