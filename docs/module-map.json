@@ -2028,6 +2028,12 @@
       "path": "src/crs_tools/workspace/sync.py",
       "purpose": "Строит общий план workspace.init и workspace.sync. Сверяет версии, связывает основу с Git, обновляет исходники и индекс, разрешает очистку после подтверждения готовности."
     },
+    "python:crs_tools.workspace.sync_report": {
+      "name": "crs_tools.workspace.sync_report",
+      "language": "Python",
+      "path": "src/crs_tools/workspace/sync_report.py",
+      "purpose": "Выделяет безопасную причину сбоя и атомарно сохраняет результат последнего применения синхронизации по средам."
+    },
     "python:crs_tools.workspace.tasks": {
       "name": "crs_tools.workspace.tasks",
       "language": "Python",
@@ -2080,7 +2086,7 @@
       "name": "crs_tools.workspace.timing",
       "language": "Python",
       "path": "src/crs_tools/workspace/timing.py",
-      "purpose": "Измеряет собственное время этапов workspace.init в пределах одного запроса."
+      "purpose": "Измеряет собственное время этапов workspace.init и отмечает этап и компонент при отказе синхронизации."
     },
     "python:crs_tools.workspace.workspace_export": {
       "name": "crs_tools.workspace.workspace_export",
@@ -7699,6 +7705,10 @@
     {
       "caller": "python:crs_tools.agent.cli",
       "callee": "python:crs_tools.workspace.sync"
+    },
+    {
+      "caller": "python:crs_tools.agent.cli",
+      "callee": "python:crs_tools.workspace.sync_report"
     },
     {
       "caller": "python:crs_tools.agent.cli",
@@ -22190,11 +22200,19 @@
     },
     {
       "caller": "python:crs_tools.workspace.sync",
+      "callee": "python:crs_tools.workspace.sync_report"
+    },
+    {
+      "caller": "python:crs_tools.workspace.sync",
       "callee": "python:crs_tools.workspace.timing"
     },
     {
       "caller": "python:crs_tools.workspace.sync",
       "callee": "python:crs_tools.workspace.xml_retention"
+    },
+    {
+      "caller": "python:crs_tools.workspace.sync_report",
+      "callee": "python:crs_tools.changes.preparation_journal"
     },
     {
       "caller": "python:crs_tools.workspace.tasks.form_tree",
@@ -22471,6 +22489,10 @@
     {
       "caller": "python:crs_tools.workspace.workspace_status",
       "callee": "python:crs_tools.workspace.maintenance.generation_retention"
+    },
+    {
+      "caller": "python:crs_tools.workspace.workspace_status",
+      "callee": "python:crs_tools.workspace.sync_report"
     },
     {
       "caller": "python:crs_tools.workspace.workspace_status",
@@ -23299,8 +23321,14 @@
       "caller": "python:crs_tools.agent.cli",
       "callee": "python:crs_tools.workspace.sync",
       "functions": [
-        "read_head",
-        "run"
+        "read_head"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.agent.cli",
+      "callee": "python:crs_tools.workspace.sync_report",
+      "functions": [
+        "track"
       ]
     },
     {
@@ -50969,6 +50997,13 @@
     },
     {
       "caller": "python:crs_tools.workspace.sync",
+      "callee": "python:crs_tools.workspace.sync_report",
+      "functions": [
+        "failure"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.sync",
       "callee": "python:crs_tools.workspace.timing",
       "functions": [
         "stage"
@@ -50979,6 +51014,13 @@
       "callee": "python:crs_tools.workspace.xml_retention",
       "functions": [
         "finish"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.sync_report",
+      "callee": "python:crs_tools.changes.preparation_journal",
+      "functions": [
+        "atomic"
       ]
     },
     {
@@ -51496,6 +51538,13 @@
       "callee": "python:crs_tools.workspace.maintenance.generation_retention",
       "functions": [
         "finish"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.workspace_status",
+      "callee": "python:crs_tools.workspace.sync_report",
+      "functions": [
+        "last"
       ]
     },
     {

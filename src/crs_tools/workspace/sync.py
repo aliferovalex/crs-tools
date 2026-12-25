@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from crs_tools.workspace.timing import stage as timed
 
 from crs_tools.workspace import environment_snapshot as snapshot
-from crs_tools.workspace import environment_resume, revision_history
+from crs_tools.workspace import environment_resume, revision_history, sync_report
 from crs_tools.workspace.git_repository import Git
 from crs_tools.workspace import environment as agent_environment
 
@@ -90,11 +90,12 @@ def synchronize(config, params, probe, export, error_type, *, prepare_main=None)
                 row['new_revisions'] = row['number'] - row['previous_number']
         return plan
     try:
-        revisions = revision_history.ordered(plan)
+        with timed('history.order'):
+            revisions = revision_history.ordered(plan)
     except ValueError as exc:
         raise error_type('workspace_conflict', str(exc)) from exc
     if prepare_main:
-        with timed('baseline'):
+        with timed('baseline', plan['components'][0]):
             config = dict(config, required_baseline=prepare_main(plan['components'][0]))
     with timed('git.publish'):
         return publish_plan(config, plan, probe, export, error_type, revisions=revisions)
@@ -110,7 +111,9 @@ def checked_plan(config, params, probe, error_type):
     if not plan['ready']:
         blocked = ', '.join(r['path'] + ' (' + r['reason'] + ')' for r in plan['components']
                             if r['action'] == 'blocked')
-        raise error_type('workspace_conflict', 'Synchronization blocked: ' + blocked)
+        first = next(r for r in plan['components'] if r['action'] == 'blocked')
+        with timed('heads.read', first):
+            raise error_type('workspace_conflict', 'Synchronization blocked: ' + blocked)
     return plan
 
 
@@ -150,18 +153,20 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
 
     def recheck():
         for row in plan['components']:
-            with timed('heads.recheck'):
+            with timed('heads.recheck', row):
                 live = probe(row['profile'], row)
-            if any(row[key] != live[key] for key in ('repository_id', 'repository_version', 'number')):
-                raise error_type('workspace_conflict', 'Source changed during export: ' + row['path'])
+                if any(row[key] != live[key] for key in ('repository_id', 'repository_version', 'number')):
+                    raise error_type('workspace_conflict', 'Source changed during export: ' + row['path'])
 
     def staged(row):
         path = row['path']
-        saved = exports.restore(row)
+        with timed('git.restore', row):
+            saved = exports.restore(row)
         if saved is not None:
             resumed.append(path + ('#' + str(row['number']) if row.get('historical') else ''))
             return saved
-        return _export_component(config, exports, row, old.get(path), export, error_type)
+        with timed('component', row):
+            return _export_component(config, exports, row, old.get(path), export, error_type)
 
     targets = {row['path']: row for row in plan['components']}
     previous = dict(old)
@@ -321,8 +326,9 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
     stage = 'preview'
     try:
         if managed:
-            main = dict(main or resolve(profile, 'workspace.init'), role_projections={})
-            environment_sources.validate(config, main)
+            with timed('settings'):
+                main = dict(main or resolve(profile, 'workspace.init'), role_projections={})
+                environment_sources.validate(config, main)
         linked = managed and main.get('environment_sync', {}).get('environment') == config['environment']
         with version_scope():
             result = synchronize(config, params, probe, export, error_type,
@@ -337,17 +343,23 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
                 raise
             raise error from exc
         result = dict(status='failed', ready=False, code=error.code, error=str(error), failed_stage=stage)
+        result['diagnostic'] = sync_report.failure(exc, stage, error.code)
 
     if managed and result['ready']:
         try:
             pinned = dict(config, required_baseline=baseline) if baseline else config
-            with timed('sources'):
+            with timed('sources', result['components'][0]):
                 result['sources'] = environment_sources.refresh(pinned, main, result)
             result['status'] = 'ready'
         except (ValueError, KeyError, TypeError, OSError) as exc:
             failed = 'rlm' if result.get('rlm', {}).get('status') == 'failed' else 'sources'
             result.update(status='failed', ready=False, failed_stage=failed,
-                          error=str(exc) if isinstance(exc, ValueError) else type(exc).__name__)
+                          error=str(exc) if isinstance(exc, ValueError) else type(exc).__name__,
+                          diagnostic=sync_report.failure(exc, failed))
+            if failed == 'rlm':
+                result['diagnostic']['stage'] = 'rlm'
+                for key in ('component', 'profile', 'number', 'previous_number'):
+                    result['diagnostic'].pop(key, None)
 
     if config.get('diagnostics') and result.get('changed') is not None and not result.get('dry_run'):
         from crs_tools.workspace import diagnostic_history

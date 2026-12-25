@@ -191,8 +191,11 @@ def refresh(config, main, result):
         if cfe.resolve() != cfe:
             raise ValueError('Unsafe extension root')
         cfe.mkdir(exist_ok=True)
-        with timed('sources.cfe'):
-            changed = {path: _extension(git, root, row) for path, row in rows.items() if path != 'src/cf'}
+        changed = {}
+        for path, row in rows.items():
+            if path != 'src/cf':
+                with timed('sources.cfe', row):
+                    changed[path] = _extension(git, root, row)
         extensions = extension_trees(root, rows)
         binding = dict(commit=commit, tree=cf['tree'], index_sha256=cf['index_sha256'])
         with timed('rlm'):

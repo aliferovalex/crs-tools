@@ -8,7 +8,22 @@ _active = ContextVar('workspace_timings', default=None)
 
 
 @contextmanager
-def stage(name):
+def stage(name, component=None):
+    try:
+        with _measure(name):
+            yield
+    except Exception as exc:
+        if not hasattr(exc, 'sync_stage'):
+            exc.sync_stage = name
+        if component and not hasattr(exc, 'sync_component'):
+            exc.sync_component = {key: component.get(key) for key in ('path', 'profile', 'number', 'previous_number', 'reason')}
+            if component.get('preceding'):
+                exc.sync_component['previous_number'] = component['preceding']['number']
+        raise
+
+
+@contextmanager
+def _measure(name):
     active = _active.get()
     if active is None:
         yield

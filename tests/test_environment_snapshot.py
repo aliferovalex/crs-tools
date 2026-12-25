@@ -480,6 +480,9 @@ class EnvironmentTests(unittest.TestCase):
             self.assertNotIn('baseline', calls)
             calls.clear()
             failed = sync(dry_run=False)
+            self.assertEqual(failed['diagnostic']['stage'], 'rlm')
+            self.assertEqual(failed['diagnostic']['status'], 'failed')
+            self.assertNotIn('component', failed['diagnostic'])
             self.assertEqual(calls, ['probe:primary', 'probe:extra', 'baseline', 'export:extra',
                                      'probe:primary', 'probe:extra'])
             self.assertEqual(failed['failed_stage'], 'rlm')
@@ -848,6 +851,97 @@ class EnvironmentTests(unittest.TestCase):
         refs = self.git.execute('for-each-ref', '--format=%(refname) %(objectname)', 'refs/crs-sync/').stdout
         return dict(line.split() for line in refs.decode().splitlines())
 
+    def test_baseline_error_keeps_nested_stage_after_backend_translation(self):
+        from crs_tools.repository.repository_connection import RepositorySession
+        from crs_tools.workspace import repository_baseline, timing
+        self.publish(self.main, expected=None)
+        env = self.registry(self.main)
+        heads = self.heads(self.make('primary', 10))
+        main = dict(limits={}, cache_directory=str(self.work/'cache'),
+                    url='tcp://localhost:1542/Test', platform='8.5.1.1529',
+                    username='reader', password_env='TEST_ENV_SECRET', environment_sync=env)
+        def broken(*args):
+            with timing.stage('native.refresh'):
+                raise ValueError('Native record checksum mismatch: SERVER_SECRET')
+
+        with patch.object(cli, 'configuration', return_value=main), \
+                patch.object(agent_sync, 'read_head', return_value=heads['primary']), \
+                patch.object(RepositorySession, 'authenticate'), \
+                patch.dict(os.environ, TEST_ENV_SECRET=''), \
+                patch.object(repository_baseline, 'initialize_workspace', broken), \
+                self.assertRaises(cli.CLIError) as caught:
+            cli.run_configured(dict(action='workspace.init', profile='primary', params={}), main)
+        report = caught.exception.diagnostic
+        self.assertEqual(report['action'], 'workspace.init')
+        self.assertEqual(report['code'], 'backend_error')
+        self.assertEqual(report['stage'], 'native.refresh')
+        self.assertEqual(report['reason'], 'Native record checksum mismatch')
+        self.assertEqual((report['component'], report['previous_number'], report['number']), ('src/cf', 9, 10))
+        self.assertNotIn('SERVER_SECRET', json.dumps(report))
+        self.assertEqual(self.environment_status(env, last_sync_only=True)['last_sync'], report)
+
+    def test_failed_sync_report_is_available_offline_from_another_cli_process(self):
+        from crs_tools.agent import mcp
+        from crs_tools.workspace import timing, sync_report
+        env = self.registry(self.main, self.extra)
+        document = env['document']
+        document['environments']['other'] = dict(document['environments']['test'])
+        env['config_path'].write_text(json.dumps(document), encoding='utf-8')
+        runner = mcp.CLIRunner(env['config_path'], self.work)
+
+        def read(name='test'):
+            response = runner(dict(schema=1, action='workspace.status', profile=name,
+                                   params=dict(last_sync_only=True)))
+            self.assertTrue(response['ok'], response)
+            return response['result']['last_sync']
+
+        self.assertIsNone(read())
+        row = dict(path='src/cfe/Extra', profile='extra', number=13, previous_number=9,
+                   preceding=dict(number=12), historical=True)
+        def fail(*args):
+            with timing.stage('component', row):
+                try:
+                    with timing.stage('native.refresh'):
+                        raise ValueError('Native record checksum mismatch: NEVER_LOG_TOKEN')
+                except ValueError:
+                    raise cli.CLIError('backend_error', 'Local preparation failed')
+
+        with self.assertRaises(cli.CLIError) as caught:
+            sync_report.track(fail, env, dict(dry_run=False))
+        report = read()
+        self.assertEqual(report, caught.exception.diagnostic)
+        self.assertEqual(report['stage'], 'native.refresh')
+        self.assertEqual(report['reason'], 'Native record checksum mismatch')
+        self.assertEqual(report['component'], row['path'])
+        self.assertEqual((report['previous_number'], report['number']), (12, 13))
+        self.assertNotIn('NEVER_LOG_TOKEN', sync_report._path(env).read_text(encoding='utf-8'))
+        self.assertIsNone(read('other'))
+        # A real CLI invocation, with invalid local repository settings, must
+        # report the blocked component without opening a repository connection.
+        document['repositories']['primary'] = dict(operation_timeout_seconds=0)
+        document['environments']['other']['extensions'] = {}
+        env['config_path'].write_text(json.dumps(document), encoding='utf-8')
+        response = runner(dict(schema=1, action='workspace.sync', profile='other',
+                               params=dict(dry_run=False)))
+        self.assertFalse(response['ok'], response)
+        blocked = response['error']['diagnostic']
+        self.assertEqual(blocked, read('other'))
+        self.assertEqual(blocked['component'], 'src/cf')
+        self.assertEqual(blocked['stage'], 'heads.read')
+        self.assertEqual(blocked['reason'], 'configuration_error')
+        self.assertEqual(read(), report)
+        with patch.object(sync_report, 'atomic', side_effect=PermissionError):
+            with self.assertRaises(cli.CLIError) as second:
+                sync_report.track(fail, env, dict(dry_run=False))
+            self.assertFalse(second.exception.diagnostic['persisted'])
+        self.assertEqual(read(), report)
+        sync_report._path(env).write_bytes(b'{')
+        self.assertEqual(read(), dict(status='unavailable'))
+        for invalid in [dict(task='demo'), dict(preview_cleanup=True), dict(check_remote=True)]:
+            with self.assertRaises(cli.CLIError):
+                cli.validate(dict(schema=1, action='workspace.status', profile='test',
+                                  params=dict(last_sync_only=True, **invalid)))
+
     def test_resume_failed_export_reuses_verified_components_and_matches_clean_tree(self):
         first = self.make('first', 1, 'A')
         config = self.registry(self.main, first, self.extra)
@@ -873,14 +967,23 @@ class EnvironmentTests(unittest.TestCase):
 
         with patch.object(cli, 'python_repository_backend', backend), patch.object(cli, 'configuration',
                 return_value=dict(limits={}, designer=__file__)):
-            with self.assertRaisesRegex(cli.CLIError, 'interrupted'):
+            with self.assertRaisesRegex(cli.CLIError, 'interrupted') as caught:
                 apply(dry_run=False)
+            report = caught.exception.diagnostic
+            self.assertEqual(report['stage'], 'export.src/cfe/Расширение')
+            self.assertEqual((report['profile'], report['number']), ('extra', 2))
+            self.assertEqual(report['code'], 'export')
             self.assertIsNone(self.git.head())
             before = self.checkpoints()
             self.assertEqual(len(before), 2)
             self.assertTrue(apply()['dry_run'])
+            self.assertEqual(self.environment_status(config, last_sync_only=True)['last_sync'], report)
             self.assertEqual(before, self.checkpoints())
             result = apply(dry_run=False)
+            completed = self.environment_status(config, last_sync_only=True)['last_sync']
+            self.assertEqual(result['diagnostic'], completed)
+            self.assertEqual(completed['status'], 'ready')
+            self.assertNotIn('reason', completed)
             self.assertEqual(result['resumed_components'], ['src/cf', 'src/cfe/A'])
             self.assertEqual(result['components'][1]['verification'], dict(records=2))
             self.assertEqual(calls, ['primary', 'first', 'extra', 'extra'])
