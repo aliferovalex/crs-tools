@@ -113,14 +113,21 @@ def extension(repository, history, row, config, folder, binding):
 def _configuration_basis(row, config):
     cache = repository_cache.Cache(config['cache_directory'])
     pin = repository_baseline.header(cache.directory)
-    state = cache.load_index(keyed=True)
-    if (pin.get('kind') != 'partial' or 'git_xml' not in pin or row['prior']['coverage'] != 'partial'
+    if pin.get('kind') == 'complete':
+        state, cf = cache.load_state()
+    else:
+        state = cache.load_index(keyed=True)
+    if (pin.get('kind') not in ('partial','complete') or 'git_xml' not in pin
+            or row['prior']['coverage'] != pin['kind']
             or pin['repository_version'] != row['head_version'] or pin['cache_generation'] != state['generation']
             or any(pin[k] != row['prior'][k] for k in ('repository_id','platform','root_id'))
             or any(pin[k] != state[k] for k in ('repository_id','platform','root_id','repository_version','cf_sha256'))):
         raise ValueError('Historical CF delta requires a matching indexed Git baseline')
     pinned = git_baseline.Source(pin)
     source = git_baseline.Tree(git_baseline.Git(config['git_directory']), pinned.tree)
+    if pin['kind'] == 'complete':
+        files = repository_baseline.complete_inventory(None, pin)
+        return source, dict(files=files, pin=pin), state, cf
     data = partial_baseline.verify(cache.directory/'baselines'/pin['baseline_id'],pin)
     if 'ConfigDumpInfo.xml' in data['files'] or snapshot.index_hash(data['files']) != pin['git_xml']['index_sha256']:
         raise ValueError('Cannot prove the historical CF inventory')
@@ -150,6 +157,10 @@ def configuration(repository, history, row, config, folder, args):
         series['basis'] = _configuration_basis(row, config)
     source, data, state, store = series['basis']
     previous = row['preceding']
+    if 'pin' in data:
+        from crs_tools.workspace import complete_history
+        return complete_history.project(repository, history, row, config, folder, args, records,
+                                        source, data, state, store)
     if series.get('tree') != previous['tree']:
         series['files'] = _inventory(source, data['files'], previous)
     files = series['files']

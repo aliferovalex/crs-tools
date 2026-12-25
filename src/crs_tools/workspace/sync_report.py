@@ -12,7 +12,7 @@ from crs_tools.changes.preparation_journal import atomic
 # Only fixed explanations may cross the process boundary. In particular, paths,
 # compiler output, payloads and server messages can all contain credentials.
 _REASONS = (
-    'Active XML baseline changed', 'Missing requested Git baseline',
+    'Repository changed during object read', 'Active XML baseline changed', 'Missing requested Git baseline',
     'Missing verified shared inventory', 'Missing frozen native index checksum',
     'Native cache does not match the selected repository revision',
     'Native record checksum mismatch', 'Missing shared native snapshot',

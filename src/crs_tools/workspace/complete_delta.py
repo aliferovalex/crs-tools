@@ -79,7 +79,7 @@ def declaration(name):
     return path+'.xml', parts[-2], parts[-1]
 
 
-def _outputs(files, before, names, owners, streams, state, cf, added=()):
+def _declarations(files, before, names, owners, state, added):
     records = {}
     allowed = set()
     for oid in owners:
@@ -99,7 +99,16 @@ def _outputs(files, before, names, owners, streams, state, cf, added=()):
         registered = parent['node'].findall(MD+'ChildObjects/'+MD+row['kind'])
         if sum(item.text == row['name'] for item in registered) != 1:
             raise ValueError('Unverified new object registration')
-    image = cf_records.read_records(cf, streams, expected_names=state['entries'])
+    return records, allowed
+
+
+def _outputs(files, before, names, owners, streams, state, cf, added=()):
+    records, allowed = _declarations(files, before, names, owners, state, added)
+    return verified_outputs(files, before, records, allowed, streams, state, cf)[0]
+
+
+def verified_outputs(files, before, records, allowed, streams, state, cf):
+    image = cf_records.read_records(cf, streams, expected_names=state['entries']) if streams else {}
     if any(cf_versions.digest(raw) != state['entries'][key] for key, raw in image.items()):
         raise ValueError('Selected native stream checksum mismatch')
     scoped = {p: files[p] for p in files if not vendor.vendor_path(p)}
@@ -119,7 +128,19 @@ def _outputs(files, before, names, owners, streams, state, cf, added=()):
     for path in files.keys() - allowed:
         if path not in before or files.identity(path)[1] != before[path]['sha256']:
             raise ValueError('Unexpected platform output outside delta: '+path)
-    return {path: files[path] for path in allowed}
+    return {path: files[path] for path in allowed}, image
+
+
+def permitted_gaps(source, files, basis):
+    support = {k:None for k in files if vendor.vendor_path(k)}
+    if support:
+        for path in ('Configuration.xml', vendor.LIST_PATH):
+            support[path] = frozen_bytes(source, path, files[path])
+    bindings = vendor.embedded_bindings(support)
+    permitted = vendor.permitted_version_gap(bindings)
+    if basis.get('root_feature'):
+        permitted.add(basis['root_feature']['key'])
+    return permitted, bindings
 
 
 def replacements(source, files, basis, old_cf, state, cf, config, *, store=None):
@@ -131,12 +152,7 @@ def replacements(source, files, basis, old_cf, state, cf, config, *, store=None)
     if (old['generation'] != basis['cache_generation']
             or any(old[k] != basis[k] for k in ('root_id','platform','repository_id','repository_version','cf_sha256'))):
         raise ValueError('Previous native index differs from pinned XML')
-    support = {k:None for k in files if vendor.vendor_path(k)}
-    if support:
-        for path in ('Configuration.xml', vendor.LIST_PATH):
-            support[path] = frozen_bytes(source, path, files[path])
-    bindings = vendor.embedded_bindings(support)
-    permitted = vendor.permitted_version_gap(bindings)
+    permitted, bindings = permitted_gaps(source, files, basis)
     current_feature = None
     if basis.get('root_feature'):
         prior = shared_native.root_feature(old, store, previous=True)
@@ -150,6 +166,10 @@ def replacements(source, files, basis, old_cf, state, cf, config, *, store=None)
     previous = _inventory(frozen_bytes(source, DUMP, files[DUMP]), old, permitted)
     if old['entries'] == state['entries'] and old['objects'] == state['objects']:
         return {}, current_feature
+    return project(files, previous, old, state, cf, config, permitted), current_feature
+
+
+def project(files, previous, old, state, cf, config, permitted, *, selection=None):
     timeout = config.get('compiler_timeout_seconds') or 240
     with TemporaryDirectory(prefix='delta-', dir=cf.parent) as temp:
         work = Path(temp)
@@ -164,13 +184,17 @@ def replacements(source, files, basis, old_cf, state, cf, config, *, store=None)
                     raise ValueError('Expected only the platform version inventory')
                 target = rows[DUMP]
                 current = _inventory(target, state, permitted)
-                owners, streams, selection = _selection(previous, current, old, state)
+                if selection is None:
+                    owners, streams, selection = _selection(previous, current, old, state)
+                    added = state['objects'].keys() - old['objects'].keys()
+                else:
+                    owners, streams, added = selection
+                    selection = sorted({current[1][k] for k in owners | streams})
             with timed('xml.project'):
                 session.objects(xml, selection)
                 output = index_files(xml)
                 if len(output) >= len(files)-1:
                     raise ValueError('Expected only selected platform outputs')
-                added = state['objects'].keys() - old['objects'].keys()
                 changes = _outputs(output, files, current[1], owners, streams, state, cf, added)
                 changes[DUMP] = target
-                return changes, current_feature
+                return changes

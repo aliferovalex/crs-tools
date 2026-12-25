@@ -325,7 +325,8 @@ def initialize_workspace(repository, params, config):
         raise WorkspaceBindingError('Preserve the previous working directory and initialize Git in a separate cache')
     expected = config.get('expected_workspace_head')
     if expected and any(binding[key] != expected[key] for key in ('repository_id', 'repository_version')):
-        raise WorkspaceBindingError('Main configuration changed since preview')
+        from crs_tools.repository.repository_objects import RepositoryAdvanced
+        raise WorkspaceBindingError('Main configuration changed since preview') from RepositoryAdvanced()
     allow_partial = params.get('allow_partial', bool(git_only and prior and prior.get('kind') == 'partial'))
     if git_only and prior and (prior.get('kind') == 'partial') != allow_partial:
         raise WorkspaceBindingError('Use the active Git baseline mode or initialize a separate cache')

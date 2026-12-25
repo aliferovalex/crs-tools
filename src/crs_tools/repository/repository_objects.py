@@ -208,6 +208,10 @@ def _check_snapshot_descriptor(obj, metadata):
         raise ValueError('Snapshot does not match the descriptor')
 
 
+class RepositoryAdvanced(ValueError):
+    pass
+
+
 class RepositoryObjects:
     def __init__(self, session, work):
         self.session = session
@@ -377,7 +381,7 @@ class RepositoryObjects:
 
     def check_version(self, expected):
         if self.session.version() != expected:
-            raise ValueError('Repository changed during object read')
+            raise RepositoryAdvanced('Repository changed during object read')
 
     def depot_identifiers(self, *, include_root=True):
         return repository_metadata.depot_identifiers(self._xml(DEPOT_INFO).read_text(encoding='utf-8-sig'), include_root=include_root)
