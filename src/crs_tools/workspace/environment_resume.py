@@ -106,5 +106,13 @@ class Exports:
 
     def finish(self):
         # A concurrent retry may have replaced a checkpoint. Only delete the IDs we saw.
+        if not self.refs:
+            return
+        deletes = ''.join(f'delete {ref} {oid}\n' for ref, oid in self.refs.items())
+        result = self.git.execute('update-ref', '--no-deref', '--stdin',
+                                  input=deletes.encode(), allowed=(0, 1, 128))
+        if result.returncode == 0:
+            return
+        # A stale ID aborts the transaction. Retire the other checkpoints individually.
         for ref, oid in self.refs.items():
             self.git.execute('update-ref', '--no-deref', '-d', ref, oid, allowed=(0, 1, 128))

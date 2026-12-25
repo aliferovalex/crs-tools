@@ -6259,7 +6259,7 @@
       "function": "publish",
       "signature": "publish(git, environment, sources, *, expected, removal_sha256=None, stage=import_tree, recheck=None, steps=(), commits=None)",
       "inputs": "Проверенные деревья компонентов, ожидаемый коммит и повторная сверка источников",
-      "outputs": "При добавлении расширения прежнее дерево src/cf сохраняется. Ветка storage/demo получает один новый коммит, если проверки пройдены"
+      "outputs": "Git строит цепочку коммитов за один импорт. После проверки ветка среды переключается один раз"
     },
     {
       "module": "python:crs_tools.changes.partial_form_files",

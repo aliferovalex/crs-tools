@@ -719,6 +719,67 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(self.git.execute('rev-parse', parent+'^{tree}').stdout,
                          self.git.execute('rev-parse', combined['commit']+'^{tree}').stdout)
 
+    def test_batch_publication_checks_marks_and_never_treats_messages_as_commands(self):
+        start = self.publish(self.main, expected=None)
+        target = self.make('primary', 10)
+        tree = snapshot.stage_component(self.git, target, None)
+        staged = (target[0], snapshot.StagedTree(tree), target[2])
+        text = 'Описание\n\ndone\nreset refs/heads/injected\n\n' + 'Я' * 1024
+        entry = self.revision(target, comment=text)
+        steps = [('src/cf', entry, None)]
+        results = []
+        real = self.git.execute
+
+        def partial(*args, **kwargs):
+            output = real(*args, **kwargs)
+            if args[0] == 'fast-import':
+                output.stdout = b''
+            return output
+
+        with patch.object(self.git, 'execute', side_effect=partial), self.assertRaisesRegex(ValueError, 'Incomplete Git'):
+            self.publish(staged, expected=start, steps=steps, commits=results)
+        self.assertEqual(self.git.head(), start)
+        self.assertEqual(results, [])
+        with self.assertRaisesRegex(ValueError, 'author'):
+            bad = dict(entry, user_id='bad\nreset refs/heads/injected')
+            self.publish(staged, expected=start, steps=[('src/cf', bad, None)])
+        self.assertEqual(self.git.head(), start)
+        tip = self.publish(staged, expected=start, steps=steps, commits=results)
+        self.assertEqual(results[0]['commit'], tip)
+        self.assertEqual(real('show', '-s', '--format=%B', tip).stdout.decode().split('\n\nCRS-Revision: ')[0], text)
+        self.assertEqual(real('for-each-ref', '--format=%(refname)').stdout.decode().splitlines(),
+                         [self.git.source_ref])
+
+    def test_batch_partial_deletion_checks_the_tree_and_proof_before_publish(self):
+        start = self.publish(self.main, expected=None)
+        old = snapshot.read_snapshot(self.git, start, 'test')['src/cf']
+        new = self.make('primary', 10, coverage='partial', keep=False)
+        tree = snapshot.stage_component(self.git, new, old)
+        staged = new[0], snapshot.StagedTree(tree), new[2]
+        proof = snapshot.removal_digest(old, dict(new[0], tree=tree), self.main[2].keys() - new[2].keys())
+        with self.assertRaisesRegex(ValueError, 'confirmed deletion'):
+            self.publish(staged, expected=start, removal_sha256='0'*64)
+        with self.assertRaisesRegex(ValueError, 'staged paths'):
+            self.publish((new[0], snapshot.StagedTree(old['tree']), new[2]), expected=start, removal_sha256=proof)
+        self.assertEqual(self.git.head(), start)
+        tip = self.publish(staged, expected=start, removal_sha256=proof)
+        self.assertEqual(snapshot.read_snapshot(self.git, tip, 'test')['src/cf']['tree'], tree)
+
+    def test_batch_cleanup_preserves_a_replaced_checkpoint(self):
+        from crs_tools.workspace.environment_resume import Exports
+        first = self.publish(self.main, expected=None)
+        second = self.publish(self.make('primary', 10), expected=first)
+        config = dict(environment='test')
+        prefix = Exports(self.git, config, first).prefix
+        a, b = prefix + 'a'*64, prefix + 'b'*64
+        for ref in (a, b):
+            self.git.execute('update-ref', ref, first)
+        exports = Exports(self.git, config, first)
+        self.git.execute('update-ref', b, second, first)
+        exports.finish()
+        self.assertEqual(self.checkpoints(), {b:second})
+        self.assertEqual(self.git.head(), second)
+
     def test_revision_interruption_gap_and_resume(self):
         start = self.publish(self.main, expected=None)
         a, b = self.make('primary', 10), self.make('primary', 11)

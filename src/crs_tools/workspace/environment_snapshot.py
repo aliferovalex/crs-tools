@@ -140,8 +140,11 @@ def component_path(extension):
 
 
 def _oid(git, *args, **kwargs):
-    value = git.execute(*args, **kwargs).stdout.decode().strip()
-    if not re.fullmatch('[a-f0-9]{40}', value):
+    return _object_id(git.execute(*args, **kwargs).stdout.decode().strip())
+
+
+def _object_id(value):
+    if not isinstance(value, str) or not re.fullmatch('[a-f0-9]{40}', value) or value == '0' * 40:
         raise ValueError('Expected a SHA-1 Git object ID')
     return value
 
@@ -177,16 +180,6 @@ def replace_blobs(git, tree, changes):
         return _tree(git, entries)
 
     return replace(tree, updates) if updates else tree
-
-
-def _write_tree(git, manifest):
-    cf, *extensions = manifest['components']
-    src = {'cf': ('040000', 'tree', cf['tree'])}
-    if extensions:
-        cfe = _tree(git, {r['path'].split('/')[-1]: ('040000', 'tree', r['tree']) for r in extensions})
-        src['cfe'] = ('040000', 'tree', cfe)
-    blob = _oid(git, 'hash-object', '-w', '--stdin', input=_encoded(manifest) + b'\n')
-    return _tree(git, {'src': ('040000', 'tree', _tree(git, src)), MANIFEST: ('100644', 'blob', blob)})
 
 
 def _paths(git, tree):
@@ -305,39 +298,59 @@ def removal_digest(before, after, removed):
     return sha256(_encoded(transition)).hexdigest()
 
 
-def _commit(git, environment, components, parent, *, revision=None):
-    rows = [components[path] for path in sorted(components)]
-    tree = _write_tree(git, dict(schema=1, environment=environment, components=rows))
-    options = {}
-    if revision is None:
-        message = environment + ' ' + ', '.join(f"{r['path']} #{r['number']}" for r in rows)
-    else:
-        from crs_tools.workspace.revision_history import commit_metadata
-        message, options['author'] = commit_metadata(*revision)
-    parents = ['-p', parent] if parent else []
-    return _oid(git, 'commit-tree', tree, *parents, input=(message + '\n').encode(), **options)
+def _membership_changes(git, before, trees):
+    """Compare every tree to the same base. Parse Git's echoed pairs, including empty diffs."""
+    before = _object_id(before)
+    requests = {tree: f'{before} {_object_id(tree)}\n'.encode() for tree in trees}
+    raw = git.execute('diff-tree', '--stdin', '-r', '-z', '--no-renames', '--name-status',
+                      '--diff-filter=AD', input=b''.join(requests.values())).stdout
+    result = {}
+    pos = 0
+    for tree, header in requests.items():
+        if not raw.startswith(header, pos):
+            raise ValueError('Missing Git tree comparison')
+        pos += len(header)
+        changes = result[tree] = {}
+        while raw[pos:pos+2] in (b'A\0', b'D\0'):
+            end = raw.index(b'\0', pos+2)
+            name = checked_path(raw[pos+2:end].decode())
+            if name in changes:
+                raise ValueError('Repeated path in Git tree comparison')
+            changes[name] = raw[pos:pos+1]
+            pos = end+1
+    if pos != len(raw):
+        raise ValueError('Unexpected Git tree comparison')
+    return result
 
 
-def _membership_changes(git, before, after):
-    """Names in exactly one of two trees. Renames must count as removal and addition."""
-    raw = git.execute('diff-tree', '-r', '-z', '--no-renames', '--no-commit-id', '--name-only',
-                      '--diff-filter=AD', before, after, '--').stdout
-    return set(raw.decode().split('\0')[:-1])
+def _partial_history(git, prior, final, steps, staged, removal_sha256):
+    path = 'src/cf'
+    middle = [row for key, _, row in steps if key == path and row and row['coverage'] == 'partial']
+    if staged is None and not middle:
+        return
+    old, new = prior[path], final[path]
+    changes = _membership_changes(git, old['tree'], [new['tree'], *(r['tree'] for r in middle)])
+    allowed = changes[new['tree']]
+    if staged is not None:
+        removed = {name for name, kind in allowed.items() if kind == b'D'}
+        if removed and removal_sha256 != removal_digest(old, new, removed):
+            raise ValueError('Partial snapshot requires confirmed deletion evidence')
+        added = allowed.keys() - removed
+        if (len(staged) != new['files'] or len(staged) != old['files'] + len(added) - len(removed)
+                or not added <= staged.keys() or not removed.isdisjoint(staged)):
+            raise ValueError('Partial snapshot differs from staged paths')
+    for row in middle:
+        if not changes[row['tree']].keys() <= allowed.keys():
+            raise ValueError('Unverified intermediate partial XML removal at revision ' + str(row['number']))
 
 
-def _chain(git, environment, prior, final, parent, steps, commits):
+def _snapshots(prior, final, steps):
+    """Yield the complete environment at each step, before writing any Git refs."""
     current = dict(prior)
     additions = final.keys() - prior.keys()
     if additions or not steps:
-        if steps:
-            current.update({path: final[path] for path in additions})
-        else:
-            current = final
-        parent = _commit(git, environment, current, parent)
-        commits.append(dict(commit=parent, kind='snapshot'))
-    # A partial projection may only drop paths already covered by the verified
-    # final removal proof. A transient gap must not masquerade as a deletion.
-    partial_paths = None
+        current.update({path: final[path] for path in additions} if steps else final)
+        yield current, None
     for path, entry, intermediate in steps:
         previous = current[path]
         row = intermediate if intermediate is not None else final[path]
@@ -345,21 +358,69 @@ def _chain(git, environment, prior, final, parent, steps, commits):
                 or row['repository_version'] != entry['repository_version']
                 or any(row[k] != previous[k] for k in BINDING)):
             raise ValueError('Revision differs from component history: ' + path)
-        if path == 'src/cf' and row['coverage'] == 'partial' and intermediate is not None:
-            # Compare every step to the same starting tree. Only paths whose
-            # membership differs at the endpoints may change membership mid-chain.
-            initial = prior[path]['tree']
-            if partial_paths is None:
-                partial_paths = _membership_changes(git, initial, final[path]['tree'])
-            if not _membership_changes(git, initial, row['tree']) <= partial_paths:
-                raise ValueError('Unverified intermediate partial XML removal at revision ' + str(row['number']))
         current[path] = row
-        parent = _commit(git, environment, current, parent, revision=(row, entry))
-        commits.append(dict(commit=parent, kind='revision', path=path, number=row['number'],
-                            repository_version=row['repository_version']))
+        yield current, (row, entry)
     if current != final:
         raise ValueError('Incomplete environment revision chain')
-    return parent
+
+
+def _chain(git, environment, prior, final, parent, steps):
+    """Import existing component trees and inline manifests without updating storage/*."""
+    from crs_tools.workspace.revision_history import commit_metadata
+    committer = git.execute('var', 'GIT_COMMITTER_IDENT').stdout.rstrip(b'\n')
+    ref = 'refs/crs-import/' + uuid.uuid4().hex
+    data = bytearray()
+    trees = set()
+    commits = []
+    for mark, (components, revision) in enumerate(_snapshots(prior, final, steps), 1):
+        rows = [components[path] for path in sorted(components)]
+        manifest = _encoded(dict(schema=1, environment=environment, components=rows)) + b'\n'
+        data.extend(f'commit {ref}\nmark :{mark}\n'.encode())
+        if revision is None:
+            message = environment + ' ' + ', '.join(f"{r['path']} #{r['number']}" for r in rows)
+            commits.append(dict(kind='snapshot'))
+        else:
+            row, entry = revision
+            message, author = commit_metadata(row, entry)
+            data.extend(_author(*author))
+            commits.append(dict(kind='revision', path=row['path'], number=row['number'],
+                                repository_version=row['repository_version']))
+        message = (message + '\n').encode()
+        data.extend(b'committer ' + committer + b'\n')
+        data.extend(f'data {len(message)}\n'.encode() + message + b'\n')
+        if mark == 1 and parent:
+            data.extend(f'from {parent}\n'.encode())
+        data.extend(b'deleteall\n')
+        for component in rows:
+            path = component['path']
+            if path != 'src/cf' and path != component_path(path.split('/')[-1]):
+                raise ValueError('Invalid component path')
+            tree = _object_id(component['tree'])
+            trees.add(tree)
+            data.extend(f'M 040000 {tree} {path}\n'.encode())
+        data.extend(f'M 100644 inline {MANIFEST}\ndata {len(manifest)}\n'.encode())
+        data.extend(manifest + f'\n\nget-mark :{mark}\n'.encode())
+    # reset forgets the private ref before fast-import writes its refs at "done".
+    data.extend(f'reset {ref}\n\ndone\n'.encode())
+    ids = sorted(trees)
+    types = git.execute('cat-file', '--batch-check=%(objectname) %(objecttype)',
+                        input=''.join(t+'\n' for t in ids).encode()).stdout
+    if types != ''.join(t+' tree\n' for t in ids).encode():
+        raise ValueError('Expected existing Git component trees')
+    result = git.execute('fast-import', '--quiet', '--done', input=bytes(data)).stdout.splitlines()
+    if len(result) != len(commits) or len(set(result)) != len(commits):
+        raise ValueError('Incomplete Git revision chain')
+    for item, oid in zip(commits, result):
+        item['commit'] = _object_id(oid.decode('ascii'))
+    return commits
+
+
+def _author(name, email, date):
+    from datetime import datetime
+    stamp = datetime.fromisoformat(date)
+    if re.search(r'[<>\x00-\x1f\x7f]', name + email):
+        raise ValueError('Invalid Git revision author')
+    return f'author {name} <{email}> {int(stamp.timestamp())} {stamp:%z}\n'.encode()
 
 
 def publish(git, environment, sources, *, expected, removal_sha256=None, stage=import_tree, recheck=None,
@@ -379,26 +440,31 @@ def publish(git, environment, sources, *, expected, removal_sha256=None, stage=i
         if len({r[key].casefold() for r in rows}) != len(rows):
             raise ValueError('Duplicate component ' + key)
     prior, legacy = _prior(git, expected, environment, rows)
+    staged = None
     for row, (_, folder, files) in zip(rows, sources):
         path = row['path']
         old = prior.get(path)
         if old and row['repository_version'] == old['repository_version']:
             row['tree'] = old['tree']
             continue
-        if row['coverage'] == 'partial' and not isinstance(folder, TreeDelta):
+        if path == 'src/cf' and old and isinstance(folder, StagedTree) and row['coverage'] == 'partial':
+            staged = files
+        elif row['coverage'] == 'partial' and not isinstance(folder, TreeDelta):
             before = _paths(git, old['tree']) if old else legacy if path == 'src/cf' else set()
-            removed = before - files.keys()
-            if removed and (path != 'src/cf' or not old or not isinstance(folder, StagedTree)
-                            or removal_sha256 != removal_digest(old, dict(row, tree=folder.oid), removed)):
+            if before - files.keys():
                 raise ValueError('Partial snapshot requires confirmed deletion evidence')
         row['tree'] = stage_component(git, (row, folder, files), old, stage)
     if prior and all(row == prior.get(row['path']) for row in rows):
         if git.head() != expected:
             raise ValueError('Snapshot branch changed')
         return expected
-    commit = _chain(git, environment, prior, {r['path']: r for r in rows}, expected,
-                    steps, commits if commits is not None else [])
+    final = {r['path']: r for r in rows}
+    _partial_history(git, prior, final, steps, staged, removal_sha256)
+    chain = _chain(git, environment, prior, final, expected, steps)
+    commit = chain[-1]['commit']
     if recheck is not None:
         recheck()
     git.execute('update-ref', git.source_ref, commit, expected or '0' * 40)
+    if commits is not None:
+        commits.extend(chain)
     return commit

@@ -99,6 +99,16 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(result[0][0]['repository_version'], row['repository_version'])
         return result[0]
 
+    def test_batch_path_comparisons_reject_missing_extra_or_truncated_output(self):
+        from crs_tools.workspace.environment_snapshot import _membership_changes
+        before, after = '1'*40, '2'*40
+        header = f'{before} {after}\n'.encode()
+        for response in (b'', header*2, header+b'A\0path', header+b'X\0file\0', header+b'D\0x\0D\0x\0'):
+            with self.subTest(response=response), self.assertRaises(ValueError):
+                git = Mock()
+                git.execute.return_value.stdout = response
+                _membership_changes(git, before, [after])
+
     def test_unavailable_baseline_never_downloads_a_version(self):
         for kind in ('cf','cfe'):
             row, config = self.historical(kind, str(uuid4()))
@@ -208,9 +218,9 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(git.files(edited), {**original, name:b'second', 'Configuration.xml':b'new'})
         self.assertEqual(replace_blobs(git, edited, original), tree)
         from crs_tools.workspace.environment_snapshot import _membership_changes
-        self.assertEqual(_membership_changes(git, tree, edited), set())
         moved = git.tree({'New.xml':original[name]}, base=tree, removed=[name])
-        self.assertEqual(_membership_changes(git, tree, moved), {name, 'New.xml'})
+        self.assertEqual(_membership_changes(git, tree, [edited, moved, tree, edited]),
+                         {edited:{}, moved:{name:b'D', 'New.xml':b'A'}, tree:{}})
         with self.assertRaises(ValueError):
             replace_blobs(git, tree, {'CommonModules/Other.xml': b'unknown'})
         self.assertIsNone(git.head())
