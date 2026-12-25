@@ -1,6 +1,7 @@
 """Bounded HTTP/TCP exchange and streaming CRS base64 file processing."""
 import base64
 from contextlib import contextmanager, nullcontext
+from datetime import datetime, timezone
 import errno
 import hashlib
 import http.client
@@ -20,6 +21,7 @@ from crs_tools.runtime.resource_limits import OutputSpace
 from crs_tools.formats.native_storage_file import FileStorage,publish_new
 
 CHUNK = 64*1024
+_TRACE_RUN = uuid.uuid4().hex
 NS = 'http://v8.1c.ru/8.2/crs'
 END = bytes.fromhex('6653b2a6')
 
@@ -61,7 +63,7 @@ def trace_rpc(row):
     try:
         path=Path(target)
         if path.exists() and (path.is_symlink() or path.stat().st_size>16*1024*1024):return
-        with path.open('a',encoding='utf-8') as stream:stream.write(json.dumps(row,separators=(',',':'))+'\n')
+        with path.open('a',encoding='utf-8') as stream:stream.write(json.dumps(dict(row,run_id=_TRACE_RUN),separators=(',',':'))+'\n')
     except (OSError,ValueError):pass
 
 
@@ -192,6 +194,7 @@ def _receive_request(url, open_request, size, method, write, response_budget, *,
     if parts.scheme not in ('tcp','http','https') or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
         raise ValueError('Invalid repository transport URL')
     count = 0; digest = hashlib.sha256()
+    started_at=datetime.now(timezone.utc)
     started=time.monotonic();code=None;length=None;completed=False
     def check_header():
         if require_success and code!=200:raise RepositoryHTTPError(code, method)
@@ -254,6 +257,7 @@ def _receive_request(url, open_request, size, method, write, response_budget, *,
         raise
     finally:
         trace_rpc(dict(rpc=method or 'unknown',request_bytes=size,response_code=code,
+                       started_at=started_at.isoformat(),finished_at=datetime.now(timezone.utc).isoformat(),
                        content_length=length,received_bytes=count,outcome='received' if completed else 'failed',
                        elapsed_ms=round((time.monotonic()-started)*1000)))
     return dict(code=code,bytes=count,sha256=digest.hexdigest())

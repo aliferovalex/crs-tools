@@ -167,18 +167,18 @@ def _platform_record(driver, image, key, path, original, edited, root, platform)
     name = Path(path)
     if name.is_absolute() or '..' in name.parts or name.drive:
         raise ValueError('Unsafe platform XML path')
-    with platform_export.database(source, work, platform_export.fallback_tool(),
-                                  driver.timeout_seconds or 240) as config:
+    with platform_export.loaded(source, work, platform_export.fallback_tool(),
+                                driver.timeout_seconds or 240) as session:
         for folder, expected in ((work/'before', original), (work/'after', edited)):
             folder.mkdir()
-            config('export', ('export',), '--threads=2', str(folder))
+            session.dump(folder, threads=2)
             target = folder/name
             if target.resolve() != target or target.read_bytes() != expected:
                 raise ValueError('Platform XML differs from the verified property edit')
             if folder.name == 'before':
                 target.write_bytes(edited)
-                config('import', ('import', 'files'), '--partial', '--base-dir='+str(folder), str(target))
-        config('save', ('save',), str(result))
+                session.import_file(folder, target)
+        session.save(result)
     after = cf_records.read_cf(result)
     if after.keys() != image.keys() or {k for k in image if after[k] != image[k]} - {'version','versions'} != {key}:
         raise ValueError('Platform changed unselected native records or omitted the requested change')

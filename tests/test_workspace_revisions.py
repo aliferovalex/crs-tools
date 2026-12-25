@@ -73,47 +73,201 @@ class RevisionTests(unittest.TestCase):
                 probe()
             self.assertNotIn('revisions', sync.read_head(self.repo.session, self.work, prior))
 
-    def export(self, kind, root, archive, *, designer='unused'):
-        from test_agent_mcp import crs_reply
-        from crs_tools.repository.repository_objects import GET_VERSION
-        item = f'<crs:verNum value="7"/><crs:versionID value="{self.version}"/>'
-        reply = crs_reply(f'<crs:info><crs:verNum value="7"/><crs:rootID value="{root}"/>'
-                          f'<crs:version>{item}</crs:version><crs:info>{item}</crs:info>'
-                          f'<crs:file>{archive}</crs:file></crs:info>')
-
-        def receive(method, write, params, **options):
-            self.assertEqual(method, GET_VERSION)
-            write(reply)
-
-        self.repo.session.receive.side_effect = receive
-        row = dict(profile='source', number=7, historical=True, kind=kind, repository_id=self.repository,
-                   repository_version=self.version, path='src/cf' if kind == 'cf' else 'src/cfe/Example',
-                   prior=dict(root_id=root, coverage='partial' if kind == 'cf' else 'complete'))
+    def historical(self, kind, root):
+        path = 'src/cf' if kind == 'cf' else 'src/cfe/Example'
         config = dict(platform=self.repo.session.platform, url='tcp://localhost/example',
-                      ibcmd=os.environ.get('CRS_IBCMD_TEST_EXE'), designer=designer, compiler_timeout_seconds=120)
-        with patch.object(History, 'versions', return_value=[dict(number=7, id=self.version)]) as versions:
+                      shared_native_directory=self.work, compiler_timeout_seconds=120)
+        old = dict(root_id=root, coverage='partial' if kind == 'cf' else 'complete', platform=config['platform'],
+                   repository_id=self.repository, repository_version=str(uuid4()), number=6, path=path,
+                   profile='source', kind=kind, endpoint=environment_export.snapshot.snapshot_endpoint(config['url']))
+        return dict(old, number=7, historical=True, repository_version=str(uuid4()), prior=old, preceding=old,
+                    head_number=8, head_version=self.version, series=dict(work=self.work)), config
+
+    def export(self, kind, root, archive, *, designer='unused'):
+        from crs_tools.cache.shared_extension import ExtensionCache
+        row, config = self.historical(kind, root)
+        config['designer'] = designer
+        def restore(output, **options):
+            output.write_bytes(base64.b64decode(archive))
+            return True
+
+        version = dict(number=7, id=row['repository_version'])
+        with patch.object(History, 'versions', return_value=[version]), \
+                patch.object(ExtensionCache, 'restore', side_effect=restore):
             result = environment_export.export_component(self.repo, row, config, self.work)
-            versions.assert_called_once_with(7, include_file=False, candidate_object=None, since=7)
-        self.repo.check_version.assert_not_called()
-        self.repo.session.version.assert_not_called()
+        self.repo.session.receive.assert_not_called()
+        self.repo.check_version.assert_called_with(self.version)
+        self.assertEqual(result[0][0]['repository_version'], row['repository_version'])
         return result[0]
 
+    def test_unavailable_baseline_never_downloads_a_version(self):
+        for kind in ('cf','cfe'):
+            row, config = self.historical(kind, str(uuid4()))
+            config['cache_directory'] = self.work
+            with patch.object(History, 'versions', return_value=[dict(number=7, id=row['repository_version'])]), \
+                    self.assertRaises(ValueError):
+                environment_export.export_component(self.repo, row, config, self.work)
+        self.repo.session.receive.assert_not_called()
+        self.repo.download_version.assert_not_called()
+
+    def test_historical_gap_and_swapped_identity_fail_before_export(self):
+        row, config = self.historical('cf', str(uuid4()))
+        with patch.object(History, 'versions', return_value=[dict(number=7, id=self.version)]), \
+                self.assertRaises(HistoryStateError):
+            environment_export.export_component(self.repo, row, config, self.work)
+        row['preceding'] = dict(row['prior'], number=5)
+        with self.assertRaisesRegex(ValueError, 'verified plan'):
+            environment_export.export_component(self.repo, row, config, self.work)
+        self.repo.session.receive.assert_not_called()
+
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
-    def test_cf_archive_is_compiled_in_isolation(self):
+    def test_explicit_cf_archive_is_compiled_in_isolation(self):
+        from crs_tools.build import historical_cf
+        from crs_tools.cache import repository_cache
+        from crs_tools.workspace import repository_baseline
         from test_partial_structure_preparation import PartialStoredPreparationTests
         from test_repository_cache import joined_snapshots
         fixture = PartialStoredPreparationTests()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         case = fixture.case
-        self.repo.session.platform = case.data['platform']
         active = (case.cache.directory/'current.json').read_bytes()
-        archive = joined_snapshots(list(case.data['snapshots'].values()))
-        meta, folder, files = self.export('cf', case.ids['Configuration'], archive)
-        self.assertEqual(meta['repository_version'], self.version)
-        self.assertTrue((folder/'Configuration.xml').is_file())
-        self.assertGreater(len(files), 1)
+        archive = self.work/'version.bin'
+        archive.write_bytes(base64.b64decode(joined_snapshots(list(case.data['snapshots'].values()))))
+        root, platform = case.ids['Configuration'], case.data['platform']
+        records, headers, image, streams = historical_cf.decode(archive, root, platform)
+        cache = repository_cache.Cache(self.work/'history')
+        state = dict(repository_id=self.repository, repository_version=self.version, root_id=root,
+                     platform=platform, objects=records)
+        receipt = cache.publish(image, state, file_backed=True, packed_streams=streams, headers=headers)
+        basis = repository_baseline.initialize(dict(cache_directory=str(cache.directory), workspace_layout='git',
+            generation=receipt['generation'], executable=os.environ['CRS_IBCMD_TEST_EXE'], allow_partial=True))
+        self.assertEqual(basis['repository_version'], self.version)
+        self.assertTrue((cache.directory/'baselines'/basis['baseline_id']/'xml'/'Configuration.xml').is_file())
+        self.assertGreater(basis['file_count'], 1)
         self.assertEqual(active, (case.cache.directory/'current.json').read_bytes())
+
+    def test_cf_repeated_module_returns_to_original_tree_and_rejects_bad_body(self):
+        from hashlib import sha256
+        from crs_tools.formats import native_metadata as native
+        from crs_tools.metadata import metadata_identifiers as mi
+        from crs_tools.workspace import revision_delta as delta, git_baseline as gb
+        from test_repository_cache import docs, CHILD
+        from test_module_commit import native_module
+        root = str(uuid4())
+        git = gb.Git(self.work/'git')
+        git.initialize()
+        name, key = 'CommonModules/Example/Ext/Module.bsl', CHILD+'.0'
+        original, edited = '// start\r\n', '// revised\r\n'
+        values = {name:original.encode('utf-8-sig'),
+                  'Configuration.xml':f'<MD><Configuration uuid="{root}"/></MD>'.encode()}
+        tree = git.tree(values)
+        source = gb.Tree(git, tree)
+        files = source.inventory()
+        files[name]['owner_ids'] = [CHILD]
+        coverage = dict(files=files, objects={CHILD:dict(class_id=mi.class_id('CommonModule'))},
+                        entries={CHILD:dict(outputs=[]), key:dict(owner_id=CHILD, status='supported', outputs=[name])})
+        token = str(uuid4())
+        desc = dict(class_id=mi.class_id('CommonModule'), parent_id=root, externals={key:token})
+        state = dict(objects={CHILD:desc}, entries={CHILD:sha256(b'body').hexdigest()})
+        store, history = Mock(), Mock()
+        store.selected.return_value = {key:native.compress(native_module(original))}
+        row, config = self.historical('cf', root)
+        row['series']['basis'] = source, coverage, state, store
+        row['preceding'].update(tree=tree, files=len(files), index_sha256=delta.snapshot.index_hash(files))
+
+        def step(number, stamp, body=b'body'):
+            row.update(number=number, repository_version=str(uuid4()))
+            history.objects.return_value = [dict(id=CHILD, version=number, own_version=number,
+                                                  deleted=False, **desc)]
+            hdr = docs(CHILD,root,streams={key:stamp})
+            def read(repo, rows, head, folder, streams=None):
+                if rows:
+                    yield CHILD,hdr,native.compress(body),({key:native.compress(native_module(edited))} if streams else {})
+            with patch.object(delta,'records',read):
+                (meta, result, _), _ = delta.configuration(self.repo, history, row, config, self.work,
+                    dict(number=number, endpoint=config['url'], profile='source'))
+            row['preceding'] = dict(meta, tree=result.oid)
+            return result.oid
+        first = step(7, str(uuid4()))
+        self.assertEqual(git.files(first)[name], edited.encode('utf-8-sig'))
+        self.assertEqual(step(8, token), tree)
+        with self.assertRaisesRegex(ValueError, 'historical CF body'):
+            step(9, token, b'other')
+        self.repo.version_storage.assert_not_called()
+
+    def test_existing_paths_round_trip_without_whole_index(self):
+        from crs_tools.workspace.environment_snapshot import replace_blobs
+        from crs_tools.workspace.git_repository import Git
+        git = Git(self.work/'local.git')
+        git.initialize()
+        original = {'CommonModules/Пример/Ext/Module.bsl': b'first',
+                    'CommonModules/Пример.xml': b'xml', 'Configuration.xml': b'root'}
+        tree = git.tree(original)
+        name = next(iter(original))
+        edited = replace_blobs(git, tree, {name:b'second', 'Configuration.xml':b'new'})
+        self.assertEqual(git.files(edited), {**original, name:b'second', 'Configuration.xml':b'new'})
+        self.assertEqual(replace_blobs(git, edited, original), tree)
+        from crs_tools.workspace.environment_snapshot import _membership_changes
+        self.assertEqual(_membership_changes(git, tree, edited), set())
+        moved = git.tree({'New.xml':original[name]}, base=tree, removed=[name])
+        self.assertEqual(_membership_changes(git, tree, moved), {name, 'New.xml'})
+        with self.assertRaises(ValueError):
+            replace_blobs(git, tree, {'CommonModules/Other.xml': b'unknown'})
+        self.assertIsNone(git.head())
+
+    def test_incomplete_or_repeated_history_is_not_a_delta(self):
+        from crs_tools.workspace import revision_delta
+        history = Mock()
+        item = dict(id=str(uuid4()), version=7, deleted=False, own_version=2)
+        history.objects.return_value = [item, item]
+        with self.assertRaisesRegex(ValueError, 'Ambiguous'):
+            revision_delta.changes(history, 7, 7)
+        history.objects.return_value = [item]
+        with self.assertRaisesRegex(ValueError, 'Ambiguous'):
+            revision_delta.changes(history, 8, 8)
+        self.repo.cache_snapshots.return_value = {}
+        with self.assertRaisesRegex(ValueError, 'Incomplete'):
+            list(revision_delta.records(self.repo, {item['id']:item}, self.version, self.work))
+        self.repo.version_storage.assert_not_called()
+
+    def test_extension_delta_can_reverse_a_newer_cache_without_requesting_new_objects(self):
+        from crs_tools.workspace import revision_delta
+        history = Mock()
+        history.objects.return_value = [
+            dict(id='added', version=9, own_version=1, deleted=False),
+            dict(id='changed', version=9, own_version=3, deleted=False),
+            dict(id='removed', version=9, own_version=2, deleted=True),
+        ]
+        before = {oid: dict(id=oid, deleted=False) for oid in ('changed', 'removed')}
+        history.descriptions_at.return_value = before
+        base = dict(repository_number=9, repository_version=self.version)
+        row = dict(number=8, head_version=self.version)
+        snapshots = [(oid, [revision_delta.native.atom(0)], b'', {}) for oid in before]
+        with patch.object(revision_delta, 'records', return_value=snapshots) as records:
+            docs, removed, details = revision_delta.extension_delta(self.repo, history, base, row, self.work)
+        self.assertEqual(docs.keys(), before.keys())
+        history.descriptions_at.assert_called_once_with(set(before), 8, range(8, 0, -1), include_deleted=True)
+        records.assert_called_once_with(self.repo, before, self.version, self.work)
+        self.assertEqual(removed, {'added'})
+        self.assertEqual((details['base_number'], details['target_number']), (9, 8))
+        history.descriptions_at.return_value = {'changed': before['changed']}
+        with self.assertRaisesRegex(ValueError, 'Missing prior extension descriptors'):
+            revision_delta.extension_delta(self.repo, history, base, row, self.work)
+        self.repo.download_version.assert_not_called()
+        self.repo.version_storage.assert_not_called()
+
+    def test_extension_step_rejects_modified_private_data(self):
+        from crs_tools.workspace import revision_delta
+        row, config = self.historical('cfe', str(uuid4()))
+        path = self.work/'cached-version.bin'
+        path.write_bytes(b'old')
+        revision_delta.keep_extension(row, path)
+        row['preceding'] = dict(row['preceding'], repository_version=row['repository_version'])
+        row['series']['archive'].write_bytes(b'replaced')
+        with self.assertRaisesRegex(ValueError, 'archive changed'):
+            revision_delta.extension(self.repo, Mock(), row, config, self.work, {})
+        self.repo.version_storage.assert_not_called()
 
     def cfe_fixture(self):
         from test_extension_repository_base import archive_for_cfe
@@ -122,6 +276,28 @@ class RevisionTests(unittest.TestCase):
         archive = self.work/'source.bin'
         archive_for_cfe(source, archive)
         return original, base64.b64encode(archive.read_bytes()).decode()
+
+    def test_historical_index_binds_revision_without_touching_shared_head(self):
+        from crs_tools.build import extension_refresh
+        from crs_tools.cache.shared_extension import ExtensionCache
+        original, payload = self.cfe_fixture()
+        root = original.manifest.root_id
+        row, config = self.historical('cfe',root)
+        config['shared_native_directory'] = self.work/'active'
+        config['extension_scope'] = ('test','sample')
+        (self.work/'prior-version.bin').write_bytes(base64.b64decode(payload))
+        target = dict(row,base_version=row['prior']['repository_version'],target_number=row['number'])
+        private, indexed, previous = extension_refresh.historical_index(
+            self.work/'source.bin',config,target,root)
+        self.assertEqual(previous[0],target['base_version'])
+        self.assertFalse(ExtensionCache(config,row).path.exists())
+        cache = ExtensionCache(private,indexed)
+        with cache.indexed_records(root,indexed['archive_sha256'],number=7) as (rows,read):
+            self.assertEqual(rows.keys(),original.manifest.entries.keys())
+            self.assertTrue(read(root))
+        with self.assertRaisesRegex(ValueError,'revision differs'):
+            with cache.indexed_records(root,indexed['archive_sha256'],number=8):
+                self.fail('accepted a different revision')
 
     def test_cfe_archive_has_the_original_records_before_designer(self):
         original, payload = self.cfe_fixture()
@@ -133,9 +309,9 @@ class RevisionTests(unittest.TestCase):
             self.assertEqual(actual.manifest.entries, original.manifest.entries)
             xml.mkdir()
             (xml/'Configuration.xml').write_text(f'<MD><Configuration uuid="{root}"/></MD>', encoding='utf-8')
-            return {}
+            return {}, None
 
-        with patch.object(environment_export, 'designer_export', designer):
+        with patch.object(environment_export, 'export_extension', designer):
             meta, _, _ = self.export('cfe', root, payload)
         self.assertEqual(meta['path'], 'src/cfe/Example')
         self.assertEqual(meta['number'], 7)
@@ -146,6 +322,6 @@ class RevisionTests(unittest.TestCase):
         root = original.manifest.root_id
         meta, xml, files = self.export('cfe', root, payload, designer=os.environ['CRS_TEST_DESIGNER_851'])
         self.assertEqual(meta['root_id'], root)
-        self.assertEqual(meta['repository_version'], self.version)
+        self.assertNotEqual(meta['repository_version'], self.version)
         self.assertTrue((xml/'Configuration.xml').is_file())
         self.assertGreater(len(files), 1)

@@ -503,6 +503,79 @@ class RegisteredNameTests(unittest.TestCase):
 
 
 class SelectionTests(unittest.TestCase):
+    def test_existing_form_only_gains_or_loses_a_verified_module(self):
+        oid = str(uuid.uuid4())
+        key = oid + '.0'
+        base = 'InformationRegisters/Queue/Forms/List/Ext/Form'
+        form, module = base + '.xml', base + '/Module.bsl'
+        definition = dict(kind='Form', path='InformationRegisters/Queue/Forms/List.xml')
+        data = dict(entries={key: dict(owner_id=oid, outputs=[form])}, files={form: {}},
+                    objects={oid:dict(definition=definition)})
+        empty = lambda k: (None, b'{3,0,""}')
+        filled = lambda k: (None, b'{3,0,"code"}')
+        left, right = {form:b'xml'}, {form:b'xml', module:b'code'}
+        def check(paths, read=filled):
+            return scoped._companion_delta(data, {key:dict.fromkeys(paths)}, empty, read, left, right)
+        self.assertEqual(check([module, form]), ({module:key}, set()))
+        for paths in ([module], [form, module, 'extra'], [form, 'Elsewhere/Module.bsl']):
+            with self.assertRaises(scoped.ProjectionError):
+                check(paths)
+        with self.assertRaises(scoped.ProjectionError):
+            check(right, empty)
+        with mock.patch.dict(definition,kind='Role'), self.assertRaises(scoped.ProjectionError):
+            check(right)
+        data['files'][module] = {}
+        with self.assertRaisesRegex(scoped.ProjectionError,'Conflicting'):
+            check(right)
+        data['entries'][key]['outputs'] = list(right)
+        def remove(read):
+            return scoped._companion_delta(data, {key:{form:{}}}, filled, read, right, left)
+        self.assertEqual(remove(empty), ({}, {module}))
+        with self.assertRaisesRegex(scoped.ProjectionError,'after ManagedForm'):
+            remove(filled)
+        del data['files'][module]
+        foreign = str(uuid.uuid4())
+        data['objects'][foreign] = data['objects'][oid]
+        data['entries'][key].update(owner_id=foreign, outputs=[form])
+        with self.assertRaisesRegex(scoped.ProjectionError,'owner'):
+            check(right)
+
+    def test_help_language_change_requires_exact_native_contents(self):
+        oid = str(uuid.uuid4())
+        key = oid + '.1'
+        path = 'CommonForms/Menu/Ext/Help.xml'
+        page = path[:-4] + '/ru.html'
+        old = lambda k: (None, b'{5,0}')
+        new = lambda k: (None, b'{5,1,"ru",{#base64:YWJj}}')
+        before = {path:b'<Help/>'}
+        after = {path:b'<Help><Page>ru</Page></Help>',page:b'abc'}
+        data = dict(entries={key:dict(owner_id=oid,outputs=[path])},files={path:{}},
+                    objects={oid:dict(definition=dict(kind='CommonForm',path='CommonForms/Menu.xml'))})
+        def check():
+            return scoped._companion_delta(data,{key:dict.fromkeys(after)},old,new,before,after)
+        self.assertEqual(check(), ({page:key},set()))
+        with mock.patch.dict(after,{page:b'wrong'}), self.assertRaises(scoped.ProjectionError):
+            check()
+        with mock.patch.dict(after,{'unrelated':b'extra'}), self.assertRaises(scoped.ProjectionError):
+            check()
+
+    def test_removing_help_attachment_requires_its_exact_old_bytes(self):
+        oid = str(uuid.uuid4())
+        key = oid + '.1'
+        path = 'CommonForms/Menu/Ext/Help.xml'
+        image = path[:-4] + '/_files/icon.png'
+        old = lambda k: (None, b'{5,0,1,"icon.png",{#base64:YWJj}}')
+        new = lambda k: (None, b'{5,0}')
+        before = {path:b'<Help/>', image:b'abc'}
+        after = {path:b'<Help/>'}
+        data = dict(entries={key:dict(owner_id=oid,outputs=list(before))},files=dict.fromkeys(before),
+                    objects={oid:dict(definition=dict(kind='CommonForm',path='CommonForms/Menu.xml'))})
+        def check():
+            return scoped._companion_delta(data,{key:dict.fromkeys(after)},old,new,before,after)
+        self.assertEqual(check(), ({}, {image}))
+        with mock.patch.dict(before,{image:b'changed'}), self.assertRaises(scoped.ProjectionError):
+            check()
+
     def test_pinned_rights_projection_requires_an_exact_unchanged_selector(self):
         from crs_tools.workspace import git_baseline
         from crs_tools.changes import partial_role_rights as rights
@@ -876,6 +949,38 @@ class CoveredWorkspaceTests(unittest.TestCase):
             self.assertIn(provider, self.fragments[0])
         self.verify(result, edits)
 
+    def test_form_gains_first_module_and_reproduces_complete_export(self):
+        self.start()
+        self.assertNotIn(self.module, self.data['files'])
+        self.update({self.module: lambda _: b'// new\r\n'})
+        result = self.refresh()
+        self.assertIn(self.module, result['changed_files'])
+        rows = self.assert_oracle(result)
+        self.assertEqual(rows['files'][self.module]['owner_ids'], rows['files'][self.form]['owner_ids'])
+        self.assertFalse((self.source/self.module).exists())
+
+    def test_form_loses_only_module_and_reproduces_complete_export(self):
+        self.start(with_module=True)
+        oid, = self.data['files'][self.module]['owner_ids']
+        key, = [k for k in self.data['objects'][oid]['entries']
+                if self.module in self.data['entries'][k]['outputs']]
+        image = self.original.copy()
+        text = scoped.export_coverage._form_module(image[key]).encode()
+        self.assertTrue(text)
+        self.assertEqual(image[key].count(text), 1)
+        image[key] = image[key].replace(text, b'')
+        with mock.patch.object(self, 'compile', return_value=image):
+            self.update({})
+        result = self.refresh()
+        self.assertTrue(result['incremental'])
+        self.assertIn(self.module, result['changed_files'])
+        self.assertNotIn(self.form, result['changed_files'])
+        self.assertTrue((self.source/self.module).exists())
+        rows = self.assert_oracle(result)
+        self.assertNotIn(self.module, rows['files'])
+        self.assertEqual(rows['entries'][key]['outputs'], [self.form])
+        self.assertTrue(self.refresh()['reused'])
+
     def test_form_layout_and_module(self):
         self.start(with_module=True)
         edits = {self.form:self.title, self.module:lambda _:b'// after\r\n'}
@@ -925,8 +1030,11 @@ class CoveredWorkspaceTests(unittest.TestCase):
                 result['entries'][oid]['outputs'].append('Another.xml')
             return result
         with mock.patch.object(scoped.partial_rows, '_convert', side_effect=missing), \
-                mock.patch.object(partial_baseline,'coverage',side_effect=drift), self.assertRaises(partial_delta.UnsupportedDelta):
+                mock.patch.object(partial_baseline,'coverage',side_effect=drift), self.assertRaises(partial_delta.UnsupportedDelta) as caught:
             self.refresh()
+        for piece in ('after', self.paths['Document'], self.state['repository_version'],
+                      self.repository.session.version.return_value):
+            self.assertIn(piece, str(caught.exception))
         self.assertEqual(len(self.fragments), 2)
         self.unchanged()
 

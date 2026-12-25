@@ -1,13 +1,14 @@
 """Prove a local XML delta from verified records or paired CF fragments."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from xml.etree.ElementTree import ParseError
 from crs_tools.workspace.timing import stage as timed
 
 from crs_tools.formats import cf_records, schema_content
 from crs_tools.storage.frozen_inputs import frozen_bytes
 from crs_tools.compiler import ibcmd_runtime
 from crs_tools.compiler.compiler_report import CompilationRejected
-from crs_tools.exports import partial_baseline as partial, partial_rows
+from crs_tools.exports import export_coverage, partial_baseline as partial, partial_rows
 from crs_tools.changes import compiled_metadata, partial_role_rights as rights
 from crs_tools.changes.partial_cf import (
     ProjectionError, catalog_context, context, context_groups, fragment_image, provider_ids,
@@ -79,7 +80,41 @@ def _fragment_keys(data, versions, bodies, keys):
     return keys | context_keys
 
 
-def export_fragment(driver, folder, data, state, read, versions, bodies, keys, *, result=None):
+def _record(data, key):
+    owner = data['entries'].get(key, {}).get('owner_id') or key.partition('.')[0]
+    definition = data['objects'].get(owner, {}).get('definition') or {}
+    return f"{definition.get('path', owner)} [{key}]"
+
+
+def _companion_delta(data, transitions, old, new, before, after):
+    """Prove both sides before changing the frozen inventory or accepting a deletion."""
+    incoming, outgoing = {}, set()
+    occupied = {name.casefold() for name in data['files']} if transitions else set()
+    for key, outputs in transitions.items():
+        entry = data['entries'][key]
+        oid = entry['owner_id']
+        definition = data['objects'][oid]['definition']
+        route = native_streams.routes(definition['kind']).get(key[len(oid):])
+        if not route or not key.startswith(oid + '.'):
+            raise ProjectionError('Invalid compound stream owner: ' + _record(data, key))
+        for side, read, names, files in (('before', old, entry['outputs'], before),
+                                        ('after', new, outputs, after)):
+            try:
+                export_coverage.verify_compound_outputs(
+                    definition, route, read(key)[1], {p: files[p] for p in names})
+            except (ValueError, KeyError, IndexError, TypeError, ParseError) as exc:
+                raise ProjectionError(f'Unverified {side} {route["codec"]} companion files: '
+                                      + _record(data, key)) from exc
+        outgoing.update(set(entry['outputs']) - outputs.keys())
+        for name in outputs.keys() - set(entry['outputs']):
+            if name.casefold() in occupied:
+                raise ProjectionError('Conflicting companion path: ' + _record(data, key) + ' ' + name)
+            occupied.add(name.casefold())
+            incoming[name] = key
+    return incoming, outgoing
+
+
+def export_fragment(driver, folder, data, state, read, versions, bodies, keys, *, result=None, transitions=None):
     """No full CF is passed to the compiler, including when a local export fails."""
     fragment = folder / 'selection.cf'
     target = folder / 'xml'
@@ -113,10 +148,18 @@ def export_fragment(driver, folder, data, state, read, versions, bodies, keys, *
             continue
         expected = data['entries'][key]
         oid = expected['owner_id']
+        definition = data['objects'][oid]['definition']
         if (row['status'] != 'supported' or row['owner_id'] != oid
-                or set(row['outputs']) != set(expected['outputs'])
-                or view['objects'][oid]['definition'] != data['objects'][oid]['definition']):
-            raise ProjectionError('Scoped export changed identity, coverage or paths: ' + key)
+                or view['objects'][oid]['definition'] != definition):
+            raise ProjectionError('Scoped export changed identity or coverage: ' + _record(data, key))
+        if len(set(row['outputs'])) != len(row['outputs']):
+            raise ProjectionError('Duplicate scoped output: ' + _record(data, key))
+        if set(row['outputs']) != set(expected['outputs']):
+            if transitions is None:
+                raise ProjectionError('Scoped export changed frozen paths: ' + _record(data, key))
+            if key == oid or any(p not in view['files'] for p in row['outputs']):
+                raise ProjectionError('Unsupported change of output paths: ' + _record(data, key))
+            transitions[key] = {p: view['files'][p] for p in row['outputs']}
     if result is not None:
         result.update(view)
         if 'ConfigDumpInfo.xml' in view['files']:
@@ -409,7 +452,7 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
     # Only the compiler's input copy may change. Plan dependencies against the original records.
     equivalent = {}
     for oid in keys & previous.keys():
-        projected = inventory.resource_format_change(oid, data['objects'][oid], old, new)
+        projected = inventory.equivalent_body(oid, data['objects'][oid], old, new)
         if projected is not None:
             equivalent[oid] = projected
 
@@ -440,6 +483,7 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
                                                 right, _fragment_keys(data, current, right, keys), paths)
 
         active = None
+        transitions = {}
 
         def export(read, records, extra, side, result=None):
             nonlocal active
@@ -451,8 +495,22 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
                 if not selection:
                     continue
                 with TemporaryDirectory(dir=driver.work) as work:
-                    files = export_fragment(driver, Path(work), data, state, read, records,
-                                            left if side == 'before' else right, selection, result=result)
+                    try:
+                        files = export_fragment(driver, Path(work), data, state, read, records,
+                                                left if side == 'before' else right, selection, result=result,
+                                                transitions=transitions if side == 'after' else None)
+                    except limits.ContextCapacityExceeded:
+                        raise
+                    except ProjectionError as exc:
+                        raise ProjectionError(f'XML export {side}: {exc}') from exc
+                    except (ValueError, KeyError, ParseError) as exc:
+                        if 'Insufficient disk space' in str(exc):
+                            raise
+                        group_label = (_record(data, next(iter(selection))) if len(selection) == 1
+                                       else f'{len(selection)} selected records')
+                        reason = ('compiler rejected the fragment' if isinstance(exc, CompilationRejected)
+                                  else 'cannot verify fragment or export coverage')
+                        raise ProjectionError(f'XML export {side}: {reason}: {group_label}') from exc
                 if not outputs.keys().isdisjoint(files):
                     raise ProjectionError('Overlapping scoped export outputs')
                 outputs.update(files)
@@ -466,8 +524,10 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
                     if key in pinned:
                         before[name] = frozen_bytes(source, name, data['files'][name])
                     elif digest(before[name]) != data['files'][name]['sha256']:
-                        raise ProjectionError('Scoped export does not reproduce the frozen file: ' + name)
+                        raise ProjectionError('Scoped export does not reproduce the frozen file: ' +
+                                              name + ' ' + _record(data, key))
                 with timed('xml.export_after'):
+                    transitions.clear()
                     after = export(new, current, added, 'after', target if added or removed else None)
                 pair = before, after
             except limits.ContextCapacityExceeded:
@@ -484,6 +544,9 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
                     replacement.extend(plan(part, {p: k for p, k in paths.items() if k in part}))
                 groups[active:active + 1] = replacement
     before, after = pair
+    incoming, outgoing = _companion_delta(data, transitions, old, new, before, after)
+    paths.update(incoming)
+    deleted.update(outgoing)
     for name, key in paths.items():
         if key in pinned:
             rights.verify_direct_export(name, after[name], pinned[key])
@@ -511,8 +574,13 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
         with timed('xml.dependencies'):
             changed.update(dependent_files(data, source, renames, changed, deleted, old, new,
                                            config.get('role_projections')))
-    if {paths[n] for n in changed if n in paths} != keys - equivalent.keys():
-        raise ProjectionError('Changed native records have no observable file delta')
+    observed = {paths[n] for n in changed.keys() | outgoing if n in paths}
+    mismatch = observed ^ (keys - equivalent.keys())
+    if mismatch:
+        key = min(mismatch)
+        reason = ('Equivalent native record changed its XML' if key in equivalent else
+                  'Changed native records have no observable file delta')
+        raise ProjectionError(reason + ': ' + _record(data, key))
     if compact:
         name, raw = inventory.root_xml(source,data,definitions,plans[root],read_before=old,read_after=new)
         changed[name] = raw
@@ -524,4 +592,11 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
             original = frozen_bytes(source,dump,data['files'][dump])
             changed[dump] = inventory.update_dump(original,target.get('dump'),added,removed)
         inventory.merge(data,target,added,removed,deleted,current)
+    else:
+        for name in outgoing:
+            del data['files'][name]
+    for key, outputs in transitions.items():
+        data['entries'][key]['outputs'] = list(outputs)
+    for name, key in incoming.items():
+        data['files'][name] = transitions[key][name]
     return changed

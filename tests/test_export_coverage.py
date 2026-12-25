@@ -234,6 +234,39 @@ class ExportCoverageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 coverage._form_module(invalid)
 
+    def test_legacy_form_compares_slot_even_with_whitespace_and_rejects_binary(self):
+        raw=b'\xef\xbb\xbf \n{ \t2 ,{0,,{1,"a,b}"}}, "one\r\ntwo",0}'
+        path='Catalogs/Test/Ext/Form'
+        module=path+'/Module.bsl'
+        files={path+'.xml':b'<Form/>',module:b'\xef\xbb\xbfone\ntwo'}
+        self.check('Form',{'.0':raw},files)
+        for extra in ({module:b'one\ntwo '},{module:b''},{path+'.bin':raw},{path+'/Module.bin':b'code'}):
+            with self.assertRaises(ValueError):
+                self.check('Form',{'.0':raw},{**files,**extra})
+
+    def test_only_exact_empty_table_module_may_be_omitted(self):
+        def container(members):
+            output=io.BytesIO()
+            writer=cf_container.Container()
+            writer.file=output
+            writer.write_header(len(members))
+            for name,data in members.items():
+                with tempfile.TemporaryFile() as source:
+                    source.write(data)
+                    source.seek(0)
+                    writer.add_file(source,name)
+            writer.write_table_off_content()
+            return output.getvalue()
+        empty=dict(info=b'\xef\xbb\xbf{3,1,0,"",0}',text=b'\xef\xbb\xbf')
+        self.check('Table',{'.1':container(empty)},{})
+        for raw in (b'',b'\xef\xbb\xbf',container(dict(empty,info=b'other')),
+                    container(dict(empty,text=b'')),container(dict(empty,text=b'code')),
+                    container(dict(empty,extra=b'x')),container(dict(text=empty['text']))):
+            with self.assertRaises(ValueError):
+                self.check('Table',{'.1':raw},{})
+        with self.assertRaises(ValueError):
+            self.check('Table',{'.unknown':container(empty)},{})
+
     def test_ordinary_form_preserves_the_whole_container(self):
         def container(names):
             output=io.BytesIO()
@@ -299,6 +332,10 @@ class ExportCoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Unmapped nonempty native stream'):
             self.check('Catalog',{'.future':b'unknown'},{})
         self.check('Catalog',{'.future':b''},{})
+        with self.assertRaisesRegex(ValueError,'Unmapped empty native stream'):
+            self.check('Catalog',{'.future':b''},{'ConfigDumpInfo.xml':b'<ConfigDumpInfo/>'})
+        with self.assertRaisesRegex(ValueError,'Unmapped nonempty native stream'):
+            self.check('Configuration',{'.d':b'unknown'},{},'Configuration.xml')
         with self.assertRaisesRegex(ValueError,'owner is absent'):
             coverage.require_complete_export({OID+'.0':self.module},{},{})
 

@@ -310,13 +310,17 @@ def source_type_owners(context,form,wanted):
 
 
 def addressed(selection,path,raw,*,source_owners=None):
-    """Keep readable XML when available and recover unavailable declarations."""
+    """Bind direct types of new declarations without exporting their owners."""
     xml=input_xml(raw,path)
     if xml is None:return raw
     pending={}
     context=selection.context
     main=form_reference_paths.main_fields(xml)
     candidates=owner_names(xml)
+    direct=set()
+    if source_owners is None and not path.endswith('/Ext/Form.xml') and xml[1][0].get('uuid') in selection.new:
+        direct={(profiles.xml_kind(kind),name) for _,kind,name,category,*section in type_slots(xml)
+                if category=='Ref' and not section}
     linked={}
     while candidates:
         kind,name=candidates.pop()
@@ -331,7 +335,7 @@ def addressed(selection,path,raw,*,source_owners=None):
         if not definition or definition!=selection.data['objects'][owner]['definition']:
             continue
         is_main=main and (kind,name)==(profiles.xml_kind(main[1]),main[2])
-        if not path.endswith('/Ext/Form.xml') or is_main or (kind,name) in linked:
+        if (not path.endswith('/Ext/Form.xml') and (kind,name) not in direct) or is_main or (kind,name) in linked:
             if owner not in selection.unavailable_types:
                 try:context.declaration(owner)
                 except ExportUnavailable:selection.unavailable_types.add(owner)

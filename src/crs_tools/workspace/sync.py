@@ -126,7 +126,11 @@ def _export_component(config, exports, row, old, export, error_type):
                 from crs_tools.workspace import environment_sources
                 stage = environment_sources.delta_stage(old, source)
             with timed('git.import.' + path):
-                return exports.save(row, source, proof, old, stage), proof
+                base = old
+                if row.get('historical') and isinstance(source[1], snapshot.TreeDelta):
+                    if source[1].base == row['preceding']['tree']:
+                        base = row['preceding']
+                return exports.save(row, source, proof, base, stage), proof
     except error_type as exc:
         raise error_type(exc.code, path + ': ' + str(exc)) from exc
     except ValueError as exc:
@@ -160,26 +164,37 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
         return _export_component(config, exports, row, old.get(path), export, error_type)
 
     targets = {row['path']: row for row in plan['components']}
+    previous = dict(old)
+    series = {}
     steps = []
-    for path, entry in revisions:
-        head = targets[path]
-        component = None
-        if entry['number'] != head['number']:
-            historical = dict(head, historical=True, number=entry['number'],
-                              repository_version=entry['repository_version'])
-            (meta, tree, files), proof = staged(historical)
-            component = dict(meta, tree=tree.oid)
-            del files
-        steps.append((path, entry, component))
+    with TemporaryDirectory(prefix='crs-revisions-') as directory:
+        for path, entry in revisions:
+            head = targets[path]
+            component = None
+            if entry['number'] != head['number']:
+                context = series.setdefault(path, dict(work=Path(directory)))
+                historical = dict(head, historical=True, number=entry['number'],
+                                  repository_version=entry['repository_version'],
+                                  head_version=head['repository_version'], head_number=head['number'],
+                                  preceding=previous[path], series=context)
+                (meta, tree, files), proof = staged(historical)
+                component = dict(meta, tree=tree.oid)
+                previous[path] = component
+                del files
+            steps.append((path, entry, component))
 
+    series.clear()
     for row in plan['components']:
         path = row['path']
         if row['action'] == 'reuse':
-            previous = dict(old[path])
-            previous.pop('tree')
-            source = (previous, None, None)
+            reused = dict(old[path])
+            reused.pop('tree')
+            source = (reused, None, None)
         else:
-            source, proof = staged(row)
+            target = row
+            if row['kind'] == 'cfe' and previous.get(path) != old.get(path):
+                target = dict(row, preceding=previous[path])
+            source, proof = staged(target)
             if proof:
                 row['verification'] = proof
         meta = source[0]
@@ -243,8 +258,10 @@ def _sync_baseline(main, target, initialize):
     return initialize(options)
 
 
-def designer_available(settings):
-    return bool(settings.get('designer')) and Path(settings['designer']).is_file()
+def extension_tool_available(settings):
+    from crs_tools.compiler import platform_export
+    tool = platform_export.extension_tool(settings)
+    return bool(tool) and Path(tool).is_file()
 
 
 def run(config, params, resolve, dispatch, error_type, *, main=None, init_request=None):
@@ -260,12 +277,13 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
     def invoke(name, **args):
         target = args.get('target')
         if target and target['kind'] == 'cf':
-            settings = dict(main or resolve(name, 'workspace.init'), shared_sources=managed)
+            settings = dict(main or resolve(name, 'workspace.init'), shared_sources=managed,
+                            git_directory=config['git_directory'])
         else:
             settings = resolve(name, 'connect')
             if target:
-                if not designer_available(settings):
-                    raise error_type('configuration_error', 'CFE sync requires runtime.designer')
+                if not extension_tool_available(settings):
+                    raise error_type('configuration_error', 'CFE sync requires a configured platform_tool or runtime.designer')
                 settings = dict(settings, git_directory=config['git_directory'])
                 from crs_tools.cache.shared_extension import settings as extension_settings
                 extension_settings(config, name, settings)
@@ -287,7 +305,13 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
         def initialize(options):
             request = init_request or dict(action='workspace.init', profile=profile, params=options)
             with resource_limits.scope(main['limits']):
-                return dispatch(request, dict(main, expected_workspace_head=target))
+                try:
+                    return dispatch(request, dict(main, expected_workspace_head=target))
+                except error_type as exc:
+                    if exc.code != 'workspace_delta_unsupported' or target.get('previous_number') is None:
+                        raise
+                    raise error_type(exc.code, f"{profile} #{target['previous_number']} -> "
+                                     f"#{target['number']}: {exc}") from exc
 
         baseline = initialize(init_request['params']) if init_request else _sync_baseline(main, target, initialize)
         stage = 'git'

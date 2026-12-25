@@ -46,9 +46,29 @@ class RegisterFormatTests(unittest.TestCase):
         docs = native.Parser(raw).documents()
         return (native.text_bytes if compact else native.native_body_bytes)(docs)
 
+    def test_resource_and_attribute_upgrade_requires_exact_target(self):
+        layout = next(c['native'] for c in metadata_structure.profile('InformationRegister')['collections']
+                      if c['xml_name'] == 'Attribute')
+
+        def combined(raw, version):
+            body, = native.Parser(raw.decode('utf-8-sig')).documents()
+            fields, = native.Parser(self.body(version, collection=layout['collection_id'],
+                tail='' if version == 4 else ',0,{1,' + native.ZERO + '}').decode('utf-8-sig')).documents()
+            body[2] = native.atom(5)
+            body.extend([[], [], [], fields[3]])
+            return native.native_body_bytes([body])
+
+        left, right = combined(self.left, 4), combined(self.right, 5)
+        project = inventory.equivalent_body
+        for source in (combined(self.right, 4), combined(self.left, 5)):
+            self.assertEqual(project(self.oid, self.obj, reader(source), reader(right)), right)
+        self.assertEqual(project(self.oid, self.obj, reader(left), reader(right)), right)
+        self.assertIsNone(project(self.oid, self.obj, reader(left), reader(right.replace(b'"A"', b'"C"'))))
+        self.assertIsNone(project(self.oid, self.obj, reader(left), reader(combined(self.right, 4))))
+
     def test_exact_format_and_all_properties(self):
         def project(old, new):
-            return inventory.resource_format_change(self.oid, self.obj, reader(old), reader(new))
+            return inventory.equivalent_body(self.oid, self.obj, reader(old), reader(new))
         for compact in (True, False):
             new = self.body(8, compact=compact)
             self.assertEqual(project(self.body(7, compact=compact), new), new)

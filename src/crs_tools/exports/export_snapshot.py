@@ -33,9 +33,17 @@ def check_versions(actual,wanted,permitted=(),*,error):
         raise ValueError(error+': '+min(unexpected|missing|changed))
 
 
-def verify_complete_versions(files,state,bindings,*,error):
+def verify_complete_versions(files,state,bindings,*,error,root_feature=None):
     from crs_tools.exports.partial_vendor_support import permitted_version_gap
-    check_versions(version_map(files),expected_versions(state),permitted_version_gap(bindings),error=error)
+    permitted=permitted_version_gap(bindings)
+    if root_feature:
+        key=root_feature['key']
+        if (not key.endswith('.d') or any(root_feature[k]!=state[k] for k in ('root_id','generation','repository_version'))
+                or state['objects'][state['root_id']]['externals'].get(key)!=root_feature['version']
+                or state['entries'].get(key)!=root_feature['sha256']):
+            raise ValueError('Root feature does not match the native snapshot')
+        permitted.add(key)
+    check_versions(version_map(files),expected_versions(state),permitted,error=error)
 
 
 def write_files(directory,files,*,exclusive=False,file_backed=False,transform=None):

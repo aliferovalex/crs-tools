@@ -152,6 +152,10 @@ def compiled_stream_updates(docs,saved,body,oid,updates,*,packed_versions=None,p
     return ObjectContent(docs,body,streams,externals,tuple(stream_hashes))
 
 
+class FormLayoutChanged(ValueError):
+    """The form stream needs verification beyond the module text."""
+
+
 def verify_module_only(before,after,path,target):
     """The compiler may replace only the native quoted slot containing BSL."""
     def split(raw):
@@ -160,6 +164,6 @@ def verify_module_only(before,after,path,target):
         return (raw.startswith(b'\xef\xbb\xbf'),text[:atom.start],text[atom.end:]),s.val(atom).encode('utf-8')
 
     original,_=split(before);compiled,module=split(after)
-    if original!=compiled:raise ValueError('Form module compiler changed native layout or service fields: '+path)
+    if original!=compiled:raise FormLayoutChanged('Form module compiler changed native layout or service fields: '+path)
     if not xml_compare.file_equal(path,target,module):
         raise ValueError('Compiled partial owner differs from whole target file: '+path)

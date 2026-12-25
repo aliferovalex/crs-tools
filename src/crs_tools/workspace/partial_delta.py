@@ -40,7 +40,12 @@ def module_file(data, key, before, after, source):
         raise UnsupportedDelta('No unique module output for changed stream: ' + key)
     name = names[0]
     original = frozen_bytes(source, name, data['files'][name])
-    return name, project_module(owner, data['objects'][owner]['class_id'], key, name, original, before, after)
+    updated = project_module(owner, data['objects'][owner]['class_id'], key, name, original, before, after)
+    if name.endswith(native_streams.FORM_MODULE_SUFFIX) and not updated.decode('utf-8-sig'):
+        # The exporter may omit an empty slot. Only paired coverage can distinguish
+        # removal from an explicit empty file.
+        raise UnsupportedDelta('Empty form module requires scoped export: ' + key)
+    return name, updated
 
 
 def project_module(owner, class_id, key, name, original, before, after):
@@ -297,7 +302,7 @@ def advance(repository, cache, basis, binding, config, check):
         if basis.get('version_evidence'):
             raise UnsupportedDelta('Complete Git delta requires a versioned hierarchical dump')
         try:
-            complete_delta.designer(config)
+            complete_delta.exporter(config)
         except ValueError as exc:
             raise UnsupportedDelta(str(exc)) from exc
         if current['repository_version'] != binding['repository_version'] or not (
@@ -337,21 +342,25 @@ def advance(repository, cache, basis, binding, config, check):
                 data.pop('type_scope', None)
             with timed('native.compare'):
                 if complete:
-                    changes = complete_delta.replacements(source, old_files, basis, old_cf, state, cf, config)
+                    changes, feature = complete_delta.replacements(
+                        source, old_files, basis, old_cf, state, cf, config, store=store)
                     if cache.load_state() != (state, cf):
                         raise ValueError('Native cache changed during selective XML export')
                 else:
                     changes = replacements(data, source, old_cf, state, cf,
                                            dict(config, role_projections=proofs), store=store)
-        except UnsupportedDelta:
-            raise
-        except partial_delta_export.ProjectionError as exc:
-            raise UnsupportedDelta(str(exc)) from exc
+        except (UnsupportedDelta, partial_delta_export.ProjectionError) as exc:
+            # Keep the original module/layout proof failure as the direct cause.
+            cause = exc.__cause__ if isinstance(exc, UnsupportedDelta) and exc.__cause__ else exc
+            raise UnsupportedDelta(f"XML delta {basis['repository_version']} -> "
+                                   f"{state['repository_version']}: {exc}") from cause
         except ValueError as exc:
             if 'Insufficient disk space' in str(exc):
                 raise
             detail = ': '+str(exc) if complete else ''
-            raise UnsupportedDelta('Cannot verify native records or scoped XML export'+detail) from exc
+            raise UnsupportedDelta(f"XML delta {basis['repository_version']} -> "
+                                   f"{state['repository_version']}: Cannot verify native records or scoped XML export"
+                                   + detail) from exc
         files = data['files']
         data['cache_index_sha256'] = cache.index_checksum(state['generation'])
         for name in list(changes):
@@ -415,6 +424,8 @@ def advance(repository, cache, basis, binding, config, check):
                     manifest = dict(basis, baseline_id=folder.name, git_xml=staged, file_count=len(files),
                                     xml_fingerprint=export.fingerprint(index), cache_generation=state['generation'],
                                     cf_sha256=state['cf_sha256'], repository_version=state['repository_version'])
+                    if feature:
+                        manifest['root_feature'] = feature
                     result = _publish_git(cache, basis, folder, manifest, verify)
                 else:
                     with timed('coverage.write'):

@@ -5,6 +5,7 @@ from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
 from crs_tools.storage.frozen_inputs import frozen_bytes
+from crs_tools.changes.partial_cf import ProjectionError
 from crs_tools.metadata import metadata_structure
 from crs_tools.metadata import native_collections, native_identity
 from crs_tools.formats import native_metadata
@@ -64,13 +65,13 @@ def owners(previous, current, root, entries):
     for oid in shared:
         before, after = previous[oid], current[oid]
         if before['class_id'] != after['class_id'] or before['parent_id'] != after['parent_id']:
-            raise ValueError('Changed object ownership or class: ' + oid)
+            raise ProjectionError('Changed object ownership or class: ' + oid)
     # A new or removed stream has only one producer. A surviving stream cannot move,
     # including between two objects which are themselves added and removed.
     for oid, obj in current.items():
         for key in obj['externals']:
             if key in entries and entries[key]['owner_id'] != oid:
-                raise ValueError('Changed stream ownership: ' + key)
+                raise ProjectionError('Changed stream ownership: ' + key)
     parents = set()
     for objects in (previous, current):
         for oid in objects.keys() - shared:
@@ -116,38 +117,54 @@ def registrations(oid, kind, before, after, previous, current, platform, *, comp
     return result
 
 
-def resource_format_change(oid, record, old, new):
-    """Prove a format-only change before exporting legacy register resources."""
+# Only transitions with an independently verified representation belong here.
+_FIELD_UPGRADES = {
+    'InformationRegister': {'Resource': (7, 8), 'Attribute': (4, 5)},
+}
+
+
+def equivalent_body(oid, record, old, new):
+    """Replay known field upgrades on a copy. No other byte may change."""
     definition = record.get('definition')
-    if not definition or definition['kind'] != 'InformationRegister':
+    rules = definition and _FIELD_UPGRADES.get(definition['kind'])
+    if not rules:
         return None
     profile = metadata_structure.profile(definition['kind'])
     if record['class_id'] != profile['class_id']:
         return None
-    layout = next(c['native'] for c in profile['collections'] if c['xml_name'] == 'Resource')
-    slot, = layout['path']
+    layouts = {c['xml_name']: c['native'] for c in profile['collections']}
     raw = old(oid)[1]
     try:
         body, = native_metadata.Parser(raw.decode('utf-8-sig')).documents()
-        rows = body[slot]
-        if (len(rows) <= 2 or native_metadata.render(rows[0]) != layout['collection_id']
-                or native_metadata.render(rows[1]) != str(len(rows) - 2)):
-            return None
         native_identity.common_identity(body, oid, definition['name'])
         writer = native_metadata.matching_body_writer(raw, [body])
         if writer([body]) != raw:
             return None
         atom = native_metadata.atom
-        for row in rows[2:]:
-            props = row[0]
-            if len(row) != 2 or len(props) != 5 or native_metadata.render(props[0]) != '7':
+        for kind, (source, target) in rules.items():
+            layout = layouts[kind]
+            slot, = layout['path']
+            if slot >= len(body):
+                continue
+            rows = body[slot]
+            if (native_metadata.render(rows[0]) != layout['collection_id']
+                    or native_metadata.render(rows[1]) != str(len(rows) - 2)):
                 return None
-            props[0] = atom(8)
-            props.extend([atom(0), [atom(1), atom(native_metadata.ZERO)]])
+            for row in rows[2:]:
+                props = row[0]
+                if len(row) != 2:
+                    return None
+                version = native_metadata.render(props[0])
+                if version == str(target) and len(props) == 7:
+                    continue
+                if version != str(source) or len(props) != 5:
+                    return None
+                props[0] = atom(target)
+                props.extend([atom(0), [atom(1), atom(native_metadata.ZERO)]])
         projected = writer([body])
     except (ValueError, IndexError, TypeError):
         return None
-    return projected if projected == new(oid)[1] else None
+    return projected if projected != raw and projected == new(oid)[1] else None
 
 
 def verify_inline_additions(oid, added, actual, old, new, records):

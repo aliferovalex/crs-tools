@@ -44,6 +44,27 @@ class ModuleMapTests(unittest.TestCase):
         self.assertIn(('python:crs_tools.agent.commit_execution', 'python:crs_tools.cache.repository_cache'), edges)
         self.assertIn(('python:crs_tools.cache.repository_cache', 'python:crs_tools.formats.cf_records'), edges)
         imports = {(row['caller'], row['callee']) for row in data['imports']}
+        projection = 'python:crs_tools.workspace.extension_xml_delta'
+        history = 'python:crs_tools.workspace.revision_delta'
+        self.assertIn(('python:crs_tools.workspace.environment_export', history), imports)
+        self.assertIn((history, 'python:crs_tools.build.extension_refresh'), imports)
+        self.assertNotIn((history, 'python:crs_tools.workspace.sync'), imports)
+        self.assertNotIn((history, 'python:crs_tools.build.historical_cf'), imports)
+        direct = 'python:crs_tools.workspace.extension_sqlite_delta'
+        self.assertIn(('python:crs_tools.workspace.environment_export', direct), imports)
+        self.assertIn((direct, projection), imports)
+        declarations = 'python:crs_tools.workspace.extension_declarations'
+        self.assertIn((direct, declarations), imports)
+        self.assertIn((projection, declarations), imports)
+        self.assertNotIn((declarations, projection), imports)
+        self.assertIn((direct, 'python:crs_tools.workspace.extension_module_delta'), imports)
+        self.assertNotIn((declarations, direct), imports)
+        self.assertIn((direct, 'python:crs_tools.cache.shared_extension'), imports)
+        self.assertNotIn((projection, direct), imports)
+        self.assertIn(('python:crs_tools.workspace.environment_export', projection), imports)
+        self.assertIn((projection, 'python:crs_tools.exports.export_coverage'), imports)
+        self.assertNotIn((projection, 'python:crs_tools.workspace.environment_export'), imports)
+        self.assertNotIn(('python:crs_tools.workspace.complete_delta', projection), imports)
         catalog = 'python:crs_tools.workspace.diagnostic_catalog'
         self.assertIn(('python:crs_tools.workspace.diagnostic_history', catalog), imports)
         self.assertFalse(any(caller == catalog for caller, _ in imports))

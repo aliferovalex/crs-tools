@@ -64,7 +64,7 @@ def initialize(request,*,adopt=False):
                             json_file(report_path,error.report)
                     raise
                 if not inline:
-                    summary = (dict(tool='ibcmd', reason=report.reason, files=report.count)
+                    summary = (dict(tool=report.tool, reason=report.reason, files=report.count)
                                if isinstance(report, platform_fallback.PlatformCoverage) else report)
                     json_file(report_path,summary)
                 data=coverage(state,cf,xml,report,index_file=None if inline else folder/'file-index.json')

@@ -79,6 +79,34 @@ class FileExchangeTests(unittest.TestCase):
         self.assertEqual(row['content_length'],2087878948);self.assertEqual(row['received_bytes'],0)
         self.assertEqual(row['outcome'],'failed');self.assertNotIn('private-',trace.read_text())
 
+    def test_trace_groups_success_and_failure_with_utc_times_without_secrets(self):
+        from datetime import datetime, timedelta
+        import io
+        path=self.work/'trace.jsonl'
+        response=mock.Mock(status=200)
+        response.getheaders.return_value=[('Content-Length','6')]
+        response.getheader.side_effect=lambda name,default=None:default
+        response.read.side_effect=io.BytesIO(b'secret').read
+        with mock.patch.dict(os.environ,CRS_RPC_TRACE=str(path)), \
+                mock.patch.object(exchange.http.client,'HTTPConnection') as connection:
+            connection.return_value.getresponse.side_effect=[response,OSError('secret error')]
+            args=('http://localhost/secret','DevDepot_depotInfo',b'secret request',lambda _:None)
+            exchange.receive_rpc(*args,timeout=5)
+            with self.assertRaises(OSError):
+                exchange.receive_rpc(*args,timeout=5)
+        text=path.read_text()
+        self.assertNotIn('secret',text)
+        good,bad=map(json.loads,text.splitlines())
+        self.assertEqual(good['run_id'],bad['run_id'])
+        self.assertRegex(good['run_id'],r'^[0-9a-f]{32}$')
+        for row,outcome,size in ((good,'received',6),(bad,'failed',0)):
+            self.assertEqual((row['outcome'],row['received_bytes']),(outcome,size))
+            self.assertGreaterEqual(row['elapsed_ms'],0)
+            start,end=(datetime.fromisoformat(row[k]) for k in ('started_at','finished_at'))
+            self.assertEqual(start.utcoffset(),timedelta())
+            self.assertEqual(end.utcoffset(),timedelta())
+            self.assertLessEqual(start,end)
+
     def test_trace_failure_never_masks_transport_result_and_ignores_payload(self):
         path=self.work/'request.xml';path.write_bytes(('<crs:call xmlns:crs="'+exchange.NS+'" name="DevDepot_latestVerID"><not-xml').encode())
         self.assertEqual(exchange.request_method(path),'DevDepot_latestVerID')

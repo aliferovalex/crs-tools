@@ -183,11 +183,15 @@ def _delta_metadata(oid, docs, body, old, root):
     return header, native.text_bytes([header, *docs[1:]])
 
 
-def _delta_archive(repository, prior, source, binding, archive):
+def _delta_archive(repository, prior, source, binding, archive, retain_previous=None):
+    delta = repository_cache.read_delta(repository, prior, binding)
+    return apply_delta(repository, prior, source, binding['repository_version'], archive, delta, retain_previous)
+
+
+def apply_delta(repository, prior, source, version, archive, delta, retain_previous=None):
     """Rebuild the complete local proof from verified rows and addressed snapshots."""
     base = prior['repository_version']
-    version = binding['repository_version']
-    changed, removed, details = repository_cache.read_delta(repository, prior, binding)
+    changed, removed, details = delta
     removed = set(removed)
     old = external_data.VersionIndex(FileStorage(source))
     root = prior['root_id']
@@ -236,6 +240,9 @@ def _delta_archive(repository, prior, source, binding, archive):
     with TemporaryDirectory(prefix='cfe-delta-', dir=archive.parent) as temp:
         snapshots = _target_snapshots(repository, descriptors, owners, reused, version, Path(temp))
         write_storage(archive, payloads(), lambda: native.text_bytes([manifest]), file_backed=True)
+    if retain_previous and not removed and changed:
+        # Keep the existing file-backed index only until this component has been projected.
+        retain_previous(base, old)
     return dict(details, base_version=base, removed_ids=sorted(removed), fetched_ids=sorted(changed),
                 fetched_bodies=len(changed), fetched_streams=sorted(fetched))
 
@@ -290,8 +297,18 @@ def _native_archive(archive, platform, expected_root):
     return verified
 
 
+def historical_index(archive, config, binding, root):
+    """Keep a single private projection index, never move the active CFE head."""
+    from crs_tools.cache.shared_extension import ExtensionCache
+    verified = _native_archive(archive, binding['platform'], root)
+    private = dict(config, shared_native_directory=archive.parent/'revision-index')
+    ExtensionCache(private, binding).publish(verified, number=binding['target_number'])
+    previous = external_data.VersionIndex(FileStorage(archive.parent/'prior-version.bin'))
+    return private, dict(binding, root_id=root, archive_sha256=verified.sha256), (binding['base_version'], previous)
+
+
 def current_archive(repository, binding, config, work, *, output=None, base=None,
-                    expected_root=None, compiler_scope=False, cached_only=False):
+                    expected_root=None, compiler_scope=False, cached_only=False, retain_previous=None):
     """Resolve the wire archive. Without an output or template only update SQLite."""
     version = binding['repository_version']
     store = None
@@ -307,7 +324,7 @@ def current_archive(repository, binding, config, work, *, output=None, base=None
     delta = None
     if not hit and store is not None and store.prior:
         expected_root = store.prior['root_id']
-        delta = _delta_archive(repository, store.prior, prior, binding, archive)
+        delta = _delta_archive(repository, store.prior, prior, binding, archive, retain_previous)
     elif not hit and cached_only:
         return None, None
     elif not hit:
@@ -340,7 +357,8 @@ def current_archive(repository, binding, config, work, *, output=None, base=None
     return archive, result
 
 
-def refresh(repository,source,output,*,source_archive=None,expected=None,config=None,cached_only=False,work=None):
+def refresh(repository,source,output,*,source_archive=None,expected=None,config=None,cached_only=False,work=None,
+            retain_previous=None):
     if output is None:
         if work is None or source is not None:
             raise ValueError('Native CFE refresh requires a work directory and no template')
@@ -361,7 +379,7 @@ def refresh(repository,source,output,*,source_archive=None,expected=None,config=
         expected = expected or {}
         root = expected.get('root_id') or (expected.get('prior') or {}).get('root_id')
         return current_archive(repository,binding,config or {},work,output=output,cached_only=cached_only,
-                               expected_root=root)[1]
+                               expected_root=root,retain_previous=retain_previous)[1]
     rows=inventory(repository,version)
     if image.manifest.root_id!=rows[2]:
         raise ValueError('CFE refresh template belongs to another configuration root')

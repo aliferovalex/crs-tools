@@ -127,7 +127,7 @@ def component(*, profile, endpoint, binding, number, directory, files, coverage,
         raise ValueError('Invalid platform')
     kind = 'cf' if extension is None else 'cfe'
     path = snapshot.component_path(extension)
-    if isinstance(directory, Source):
+    if isinstance(directory, Tree):
         folder = snapshot.StagedTree(directory.tree)
         raw = directory.blob('Configuration.xml')
     else:

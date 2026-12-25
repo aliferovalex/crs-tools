@@ -5,6 +5,7 @@ import heapq
 import json
 import mmap
 import os
+import re
 from pathlib import Path
 import sqlite3
 import struct
@@ -14,6 +15,7 @@ import zlib
 from crs_tools.formats import cf_container
 from crs_tools.formats import cf_records
 from crs_tools.formats import native_metadata as native
+from crs_tools.metadata import metadata_identifiers
 from crs_tools.cache import baseline_state, repository_cache as cache
 from crs_tools.repository import repository_metadata
 from crs_tools.runtime import resource_limits as limits
@@ -325,6 +327,27 @@ def _match(index, snapshot):
         raise ValueError('Shared and local cache disagree on the same revision')
 
 
+def root_feature(index, store, *, previous=False):
+    """Prove the one CF root stream omitted by hierarchical Designer dumps."""
+    root = index['root_id']
+    owner = index['objects'][root]
+    keys = [k for k in owner['externals'] if k.endswith('.d')]
+    if not keys:
+        return None
+    if (len(keys) != 1 or store is None or owner['parent_id'] != native.ZERO
+            or owner['class_id'] != metadata_identifiers.class_id('Configuration')):
+        raise ValueError('Root .d requires a unique configuration owner and shared snapshot')
+    key, = keys
+    # reader checks the version table, snapshot identity, packed and decoded hashes.
+    with store.reader(index, previous=previous) as read:
+        raw = read(key)[1]
+    if not re.fullmatch(rb'\xef\xbb\xbf\{0,"[A-Za-z0-9+/]+={0,2}","[A-Za-z0-9+/]+={0,2}"\}', raw):
+        raise ValueError('Unsupported native root .d layout')
+    return dict(root_id=root, key=key, version=owner['externals'][key],
+                sha256=index['entries'][key], generation=index['generation'],
+                repository_version=index['repository_version'])
+
+
 class SharedCache(cache.Cache):
     """Reuse the CF delta planner and packet validation with SQLite publication."""
 
@@ -447,7 +470,7 @@ class SharedCache(cache.Cache):
         retain = False
         if (self.directory/'baseline.json').is_file():
             active = baseline_state.header(self.directory)
-            if 'git_xml' in active and active.get('kind') == 'partial':
+            if 'git_xml' in active and (active.get('kind') == 'partial' or active.get('root_feature')):
                 retain = dict(active, protected_versions=baseline_state.retained_inputs(self.directory, active).versions)
         return _write(self.path, self.env, state, entries, _changes(updates, packed_streams or {}),
                       previous=state['generation'], removed=removed, verify=verify, retain=retain, basis=source)

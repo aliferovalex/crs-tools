@@ -39,8 +39,9 @@ def check_environment(document, path, name):
     config.bind_workspace(document,path,primary,main)
     if len(settings['components']) > 1:
         from crs_tools.workspace import sync as agent_sync
-        if not agent_sync.designer_available(main):
-            raise ValueError('Missing runtime.designer')
+        for root, profile in settings['components'].items():
+            if root != 'src/cf' and not agent_sync.extension_tool_available(config.platform_settings(document, path, profile)):
+                raise ValueError('Missing CFE platform tool')
     if 'rlm' in main:
         from crs_tools.workspace import rlm_workspace
         from crs_tools.runtime import tool_version
@@ -61,6 +62,24 @@ def targets(document, path, profiles, mode, components):
     rows = agent_environment.bootstrap_selection(path, document, config.load_json(Path(components).read_bytes()))
     return (sorted({p for row in rows for p in row['components'].values()}),
             sorted(row['environment'] for row in rows))
+
+
+def check_legacy_tools(runtime, mode, record):
+    if runtime.get('ibcmd_fallback'):
+        try:
+            platform_export.ibcmd_path(runtime['ibcmd_fallback'])
+        except ValueError:
+            record('ibcmd_fallback', 'unavailable', 'Проверьте путь к штатному ibcmd платформы.')
+        else:
+            record('ibcmd_fallback', 'ok', 'Настроен резервный ibcmd платформы.')
+    if runtime.get('cf_exporter'):
+        try:
+            exporter = platform_export.executable_path(runtime['cf_exporter'])
+        except ValueError:
+            record('cf_exporter', 'unavailable', 'Проверьте runtime.cf_exporter. Нужен ibcmd или 1cv8 платформы.',
+                   required=mode!='native')
+        else:
+            record('cf_exporter', 'ok', 'Для полной выгрузки CF выбран ' + exporter.name)
 
 
 def diagnose(path, *, profiles=(), components=None, mode='native', offline=False, minimum_free=0):
@@ -116,21 +135,6 @@ def diagnose(path, *, profiles=(), components=None, mode='native', offline=False
         except (ValueError,OSError,TypeError):
             record('config','invalid','Настройки не прошли проверку.','Проверьте схему и поля конфигурации.')
 
-    if runtime.get('ibcmd_fallback'):
-        try:
-            platform_export.ibcmd_path(runtime['ibcmd_fallback'])
-        except ValueError:
-            record('ibcmd_fallback', 'unavailable', 'Проверьте путь к штатному ibcmd платформы.')
-        else:
-            record('ibcmd_fallback', 'ok', 'Настроен резервный ibcmd платформы.')
-    if runtime.get('cf_exporter'):
-        try:
-            exporter = platform_export.executable_path(runtime['cf_exporter'])
-        except ValueError:
-            record('cf_exporter', 'unavailable', 'Проверьте runtime.cf_exporter. Нужен ibcmd или 1cv8 платформы.',
-                   required=mode!='native')
-        else:
-            record('cf_exporter', 'ok', 'Для полной выгрузки CF выбран ' + exporter.name)
     compiler = runtime.get('ibcmd') or shutil.which('ibcmd-rs')
     try:
         version = ibcmd_runtime.require(compiler or '')
@@ -153,6 +157,10 @@ def diagnose(path, *, profiles=(), components=None, mode='native', offline=False
             record('components','invalid','Не удалось подтвердить состав сред.',
                    'Сверьте список расширений и каталоги. Используйте --mode workspace без --profile.')
             selected, environments = [], []
+        if not runtime.get('platform_tool') and (not selected or any(
+                not isinstance(document['repositories'].get(p), dict)
+                or 'platform_tool' not in document['repositories'][p] for p in selected)):
+            check_legacy_tools(runtime, mode, record)
         if not selected and components is None:
             record('profiles','not_configured','Нет профилей подключения.','Добавьте профиль.')
         for name in selected:
@@ -168,7 +176,7 @@ def diagnose(path, *, profiles=(), components=None, mode='native', offline=False
                     record('workspace','ok','Настройки среды проверены.',environment=name)
                 except (ValueError,TypeError,KeyError,OSError):
                     record('workspace','invalid','Не удалось подтвердить настройки среды.',
-                           'Проверьте профили, пути, привязку и RLM. Для экспорта CFE требуется runtime.designer.',environment=name)
+                           'Проверьте профили, пути, привязку и RLM. Для экспорта CFE нужен ibcmd или Конфигуратор.',environment=name)
     ok = all(not c['required'] or c['status']=='ok' for c in checks)
     connections = [c for c in checks if c['check']=='connection']
     return dict(schema=1,action='doctor',ok=ok,mode=mode,offline=offline,checks=checks,
@@ -182,6 +190,13 @@ def check_profile(document,path,name,offline,record):
         record('connection','invalid','Профиль отсутствует или некорректен.',
                'Проверьте адрес, платформу и параметры профиля.',profile=name)
         return
+    if settings.get('platform_tool'):
+        try:
+            platform_export.executable_path(settings['platform_executable'])
+        except ValueError:
+            record('platform_tool','unavailable','Недоступно средство платформы ' + settings['platform_tool'],profile=name)
+        else:
+            record('platform_tool','ok','Выбрано средство платформы ' + settings['platform_tool'],profile=name)
     if 'password_env' in settings and settings['password_env'] not in os.environ:
         record('connection','missing_secret','Переменная пароля не задана.',
                'Задайте переменную password_env вне чата.',profile=name)

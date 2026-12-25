@@ -24,6 +24,88 @@ class PlatformExportTests(unittest.TestCase):
     def export(self, tool):
         platform_export.export(self.cf, self.xml, tool, 123)
 
+    def test_profile_overrides_runtime_for_all_platform_operations(self):
+        from crs_tools.agent import cli
+        path = self.root/'config.json'
+        designer = self.root/'1cv8.exe'
+        designer.touch()
+        doc = dict(runtime=dict(platform_tool='ibcmd', designer=designer.name, ibcmd_fallback=self.tool.name,
+                                ibcmd='ibcmd-rs.exe', cf_exporter=designer.name),
+                   repositories=dict(main={}, extension=dict(platform_tool='designer')))
+        main = config.platform_settings(doc, path, 'main')
+        extension = config.platform_settings(doc, path, 'extension')
+        for settings, expected in ((main, self.tool), (extension, designer)):
+            self.assertEqual(Path(settings['cf_exporter']), expected)
+            self.assertEqual(Path(platform_export.extension_tool(settings)), expected)
+            self.assertEqual(Path(settings['ibcmd']).name, 'ibcmd-rs.exe')
+
+        def run(request, settings):
+            self.assertEqual(Path(platform_export.fallback_tool()), self.tool)
+            with platform_export.component_scope(extension):
+                self.assertEqual(Path(platform_export.fallback_tool()), designer)
+                platform_export.converted('cf.import', 'unsupported_xml_property')
+            self.assertEqual(Path(platform_export.fallback_tool()), self.tool)
+            return {}
+
+        with mock.patch.object(cli, '_configured_operation', run):
+            self.assertEqual(cli.run_configured({}, main)['platform_conversions'][0]['tool'], 'designer')
+        self.assertIsNone(platform_export.fallback_tool())
+
+    def test_explicit_choice_never_takes_the_other_program_or_ibcmd_rs(self):
+        for choice in ('unknown', None, 'ibcmd', 'designer'):
+            doc = dict(runtime=dict(ibcmd='ibcmd-rs.exe', cf_exporter='ibcmd-rs.exe'),
+                       repositories=dict(example=dict(platform_tool=choice)))
+            with self.subTest(choice=choice), self.assertRaisesRegex(config.CLIError, 'platform_tool'):
+                config.platform_settings(doc, self.root/'config.json', 'example')
+
+    def test_workspace_sync_dispatch_uses_component_settings_in_cli_and_mcp_core(self):
+        from crs_tools.agent import cli
+        from crs_tools.workspace import sync
+
+        def dispatch(request, settings):
+            self.assertEqual(platform_export.fallback_tool(), settings['platform_executable'])
+            platform_export.converted('cfe.export', 'opaque_export_refused')
+
+        def simulate(env, params, resolve, invoke, error):
+            for name in ('1cv8.exe', 'ibcmd.exe'):
+                invoke({}, dict(platform_executable=self.root/name))
+                self.assertIsNone(platform_export.fallback_tool())
+            return {}
+
+        with mock.patch.object(sync, 'run', side_effect=simulate), \
+                mock.patch.object(cli, 'python_repository_backend', side_effect=dispatch):
+            result = cli.run_configured(dict(action='workspace.sync',params={}), dict(limits={}))
+        self.assertEqual([e['tool'] for e in result['platform_conversions']], ['designer','ibcmd'])
+
+    def test_extension_commands_share_the_selected_tool_and_database(self):
+        designer = self.root/'1cv8.exe'
+        designer.touch()
+        for tool in (self.tool, designer):
+            with self.subTest(tool=tool), mock.patch.object(platform_export, '_run') as command:
+                with platform_export.loaded(self.cf, self.root, tool, 30, extension='Sample') as session:
+                    session.dump(self.xml, update=True)
+                    session.objects(self.xml, ['Catalog.Sample'])
+                    session.import_file(self.xml, self.xml/'Catalogs'/'Sample.xml')
+                    session.save(self.root/'new.cfe')
+                calls = [c.args for c in command.call_args_list]
+                self.assertEqual([c[3] for c in calls], ['create', 'load', 'delta', 'selection', 'import', 'save'])
+                self.assertEqual({c[1] for c in calls}, {tool})
+                self.assertEqual(len({c[0] for c in calls}), 1)
+                self.assertIn('--sync' if tool == self.tool else '-update', calls[2])
+                for args in calls[1:]:
+                    self.assertIn('--extension=Sample' if tool == self.tool else '-Extension', args)
+
+    def test_ibcmd_applies_all_extensions_before_verification_in_disposable_database(self):
+        with mock.patch.object(platform_export, '_run') as command:
+            with platform_export.loaded(self.cf, self.root, self.tool, 30) as session:
+                session.check_extensions([(self.cf,None,'A'), (self.cf,None,'B')])
+            calls = [c.args for c in command.call_args_list]
+            self.assertEqual([c[3] for c in calls], ['create','update-main','load','load','apply','apply'])
+            for name, args in zip(('A','B'), calls[-2:]):
+                self.assertIn('--extension='+name, args)
+                self.assertIn('apply', args)
+                self.assertNotIn('--force', args)
+
     def complete(self, args, **kwargs):
         if 'export' in args or '/DumpConfigToFiles' in args:
             for name in ('Configuration.xml', 'ConfigDumpInfo.xml'):

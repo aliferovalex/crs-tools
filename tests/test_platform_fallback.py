@@ -269,7 +269,7 @@ class InactiveExtensionTests(unittest.TestCase):
 
     def test_exact_inventory_and_no_edits_of_inactive_records(self):
         self.fixture()
-        report = fallback._bindings({self.key:[]},1,'opaque_export_refused',inactive=self.view().removed)
+        report = fallback._bindings({self.key:[]},1,'opaque_export_refused',tool='designer',inactive=self.view().removed)
         with self.assertRaisesRegex(ValueError,'no active XML'):
             extension_preparation.export_bindings(report,{}, {self.key})
         for key in self.entries:
@@ -304,7 +304,9 @@ class InactiveExtensionTests(unittest.TestCase):
             def verify(proof, relative=path, data=raw, cache=None):
                 with TemporaryDirectory(dir=temp) as stage:
                     platform_extension.verify_references(self.image,proof,{relative:self.key},
-                        self.records,{relative:data},self.platform,Path(stage),None,10,cache=cache)
+                        self.records,{relative:data},self.platform,Path(stage),tool,10,cache=cache)
+            tool = folder/'ibcmd.exe'
+            tool.touch()
             with patch.object(platform_extension,'extension_identity',return_value=(pinned,'Example')), \
                     patch.object(platform_export,'database',database):
                 verify(proof)

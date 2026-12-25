@@ -112,9 +112,16 @@ def run(config, params, sync, invoke):
         raise WorktreeError('Choose changed components from workspace.diff')
     output = Path(params['output_directory']).resolve()
     _verify_destination(config, task, output)
-    runtime = agent_config.runtime_paths(config['document'], config['config_path'])
-    if any(root != 'src/cf' for root in roots) and not runtime.get('designer'):
-        raise WorktreeError('Configure runtime.designer to verify extension compatibility')
+    from crs_tools.compiler import platform_export
+    tools = {}
+    for root in roots:
+        if root == 'src/cf':
+            continue
+        settings = agent_config.platform_settings(config['document'], config['config_path'], rows[root]['profile'])
+        tool = platform_export.extension_tool(settings)
+        if not tool:
+            raise WorktreeError('Configure platform_tool or runtime.designer to verify extension compatibility')
+        tools[tool] = None
     output.parent.mkdir(exist_ok=True, parents=True)
     with TemporaryDirectory(prefix='crs-export-', dir=output.parent) as temp:
         scratch = Path(temp)
@@ -145,8 +152,9 @@ def run(config, params, sync, invoke):
             reports.append(_report(row, target, output, selected[root]))
         if extensions:
             profile = config['document']['repositories'][rows['src/cf']['profile']]
-            environment_export.check_extensions(main, extensions, runtime['designer'],
-                                                profile.get('compiler_timeout_seconds', 240))
+            # Each selected tool must accept the same complete set of extensions.
+            for tool in tools:
+                environment_export.check_extensions(main, extensions, tool, profile.get('compiler_timeout_seconds', 240))
         changes.reviewed_task(config, params, sync)
         _verify_destination(config, task, output)
         release.rename(output)

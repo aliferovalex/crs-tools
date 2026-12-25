@@ -9,6 +9,7 @@ from xml.etree import ElementTree as ET
 
 from crs_tools.workspace import environment_snapshot as snapshot
 from crs_tools.workspace import git_baseline
+from crs_tools.workspace import extension_xml_delta
 from crs_tools.exports.platform_extension import extension_identity as _extension_identity, verify_extension
 from crs_tools.build import extension_refresh
 from crs_tools.exports.platform_extension import verify_properties
@@ -17,40 +18,63 @@ from crs_tools.workspace.timing import stage as timed
 
 
 def check_extensions(main, extensions, executable, timeout):
-    with TemporaryDirectory(prefix='designer-', dir=main.parent) as temp:
-        work = Path(temp)
-        run, args = platform_export.designer(work, executable, timeout)
-        run('load-main', *args, '/LoadCfg', str(main))
-        run('update-main', *args, '/UpdateDBCfg')
-        images = {}
-        for source, platform in extensions:
-            image, name = _extension_identity(source, platform)
-            if name.casefold() in images:
-                raise ValueError('Duplicate extension name')
-            images[name.casefold()] = (source, image, name)
-            run('load', *args, '/LoadCfg', str(source), '-Extension', name)
-        run('apply', *args, '/CheckCanApplyConfigurationExtensions')
+    images = {}
+    for source, platform in extensions:
+        image, name = _extension_identity(source, platform)
+        if name.casefold() in images:
+            raise ValueError('Duplicate extension name')
+        images[name.casefold()] = (source, image, name)
+    with TemporaryDirectory(prefix='verify-', dir=main.parent) as temp, \
+            platform_export.loaded(main, Path(temp), executable, timeout) as session:
+        session.check_extensions(images.values())
         for i, (source, image, name) in enumerate(images.values()):
-            saved = work / (str(i) + '.cfe')
-            run('verify', *args, '/DumpCfg', str(saved), '-Extension', name)
+            saved = Path(temp) / (str(i) + '.cfe')
+            session.save(saved, extension=name, step='verify')
             verify_extension(source, image, saved)
 
 
-def designer_export(source, xml, platform, executable, timeout):
+def export_extension(source, xml, platform, executable, timeout, basis):
     image, name = _extension_identity(source, platform)
     # Only a new file database, without a repository connection or an existing session.
-    with TemporaryDirectory(prefix='designer-', dir=source.parent) as temp:
+    with TemporaryDirectory(prefix='conversion-', dir=source.parent) as temp:
         work = Path(temp)
         saved = work / 'result.cfe'
 
-        run, args = platform_export.designer(work, executable, timeout)
+        with platform_export.loaded(source, work, executable, timeout, extension=name) as session:
+            return _project_extension(session, source, xml, image, name, basis, work, saved)
+
+
+def _project_extension(session, source, xml, image, name, basis, work, saved):
+    projection = None
+    if basis is not None:
+        fallback_stage = 'inventory'
+
+        def incremental(directory):
+            nonlocal fallback_stage
+            fallback_stage = session.tool
+            session.dump(directory, update=True)
+            fallback_stage = 'verification'
+
+        try:
+            projection = extension_xml_delta.project(basis, source, image, work/'delta', incremental, tool=session.tool)
+        except (ValueError, KeyError, ET.ParseError):
+            # Never overlay a full export on rejected or incomplete platform output.
+            projection = None
+    if projection is None:
         xml.mkdir()
-        run('load', *args, '/LoadCfg', str(source), '-Extension', name)
-        run('export', *args, '/DumpConfigToFiles', str(xml), '-Extension', name, '-Format', 'Hierarchical')
-        props = ET.parse(xml / 'Configuration.xml').find('{*}Configuration/{*}Properties')
-        verify_properties(props, name, image)
-        run('verify', *args, '/DumpCfg', str(saved), '-Extension', name)
-        return verify_extension(source, image, saved)
+        session.dump(xml)
+        root = ET.parse(xml / 'Configuration.xml')
+    else:
+        root = ET.fromstring(projection[0].blob('Configuration.xml'))
+    props = root.find('{*}Configuration/{*}Properties')
+    verify_properties(props, name, image)
+    session.save(saved, step='verify')
+    proof = verify_extension(source, image, saved)
+    if projection is not None:
+        proof.update(projection[2])
+    elif basis is not None:
+        proof.update(mode='full_fallback', fallback_stage=fallback_stage)
+    return proof, projection
 
 
 def module_replacements(coverage, state, oid, streams, read):
@@ -165,41 +189,48 @@ def partial_component(folder, *, profile, endpoint, number, binding=None):
                                   directory=git_baseline.source(folder, binding), files=data['files'], coverage='partial')
 
 
+def _direct_extension(repository, row, config, args, binding, previous):
+    from crs_tools.workspace import extension_sqlite_delta
+    with timed('sqlite_xml.' + row['path']):
+        projection = extension_sqlite_delta.project(row, config, binding, previous)
+    if isinstance(projection, extension_xml_delta.PendingForms):
+        return None, projection
+    if projection is None:
+        return None, None
+    repository.check_version(row.get('head_version', binding['repository_version']))
+    return _extension_component(row, args, binding, *projection), None
+
+
 def _historical(repository, row, config, folder, args):
-    """Rebuild only this revision in isolated storage. Never switch the active cache."""
-    from crs_tools.changes.native_history import History
-    from crs_tools.build import historical_cf
-    from crs_tools.cache import repository_cache
-    from crs_tools.workspace import repository_baseline
-
-    number, version = row['number'], row['repository_version']
-    history = History(repository.session, repository.work)
-    if repository.repository_id() != row['repository_id']:
-        raise ValueError('Historical repository identity changed')
-    archive = folder / 'version.bin'
-    root = historical_cf.download(history, number, version, archive)
-    if root != row['prior']['root_id']:
-        raise ValueError('Historical archive has another root')
-    binding = dict(repository_id=row['repository_id'], repository_version=version, platform=config['platform'])
-    if row['kind'] == 'cfe':
-        source = folder / 'source.cfe'
-        result = extension_refresh.from_archive(repository, source, binding, archive,
-                                                expected_root=root, history_number=number)
-        return _extension_xml(row, config, folder, args, source, result)
-
-    cache = repository_cache.Cache(folder / 'history')
-    records, headers, image, streams = historical_cf.decode(archive, root, config['platform'])
-    state = dict(binding, root_id=root, objects=records)
-    receipt = cache.publish(image, state, file_backed=True, packed_streams=streams, headers=headers,
-                            verify=lambda: history.check_version_identities({number: version}, first=number, last=number))
-    basis = repository_baseline.initialize(dict(cache_directory=str(cache.directory), workspace_layout='git',
-        generation=receipt['generation'], executable=config.get('ibcmd'), cf_exporter=config.get('cf_exporter'),
-        compiler_timeout_seconds=config.get('compiler_timeout_seconds'), allow_partial=row['prior']['coverage']=='partial'))
-    base = cache.directory / 'baselines' / basis['baseline_id']
-    if basis.get('kind') == 'partial':
-        return partial_component(base, binding=basis, **args), {}
-    files = repository_baseline.complete_inventory(base, basis)
-    return git_baseline.component(**args, binding=basis, directory=base/'xml', files=files, coverage='complete'), {}
+    """Project this revision without publishing an intermediate native generation."""
+    from crs_tools.workspace import revision_delta, extension_module_delta
+    history = revision_delta.check(repository, row, config)
+    if row['kind'] == 'cf':
+        result = revision_delta.configuration(repository, history, row, config, folder, args)
+    else:
+        binding = dict(repository_id=row['repository_id'], repository_version=row['repository_version'],
+                       platform=config['platform'])
+        archive, delta = revision_delta.extension(repository, history, row, config, folder, binding)
+        if delta and delta['base_version'] == row['preceding']['repository_version']:
+            row = dict(row, prior=row['preceding'])
+        result = pending = None
+        if delta and delta['base_version'] == row['prior']['repository_version']:
+            target = dict(binding, **delta)
+            projected = extension_module_delta.refresh(repository, row, config, folder, native_delta=target)
+            if projected is not None:
+                result = module_tree(row['prior'], row, *projected)
+            elif not delta['removed_ids']:
+                private, indexed, previous = extension_refresh.historical_index(
+                    archive, config, target, row['prior']['root_id'])
+                result, pending = _direct_extension(repository, row, private, args, indexed, previous)
+        if result is None:
+            source = folder / 'source.cfe'
+            result = extension_refresh.from_archive(repository, source, binding, archive,
+                expected_root=row['prior']['root_id'], history_number=row['number'], delta=delta)
+            result = _extension_xml(row, config, folder, args, source, result, pending)
+        revision_delta.keep_extension(row, archive)
+    repository.check_version(row['head_version'])
+    return result
 
 
 def export_component(repository, row, config, folder):
@@ -245,29 +276,56 @@ def export_component(repository, row, config, folder):
 
     source = folder / 'source.cfe'
     binding = None
+    previous = None
     if row.get('prior') and config.get('shared_native_directory'):
+        def retain_previous(base, index):
+            nonlocal previous
+            previous = base, index
+
         # Advance a warm native cache even when only BSL must be projected to Git.
         with timed('native.' + row['path']):
             binding = extension_refresh.refresh(repository, None, None, expected=row, config=config, work=folder,
-                                                cached_only=True)
+                                                cached_only=True, retain_previous=retain_previous)
     if row.get('prior'):
         from crs_tools.workspace import extension_module_delta
         with timed('delta.' + row['path']):
             result = extension_module_delta.refresh(repository, row, config, folder, native_delta=binding)
         if result is not None:
             return module_tree(row['prior'], row, *result)
+    pending = None
+    if previous:
+        result, pending = _direct_extension(repository, row, config, args, binding, previous)
+        if result is not None:
+            return result
     if binding is None:
         with timed('native.' + row['path']):
             binding = extension_refresh.refresh(repository, None, source, expected=row, config=config)
     else:
         with timed('container.' + row['path']):
             binding = extension_refresh.materialize_cached(repository, source, binding)
-    return _extension_xml(row, config, folder, args, source, binding)
+    result = _extension_xml(row, config, folder, args, source, binding, pending)
+    if pending is not None:
+        repository.check_version(binding['repository_version'])
+    return result
 
 
-def _extension_xml(row, config, folder, args, source, binding):
+def _extension_xml(row, config, folder, args, source, binding, pending=None):
     xml = folder / 'xml'
-    with timed('designer.' + row['path']):
-        proof = designer_export(source, xml, binding['platform'], config['designer'], config['compiler_timeout_seconds'])
+    if not pending and not row.get('historical') and row.get('preceding'):
+        preceding = row['preceding']
+        if (preceding['number'] + 1 != row['number']
+                or any(preceding[k] != row['prior'][k] for k in snapshot.BINDING)):
+            raise ValueError('Unverified previous extension tree')
+        row = dict(row, prior=preceding)
+    basis = pending or extension_xml_delta.baseline(row, config, binding)
+    tool = platform_export.extension_tool(config)
+    with timed(platform_export.tool_name(tool)+'.'+row['path']):
+        proof, projection = export_extension(source, xml, binding['platform'], tool,
+                                             config['compiler_timeout_seconds'], basis)
+    directory, files = projection[:2] if projection else (xml, partial_baseline.scan(xml, file_backed=True))
+    return _extension_component(row, args, binding, directory, files, proof)
+
+
+def _extension_component(row, args, binding, directory, files, proof):
     return git_baseline.component(**args, extension=row['path'].split('/')[-1], binding=binding,
-                              directory=xml, files=partial_baseline.scan(xml, file_backed=True), coverage='complete'), proof
+                              directory=directory, files=files, coverage='complete'), proof

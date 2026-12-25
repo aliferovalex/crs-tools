@@ -10,8 +10,14 @@ from crs_tools.workspace import environment_snapshot as snapshot
 
 def _verification(proof):
     """Keep only the exporter's public counters and mode, never its settings."""
-    return {k: proof[k] for k in ('mode', 'changed_files', 'delta_metadata_bytes', 'records', 'recompressed')
-            if k in proof and (type(proof[k]) is int or (k == 'mode' and proof[k] == 'module_delta'))}
+    counters = ('changed_files', 'delta_metadata_bytes', 'records', 'recompressed', 'exported_files',
+                'removed_files', 'designer_forms', 'ibcmd_forms', 'direct_files')
+    result = {k: proof[k] for k in counters if type(proof.get(k)) is int}
+    if proof.get('mode') in ('module_delta', 'xml_delta', 'sqlite_xml_delta', 'sqlite_xml_forms', 'full_fallback'):
+        result['mode'] = proof['mode']
+    if result.get('mode') == 'full_fallback' and proof.get('fallback_stage') in ('inventory','designer','ibcmd','verification'):
+        result['fallback_stage'] = proof['fallback_stage']
+    return result
 
 
 def _key(value):

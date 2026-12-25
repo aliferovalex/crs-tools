@@ -152,6 +152,33 @@ def _tree(git, entries):
     return _oid(git, 'mktree', '-z', input=data)
 
 
+def replace_blobs(git, tree, changes):
+    """Rebuild only existing directories on the edited paths, without a full Git index."""
+    updates = {}
+    for path, data in changes.items():
+        parts = checked_path(path).split('/')
+        node = updates
+        for part in parts[:-1]:
+            node = node.setdefault(part, {})
+        node[parts[-1]] = _oid(git, 'hash-object', '-w', '--stdin', input=data)
+
+    def replace(base, edits):
+        entries = {}
+        for item in git.execute('ls-tree', '-z', base).stdout.decode().split('\0'):
+            if item:
+                header, name = item.split('\t', 1)
+                entries[name] = header.split()
+        for name, value in edits.items():
+            directory = isinstance(value, dict)
+            expected = ['040000', 'tree'] if directory else ['100644', 'blob']
+            if name not in entries or entries[name][:2] != expected:
+                raise ValueError('Missing or mismatched historical XML path: ' + name)
+            entries[name][2] = replace(entries[name][2], value) if directory else value
+        return _tree(git, entries)
+
+    return replace(tree, updates) if updates else tree
+
+
 def _write_tree(git, manifest):
     cf, *extensions = manifest['components']
     src = {'cf': ('040000', 'tree', cf['tree'])}
@@ -291,6 +318,13 @@ def _commit(git, environment, components, parent, *, revision=None):
     return _oid(git, 'commit-tree', tree, *parents, input=(message + '\n').encode(), **options)
 
 
+def _membership_changes(git, before, after):
+    """Names in exactly one of two trees. Renames must count as removal and addition."""
+    raw = git.execute('diff-tree', '-r', '-z', '--no-renames', '--no-commit-id', '--name-only',
+                      '--diff-filter=AD', before, after, '--').stdout
+    return set(raw.decode().split('\0')[:-1])
+
+
 def _chain(git, environment, prior, final, parent, steps, commits):
     current = dict(prior)
     additions = final.keys() - prior.keys()
@@ -312,12 +346,12 @@ def _chain(git, environment, prior, final, parent, steps, commits):
                 or any(row[k] != previous[k] for k in BINDING)):
             raise ValueError('Revision differs from component history: ' + path)
         if path == 'src/cf' and row['coverage'] == 'partial' and intermediate is not None:
+            # Compare every step to the same starting tree. Only paths whose
+            # membership differs at the endpoints may change membership mid-chain.
+            initial = prior[path]['tree']
             if partial_paths is None:
-                before = _paths(git, previous['tree'])
-                after = _paths(git, final[path]['tree'])
-                partial_paths = (before & after, before | after)
-            required, allowed = partial_paths
-            if not required <= _paths(git, row['tree']) <= allowed:
+                partial_paths = _membership_changes(git, initial, final[path]['tree'])
+            if not _membership_changes(git, initial, row['tree']) <= partial_paths:
                 raise ValueError('Unverified intermediate partial XML removal at revision ' + str(row['number']))
         current[path] = row
         parent = _commit(git, environment, current, parent, revision=(row, entry))

@@ -97,6 +97,38 @@ class RlmWorkspaceTests(unittest.TestCase):
         from crs_tools.workspace import sync as agent_sync
         return agent_sync.finish_initialization(self.cfg, self.result.copy())
 
+    def test_short_exclusive_stage_survives_collision_failure_and_retry(self):
+        source=self.base/'s'
+        root=self.base/'cf'
+        state=self.base/'state.json'
+        source.mkdir()
+        occupied=self.base/'ab'
+        occupied.mkdir()
+        (occupied/'keep').write_bytes(b'other')
+        # A file at MAX_PATH-1, with a shorter directory tree.
+        prefix='Subsystems/'+'a'*70+'/Subsystems/'
+        length=259-len(str(root))-1-len(prefix)-4
+        self.assertGreater(length,0)
+        name=prefix+'b'*length+'.xml'
+        (source/name).parent.mkdir(parents=True)
+        (source/name).write_bytes(b'file')
+        args=source,root,{name:dict(bytes=4)},{},state,{}
+        def fail(path,data):
+            self.assertTrue((self.base/'cd'/name).is_file())
+            raise OSError('interrupted')
+        with mock.patch.object(rlm.uuid,'uuid4',side_effect=[mock.Mock(hex=s) for s in ('ab','cd')]), \
+                mock.patch.object(rlm,'_save',side_effect=fail), self.assertRaisesRegex(OSError,'interrupted'):
+            rlm._first(*args)
+        self.assertFalse(root.exists())
+        self.assertFalse((self.base/'cd').exists())
+        self.assertFalse(state.exists())
+        self.assertEqual((occupied/'keep').read_bytes(),b'other')
+        rlm._first(*args)
+        self.assertEqual((root/name).read_bytes(),b'file')
+        self.assertEqual(json.loads(state.read_bytes())['status'],'pending')
+        with self.assertRaisesRegex(ValueError,'new or managed'):
+            rlm._first(*args)
+
     def test_create_change_delete_reuse_and_recover_missing_index(self):
         self.publish()
         self.assertEqual(self.invoke()['rlm']['operation'], 'build')

@@ -18,10 +18,10 @@ from crs_tools.repository import cf_versions
 from crs_tools.runtime import resource_limits as limits
 
 
-def require_complete_export(image, records, files):
+def require_complete_export(image, records, files, *, root_feature=None):
     from crs_tools.exports import export_coverage
     try:
-        return export_coverage.require_complete_export(image,records,files)
+        return export_coverage.require_complete_export(image,records,files,root_feature=root_feature)
     except (ValueError,IndexError,UnicodeError) as exc:
         raise ExportMismatch(str(exc)) from exc
 

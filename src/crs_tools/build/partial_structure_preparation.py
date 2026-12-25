@@ -727,6 +727,23 @@ def verify_relocated_source(data,rows,oid,proof,frame,body):
         raise ValueError('Renamed child differs from current native snapshot: '+oid)
 
 
+def _cached_identity_bodies(cache, repository_id, platform, root, rows, ids):
+    """Reuse only version-matched members for collision detection, never packet input."""
+    if cache is None or not ids or not repository_id:
+        return {}
+    index=cache.load_index(keyed=True)
+    if (index['repository_id'],index['platform'],index['root_id'])!=(repository_id,platform,root):
+        return {}
+    matches={oid for oid in ids if oid in rows and index['objects'].get(oid)==rows[oid]}
+    result={}
+    for oid,packed in cache.selected(index,matches).items():
+        body=s.inflate(packed)
+        if repository_cache.digest(body)!=index['entries'][oid]:
+            raise ValueError('Cached identity body checksum mismatch: '+oid)
+        result[oid]=body
+    return result
+
+
 def bind_compiled(request,review,data,state,rows,objects,frames,source_records,target_records,before,after,structure,snapshots,required,source,folder,*,read_source=None,ensure_declaration=None,on_projected=None,root_links=None,reorders=None,iter_source_bodies=None,opaque_form_graph=None,native_home_forms=None,compiled_cf=None,compact_root=False):
     """Shared graph allocation/packet binding for CF-backed or addressed records."""
     new=set(review['new_ids']);removed=set(review['removed_ids']);selected=set(review['object_ids'])
@@ -813,7 +830,9 @@ def bind_compiled(request,review,data,state,rows,objects,frames,source_records,t
                 or any(old!=final for old,final in native_positions.values())):
             raise ValueError('Compact root context only supports text and appending new objects')
     checked_identities=required|native_positions.keys() if selected-{root} and not compact_root else required
-    for raw in source_rows(checked_identities).values():
+    cached=_cached_identity_bodies(request.get('_identity_cache'),request.get('sources',{}).get('repository_id'),
+        request['platform'],root,rows,checked_identities-required-before.keys())
+    for raw in (source_rows(checked_identities-cached.keys())|cached).values():
         known.update(compiled_metadata.guid_counts(s.Parser(raw.decode('utf-8-sig')).documents()))
     creation_objects=dict(projected)
     creation_classes={**source_index.class_inventory,**target_records}

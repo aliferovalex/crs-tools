@@ -4,6 +4,7 @@ This checks representation and compound-file completeness, not XML property
 equivalence. ibcmd's complete reverse-export comparison remains a separate step.
 """
 import base64
+import hashlib
 from bisect import bisect_left
 import io
 from pathlib import PurePosixPath as Path
@@ -121,6 +122,18 @@ def _module(raw):
     except UnicodeDecodeError:return None
 
 
+def _empty_table_module(raw):
+    if not raw.startswith(b'\xff\xff\xff\x7f'):
+        return False
+    stream=io.BytesIO(raw)
+    container=cf_container.detect_format(stream)
+    container.read(stream)
+    expected={'info':b'\xef\xbb\xbf{3,1,0,"",0}', 'text':b'\xef\xbb\xbf'}
+    return container.files.keys()==expected.keys() and all(
+        container.files[k].size==len(v) and b''.join(container.files[k].data)==v
+        for k,v in expected.items())
+
+
 def _ordinary_form(raw, path, files, require):
     """The platform keeps both the layout and its module inside one Form.bin."""
     stream=io.BytesIO(raw)
@@ -132,18 +145,19 @@ def _ordinary_form(raw, path, files, require):
     require(binary)
     if files[binary]!=raw:
         raise ValueError('Export changed native ordinary form: '+binary)
-    if path in files or str(Path(path).with_suffix('')/'Module.bsl') in files:
+    if path in files or any(str(Path(path).with_suffix('')/name) in files for name in ('Module.bsl','Module.bin')):
         raise ValueError('Conflicting ordinary and managed form files: '+path)
 
 
-def _form_module(raw):
+def _form_slot(raw):
     """Read the third outer slot without interpreting the interface tree.
 
     Interfaces may contain empty native fields which the metadata parser does
     not support. Their element/property layout is irrelevant to this check.
     """
     text=raw.decode('utf-8-sig').strip()
-    if not re.match(r'^\{\s*[234]\s*,',text) or not text.endswith('}'):
+    header=re.match(r'^\{\s*([234])\s*,',text)
+    if not header or not text.endswith('}'):
         raise ValueError('Unsupported native managed form bundle')
     depth=0;separators=0
     for token in re.finditer(r'"[^"]*(?:""[^"]*)*"|[{},]',text):
@@ -157,9 +171,13 @@ def _form_module(raw):
                 parser.whitespace()
                 if (not isinstance(module,s.Atom) or not module.quoted
                         or text[parser.pos:parser.pos+1] not in (',','}')):break
-                return s.val(module)
+                return header[1],s.val(module)
         if depth<=0:break
     raise ValueError('Unsupported native managed form module slot')
+
+
+def _form_module(raw):
+    return _form_slot(raw)[1]
 
 
 def help_slots(fields):
@@ -222,6 +240,34 @@ def _help(raw,path,files,require,*,exact=False):
             if not same:raise ValueError('Compiler changed native help content: '+target)
 
 
+def _managed_form(raw, path, files, require, *, exact=False):
+    require(path)
+    module = str(Path(path).with_suffix('') / 'Module.bsl')
+    if str(Path(path).with_suffix('.bin')) in files or str(Path(module).with_suffix('.bin')) in files:
+        raise ValueError('Conflicting ordinary and managed form files: '+path)
+    version, text = _form_slot(raw)
+    if text or module in files:
+        require(module)
+        if (exact or version=='2') and not xml_compare.file_equal(module, text.encode('utf-8'), files.get(module)):
+            raise ValueError('Form module differs from native text')
+
+
+def verify_compound_outputs(definition, route, raw, files):
+    """Prove the exact set of companion files when an existing stream changes shape."""
+    path = native_streams.export_path(definition, route)
+    if path not in files:
+        raise ValueError('Missing primary output')
+    expected = set()
+    if route['codec'] == 'ManagedForm':
+        _managed_form(raw, path, files, expected.add, exact=True)
+    elif route['codec'] == 'Help':
+        _help(raw, path, files, expected.add, exact=True)
+    else:
+        raise ValueError('Unsupported compound stream')
+    if expected != files.keys():
+        raise ValueError('Unverified companion output')
+
+
 class OmittedPredefinedExport(ValueError):
     """Verified native predefined data had no corresponding exported file."""
     def __init__(self,stream,path):
@@ -230,7 +276,7 @@ class OmittedPredefinedExport(ValueError):
         self.path=path
 
 
-def require_complete_export(image,records,files,*,exact_streams=()):
+def require_complete_export(image,records,files,*,exact_streams=(),root_feature=None):
     """Prove whole assets and return exact file -> native stream ownership."""
     from crs_tools.exports import partial_vendor_support as vendor
     bindings=vendor.embedded_bindings(files,records)
@@ -242,11 +288,22 @@ def require_complete_export(image,records,files,*,exact_streams=()):
         owner,separator,suffix=name.partition('.')
         if not separator or not re.fullmatch(r'[0-9a-fA-F-]{36}',owner):continue
         raw=image[name]
-        if not raw:continue
         record=records.get(owner)
+        if not raw and 'ConfigDumpInfo.xml' not in files and suffix!='d' and not (
+                suffix=='1' and record and native_streams.family(record['kind'])=='Table'):
+            continue
         if record is None:raise ValueError('Native stream owner is absent from XML export: '+name)
         kind=native_streams.family(record['kind']);route=native_streams.routes(kind).get('.'+suffix)
-        if route is None:raise ValueError('Unmapped nonempty native stream: '+kind+' '+name)
+        if route is None:
+            if not raw:raise ValueError('Unmapped empty native stream: '+name)
+            if (kind=='Configuration' and suffix=='d' and root_feature
+                    and record['object_id']==root_feature['root_id'] and name==root_feature['key']
+                    and hashlib.sha256(raw).hexdigest()==root_feature['sha256']):
+                continue
+            if kind=='Table' and suffix=='1' and _empty_table_module(raw):
+                continue
+            raise ValueError('Unmapped nonempty native stream: '+kind+' '+name)
+        if not raw:continue
         path=native_streams.export_path(record,route);codec=route['codec']
         def require(relative):
             if relative not in files:raise ValueError('Compiler omitted native asset from complete XML export: '+relative+' ('+name+')')
@@ -265,9 +322,7 @@ def require_complete_export(image,records,files,*,exact_streams=()):
             if raw.startswith(b'\xff\xff\xff\x7f'):
                 _ordinary_form(raw,path,files,require)
                 continue
-            require(path)
-            module=str(Path(path).with_suffix('')/'Module.bsl')
-            if _form_module(raw) or module in files:require(module)
+            _managed_form(raw, path, files, require)
         elif codec=='Help':_help(raw,path,files,require,exact=name in exact_streams)
         elif codec=='WSDefinition':
             definition,imports=ws_definition(raw)

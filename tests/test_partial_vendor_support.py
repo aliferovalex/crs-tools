@@ -148,6 +148,29 @@ class VendorBindingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Exported vendor CF differs from native record'):
             vendor.verify_native(packaged,self.bindings,self.files)
 
+    def test_large_vendor_stream_limits_inputs_and_rejects_corruption(self):
+        from unittest import mock
+        import zlib
+        data=os.urandom(3*1024*1024)+b'x'*(3*1024*1024)
+        packed=native.compress(data)
+        expected=dict(bytes=len(data),sha256=digest(data))
+        decoder=zlib.decompressobj(-15)
+        class Limited:
+            def decompress(inner,chunk,limit):
+                self.assertLessEqual(len(chunk),1024*1024)
+                self.assertLessEqual(limit,1024*1024)
+                return decoder.decompress(chunk,limit)
+            def __getattr__(inner,key):
+                return getattr(decoder,key)
+        with mock.patch.object(zlib,'decompressobj',return_value=Limited()):
+            vendor.verify_payload(self.cf_key,(packed,),expected)
+        for blocks in ((packed[:-1],),(packed+b'extra',),(packed,b'extra')):
+            with self.assertRaises(ValueError):
+                vendor.verify_payload(self.cf_key,blocks,expected)
+        for invalid in (dict(expected,bytes=len(data)-1),dict(expected,bytes=len(data)+1),dict(expected,sha256='0'*64)):
+            with self.assertRaises(ValueError):
+                vendor.verify_payload(self.cf_key,(packed,),invalid)
+
     def test_binds_list_only_and_checks_native_bytes(self):
         self.files.pop(CF_PATH)
         self.entries.pop(self.cf_key)

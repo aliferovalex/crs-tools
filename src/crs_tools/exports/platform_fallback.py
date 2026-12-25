@@ -93,7 +93,7 @@ def _retry_cf(driver, source, output, state, error, partial, fragment):
     for obj in state['objects'].values():
         keys.update(obj['externals'])
     reason = _reason(error, source, output, keys | cf_versions.SERVICE)
-    tool = platform_export.ibcmd_path(platform_export.fallback_tool())
+    tool = platform_export.executable_path(platform_export.fallback_tool())
     with TemporaryDirectory(dir=output.parent) as temp:
         stage = Path(temp)/'xml'
         if limits.file_digest(source) != state['cf_sha256']:
@@ -117,7 +117,7 @@ def _retry_cf(driver, source, output, state, error, partial, fragment):
     platform_export.converted('cf.export', reason)
     if not partial:
         return None
-    return PlatformCoverage(outputs, len(files), reason)
+    return PlatformCoverage(outputs, len(files), reason, platform_export.tool_name(tool))
 
 
 def scoped_configuration(driver, source, output, platform, members, error):
@@ -136,12 +136,13 @@ def scoped_configuration(driver, source, output, platform, members, error):
             raise ValueError('Scoped CF changed during primary export')
     state = dict(platform=platform, root_id=root, objects=records, cf_sha256=limits.file_digest(source))
     result = _retry_cf(driver, source, output, state, error, True, True)
-    return _bindings(result.outputs, result.count, result.reason)
+    return _bindings(result.outputs, result.count, result.reason, tool=result.tool)
 
 
 class PlatformCoverage:
     """Independent file ownership, deliberately not an ibcmd-rs JSON report."""
-    def __init__(self, outputs, count, reason):
+    def __init__(self, outputs, count, reason, tool):
+        self.tool = tool
         self.outputs = outputs
         self.count = count
         self.reason = reason
@@ -163,7 +164,7 @@ def extension(driver, source, output, platform, error):
     digest = limits.file_digest(source)
     with TemporaryDirectory(dir=output.parent) as temp:
         stage, saved = Path(temp)/'xml', Path(temp)/'saved.cfe'
-        tool = platform_export.ibcmd_path(platform_export.fallback_tool())
+        tool = platform_export.executable_path(platform_export.fallback_tool())
         platform_export.export(source, stage, tool, driver.timeout_seconds or 240,
                                extension=name, saved=saved)
         if limits.file_digest(source) != digest:
@@ -181,10 +182,10 @@ def extension(driver, source, output, platform, error):
             outputs, _ = _ownership(keys, files, records, root, image.manifest.root_id, visible, reference=verify)
         _publish(stage, output)
     platform_export.converted('cfe.export', reason)
-    return _bindings(outputs, len(files), reason, inactive=visible.removed)
+    return _bindings(outputs, len(files), reason, tool=platform_export.tool_name(tool), inactive=visible.removed)
 
 
-def _bindings(outputs, count, reason, *, inactive=()):
+def _bindings(outputs, count, reason, *, tool, inactive=()):
     entries = [dict(logical_key=k, outputs=v, disposition='inactive' if k in inactive else 'supported')
                for k,v in outputs.items()]
-    return dict(tool='ibcmd', reason=reason, export=dict(files_written=count, storage=dict(entries=entries)))
+    return dict(tool=tool, reason=reason, export=dict(files_written=count, storage=dict(entries=entries)))

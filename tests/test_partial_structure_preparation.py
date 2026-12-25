@@ -334,6 +334,33 @@ def common_attribute_form(directory, document, add_form):
 
 
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'),'Real compiler not selected')
+class IdentityCacheTests(unittest.TestCase):
+    def test_only_verified_current_members_contribute_identities(self):
+        import hashlib
+        import zlib
+        from crs_tools.build import partial_structure_preparation as lifecycle
+        cache=mock.Mock()
+        raw=b'body'
+        compressor=zlib.compressobj(wbits=-15)
+        packed=compressor.compress(raw)+compressor.flush()
+        index=dict(repository_id='repo',platform='platform',root_id='root',
+                   objects={'same':dict(local='v1'),'changed':dict(local='v0'),'missing':dict(local='v1')},
+                   entries={'same':hashlib.sha256(raw).hexdigest()})
+        cache.load_index.return_value=index
+        cache.selected.return_value={'same':packed}
+        rows={key:dict(local='v1') for key in index['objects']}
+        read=lifecycle._cached_identity_bodies
+        for binding in [('other','platform','root'),('repo','other','root'),('repo','platform','other')]:
+            self.assertEqual(read(cache,*binding,rows,set(rows)),{})
+        cache.selected.assert_not_called()
+        args=cache,'repo','platform','root',rows,set(rows)
+        self.assertEqual(read(*args),{'same':raw})
+        cache.selected.assert_called_once_with(index,{'same','missing'})
+        index['entries']['same']='0'*64
+        with self.assertRaisesRegex(ValueError,'checksum mismatch'):
+            read(*args)
+
+
 class PartialStoredPreparationTests(unittest.TestCase):
     def setUp(self):
         self.fixture=fixture.PartialStoredCompilationTests();self.fixture.setUp();self.addCleanup(self.fixture.doCleanups);self.case=self.fixture.case
@@ -458,6 +485,25 @@ class PartialStoredPreparationTests(unittest.TestCase):
                     if linked==doc:self.assertEqual(packet[owner][1:],control)
                 self.assertEqual(packet_objects(dto)[owner][1:],packet_objects(addressed)[owner][1:])
                 if linked:self.advance(dto,compiled)
+
+    def test_direct_reference_in_new_declaration_does_not_export_unchanged_owner(self):
+        from crs_tools.changes import object_bootstrap
+        root=self.case.ids['Configuration']
+        owner,file=self.fixture.clone('Catalog','DirectReferenceCatalog')
+        _,(doc,typed),_=self.native_reference_attribute(file)
+        file.write_bytes(typed)
+        expected,_=self.prepare()
+        companions=[path for path in file.with_suffix('').rglob('*') if path.is_file()]
+        original=object_bootstrap.Context.declaration
+        def checked(context,key):
+            self.assertNotEqual(doc,key)
+            return original(context,key)
+        with mock.patch.object(object_bootstrap.Context,'declaration',checked):
+            actual=self.prepare_addressed(root,[self.fixture.root,file,*companions],set())
+        packet=packet_objects(actual)
+        self.assertEqual(set(packet),{root,owner})
+        self.assertEqual(native.metadata_relations(packet[owner][0][0][14]),{root:1,doc:0})
+        self.assertEqual(packet[owner][1:],packet_objects(expected)[owner][1:])
 
     def test_new_catalog_with_native_declaration_type(self):
         root=self.case.ids['Configuration']

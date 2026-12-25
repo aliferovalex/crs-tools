@@ -83,7 +83,7 @@ def prepare(env, allow_partial):
     report = dict(environment=name, ready=False, stage='settings')
     try:
         primary = env['components']['src/cf']
-        main = cli.configuration(env['config_path'], primary, 'workspace.init', {}, document=env['document'])
+        cli.configuration(env['config_path'], primary, 'workspace.init', {}, document=env['document'])
         report['stage'] = 'mirror'
         git = Git(env['git_directory'], 'storage/' + name)
         require_task_git()
@@ -99,10 +99,13 @@ def prepare(env, allow_partial):
             report['operation'] = 'reuse'
         else:
             from crs_tools.workspace import sync as agent_sync
-            if (any(c['path'].startswith('src/cfe/') and c['action'] != 'reuse' for c in report['components'])
-                    and not agent_sync.designer_available(main)):
-                report['stage'] = 'designer'
-                raise ValueError('Missing runtime.designer')
+            for component in report['components']:
+                root = component['path']
+                if root.startswith('src/cfe/') and component['action'] != 'reuse':
+                    report['stage'] = 'platform_tool'
+                    settings = agent_config.platform_settings(env['document'], env['config_path'], env['components'][root])
+                    if not agent_sync.extension_tool_available(settings):
+                        raise ValueError('Missing CFE platform tool')
             if not current['commit']:
                 report['stage'] = 'workspace.init'
                 sync = invoke(env, 'workspace.init', allow_partial=allow_partial)['sync']

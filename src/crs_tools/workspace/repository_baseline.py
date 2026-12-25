@@ -33,12 +33,13 @@ from crs_tools.changes import standalone_exchange
 from crs_tools.workspace.timing import stage as timed
 
 
-def export_version_evidence(state, image, records, root, files, bindings, *, error, require_dump_info=False):
+def export_version_evidence(state, image, records, root, files, bindings, *, error, require_dump_info=False,
+                            root_feature=None):
     """Use native versions for a complete, freshly compiled export without dump info."""
     if root['id'] != state['root_id']:
         raise ValueError(error)
     if require_dump_info or 'ConfigDumpInfo.xml' in files:
-        verify_complete_versions(files,state,bindings,error=error)
+        verify_complete_versions(files,state,bindings,error=error,root_feature=root_feature)
         return None
 
     repository_cache.validate_image(image,state['root_id'],state['objects'])
@@ -272,10 +273,15 @@ def reuse_current(cache, working_directory, *, repository_version, repository_id
             state = cache.load_index()
             if state['generation'] != manifest['cache_generation']:
                 return None
-            with shared_native.SharedCache(cache.directory, shared).reader(state):
-                pass
+            if not manifest.get('root_feature'):
+                with shared_native.SharedCache(cache.directory, shared).reader(state):
+                    pass
         else:
             state, cf = cache.load_state()
+        if manifest.get('root_feature'):
+            store = shared_native.SharedCache(cache.directory, shared) if shared else None
+            if shared_native.root_feature(state, store) != manifest['root_feature']:
+                raise ValueError('Frozen XML root feature differs from shared snapshot')
         if (state['generation'] != manifest['cache_generation']
                 or any(state[key] != manifest[key] for key in
                        ('repository_id', 'platform', 'root_id', 'repository_version', 'cf_sha256'))):
@@ -365,6 +371,8 @@ def initialize_workspace(repository, params, config):
             options['cf_exporter'] = config['cf_exporter']
         if git_only:
             options['workspace_layout'] = 'git'
+            if shared and not allow_partial:
+                options['shared_native_directory'] = shared
             if git_export:
                 options['git_export'] = {k:sync[k] for k in ('git_directory','environment')}
         if cache.auto_remove_previous_cf:
@@ -429,10 +437,15 @@ def initialize(request, *, require_dump_info=False):
         verified,verified_cf=cache.load_state()
         if verified!=state or verified_cf!=cf:raise ValueError('Cache changed during baseline export')
         _,files,records,root=export.inventory(xml,file_backed=True)
+        feature=None
+        if git_only and request.get('shared_native_directory') and 'ConfigDumpInfo.xml' in files:
+            store=shared_native.SharedCache(cache.directory,request['shared_native_directory'])
+            feature=shared_native.root_feature(state,store)
         with cache.open_image(verified,verified_cf) as image:
-            bindings=require_complete_export(image,records,files)
+            bindings=require_complete_export(image,records,files,root_feature=feature)
             evidence=export_version_evidence(state,image,records,root,files,bindings,
-                error='Baseline export differs from repository versions',require_dump_info=require_dump_info)
+                error='Baseline export differs from repository versions',require_dump_info=require_dump_info,
+                root_feature=feature)
             name=standalone_exchange.PATH;stream=bindings.get(name)
             needs_restore=stream is not None and standalone_exchange.settings_need_restore(files[name],image[stream])
         if needs_restore:
@@ -450,6 +463,7 @@ def initialize(request, *, require_dump_info=False):
                       cf_sha256=limits.file_digest(cf),xml_fingerprint=export.fingerprint(files),
                       working_directory=str(working),working_directory_created=created)
         if git_only:manifest.update(git_layout())
+        if feature:manifest['root_feature']=feature
         if evidence:manifest['version_evidence']=evidence
         if xml != folder/'xml':
             rows = _file_rows(files)

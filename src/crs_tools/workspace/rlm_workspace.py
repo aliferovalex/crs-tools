@@ -37,13 +37,13 @@ def _regular(info):
 def _initial(source, target, files, branches):
     """Walk physical directories once, refusing unrecorded reparse points."""
     if isinstance(source, git_baseline.Tree):
-        target.mkdir()
         if source.inventory(target) != {k:dict(bytes=v['bytes'], sha256=v['sha256']) for k,v in files.items()}:
             raise ValueError('Git sources differ from the frozen inventory')
         return
     def visit(job):
         directory, dest, prefix = job
-        dest.mkdir()
+        if prefix:
+            dest.mkdir()
         children = []
         linked = 0
         with os.scandir(directory) as entries:
@@ -99,16 +99,33 @@ def _metadata(manifest, files):
 def _first(source, root, files, branches, state_file, state):
     if root.exists() or root.is_symlink():
         raise ValueError('RLM directory must be new or managed by CRS')
-    stage = root.with_name('.' + root.name + '-' + uuid.uuid4().hex)
+    # Keep the stage no longer than "cf". Plain mkdir inherits the parent's
+    # ACL, unlike a private temporary directory on recent Windows Python.
+    for _ in range(64):
+        stage = root.with_name(uuid.uuid4().hex[:2])
+        if stage == root:
+            continue
+        try:
+            stage.mkdir()
+        except FileExistsError:
+            continue
+        break
+    else:
+        raise FileExistsError('No free RLM staging directory')
+    identity = stage.lstat()
+    pending = False
     try:
         _initial(source, stage, files, branches)
         _save(state_file, dict(state, status='pending'))
+        pending = True
+        if not os.path.samestat(identity, stage.lstat()) or root.exists() or root.is_symlink():
+            raise ValueError('RLM publication directory changed')
         stage.rename(root)
-    except Exception:
-        if stage.exists():
+    except BaseException:
+        if stage.exists() and os.path.samestat(identity, stage.lstat()):
             import shutil
             shutil.rmtree(stage)
-        if not root.exists():
+        if pending and not root.exists():
             state_file.unlink(missing_ok=True)
         raise
 

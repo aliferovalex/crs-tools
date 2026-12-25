@@ -27,6 +27,18 @@ class DoctorTests(unittest.TestCase):
         self.path.write_text(json.dumps(self.doc),encoding='utf-8')
         return self.path.read_bytes()
 
+    def test_profile_platform_tool_is_checked_offline(self):
+        self.doc['runtime'] = dict(designer='1cv8.exe', ibcmd_fallback='absent/ibcmd.exe')
+        self.profile['platform_tool'] = 'designer'
+        self.save()
+        for status in ('unavailable', 'ok'):
+            if status == 'ok':
+                (self.root/'1cv8.exe').touch()
+            report = doctor.diagnose(self.path, mode='workspace', offline=True)
+            self.assertNotIn('ibcmd_fallback', {c['check'] for c in report['checks']})
+            self.assertEqual([(c['profile'], c['status']) for c in report['checks']
+                              if c['check']=='platform_tool'], [('lab', status)])
+
     def test_platform_exporter_is_diagnosed_independently_of_ibcmd_rs(self):
         self.doc['runtime'] = {'cf_exporter':'ibcmd.exe'}
         self.save()

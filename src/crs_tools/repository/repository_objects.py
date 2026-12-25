@@ -455,7 +455,7 @@ class RepositoryObjects:
         if group:
             yield group
 
-    def sources(self, params):
+    def sources(self, params, *, describe=None):
         from crs_tools.formats.native_metadata import guid
         version = self.session.version()
         expected = params.get('expected_repository_version')
@@ -480,7 +480,7 @@ class RepositoryObjects:
             if descriptions.keys() != object_ids:
                 raise ValueError('Missing compact preparation source')
         else:
-            descriptions = self.descriptions(object_ids)
+            descriptions = (describe or self.descriptions)(object_ids)
         snapshots = {}
         total_bytes = 0
         groups = self._source_groups(selected, descriptions, streams)

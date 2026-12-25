@@ -1,9 +1,10 @@
-"""Selective Designer export for a complete, pinned Git baseline."""
+"""Selective platform export for a complete, pinned Git baseline."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
 from crs_tools.changes import partial_delta_inventory
+from crs_tools.cache import shared_native
 from crs_tools.compiler import platform_export
 from crs_tools.exports import export_snapshot, partial_vendor_support as vendor
 from crs_tools.exports.configuration_inventory import index_files
@@ -20,22 +21,30 @@ from crs_tools.workspace.timing import stage as timed
 DUMP = 'ConfigDumpInfo.xml'
 
 
-def designer(config):
+def exporter(config):
+    if config.get('platform_executable'):
+        return platform_export.executable_path(config['platform_executable'])
     for candidate in (config.get('cf_exporter'), config.get('designer')):
         if candidate and Path(candidate).stem.lower() == '1cv8':
             return platform_export.executable_path(candidate)
-    raise ValueError('Complete Git delta requires runtime.designer or a Designer cf_exporter')
+    raise ValueError('Complete Git delta requires platform_tool or a configured Designer')
 
 
 def _inventory(raw, state, permitted=()):
-    versions = export_snapshot.version_map({DUMP: raw})
+    result = designer_inventory(raw)
+    versions = result[2]
     export_snapshot.check_versions(versions, cf_versions.expected_versions(state), permitted,
-                                   error='Designer inventory differs from native versions')
+                                   error='platform inventory differs from native versions')
+    return result
+
+
+def designer_inventory(raw):
+    versions = export_snapshot.version_map({DUMP: raw})
     root = ET.fromstring(raw)
     names = {r.get('id'): r.get('name') for r in root.iter(DUMP_INFO+'Metadata')
              if r.get('configVersion') is not None}
     if any(not name or not all(p.isidentifier() for p in name.split('.')) for name in names.values()):
-        raise ValueError('Unsafe or missing Designer object name')
+        raise ValueError('Unsafe or missing platform object name')
     return root.get('version'), names, versions
 
 
@@ -43,7 +52,7 @@ def _selection(previous, current, old, state):
     fmt, names, versions = previous
     new_fmt, target, incoming = current
     if not fmt or fmt != new_fmt or any(target.get(k) != name for k,name in names.items()):
-        raise ValueError('Designer format, membership or metadata paths changed')
+        raise ValueError('Platform format, membership or metadata paths changed')
     changed = {k for k in incoming if versions.get(k) != incoming[k]}
     if (not old['entries'].keys() <= state['entries'].keys()
             or any(old['entries'][k] != state['entries'][k]
@@ -57,14 +66,14 @@ def _selection(previous, current, old, state):
         raise ValueError('Missing changed registration owner')
     selected = changed | owners
     if not selected or selected == incoming.keys():
-        raise ValueError('Expected a nonempty selective Designer export')
+        raise ValueError('Expected a nonempty selective platform export')
     return owners, changed - owners, sorted({target[k] for k in selected})
 
 
-def _declaration(name):
+def declaration(name):
     parts = name.split('.')
     if len(parts) % 2:
-        raise ValueError('Unsupported Designer declaration path')
+        raise ValueError('Unsupported platform declaration path')
     path = 'Configuration' if parts[0] == 'Configuration' else '/'.join(
         metadata_structure.folder(p) if i % 2 == 0 else p for i, p in enumerate(parts))
     return path+'.xml', parts[-2], parts[-1]
@@ -74,10 +83,10 @@ def _outputs(files, before, names, owners, streams, state, cf, added=()):
     records = {}
     allowed = set()
     for oid in owners:
-        path, kind, label = _declaration(names[oid])
+        path, kind, label = declaration(names[oid])
         raw = files.get(path)
         if not raw or (path not in before) != (oid in added) or b'<!DOCTYPE' in raw.upper():
-            raise ValueError('Missing Designer declaration: '+path)
+            raise ValueError('Missing platform declaration: '+path)
         node = declaration_node(ET.fromstring(raw), oid, kind, label)
         records[oid] = dict(id=oid, kind=kind, path=path, node=node, name=label)
         allowed.add(path)
@@ -109,11 +118,11 @@ def _outputs(files, before, names, owners, streams, state, cf, added=()):
             raise ValueError('Cannot retain obsolete stream companions')
     for path in files.keys() - allowed:
         if path not in before or files.identity(path)[1] != before[path]['sha256']:
-            raise ValueError('Unexpected Designer output outside delta: '+path)
+            raise ValueError('Unexpected platform output outside delta: '+path)
     return {path: files[path] for path in allowed}
 
 
-def replacements(source, files, basis, old_cf, state, cf, config):
+def replacements(source, files, basis, old_cf, state, cf, config, *, store=None):
     if DUMP not in files:
         raise ValueError('Complete Git delta requires a versioned hierarchical dump')
     index = old_cf.with_name(workspace_index.NATIVE)
@@ -128,34 +137,40 @@ def replacements(source, files, basis, old_cf, state, cf, config):
             support[path] = frozen_bytes(source, path, files[path])
     bindings = vendor.embedded_bindings(support)
     permitted = vendor.permitted_version_gap(bindings)
+    current_feature = None
+    if basis.get('root_feature'):
+        prior = shared_native.root_feature(old, store, previous=True)
+        current_feature = shared_native.root_feature(state, store)
+        if (prior != basis['root_feature'] or not current_feature or
+                any(prior[k] != current_feature[k] for k in ('root_id','key','version','sha256'))):
+            raise ValueError('Changed native root .d requires a verified full export')
+        permitted.add(prior['key'])
     if any(old['entries'].get(k) != state['entries'].get(k) for k in bindings.values()):
         raise ValueError('Changed vendor support is outside the selective export')
     previous = _inventory(frozen_bytes(source, DUMP, files[DUMP]), old, permitted)
     if old['entries'] == state['entries'] and old['objects'] == state['objects']:
-        return {}
+        return {}, current_feature
     timeout = config.get('compiler_timeout_seconds') or 240
     with TemporaryDirectory(prefix='delta-', dir=cf.parent) as temp:
         work = Path(temp)
         info, xml = work/'info', work/'xml'
         info.mkdir()
         xml.mkdir()
-        with platform_export.loaded_designer(cf, work, designer(config), timeout) as dump:
+        with platform_export.loaded(cf, work, exporter(config), timeout) as session:
             with timed('xml.inventory'):
-                dump('inventory', info, '-configDumpInfoOnly')
+                session.inventory(info)
                 rows = index_files(info)
                 if set(rows) != {DUMP}:
-                    raise ValueError('Expected only the Designer version inventory')
+                    raise ValueError('Expected only the platform version inventory')
                 target = rows[DUMP]
                 current = _inventory(target, state, permitted)
                 owners, streams, selection = _selection(previous, current, old, state)
             with timed('xml.project'):
-                request = work/'selection.txt'
-                request.write_text('\n'.join(selection)+'\n', encoding='utf-8-sig')
-                dump('selection', xml, '-listFile', str(request))
+                session.objects(xml, selection)
                 output = index_files(xml)
                 if len(output) >= len(files)-1:
-                    raise ValueError('Expected only selected Designer outputs')
+                    raise ValueError('Expected only selected platform outputs')
                 added = state['objects'].keys() - old['objects'].keys()
                 changes = _outputs(output, files, current[1], owners, streams, state, cf, added)
                 changes[DUMP] = target
-                return changes
+                return changes, current_feature

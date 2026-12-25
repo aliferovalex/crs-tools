@@ -20,6 +20,40 @@ OID=str(uuid.uuid4()); ZERO=str(uuid.UUID(int=0))
 class AgentCLITests(unittest.TestCase):
     def request(self, action, **params):return dict(schema=1,action=action,profile='lab',params=params)
 
+    def test_addressed_dependency_statistics_are_verified_before_publication(self):
+        from crs_tools.repository.repository_objects import RepositoryObjects
+        session=mock.Mock(platform='8.3.27.1936',alias='lab')
+        session.version.return_value=OID
+        other=str(uuid.uuid4())
+        before={OID:1,other:2}
+        def prepare(params,config,reader,checker):
+            for oid in (OID,other,OID):
+                source=reader(dict(snapshot_ids=[oid],streams=[],include_context=False,expected_repository_version=OID))
+                self.assertEqual(source['descriptions'][oid]['version'],before[oid])
+            checker(OID)
+            return 'published'
+        for changed in (False,True):
+            after={OID:1,other:3} if changed else before
+            with self.subTest(changed=changed), mock.patch('crs_tools.agent.auth.open_session',return_value=session), \
+                    mock.patch('crs_tools.agent.indexed.available',return_value=False), \
+                    mock.patch('crs_tools.agent.objects.prepare',side_effect=prepare), \
+                    mock.patch.object(RepositoryObjects,'_statistics',side_effect=[before,after]) as stats, \
+                    mock.patch.object(RepositoryObjects,'_descriptor_rows',side_effect=lambda versions,**kw:
+                        {key:dict(version=value) for key,value in versions.items()}), \
+                    mock.patch.object(RepositoryObjects,'_source_groups',return_value=[]), \
+                    mock.patch.object(RepositoryObjects,'repository_id',return_value=OID), \
+                    mock.patch.object(RepositoryObjects,'describe') as anchor:
+                request=self.request('changes.prepare',object_id=OID)
+                if changed:
+                    with self.assertRaisesRegex(cli.CLIError,'Object set or version changed'):
+                        cli.backend(request,{})
+                    anchor.assert_not_called()
+                else:
+                    self.assertEqual(cli.backend(request,{}),'published')
+                    anchor.assert_called_once()
+                self.assertEqual(stats.call_count,2)
+                self.assertEqual(stats.call_args.args[0],set(before))
+
     def test_sync_defaults_to_preview_and_rejects_ambiguous_values_and_endpoints(self):
         self.assertIs(cli.validate(self.request('workspace.sync'))['params']['dry_run'], True)
         explicit = self.request('workspace.sync', dry_run=False, expected_commit='a' * 40)

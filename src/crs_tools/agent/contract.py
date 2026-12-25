@@ -102,7 +102,7 @@ def operations(allow_user_writes=False,allow_configuration_writes=False):
               since=text_schema(), until=text_schema(), component=text_schema(), dry_run=dict(type='boolean', default=True),
               expected_commit=text_schema(pattern='^[0-9a-f]{40}$'), expected_transfer_sha256=text_schema(pattern='^[0-9a-f]{64}$')),
          ('task', 'source_environment', 'user', 'since', 'until'), False),
-        ('workspace.export_cf', 'Export the reviewed task as complete local CF and CFE files for Designer comparison. Requires the shared native cache and runtime.designer for extensions. Omitting component selects all changes. No repository write.',
+        ('workspace.export_cf', 'Export the reviewed task as complete local CF and CFE files for Designer comparison. Requires the shared native cache and a platform tool (ibcmd or Designer) for extensions. Omitting component selects all changes. No repository write.',
          dict(task=text_schema(maxLength=80), component=text_schema(), expected_diff_sha256=text_schema(pattern='^[0-9a-f]{64}$'),
               output_directory=text_schema()), ('task', 'expected_diff_sha256', 'output_directory'), False),
         ('workspace.prepare', 'Build a local packet for one reviewed task component. Pass diff_sha256 as expected_diff_sha256. Select component by src/cf or src/cfe/<name> if several changed. For CF object removal, edit the parent registration and delete the whole subtree. For a complete extension, CRS builds a temporary CFE from the pinned revision 6 archive unless base_cfe is supplied. Use target_profile for changes.plan. No capture or repository write.',

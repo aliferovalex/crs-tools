@@ -56,19 +56,43 @@ def resolve(path, value):
     return str((path.parent / value).resolve())
 
 
+def _platform_tool(value):
+    if value not in ('designer', 'ibcmd'):
+        fail('platform_tool must be designer or ibcmd', 'configuration_error')
+    return value
+
+
 def runtime_paths(config, path):
     runtime = config.get('runtime', {})
-    keys(runtime, {'oscript', 'ibcmd', 'module_path','state_directory', 'designer', 'cf_exporter', 'ibcmd_fallback'}, 'runtime')
+    keys(runtime, {'oscript', 'ibcmd', 'module_path','state_directory', 'designer', 'cf_exporter', 'ibcmd_fallback', 'platform_tool'}, 'runtime')
     result = dict(state_directory=resolve(path,string(runtime.get('state_directory','.crs-operations'),'state_directory')))
     for name in ('ibcmd','designer','cf_exporter','ibcmd_fallback'):
         if runtime.get(name):
             result[name] = resolve(path,string(runtime[name],name))
+    if 'platform_tool' in runtime:
+        result['platform_tool'] = _platform_tool(runtime['platform_tool'])
     return result
+
+
+def platform_settings(config, path, profile):
+    """Resolve the platform independently of the ibcmd-rs executable."""
+    runtime = runtime_paths(config, path)
+    selected = config['repositories'][profile]
+    if 'platform_tool' in selected:
+        runtime['platform_tool'] = _platform_tool(selected['platform_tool'])
+    choice = runtime.get('platform_tool')
+    if choice:
+        key, name = ('designer', '1cv8') if choice == 'designer' else ('ibcmd_fallback', 'ibcmd')
+        tool = runtime.get(key) or runtime.get('cf_exporter')
+        if not tool or Path(tool).name.lower() not in (name, name+'.exe'):
+            fail(f'platform_tool={choice} requires runtime.{key} pointing to {name}', 'configuration_error')
+        runtime.update(platform_executable=tool, cf_exporter=tool)
+    return runtime
 
 
 def repository(config, path, profile, *, with_alias=True, require_password=True):
     selected = config['repositories'].get(profile)
-    keys(selected, {'url', 'platform', 'username', 'password_env', 'authentication', 'repository', 'cache_directory', 'shared_native_directory', 'limits', 'operation_timeout_seconds', 'compiler_timeout_seconds', 'rlm', 'sync_environment', 'auto_remove_previous_cf', 'xml_compact_interval'}, 'repository')
+    keys(selected, {'url', 'platform', 'platform_tool', 'username', 'password_env', 'authentication', 'repository', 'cache_directory', 'shared_native_directory', 'limits', 'operation_timeout_seconds', 'compiler_timeout_seconds', 'rlm', 'sync_environment', 'auto_remove_previous_cf', 'xml_compact_interval'}, 'repository')
     interval = selected.get('xml_compact_interval', 0)
     if type(interval) is not int or interval < 0:
         fail('xml_compact_interval must be a non-negative integer', 'configuration_error')
@@ -103,7 +127,7 @@ def repository(config, path, profile, *, with_alias=True, require_password=True)
             fail('Unknown authentication mode', 'configuration_error')
         env_name = string(selected.get('password_env'), 'password_env')
         if require_password and env_name not in os.environ: fail('Repository password environment variable is not set', 'configuration_error')
-    result.update(runtime_paths(config,path))
+    result.update(platform_settings(config,path,profile))
     if 'repository' in result: string(result['repository'], 'repository')
     if with_alias:
         from crs_tools.repository.repository_connection import repository_alias
@@ -145,6 +169,7 @@ def bind_workspace(config, path, profile, result):
             environment = agent_environment.settings(config, path, string(selected['sync_environment'], 'sync_environment'))
             primary = config['repositories'][environment['components']['src/cf']]
             if (any(primary.get(k) != selected.get(k) for k in ('url', 'platform', 'cache_directory', 'shared_native_directory', 'rlm'))
+                    or platform_settings(config,path,environment['components']['src/cf']).get('platform_tool') != result.get('platform_tool')
                     or primary.get('auto_remove_previous_cf', False) != selected.get('auto_remove_previous_cf', False)
                     or primary.get('xml_compact_interval', 0) != selected.get('xml_compact_interval',0)):
                 raise ValueError('Environment must share the same primary source, cache and RLM')

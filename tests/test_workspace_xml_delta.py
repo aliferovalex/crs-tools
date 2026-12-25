@@ -100,13 +100,24 @@ class WorkspaceDeltaTests(unittest.TestCase):
              mock.patch('crs_tools.compiler.ibcmd_runtime.require', side_effect=AssertionError('Compiler')):
             return baseline.initialize_workspace(self.repository, self.params, self.config)
 
-    def complete_git(self):
+    def complete_git(self, *, feature=False):
         from crs_tools.repository.cf_versions import expected_versions
         from crs_tools.cache.baseline_state import git_layout
         from xml.etree import ElementTree as ET
         c = self.case
         shutil.copytree(Path(__file__).parent/'fixtures/ibcmd_document/baseline/Constants',
                         c.xml/'Constants', dirs_exist_ok=True)
+        if feature:
+            from crs_tools.cache import shared_native
+            from crs_tools.metadata.native_configuration_reader import ROOT_FEATURE_CLASS
+            from crs_tools.formats.xml_qnames import XR
+            root = c.state['objects'][c.state['root_id']]
+            nodes = ET.parse(c.xml/'Configuration.xml').iter(XR+'ContainedObject')
+            self.key = next(n.findtext(XR+'ObjectId') for n in nodes
+                            if n.findtext(XR+'ClassId') == ROOT_FEATURE_CLASS)+'.d'
+            root['externals'][self.key] = str(uuid.uuid4())
+            self.image[self.key] = b'\xef\xbb\xbf{0,"YQ==","Yg=="}'
+            self.image['versions'] = native.service_versions(self.image, c.state['objects'])
         self.cache.publish(self.image, c.state)
         state = self.cache.load_index()
         self.dump = c.xml/'ConfigDumpInfo.xml'
@@ -121,13 +132,31 @@ class WorkspaceDeltaTests(unittest.TestCase):
                         cache_generation=state['generation'], xml_fingerprint=export.fingerprint(index),
                         file_count=len(index), **git_layout(), **{k:state[k] for k in
                         ('repository_id','repository_version','root_id','platform','cf_sha256')})
-        baseline_publication.publish_initial_git(self.cache, c.folder, manifest, settings, c.xml,
-                                                 baseline._file_rows(index))
+        if feature:
+            self.config['shared_native_directory'] = str(c.work/'shared')
+            store = shared_native.SharedCache(c.cache, c.work/'shared')
+            store.adopt(state)
+            opts = dict(cache_directory=c.cache, generation=state['generation'], workspace_layout='git',
+                        git_export=settings, cf_exporter='1cv8.exe', executable='',
+                        shared_native_directory=self.config['shared_native_directory'])
+            with mock.patch.object(baseline.platform_export,'export',
+                                   side_effect=lambda cf,path,*args: shutil.copytree(c.xml,path)):
+                self.initial = baseline.initialize(opts)
+            self.assertEqual(self.initial['root_feature']['key'],self.key)
+        else:
+            baseline_publication.publish_initial_git(self.cache, c.folder, manifest, settings, c.xml,
+                                                     baseline._file_rows(index))
         tool = c.work/'1cv8.exe'
         tool.touch()
         self.params = {}
         self.config.update(environment_sync=settings, designer=str(tool))
         self.advance()
+        if feature:
+            incoming, cf = self.cache.load_state()
+            delta = cf_records.read_records(cf, {self.stream,'versions'})
+            shared, _, _ = store.load_metadata()
+            store.publish_delta(None,dict(incoming,generation=shared['generation']),incoming['entries'],
+                                delta,(),None)
         target = expected_versions(self.cache.load_index())
         for node in tree.iter(export.D+'Metadata'):
             if node.get('configVersion'):
@@ -149,6 +178,41 @@ class WorkspaceDeltaTests(unittest.TestCase):
         (target/self.module).parent.mkdir(parents=True)
         shutil.copyfile(self.case.xml/declaration, target/declaration)
         (target/self.module).write_bytes(b'\xef\xbb\xbf// changed\r\n')
+
+    def test_complete_git_root_feature_survives_selected_delta_and_reuse(self):
+        from crs_tools.workspace.git_baseline import Source
+        from crs_tools.cache import shared_native
+        self.complete_git(feature=True)
+        dump = 'ConfigDumpInfo.xml'
+        self.assertEqual(Source(self.initial).blob(dump),self.dump.read_bytes())
+        with mock.patch.object(baseline.platform_export,'_run',side_effect=self.selective_designer):
+            result = self.run_init()
+        self.assertTrue(result['incremental'])
+        self.assertEqual(set(result['changed_files']),{dump,self.module})
+        self.assertEqual(Source(result).blob(dump),self.incoming)
+        self.assertNotIn(self.key.encode(),self.incoming)
+        self.assertEqual(result['root_feature']['sha256'],native.digest(self.image[self.key]))
+        self.assertEqual(result['root_feature']['generation'],result['cache_generation'])
+        self.assertTrue(self.run_init()['reused'])
+        store = shared_native.SharedCache(self.case.cache,self.config['shared_native_directory'])
+        state = self.cache.load_index()
+        from crs_tools.exports.export_snapshot import verify_complete_versions
+        files = {dump:self.incoming}
+        with self.assertRaisesRegex(ValueError,'missing'):
+            verify_complete_versions(files,state,{},error='missing')
+        for field in ('key','root_id','sha256','version','generation','repository_version'):
+            invalid = dict(result['root_feature'], **{field:str(uuid.uuid4())})
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError,'Root feature'):
+                verify_complete_versions(files,state,{},root_feature=invalid,error='missing')
+        with self.assertRaisesRegex(ValueError,'shared snapshot'):
+            shared_native.root_feature(state,None)
+        with self.assertRaisesRegex(ValueError,'disagree'):
+            shared_native.root_feature(dict(state,repository_version=str(uuid.uuid4())),store)
+        with shared_native.database(store.path,write=True) as db:
+            db.execute('UPDATE chunks SET data=zeroblob(length(data)) WHERE blob IN '
+                       '(SELECT blob FROM records WHERE env=? AND name=?)',(store.env,self.key))
+        with self.assertRaises(ValueError):
+            self.run_init()
 
     def test_complete_git_uses_only_selected_outputs_and_reuses_version(self):
         from crs_tools.workspace.git_baseline import Source
@@ -203,7 +267,7 @@ class WorkspaceDeltaTests(unittest.TestCase):
         self.assertEqual(delta._selection(previous, target, prior, state),
                          (selected, set(), sorted(names.values())))
         output = export.index_files(self.case.xml)
-        paths = {delta._declaration(name)[0] for name in names.values()}
+        paths = {delta.declaration(name)[0] for name in names.values()}
         chosen = output.select(paths)
         before = {'Configuration.xml': {}}
         self.assertEqual(set(delta._outputs(chosen, before, names, selected, set(), state, cf, {added})), paths)

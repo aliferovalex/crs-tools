@@ -248,16 +248,21 @@ class OversizedNativeRecord(ValueError):
 def inflate_chunks(chunks, limit):
     decoder=zlib.decompressobj(-15)
     size=0
-    for chunk in chunks:
-        while chunk:
-            block=decoder.decompress(chunk,1024*1024)
-            if decoder.unused_data:
-                raise ValueError('Unexpected data after compressed stream')
-            size+=len(block)
-            if limit is not None and size>limit:
-                raise OversizedNativeRecord('Inflated record exceeds expected size')
-            if block:yield block
-            chunk=decoder.unconsumed_tail
+    step=1024*1024
+    for data in chunks:
+        # zlib copies unconsumed_tail. Bound that copy even for a single large blob.
+        view=memoryview(data)
+        for offset in range(0,len(view),step):
+            chunk=view[offset:offset+step]
+            while chunk:
+                block=decoder.decompress(chunk,step)
+                if decoder.unused_data:
+                    raise ValueError('Unexpected data after compressed stream')
+                size+=len(block)
+                if limit is not None and size>limit:
+                    raise OversizedNativeRecord('Inflated record exceeds expected size')
+                if block:yield block
+                chunk=decoder.unconsumed_tail
     if not decoder.eof:raise ValueError('Truncated compressed stream')
 
 

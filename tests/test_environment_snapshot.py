@@ -566,6 +566,24 @@ class EnvironmentTests(unittest.TestCase):
             environment_sources._extension(self.git, self.work/'src', row)
         self.assertEqual(local.read_bytes(), b'local')
 
+    def test_sync_reports_delta_versions_and_keeps_git_head(self):
+        head = self.publish(self.main, expected=None)
+        config = self.registry(self.main)
+        heads = self.heads(self.make('primary', 10))
+        main = dict(limits={}, cache_directory=str(self.work/'cache'))
+
+        def dispatch(request, settings):
+            if request['action'] == 'workspace.init':
+                raise cli.CLIError('workspace_delta_unsupported', 'XML export after: CommonForms/Test.xml')
+            return heads[request['profile']]
+
+        with self.assertRaises(cli.CLIError) as caught:
+            agent_sync.run(config, dict(dry_run=False), lambda *_:main, dispatch, cli.CLIError,
+                           main=main, init_request=dict(action='workspace.init', params={}))
+        self.assertEqual(caught.exception.code, 'workspace_delta_unsupported')
+        self.assertIn('primary #9 -> #10: XML export after: CommonForms/Test.xml', str(caught.exception))
+        self.assertEqual(self.git.head(), head)
+
     def test_git_reuse_checks_native_and_xml_pointers_before_skipping_initialization(self):
         main = dict(cache_directory=str(self.work), platform=self.main[0]['platform'])
         target = dict(self.main[0], action='reuse')
@@ -649,6 +667,11 @@ class EnvironmentTests(unittest.TestCase):
         exports = []
 
         def export(row, directory):
+            if row['number'] == 4:
+                if exports == [(10, True), (3, True), (11, False)]:
+                    self.assertEqual(row['preceding']['repository_version'], c[0]['repository_version'])
+                else:
+                    self.assertNotIn('preceding', row)
             exports.append((row['number'], row.get('historical', False)))
             return by_id[row['repository_version']], {}
 
@@ -968,7 +991,7 @@ class EnvironmentTests(unittest.TestCase):
 
         with patch.object(delta, 'History', return_value=history), patch.object(
                 delta.extension_refresh, 'target_records', side_effect=records), patch.object(
-                environment_export, 'designer_export', side_effect=AssertionError):
+                environment_export, 'export_extension', side_effect=AssertionError):
             result = agent_sync.synchronize(config, dict(dry_run=False), lambda n, _: heads[n], produce, cli.CLIError)
             proof = result['components'][1]['verification']
             self.assertEqual(proof, dict(mode='module_delta', changed_files=2, delta_metadata_bytes=123))
@@ -2696,8 +2719,13 @@ with agent_worktree.guard(dict(git_directory=sys.argv[2]), 'workspace.prepare', 
         check = {k:source[k] for k in ('description','repository_id','repository_version')}
         def read(params):
             return case.model.fetch(params['snapshot_ids'],params['streams'])
-        def backend(request, config):
+        def backend(request, config, *, source_scope=None):
             action = request['action']
+            if source_scope is not None:
+                self.assertEqual(action, 'partial.sources')
+                self.assertTrue(callable(source_scope))
+                self.assertFalse(request['params']['include_context'])
+                self.assertEqual(request['params']['expected_repository_version'], source['repository_version'])
             if action == 'partial.sources':
                 return read(request['params'])
             self.assertIn(action, ('objects.check','objects.describe'))
@@ -3265,12 +3293,21 @@ with agent_worktree.guard(dict(git_directory=sys.argv[2]), 'workspace.prepare', 
         self.addCleanup(fixture.doCleanups)
         image = dict(fixture.fixture.image, **case.streams)
         image[sample.CHILD] = case.body
-        # The complete inventory also contains a second, unselected stream and the root.
+        # A reviewed module edit must retain the root stream absent from Designer XML.
+        import test_repository_cache as cache_fixture
+        key = sample.ROOT+'.d'
+        image[key] = b'\xef\xbb\xbf{0,"YQ==","Yg=="}'
+        versions = shared_native.cache.versions(image['versions'])
+        versions[key] = cache_fixture.OLD
+        image['versions'] = shared_native.cache.version_bytes(versions)
+        objects = fixture.fixture.objects
+        objects[sample.ROOT] = cache_fixture.docs(sample.ROOT,cache_fixture.s.ZERO,streams={key:cache_fixture.OLD})
         fixture.directory = self.work/'cache'
         fixture.store = shared_native.SharedCache(fixture.directory,fixture.pool)
         source = self.work/'source.cf'
         sample.cf_records.write_cf(source,image)
-        shared_native.cache.Cache(fixture.directory).initialize(dict(fixture.fixture.request,seed_cf=str(source)))
+        shared_native.cache.Cache(fixture.directory).initialize(dict(fixture.fixture.request,seed_cf=str(source),
+                                                                    context=cache_fixture.context(objects)))
         fixture.refresh()
         before = fixture.store.load_metadata()
         self.config['document']['repositories']['primary'].update(cache_directory=str(fixture.directory),
@@ -3298,6 +3335,10 @@ with agent_worktree.guard(dict(git_directory=sys.argv[2]), 'workspace.prepare', 
         restored = sample.cf_records.read_records(target,set(image),expected_names=set(image))
         self.assertEqual({k for k in image if image[k]!=restored[k]}, {case.name,'versions'})
         self.assertIn(case.request['module_text'].encode(),restored[case.name])
+        self.assertEqual(restored[key],image[key])
+        self.assertEqual(shared_native.cache.versions(restored['versions'])[key],versions[key])
+        self.assertEqual(sample.cf_records.record_fingerprints(source)[0][key],
+                         sample.cf_records.record_fingerprints(target)[0][key])
         self.assertEqual(fixture.store.load_metadata(),before)
         with self.assertRaisesRegex(ValueError, 'Native cache'):
             export._assemble(self.config,dict(row,repository_version=str(uuid.uuid4())),self.work/'bad.cf')

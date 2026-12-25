@@ -110,11 +110,17 @@ class SharedNativeTests(unittest.TestCase):
         second = shared_extension.ExtensionCache(config,dict(binding,repository_version=NEW))
         self.assertFalse(second.restore(self.root/'miss.bin'))
         with mock.patch.object(dependencies,'extract',side_effect=AssertionError('rescanned')):
-            reused = second.publish(verified)['dependencies']
+            reused = second.publish(verified,number=12)['dependencies']
         self.assertEqual((reused['scanned'],reused['written']), (0,0))
         self.assertEqual(first['sha256'],reused['sha256'])
         args = (verified.root_id,verified.sha256,verified.records.keys())
         self.assertIsNone(cache.reference_records(*args))
+        with second.indexed_records(*args[:2], number=12) as (rows, read):
+            self.assertIn(args[0], rows)
+            self.assertTrue(read(args[0]))
+        for digest, number in [(args[1],13), ('wrong',12)]:
+            with self.assertRaises(ValueError), second.indexed_records(args[0], digest, number=number):
+                self.fail('Accepted another snapshot')
         with shared.database(second.path,write=True) as db:
             db.execute("UPDATE cfe_dependencies SET facts=X'00' WHERE env=?", (second.env,))
         self.assertIsNone(second.reference_records('foreign',*args[1:]))
@@ -677,6 +683,26 @@ class SharedNativeTests(unittest.TestCase):
             db.execute("UPDATE chunks SET data=X'00' WHERE blob=(SELECT blob FROM records WHERE name=?)", (CHILD,))
         with self.assertRaisesRegex(ValueError, 'checksum'), self.store.reader(state) as read:
             read(CHILD)
+
+    def test_root_feature_requires_a_unique_supported_stream_in_the_bound_snapshot(self):
+        state = self.fixture.cache.load_index()
+        owner = state['objects'][ROOT]
+        key = ROOT+'.d'
+        owner['externals'][key] = OLD
+        image = dict(self.fixture.image)
+        image[key] = b'\xef\xbb\xbf{1,"YQ==","Yg=="}'
+        image['versions'] = cache.service_versions(image,state['objects'])
+        self.store.publish(image,state)
+        current, _, _ = self.store.load_metadata()
+        with self.assertRaisesRegex(ValueError,'layout'):
+            shared.root_feature(current,self.store)
+        owner['externals'][CHILD+'.d'] = OLD
+        with self.assertRaisesRegex(ValueError,'unique'):
+            shared.root_feature(state,self.store)
+        del owner['externals'][CHILD+'.d']
+        owner['class_id'] = state['objects'][CHILD]['class_id']
+        with self.assertRaisesRegex(ValueError,'unique'):
+            shared.root_feature(state,self.store)
 
     def test_new_cf_members_sort_before_versions_and_restore_identically(self):
         self.refresh()

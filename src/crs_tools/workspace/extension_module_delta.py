@@ -96,6 +96,8 @@ def project(raw, descriptors, owners, fetch, read):
         old = read(path)
         updated = partial_delta.project_module(oid, descriptors[oid]['class_id'], key, path,
                                                old, before[key].load(key), after[key].load(key))
+        if not updated.decode('utf-8-sig'):
+            raise ValueError('Empty text requires checking the Designer file set')
         if old != updated:
             changes[path] = updated
     if not changes:
@@ -106,6 +108,15 @@ def project(raw, descriptors, owners, fetch, read):
         raise ValueError('Inconsistent extension dump inventory')
     changes[DUMP] = dump
     return changes
+
+
+def frozen_tree(config, old):
+    source = git_baseline.Tree(git_baseline.Git(config['git_directory']), old['tree'])
+    files = source.inventory()
+    if len(files) != old['files'] or snapshot.index_hash(files) != old['index_sha256']:
+        raise ValueError('Invalid frozen extension inventory')
+    snapshot.check_root(source.blob('Configuration.xml'), files, old['root_id'])
+    return source, files
 
 
 def refresh(repository, row, config, folder, *, native_delta=None):
@@ -121,16 +132,15 @@ def refresh(repository, row, config, folder, *, native_delta=None):
             or old['number'] >= row['number']):
         raise ValueError('Extension binding changed after preview')
     reuse = native_delta and native_delta.get('base_version') == old['repository_version']
+    if row.get('historical') and not reuse:
+        return None
     if reuse:
         changed, removed, size = (native_delta[key] for key in ('fetched_ids','removed_ids','delta_metadata_bytes'))
     else:
         changed, removed, size = repository.context_delta(old['repository_version'], version, row['number'])
     if removed or not changed or len(changed) > SNAPSHOT_BATCH_SIZE or old['root_id'] in changed:
         return None
-    source = git_baseline.Tree(git_baseline.Git(config['git_directory']), old['tree'])
-    files = source.inventory()
-    if len(files) != old['files'] or snapshot.index_hash(files) != old['index_sha256']:
-        raise ValueError('Invalid frozen extension inventory')
+    source, files = frozen_tree(config, old)
 
     def read(name):
         return frozen_bytes(source, name, files[name])
@@ -140,7 +150,6 @@ def refresh(repository, row, config, folder, *, native_delta=None):
                 if previous else descriptors)
         return extension_refresh.target_records(repository, rows, tokens, skipped, version, folder)[0]
 
-    snapshot.check_root(read('Configuration.xml'), files, old['root_id'])
     if reuse:
         cached = extension_refresh.module_inputs(folder, native_delta)
         if cached is None:
@@ -153,7 +162,7 @@ def refresh(repository, row, config, folder, *, native_delta=None):
         replacements = project(read(DUMP), descriptors, owners, fetch, read)
     except (ValueError, KeyError, ET.ParseError):
         # A partial projection is optional. Recheck the head before a full verified export.
-        repository.check_version(version)
+        repository.check_version(row.get('head_version', version))
         return None
-    repository.check_version(version)
+    repository.check_version(row.get('head_version', version))
     return files, replacements, size

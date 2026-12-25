@@ -225,6 +225,8 @@ def _prepare(params,config,reader,checker,packet_output,*,restored_from=None,res
         directory=str(directory),platform=config['platform'],executable=config['ibcmd'],
         compiler_timeout_seconds=config.get('compiler_timeout_seconds'),packet_output=packet_output)
     options.update((field,params[field]) for field in compiled_inputs)
+    if lifecycle and config.get('identity_cache') is not None:
+        options['_identity_cache']=config['identity_cache']
     if removed_modules:options['_reviewed_module_sources']=removed_modules
     if scoped_donor:options['_scoped_form_donor']=True
     if restored_from is not None:

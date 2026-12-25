@@ -58,8 +58,8 @@ def verify_references(image, proof, literals, records, files, platform, folder, 
         raise ValueError('CFE source changed before reference verification')
     def compare(candidate, target):
         target.mkdir()
-        with platform_export.database(candidate, folder, tool, timeout, extension=extension) as config:
-            config('reference', ('export','objects'), '--out='+str(target), *sorted(names))
+        with platform_export.loaded(candidate, folder, tool, timeout, extension=extension) as session:
+            session.objects(target, sorted(names), step='reference')
         expected = configuration_inventory.index_files(target)
         return next((p for p in literals if p not in expected or files[p] != expected[p]), None)
 

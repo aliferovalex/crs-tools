@@ -1,5 +1,6 @@
 """Store the verified wire records of one CFE per environment and component."""
 import hashlib
+from contextlib import contextmanager
 from pathlib import Path
 import tempfile
 
@@ -132,23 +133,28 @@ class ExtensionCache:
                                index=index)
         return dict(result, dependencies=info.get('dependencies'))
 
-    def reference_records(self, root, archive_sha256, keys):
-        """Return verified original members of a conservative scope, or decline a cache miss."""
+    @contextmanager
+    def indexed_records(self, root, archive_sha256, *, number=None):
+        """Bind all selected reads to one checked SQLite generation."""
         if not self.path.is_file():
-            return None
+            yield None
+            return
         with shared.database(self.path) as db:
             if not shared._head(db, self.env):
-                return None
+                yield None
+                return
             state, _ = shared._inventory(db, self.env)
             if (any(state[k] != v for k,v in self.binding.items()) or state['root_id'] != root
                     or state['objects']['sha256'] != archive_sha256):
-                return None
+                if number is not None:
+                    raise ValueError('CFE cache changed before XML projection')
+                yield None
+                return
+            if number is not None and state.get('repository_number') != number:
+                raise ValueError('CFE revision differs from XML preview')
             rows = extension_dependencies.read(db, self.env, state)
-            selected = rows and extension_dependencies.select(rows, root, set(keys))
-            if not selected or len(selected) >= len(rows):
-                return None
-            raw = {}
-            for name in selected:
+
+            def read(name):
                 wire, digest = rows[name][:2]
                 payload = shared.SharedCache._selected(db, self.env, state, (wire,)).get(wire)
                 if payload is None or hashlib.sha1(payload).hexdigest() != wire:
@@ -156,5 +162,17 @@ class ExtensionCache:
                 value = native.inflate(payload)
                 if digest != state['entries'][wire] or hashlib.sha256(value).hexdigest() != digest:
                     raise ValueError('Invalid indexed CFE content')
-                raw[name] = value
-            return raw
+                return value
+
+            yield (rows, read) if rows else None
+
+    def reference_records(self, root, archive_sha256, keys):
+        """Return verified original members of a conservative scope, or decline a cache miss."""
+        with self.indexed_records(root, archive_sha256) as indexed:
+            if not indexed:
+                return None
+            rows, read = indexed
+            selected = rows and extension_dependencies.select(rows, root, set(keys))
+            if not selected or len(selected) >= len(rows):
+                return None
+            return {name:read(name) for name in selected}

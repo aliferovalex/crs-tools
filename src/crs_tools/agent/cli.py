@@ -1,5 +1,6 @@
 """JSON boundary for agents; transport and compilation belong to CRS Tools."""
 import argparse
+from contextlib import ExitStack
 import base64
 import errno
 import hashlib
@@ -369,8 +370,6 @@ def configuration(path, profile, action, params, *, document=None):
         from crs_tools.workspace import environment as agent_environment
         try:
             settings = agent_environment.settings(config, path, profile)
-            if isinstance(config.get('runtime'), dict) and config['runtime'].get('ibcmd_fallback'):
-                settings['ibcmd_fallback'] = agent_config.runtime_paths(config, path)['ibcmd_fallback']
             return settings
         except ValueError as exc:
             fail(str(exc), 'configuration_error')
@@ -416,7 +415,7 @@ def load_module_source(request, config):
     request['params']['module_text']=value
 
 
-def python_repository_backend(request, config):
+def python_repository_backend(request, config, *, source_scope=None):
     from http.client import HTTPException
     from socket import timeout as SocketTimeout
     from xml.etree.ElementTree import ParseError
@@ -484,6 +483,8 @@ def python_repository_backend(request, config):
             if action in ('objects.describe', 'objects.check'):
                 return objects.describe(params['object_id'], include_repository_id=action == 'objects.check')
             if action == 'partial.sources':
+                if source_scope is not None:
+                    return source_scope(objects, params)
                 return objects.sources(params)
             if action == 'commit.execute':
                 from crs_tools.agent import commit_execution
@@ -612,7 +613,13 @@ def update_environment(config, params, **kwargs):
     def resolve(profile, action):
         return configuration(config['config_path'], profile, action, {}, document=config['document'])
 
-    return agent_sync.run(config, params, resolve, python_repository_backend, CLIError, **kwargs)
+    from crs_tools.compiler import platform_export
+
+    def dispatch(request, settings):
+        with platform_export.component_scope(settings):
+            return python_repository_backend(request, settings)
+
+    return agent_sync.run(config, params, resolve, dispatch, CLIError, **kwargs)
 
 
 def _task_backend(request, config):
@@ -632,9 +639,10 @@ def _task_backend(request, config):
     if request['action'] == 'workspace.transfer':
         from crs_tools.workspace.tasks import transfer as agent_transfer
         from crs_tools.runtime import resource_limits
+        from crs_tools.compiler import platform_export
         def fetch(profile, target):
             settings = configuration(config['config_path'], profile, 'history.versions', {}, document=config['document'])
-            with resource_limits.scope(settings['limits']):
+            with resource_limits.scope(settings['limits']), platform_export.component_scope(settings):
                 return python_repository_backend(dict(action='transfer.read', profile=profile,
                     params=dict(selection=request['params'], target=target)), settings)
         return agent_transfer.run(config, request['params'], sync, fetch)
@@ -710,18 +718,48 @@ def backend(request, config):
         from crs_tools.agent import objects as agent_object
         from crs_tools.changes import object_bootstrap
 
+        describe = revision = None
+
+        def read_dependencies(objects, params):
+            nonlocal describe, revision
+            expected = params['expected_repository_version']
+            if describe is None:
+                folder = reads.enter_context(tempfile.TemporaryDirectory(prefix='crs-descriptions-'))
+                repository = type(objects)(objects.session, folder)
+                describe = reads.enter_context(repository.pinned_descriptions(expected))
+                revision = expected
+            if revision != expected:
+                raise ValueError('Addressed dependency revision changed')
+            return objects.sources(params, describe=describe)
+
         def read_addressed(params):
             action='partial.sources' if 'snapshot_ids' in params else 'objects.sources'
+            selection=dict(schema=1,action=action,profile=request['profile'],params=params)
             try:
-                return backend(dict(schema=1,action=action,profile=request['profile'],params=params),config)
+                if action=='partial.sources' and params.get('expected_repository_version') and not params.get('include_context',True):
+                    return python_repository_backend(selection,config,source_scope=read_dependencies)
+                return backend(selection,config)
             except CLIError as error:
                 if len(params.get('snapshot_ids',()))>1 and (
                         error.code=='snapshot_batch_too_large' or error.code=='timeout' and not params.get('streams')):
                     raise object_bootstrap.SnapshotBatchLimit(str(error)) from error
                 raise
 
-        try:return agent_object.prepare(request['params'],config,read_addressed,
-            lambda oid:backend(dict(schema=1,action='objects.check',profile=request['profile'],params=dict(object_id=oid)),config))
+        def check_addressed(oid):
+            # Verify every dependency before the final anchor check and publication.
+            nonlocal describe
+            reads.close()
+            describe = None
+            return backend(dict(schema=1,action='objects.check',profile=request['profile'],params=dict(object_id=oid)),config)
+
+        try:
+            with ExitStack() as reads:
+                if config.get('shared_native_directory') and config.get('cache_directory'):
+                    from crs_tools.cache import shared_native
+                    cache = shared_native.SharedCache(config['cache_directory'], config['shared_native_directory'])
+                    if (cache.directory/'current.json').is_file():
+                        config = dict(config, identity_cache=cache)
+                return agent_object.prepare(request['params'],config,read_addressed,check_addressed)
         except ValueError as error:fail(str(error),'preparation_conflict')
     if python_repository_action(request['action']):
         return python_repository_backend(request, config)
@@ -827,12 +865,11 @@ def workspace_instructions(config, interface):
 
 
 def run_configured(request, config):
-    if not config.get('ibcmd_fallback'):
-        return _configured_operation(request, config)
     from crs_tools.compiler import platform_export
-    if platform_export.fallback_tool() == config['ibcmd_fallback']:
+    tool = platform_export.conversion_tool(config)
+    if tool and platform_export.fallback_tool() == tool:
         return _configured_operation(request, config)
-    with platform_export.fallback_scope(config['ibcmd_fallback']) as events:
+    with platform_export.fallback_scope(tool) as events:
         result = _configured_operation(request, config)
     if events and isinstance(result, dict):
         result = dict(result, platform_conversions=events)
