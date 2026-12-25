@@ -188,10 +188,18 @@ def permitted_gaps(source, files, basis):
     return permitted, bindings
 
 
-def project_owner(record, obj, keys, routes, inputs, module_projector):
+class DirectGroups(dict):
+    """Files grouped by owner, with optional replacement inventory blocks."""
+    def __init__(self):
+        super().__init__()
+        self.registrations = {}
+
+
+def project_owner(record, obj, keys, routes, inputs, module_projector, *, inventory=None, groups=None):
     """Project an owner atomically. Fetch/verify inputs outside the codec fallback."""
     oid = record['id']
     edits = {}
+    registrations = {}
     for key in sorted(keys):
         body = key == oid
         route = record if body else routes.get(key)
@@ -213,11 +221,14 @@ def project_owner(record, obj, keys, routes, inputs, module_projector):
             if before is None:
                 return None
             try:
-                value = (historical_xml.declaration(before, after, original, record) if body
+                value = (historical_xml.declaration(before, after, original, record,
+                         inventory=inventory, registrations=registrations if groups is not None else None) if body
                          else historical_xml.form(before, after, original))
             except (ValueError, ET.ParseError, IndexError, TypeError):
                 return None
         edits[path] = value
+    if registrations:
+        groups.registrations.update(registrations)
     return edits
 
 
@@ -268,7 +279,7 @@ def _direct(source, files, raw, previous, old, old_cf, state, store, projector, 
         declarations[path] = frozen_bytes(source, path, files[path])
     records, _ = _declarations(declarations, files, names, eligible, state, set())
     routes = native_asset_owners.routes(records)
-    direct = {}
+    direct = DirectGroups()
     with ExitStack() as stack:
         read = stack.enter_context(store.reader(state))
         read_old = None
@@ -296,7 +307,8 @@ def _direct(source, files, raw, previous, old, old_cf, state, store, projector, 
                 keys.add(oid)
             if not keys:
                 continue
-            edits = project_owner(records[oid], obj, keys, routes, inputs, projector)
+            edits = project_owner(records[oid], obj, keys, routes, inputs, projector,
+                                  inventory=sections, groups=direct)
             if edits is not None:
                 direct[oid] = edits
     if stable:
@@ -304,7 +316,8 @@ def _direct(source, files, raw, previous, old, old_cf, state, store, projector, 
         owners, streams, _ = _selection(previous, current, old, state)
         if direct.keys() == owners:
             remaining(owners, streams, objects, direct)
-            changes = {DUMP:merge_dump(sections, sections, current[2])}
+            target = (sections[0], {**sections[1], **direct.registrations}, *sections[2:])
+            changes = {DUMP:merge_dump(sections, target, current[2])}
             for edits in direct.values():
                 combine(changes, edits)
             return direct, changes
@@ -424,6 +437,10 @@ def project(files, previous, old, state, cf, config, permitted, *, selection=Non
                     owners, streams, added = selection
                 if direct:
                     owners, streams = remaining(owners, streams, state['objects'], direct)
+                    if direct.registrations:
+                        actual = blocks(target, current)[1]
+                        if not direct.registrations.items() <= actual.items():
+                            raise ValueError('Direct attribute inventory differs from platform')
                     if not added <= owners:
                         raise ValueError('Missing platform registration')
                 selection = sorted({current[1][k] for k in owners | streams})

@@ -95,7 +95,7 @@ def _previous_bodies(repository, history, row, folder, records, objects, values,
 
 
 def _direct(result, files, declarations, allowed, streams, state, cf, other, routes,
-            objects, before, bodies, added):
+            objects, before, bodies, added, previous=None):
     """Reuse the pinned end tree only for records proved for this receipt."""
     if not declarations:
         return {}, {}
@@ -110,10 +110,11 @@ def _direct(result, files, declarations, allowed, streams, state, cf, other, rou
             return None
         return changes[path], decoded[key], native.inflate(other[key])
 
-    direct = {}
+    direct = delta.DirectGroups()
     for oid, obj in objects.items():
         keys = other.keys() & (obj['externals'].keys() | {oid})
-        edits = delta.project_owner(declarations[oid], obj, keys, routes, inputs, partial_delta.project_module)
+        edits = delta.project_owner(declarations[oid], obj, keys, routes, inputs, partial_delta.project_module,
+                                    inventory=previous, groups=direct)
         if edits is not None:
             direct[oid] = edits
     # A new registration and its parent must be verified by the same exporter.
@@ -127,6 +128,7 @@ def _direct(result, files, declarations, allowed, streams, state, cf, other, rou
             break
         for oid in split:
             direct.pop(oid, None)
+            direct.registrations.pop(oid, None)
     if not direct:
         return {}, {}
     pending, missing = delta.remaining(set(objects), streams, objects, direct)
@@ -170,7 +172,7 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
     # The pinned tree is a source of individual verified records, never an intermediate tree.
     other = {k:v for k,v in values.items() if k in owners or k in streams}
     direct, changes = _direct(result, files, declarations, allowed, streams, state, cf, other, routes,
-                              objects, before, bodies or {}, added)
+                              objects, before, bodies or {}, added, previous)
     if direct.keys() != owners:
         pending, missing = delta.remaining(owners, streams, objects, direct)
         # The platform needs a registration context. Only this receipt's records
@@ -190,6 +192,8 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
         exported = delta.project(files, None, None, context, temp, config, proof,
                                  selection=(pending, missing, added & pending))
         target = blocks(exported.pop(delta.DUMP))
+        if direct and not direct.registrations.items() <= target[1].items():
+            raise ValueError('Direct attribute inventory differs from historical export')
         delta.combine(changes, exported)
         if any(target[4].get(k) != v for k,v in versions.items()):
             raise ValueError('Platform changed historical version identities')
@@ -197,7 +201,7 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
     if retained:
         # The end generation may already have removed inline children.
         sections = dict(target[1])
-        sections.update({k:previous[1][k] for k in retained})
+        sections.update({k:direct.registrations.get(k,previous[1][k]) for k in retained})
         target = (target[0], sections, *target[2:])
     changes[delta.DUMP] = merge_dump(previous, target, versions)
     return changes

@@ -8,6 +8,7 @@ from crs_tools.exports.export_coverage import declaration_node
 from crs_tools.formats import native_metadata as native, xml_namespaces
 from crs_tools.formats.xml_qnames import MD
 from crs_tools.metadata import native_identity, native_tabular
+from crs_tools.exports import inline_attributes
 
 
 def _replace(raw, root, changes):
@@ -47,18 +48,9 @@ def _attributes(raw, record):
     return list(walk(docs)), docs[0]
 
 
-def declaration(before, after, xml, record):
-    """No registration changes are allowed, even when the end tree differs."""
-    root = ET.fromstring(xml)
-    owner = declaration_node(root, record['id'], record['kind'], record['name'])
-    if before == after:
-        return xml
-    left, body = _attributes(before, record)
-    right, _ = _attributes(after, record)
-    if [k for k,_ in left] != [k for k,_ in right] or len(dict(left)) != len(left):
-        raise ValueError('Changed or ambiguous child registration')
-    [(uid, old, new)] = [(k,a,b) for (k,a),(_,b) in zip(left,right) if native.render(a)!=native.render(b)]
-    uid = native_identity.identifier(uid)
+def _properties(owner, body, record, uid):
+    if uid == record['id']:
+        return owner
     sections = []
     if record['kind'] in native_tabular.kinds():
         for entry in native_tabular.collection(body,record['kind']):
@@ -69,31 +61,72 @@ def declaration(before, after, xml, record):
         [section] = sections
         [owner] = owner.findall(MD+'ChildObjects/'+MD+'TabularSection[@uuid="'+section+'"]')
     [attr] = owner.findall(MD+'ChildObjects/'+MD+'Attribute[@uuid="'+uid+'"]')
-    if sum(node.get('uuid')==uid for node in root.iter())!=1:
-        raise ValueError('Ambiguous attribute UUID')
-    [props] = attr.findall(MD+'Properties')
+    return attr
+
+
+def _texts(node, old, new, scalar, edits):
+    props, = node.findall(MD+'Properties')
     core = '{'+xml_namespaces.CORE+'}'
-    [item] = props.findall(MD+'Synonym/'+core+'item')
-    [language] = item.findall(core+'lang')
-    [content] = item.findall(core+'content')
-    [comment] = props.findall(MD+'Comment')
-    for row in (old,new):
-        if (len(row)!=9 or native.val(row[0])!='3' or not isinstance(row[3],list)
-                or len(row[3])!=3 or native.val(row[3][0])!='1'
-                or not all(isinstance(v,native.Atom) and v.quoted for v in (row[2],*row[3][1:],row[4]))
-                or native.val(row[2])!=props.findtext(MD+'Name')
-                or native.val(row[3][1])!=language.text):
-            raise ValueError('Unverified attribute text layout')
-    scalar, edits = {}, []
-    for node, a, b in ((content,old[3][2],new[3][2]), (comment,old[4],new[4])):
-        if (node.text or '')!=native.val(a) or node.attrib:
-            raise ValueError('Attribute differs from previous XML')
+    prior, current = map(inline_attributes.translations, (old,new))
+    if (list(prior)!=list(current) or native.val(old[2])!=props.findtext(MD+'Name')
+            or native.val(new[2])!=native.val(old[2])):
+        raise ValueError('Unverified property identity or languages')
+    comment, = props.findall(MD+'Comment')
+    synonym, = props.findall(MD+'Synonym')
+    items = synonym.findall(core+'item')
+    if len(items)!=len(prior) or len(synonym)!=len(items):
+        raise ValueError('Translation list differs from previous XML')
+    pairs = [(comment,old[4],new[4])]
+    seen = set()
+    for item in items:
+        language, = item.findall(core+'lang')
+        content, = item.findall(core+'content')
+        lang = language.text
+        if lang not in prior or lang in seen:
+            raise ValueError('Ambiguous translation language')
+        seen.add(lang)
+        pairs.append((content,prior[lang],current[lang]))
+    for field,a,b in pairs:
+        if (field.text or '')!=native.val(a) or field.attrib or len(field):
+            raise ValueError('Property differs from previous XML')
         if a.value!=b.value:
-            scalar[node]=b.value
+            scalar[field]=b.value
             edits.append((a.start,a.end,native.render(b)))
-    if not new[3][2].value or native.splice(before,before.decode('utf-8-sig'),edits)!=after:
+
+
+def declaration(before, after, xml, record, *, inventory=None, registrations=None):
+    """Prove every edit against the previous body, including nested registrations."""
+    root = ET.fromstring(xml)
+    owner = declaration_node(root, record['id'], record['kind'], record['name'])
+    if before == after:
+        return xml
+    left, body = _attributes(before, record)
+    right, incoming = _attributes(after, record)
+    previous, current = dict(left),dict(right)
+    added = current.keys()-previous.keys()
+    if (len(previous)!=len(left) or len(current)!=len(right)
+            or [k for k in current if k not in added]!=list(previous)):
+        raise ValueError('Changed or ambiguous child registration')
+    scalar, edits = {}, []
+    for key, old in left:
+        new = current[key]
+        if native.render(old)==native.render(new):
+            continue
+        uid = native_identity.identifier(key)
+        if sum(node.get('uuid')==uid for node in root.iter())!=1:
+            raise ValueError('Ambiguous property UUID')
+        _texts(_properties(owner,body,record,uid),old,new,scalar,edits)
+    result = _replace(xml,root,scalar) if scalar else xml
+    if added:
+        if registrations is None:
+            raise ValueError('Missing registration context')
+        result, block = inline_attributes.append(result,record,body,incoming,added,inventory,edits)
+        ET.fromstring(result)
+    if native.splice(before,before.decode('utf-8-sig'),edits)!=after:
         raise ValueError('Other native declaration changes')
-    return _replace(xml,root,scalar)
+    if added:
+        registrations[record['id']] = block
+    return result
 
 
 def _settings(raw):

@@ -548,10 +548,10 @@ assert sys.path == before
         self.assertEqual(result, dict(ok=False, error="'cache_directory'"))
 
     def test_historical_xml_does_not_depend_on_sync_or_platform_execution(self):
-        module = 'python:crs_tools.workspace.historical_xml'
-        self.assertIn(module, self.current['modules'])
+        codecs = {'python:crs_tools.workspace.historical_xml', 'python:crs_tools.exports.inline_attributes'}
+        self.assertTrue(codecs.issubset(self.current['modules']))
         for edge in self.current['imports']:
-            if edge['caller'] == module:
+            if edge['caller'] in codecs:
                 self.assertFalse(edge['callee'].startswith(('python:crs_tools.agent.', 'python:crs_tools.workspace.',
                                                             'python:crs_tools.compiler.', 'python:crs_tools.repository.')), edge)
 
