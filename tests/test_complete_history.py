@@ -27,6 +27,25 @@ class Receipts(TestCase):
         self.assertEqual(history.merge_dump(old,new,{'A':'6'*40}),
                          dump(('A','3'),('B','2')).replace(b'3'*40,b'6'*40))
 
+    def test_template_requires_exact_owner_payload_and_inventory(self):
+        delta = history.delta
+        full = dump(('A','1'),('T','2'),('B','3')).replace(b'Document.T',b'Document.A.Template')
+        reduced = dump(('A','1'),('B','3'),('C','4'))
+        expected = dump(('A','1'),('T','2'),('B','3'),('C','4')).replace(b'Document.T',b'Document.A.Template')
+        state = dict(objects={'A':dict(externals={'T':'version'})},
+                     entries={'A':'body','T':'payload'},packed_entries={'A':'a','T':'t'})
+        inv = delta.designer_inventory(full)
+        plan = delta._templates(full, inv, state, state)
+        self.assertEqual(plan[1], {'A':'T'})
+        self.assertEqual(delta._restore_templates(reduced,plan),expected)
+        for bad in (full, dump(('A','2'),('B','3')), reduced.replace(b'fieldA',b'fieldX'),
+                    reduced.replace(b'2.20',b'2.21'), dump(('B','3'))):
+            with self.assertRaises(ValueError):
+                delta._restore_templates(bad,plan)
+        for change in (dict(entries={'A':'body','T':'other'}),dict(packed_entries={'A':'a','T':'different'}),
+                       dict(objects={'A':dict(externals={'T':'another'})})):
+            self.assertIsNone(delta._templates(full,inv,state,dict(state,**change)))
+
     def test_ambiguous_or_moved_inventory_stops(self):
         old = history.blocks(dump(('A','1')))
         with self.assertRaises(ValueError):

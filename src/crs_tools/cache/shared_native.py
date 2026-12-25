@@ -423,6 +423,37 @@ class SharedCache(cache.Cache):
 
             yield read
 
+    def restore_context(self, index, target, *, omit=(), historical=None, packed=None):
+        """Build a private platform input, never a published cache generation."""
+        with database(self.path) as db:
+            state, service = _snapshot(db, self.env)
+            _match(index, state)
+            updates = {}
+            if historical is not None:
+                if omit or not packed or not packed.keys() <= state['entries'].keys() - cache.SERVICE:
+                    raise ValueError('Invalid historical platform context')
+                state['objects'] = historical
+                updates.update(packed)
+                updates['versions'] = native.compress(cache.service_versions(service, historical))
+            elif omit:
+                streams = {key for obj in state['objects'].values() for key in obj['externals']}
+                if not set(omit) <= streams:
+                    raise ValueError('Only external streams can be omitted from platform input')
+                # Check compressed bytes without inflating or writing unchanged payloads.
+                for _, _, _, chunks in _members(db, self.env, omit, {}, False):
+                    for _ in chunks:
+                        pass
+                table = cache.versions(service['versions'])
+                for key in omit:
+                    del table[key]
+                    del state['packed_entries'][key]
+                updates['versions'] = native.compress(cache.version_bytes(table))
+            for key, data in updates.items():
+                state['entries'][key] = native.inflated_fingerprint(data)[1]
+                state['packed_entries'][key] = dict(bytes=len(data), sha256=cache.digest(data))
+            _restore(db, self.env, state, target, replacements=updates)
+        return target
+
     def selected(self, state, names):
         """Only reuse bytes proven by the caller's independent, pinned native index."""
         expected = state.get('packed_entries')
@@ -470,7 +501,7 @@ class SharedCache(cache.Cache):
         retain = False
         if (self.directory/'baseline.json').is_file():
             active = baseline_state.header(self.directory)
-            if 'git_xml' in active and (active.get('kind') == 'partial' or active.get('root_feature')):
+            if 'git_xml' in active and active.get('kind') in ('partial', 'complete'):
                 retain = dict(active, protected_versions=baseline_state.retained_inputs(self.directory, active).versions)
         return _write(self.path, self.env, state, entries, _changes(updates, packed_streams or {}),
                       previous=state['generation'], removed=removed, verify=verify, retain=retain, basis=source)
