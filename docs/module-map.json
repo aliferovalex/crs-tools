@@ -802,7 +802,7 @@
       "name": "crs_tools.changes.object_changes",
       "language": "Python",
       "path": "src/crs_tools/changes/object_changes.py",
-      "purpose": "Сравнение полных снимков одного UUID: тела и все потоки, нативный текстовый diff и сохранение непрозрачных двоичных данных без XML-компилятора."
+      "purpose": "Сравнивает тела и потоки одного UUID, сохраняет непрозрачные данные и показывает разницу BSL из нативных записей истории без XML-компилятора."
     },
     "python:crs_tools.changes.object_resources": {
       "name": "crs_tools.changes.object_resources",
@@ -5396,7 +5396,7 @@
     {
       "module": "python:crs_tools.changes.object_changes",
       "function": "compare",
-      "signature": "compare(request)",
+      "signature": "compare(request, *, module_diffs=False)",
       "inputs": "UUID и полные снимки before/after; отсутствие стороны означает создание/удаление",
       "outputs": "Изменённые тела/потоки: нативные тексты, diff, Base64, размеры и SHA-256; без сети"
     },
@@ -15474,7 +15474,19 @@
     },
     {
       "caller": "python:crs_tools.changes.object_changes",
+      "callee": "python:crs_tools.exports.export_coverage"
+    },
+    {
+      "caller": "python:crs_tools.changes.object_changes",
       "callee": "python:crs_tools.formats.native_metadata"
+    },
+    {
+      "caller": "python:crs_tools.changes.object_changes",
+      "callee": "python:crs_tools.metadata.metadata_identifiers"
+    },
+    {
+      "caller": "python:crs_tools.changes.object_changes",
+      "callee": "python:crs_tools.metadata.native_streams"
     },
     {
       "caller": "python:crs_tools.changes.object_changes",
@@ -15487,6 +15499,10 @@
     {
       "caller": "python:crs_tools.changes.object_changes",
       "callee": "python:crs_tools.repository.repository_objects"
+    },
+    {
+      "caller": "python:crs_tools.changes.object_changes",
+      "callee": "python:crs_tools.runtime.resource_limits"
     },
     {
       "caller": "python:crs_tools.changes.object_resources",
@@ -38566,6 +38582,21 @@
     },
     {
       "caller": "python:crs_tools.changes.object_changes",
+      "callee": "python:crs_tools.metadata.metadata_identifiers",
+      "functions": [
+        "class_labels"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.changes.object_changes",
+      "callee": "python:crs_tools.metadata.native_streams",
+      "functions": [
+        "FORM_MODULE_SUFFIX.lstrip",
+        "routes"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.changes.object_changes",
       "callee": "python:crs_tools.repository.external_data",
       "functions": [
         "extract",
@@ -38586,6 +38617,13 @@
       "callee": "python:crs_tools.repository.repository_objects",
       "functions": [
         "public_description"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.changes.object_changes",
+      "callee": "python:crs_tools.runtime.resource_limits",
+      "functions": [
+        "get"
       ]
     },
     {

@@ -40,6 +40,52 @@ class ObjectChangesTests(unittest.TestCase):
     def compare(self, before, after):
         return changes.compare(dict(object_id=CHILD, before=before, after=after))
 
+    def test_module_evidence_is_separate_from_native_changes(self):
+        from test_module_commit import native_module
+        from crs_tools.runtime import resource_limits
+        name = CHILD + '.0'
+        def diff(left, right, key=name):
+            payload = dict(object_id=CHILD, include_payloads=False,
+                           before=self.frame(streams={key:left} if left is not None else {}),
+                           after=self.frame(streams={key:right} if right is not None else {}))
+            result = changes.compare(payload, module_diffs=True)
+            self.assertTrue(result['content_changed'])
+            row, = result['streams']
+            native, = changes.compare(payload)['streams']
+            self.assertEqual({k:v for k,v in row.items() if k != 'bsl'}, native)
+            return row.get('bsl')
+
+        one = native_module('one\r\n')
+        two = 'two\n'.encode('utf-8-sig')
+        self.assertIn('-one\n+two\n', diff(one, two)['diff'])
+        self.assertIn('+one\n', diff(None, one)['diff'])
+        self.assertIn('-one\n', diff(one, None)['diff'])
+        self.assertFalse(diff(one, native_module('one\n', info=b'changed'))['text_changed'])
+        self.assertIsNone(diff(one, two, CHILD+'.unknown'))
+        for opaque in (b'protected', b'\xff\xff\xff\x7f', native_module('a\0b')):
+            failed = diff(opaque, two)
+            self.assertEqual((failed['status'], failed['side']), ('unavailable', 'before'))
+            self.assertNotIn('text_changed', failed)
+        with resource_limits.scope(dict(module_bytes=2)):
+            self.assertEqual(diff(one, two)['reason'], 'module_bytes')
+        self.assertEqual(diff(one, native_module('x' * changes.MAX_DIFF_TEXT))['diff_omitted'], 'text_size_limit')
+
+    def test_form_comparison_reads_only_the_module_slot(self):
+        from crs_tools.metadata import metadata_identifiers
+        from crs_tools.formats import native_metadata as native
+        name = CHILD + '.0'
+        def form(raw):
+            body = docs(CHILD, ROOT, streams={name:OLD})
+            body[0][2] = native.atom(metadata_identifiers.class_id('CommonForm'))
+            return snapshot(CHILD, body, b'body', {name:raw})
+        result = changes.compare(dict(object_id=CHILD, include_payloads=False,
+                                      before=form(b'{2,{0},"left",1}'),
+                                      after=form(b'{2,{1},"right",2}')), module_diffs=True)
+        row, = result['streams']
+        self.assertEqual(row['bsl']['path'], 'Ext/Form/Module.bsl')
+        self.assertIn('-left\n', row['bsl']['diff'])
+        self.assertNotIn('{2,', row['bsl']['diff'])
+
     def test_whole_body_and_module_diff(self):
         name = CHILD+'.0'
         result = self.compare(self.frame(b'{1,"Old"}', {name: b'old\n'}),
