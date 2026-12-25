@@ -752,6 +752,8 @@ class WorkspaceDeltaTests(unittest.TestCase):
                     agent_cli.CLIError('workspace_conflict', 'moved'), dict(ready=True)]):
             result = agent_cli.run_configured(request, settings)
             self.assertEqual(result['sync']['failed_stage'], 'git')
+            self.assertEqual(result['sync']['diagnostic']['stage'], 'git.publish')
+            self.assertFalse(result['sync']['diagnostic']['persisted'])  # No mirror in this fixture.
             self.assertEqual(result['cf_cleanup']['status'], 'deferred')
             self.assertTrue(self.case.cf.exists())
             self.assertIn('pending_cf', json.loads((self.case.cache/'baseline.json').read_bytes()))

@@ -101,9 +101,11 @@ def validate(request, *, recovery=False, workspace_extension=False):
             if key in params and (type(params[key]) is not int or not low <= params[key] <= high):
                 fail('Invalid ' + key)
     if action == 'workspace.status':
-        for key in ('check_remote', 'preview_cleanup'):
+        for key in ('check_remote', 'preview_cleanup', 'last_sync_only'):
             if type(params.get(key, False)) is not bool:
                 fail(key + ' must be boolean')
+        if params.get('last_sync_only') and ('task' in params or params.get('check_remote') or params.get('preview_cleanup')):
+            fail('last_sync_only cannot be combined with other inspections')
         params.setdefault('check_remote', False)
     if action in TASK_ACTIONS or (action == 'workspace.status' and 'task' in params):
         from crs_tools.workspace.tasks import worktree as agent_worktree
@@ -608,7 +610,7 @@ def python_repository_backend(request, config, *, source_scope=None):
 
 
 def update_environment(config, params, **kwargs):
-    from crs_tools.workspace import sync as agent_sync
+    from crs_tools.workspace import sync as agent_sync, sync_report
 
     def resolve(profile, action):
         return configuration(config['config_path'], profile, action, {}, document=config['document'])
@@ -619,7 +621,7 @@ def update_environment(config, params, **kwargs):
         with platform_export.component_scope(settings):
             return python_repository_backend(request, settings)
 
-    return agent_sync.run(config, params, resolve, dispatch, CLIError, **kwargs)
+    return sync_report.track(agent_sync.run, config, params, resolve, dispatch, CLIError, **kwargs)
 
 
 def _task_backend(request, config):
@@ -934,7 +936,14 @@ def main(argv=None, *, recovery=False):
         if len(encoded)>MAX_RESULT_BYTES:fail('Result exceeds 32 MiB; use a workspace','output_too_large')
         sys.stdout.buffer.write(encoded);return 0
     except CLIError as error:
-        response = dict(schema=1, ok=False, action=action, error=dict(code=error.code, message=str(error)))
-    except Exception:
-        response = dict(schema=1, ok=False, action=action, error=dict(code='local_error', message='Local operation failed; check paths, input and runtime'))
+        detail = dict(code=error.code, message=str(error))
+        diagnostic = getattr(error, 'diagnostic', None)
+    except Exception as error:
+        detail = dict(code='local_error', message='Local operation failed; check paths, input and runtime')
+        diagnostic = getattr(error, 'diagnostic', None)
+    if diagnostic:
+        detail['diagnostic'] = diagnostic
+        if detail['code'] in ('backend_error', 'local_error'):
+            detail['message'] = diagnostic['stage'] + ': ' + diagnostic['reason']
+    response = dict(schema=1, ok=False, action=action, error=detail)
     sys.stdout.buffer.write((json.dumps(response, ensure_ascii=False)+'\n').encode('utf-8')); return 1

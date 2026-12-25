@@ -2824,7 +2824,7 @@ MCP `crs_workspace_refresh` · Локально · [Указатель](#ука�
 
 ## workspace.status
 
-Проверяет локальную готовность. Для сверки с 1С передайте check_remote=true.
+Проверяет локальную готовность. Для сверки с 1С передайте check_remote=true. После сбоя передайте last_sync_only=true для чтения последнего результата без обхода среды.
 
 MCP `crs_workspace_status` · Чтение · [Указатель](#указатель)
 
@@ -2833,6 +2833,7 @@ MCP `crs_workspace_status` · Чтение · [Указатель](#указат
 | `profile` | string | да | — |
 | `task` | string | нет | — |
 | `check_remote` | boolean | нет | `false` |
+| `last_sync_only` | boolean | нет | `false` |
 | `preview_cleanup` | boolean | нет | `false` |
 
 ```json
@@ -2855,6 +2856,10 @@ MCP `crs_workspace_status` · Чтение · [Указатель](#указат
       "maxLength": 80
     },
     "check_remote": {
+      "type": "boolean",
+      "default": false
+    },
+    "last_sync_only": {
       "type": "boolean",
       "default": false
     },
