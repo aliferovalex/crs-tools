@@ -681,6 +681,13 @@ class MCPTests(unittest.TestCase):
                 agent_cli.validate(dict(schema=1, action='history.' + action, profile='lab', params=args))
 
     def test_compare_historical_object_reads_only_selected_snapshots(self):
+        self._compare_historical_object(False)
+
+    def test_native_bsl_container_diff_has_no_extra_calls(self):
+        self._compare_historical_object(True)
+
+    def _compare_historical_object(self, wrapped):
+        from test_module_commit import native_module
         from test_label_write import history_response
         from test_repository_cache import CHILD, ROOT as root_id, OLD, NEW, OTHER, docs, snapshot, snapshot_descriptor
         from test_repository_objects import Fixture, element
@@ -733,7 +740,8 @@ class MCPTests(unittest.TestCase):
             selected = change.findall(f'{q}externals/{q}value')
             self.assertEqual([item.find(q+'first').get('value') for item in selected], [stream] if selected else [])
             reads.append((number, bool(selected)))
-            payload = {stream: b'old\n' if number == 1 else b'new\n'} if selected else {}
+            source = 'old\n' if number == 1 else 'new\n'
+            payload = {stream: native_module(source) if wrapped else source.encode()} if selected else {}
             packed = snapshot(CHILD, first if number == 1 else changed, b'Body', payload)
             return 200, crs_reply(f'<crs:snapshots><crs:data>{packed}</crs:data></crs:snapshots>')
 
@@ -763,7 +771,12 @@ class MCPTests(unittest.TestCase):
             self.assertEqual(changed['action'], 'modified')
             row, = changed['streams']
             self.assertEqual(row['name'], stream)
-            self.assertIn('-old\n+new\n', row['diff'])
+            if wrapped:
+                self.assertEqual(row['before']['format'], 'binary')
+                self.assertEqual(row['bsl']['status'], 'available')
+                self.assertIn('-old\n+new\n', row['bsl']['diff'])
+            else:
+                self.assertIn('-old\n+new\n', row['diff'])
             self.assertEqual(set(row['before']), {'format', 'size', 'sha256'})
             self.assertEqual([item['action'] for item in (same, added, removed, absent)],
                              ['unchanged', 'added', 'removed', 'absent'])
@@ -777,7 +790,8 @@ class MCPTests(unittest.TestCase):
             self.assertEqual(page['after_version_id'], str(uuid.UUID(int=2)))
             compared, = page['changes']
             self.assertEqual(compared['object_id'], CHILD)
-            self.assertIn('-new\n+old\n', compared['content']['streams'][0]['diff'])
+            reverse = compared['content']['streams'][0]
+            self.assertIn('-new\n+old\n', (reverse['bsl'] if wrapped else reverse)['diff'])
             self.assertEqual(reads, [(number, selected) for number in (1, 3, 1, 1, 3, 1)
                                      for selected in (False, True)])
 

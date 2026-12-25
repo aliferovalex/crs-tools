@@ -2,6 +2,7 @@
 import base64
 import difflib
 import hashlib
+import struct
 import uuid
 from crs_tools.repository import external_data
 from crs_tools.formats import native_metadata as s
@@ -161,7 +162,53 @@ def comparison_record(before, after, name, *, include_payloads):
     return row
 
 
-def compare(request):
+def _module_routes(metadata):
+    from crs_tools.metadata import metadata_identifiers, native_streams
+    kind = metadata_identifiers.class_labels().get(metadata['class_id'])
+    if not kind:
+        return {}
+    try:
+        routes = native_streams.routes(kind)
+    except ValueError:
+        return {}  # Unknown object layouts retain their opaque comparison.
+    return {metadata['object_id'] + suffix: rule for suffix, rule in routes.items()
+            if rule['codec'] in ('Module', 'ManagedForm')}
+
+
+def _bsl(rule, before, after):
+    """Compare only proven module slots. Never treat an unreadable side as absent."""
+    from crs_tools.exports import export_coverage
+    from crs_tools.metadata.native_streams import FORM_MODULE_SUFFIX
+    from crs_tools.runtime import resource_limits
+
+    form = rule['codec'] == 'ManagedForm'
+    path = FORM_MODULE_SUFFIX.lstrip('/') if form else rule['path']
+    read = export_coverage._form_module if form else export_coverage._module
+    texts = []
+    for side, raw in (('before', before), ('after', after)):
+        if raw is None:
+            texts.append('')
+            continue
+        try:
+            text = read(raw)
+        except (ValueError, EOFError, IndexError, OverflowError, OSError, struct.error):
+            text = None
+        if text is None or any(ord(c) < 32 and c not in '\r\n\t' for c in text):
+            return dict(path=path, status='unavailable', side=side, reason='unsupported_module')
+        if len(text.encode('utf-8')) > resource_limits.get('module_bytes'):
+            return dict(path=path, status='unavailable', side=side, reason='module_bytes')
+        texts.append(text.replace('\r\n', '\n'))
+    left, right = texts
+    result = dict(path=path, status='available', text_changed=left != right)
+    if left != right:
+        if sum(len(t.encode('utf-8')) for t in texts) > MAX_DIFF_TEXT:
+            result['diff_omitted'] = 'text_size_limit'
+        else:
+            result['diff'] = text_diff(left, right, path)
+    return result
+
+
+def compare(request, *, module_diffs=False):
     oid = str(uuid.UUID(request['object_id']))
     before, after = request.get('before'), request.get('after')
     if before is None and after is None:
@@ -171,12 +218,16 @@ def compare(request):
     if old_meta and new_meta and old_meta['class_id'] != new_meta['class_id']:
         raise ValueError('Object class changed for the same UUID')
     include_payloads = request.get('include_payloads', True)
+    modules = _module_routes(new_meta or old_meta) if module_diffs else {}
     changes = []
     for name in sorted(set(old) | set(new)):
         left, right = old.get(name), new.get(name)
         if left == right:
             continue
-        changes.append(dict(name=name, **comparison_record(left, right, name, include_payloads=include_payloads)))
+        row = dict(name=name, **comparison_record(left, right, name, include_payloads=include_payloads))
+        if name in modules:
+            row['bsl'] = _bsl(modules[name], left, right)
+        changes.append(row)
     if not include_payloads:
         for metadata in (old_meta, new_meta):
             if metadata is not None:

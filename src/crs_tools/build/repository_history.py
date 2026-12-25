@@ -132,7 +132,7 @@ class History(NativeHistory):
                 request[side] = (self.cached(row, client_version) if format == 'native' else
                                  self.view_context(row, number, numbers, client_version=client_version))
         if format == 'native':
-            streams = object_changes.compare(request)['streams']
+            streams = object_changes.compare(request, module_diffs=True)['streams']
             return dict(result, streams=streams, content_changed=bool(streams))
         from crs_tools.exports import object_xml_changes
 
