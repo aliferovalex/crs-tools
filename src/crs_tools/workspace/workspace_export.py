@@ -52,19 +52,18 @@ def _overlay(state, service, artifact, index):
         raise WorktreeError('Configuration identity changed')
     before, after = cache.record_versions(base), cache.record_versions(objects)
     # A reviewed XML edit cannot authorize losing or replacing an opaque root stream.
-    if any(k.endswith('.d') for k in after.keys() - before.keys()):
+    if any(k.endswith('.d') for k in (after.keys() | packed.keys()) - before.keys()):
         raise WorktreeError('Unexpected Configuration .d in task export')
     for key, version in base[root]['externals'].items():
-        if not key.endswith('.d'):
-            continue
-        sibling = key[:-1]+'10'
-        if root in packed:
-            root_companion.require_owner(native.inflate(packed[root]),root,state['platform'],key)
-        if (objects[root]['externals'].get(key) != version or
-                key in packed and cache.digest(packed[key]) != state['packed_entries'][key]['sha256'] or
-                (sibling in base[root]['externals']) != (sibling in objects[root]['externals']) or
-                sibling in packed and cache.digest(native.inflate(packed[sibling])) != state['entries'].get(sibling)):
-            raise WorktreeError('Conflicting Configuration .d or related .10 in task export')
+        if key.endswith('.d'):
+            if root in packed:
+                root_companion.require_owner(native.inflate(packed[root]),root,state['platform'],key)
+            if (objects[root]['externals'].get(key) != version or
+                    key in packed and cache.digest(packed[key]) != state['packed_entries'][key]['sha256']):
+                raise WorktreeError('Conflicting Configuration .d in task export')
+        elif (key.endswith('.10') and key in packed and after.get(key)==version
+              and cache.digest(native.inflate(packed[key])) != state['entries'][key]):
+            raise WorktreeError('Configuration .10 changed without a new version')
     if any(before.get(k) != v and k not in packed for k,v in after.items()):
         raise WorktreeError('Missing changed native bytes')
     for name in before.keys() - after.keys():

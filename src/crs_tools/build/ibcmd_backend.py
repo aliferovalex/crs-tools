@@ -68,6 +68,7 @@ def retain_unchanged_objects(before,candidate,source_records,target_records,obje
         rebuild.update(object_resources.retargeted(source_records,target_records,entries,entries,read_source,identities=rebind))
     result=compiled_image.ImageEdits(candidate)
     for name,owner in delta.records.items():
+        if name.endswith('.d'):continue  # Only the XML compiler determines the pair in a rebuilt CF.
         if owner not in unchanged or name in independent_records or name in rebuild or owner not in delta.objects:continue
         if name in before:
             if before.get(name)!=candidate.get(name):result.retain(name,before)
@@ -104,7 +105,8 @@ def reassembled_versions(before,image):
     names = image.keys() | {''}
     result = {}
     for name in sorted(names):
-        retained = name not in ('', 'versions') and name in before and image[name] == before[name]
+        retained = (name not in ('', 'versions') and not name.endswith('.d')
+                    and name in before and image[name] == before[name])
         versions = source if retained else compiled
         if name not in versions:
             raise ExportMismatch('Missing version for reassembled CF record: ' + (name or '<header>'))
@@ -748,8 +750,8 @@ class Compiler(Driver):
         retained_renames=support_delta.get('renamed',{}).keys()-support_delta.get('changed',{}).keys()
         independent_files=support.keys()|target_support.keys() if topology else set()
         independent_records=set(support.values())|set(target_support.values()) if topology else set()
-        companion=root_companion.bind(before,root,request['platform'],repository_metadata.cached_stream_versions(objects[root][0]))
-        feature=companion.coverage if companion else None
+        feature=root_companion.coverage(before,root,request['platform'],
+                                        externals=repository_metadata.cached_stream_versions(objects[root][0]))
         request=dict(request,_root_feature=feature)
         bindings=require_complete_export(before,source_records,baseline_files,root_feature=feature)
         from crs_tools.changes import reference_name_projection
@@ -1261,11 +1263,11 @@ class Compiler(Driver):
             except ValueError as error:
                 raise ExportMismatch(str(error)) from error
         def verify(path, *, exported=None, subsystem_content=None):
-            if (companion or topology or standalone is not None or explicit_removals or prefix is not None
+            if (topology or standalone is not None or explicit_removals or prefix is not None
                     or calculation_owners or donor_files or renamed_registrations or retained_streams):
                 replaced=path.with_suffix('.verified.cf')
                 with cf_records.open_compiler_image(path) as original:
-                    image=companion.restore(original) if companion else original
+                    image=original
                     if topology:
                         verify_support(image)
                         if self.route=='overlay':
@@ -1324,11 +1326,7 @@ class Compiler(Driver):
                         image.retain(root, before)
                         image['versions'] = updated_record_versions(image['versions'], before['versions'], {root})
                     if image is not original and image.changes_records():
-                        if companion:
-                            packed = b''.join(before.members[companion.key].data) if isinstance(before,cf_records.CompilerImage) else None
-                            companion.write(replaced,image,original,packed=packed)
-                        else:
-                            cf_records.write_cf(replaced,image,file_backed=True)
+                        cf_records.write_cf(replaced,image,file_backed=True)
                 if replaced.exists():
                     replaced.replace(path)
             if module_paths:
@@ -1339,8 +1337,7 @@ class Compiler(Driver):
         verified_bindings={}
         def verify_image(path,image,*,exported=None,subsystem_content=None):
             nonlocal verified_bindings
-            if companion:
-                companion.restore(image,verify_only=True)
+            result_feature=root_companion.coverage(image,root,request['platform'])
             if explicit_removals.keys()&image.keys():
                 raise ExportMismatch('An explicitly removed resource remains in the CF')
             try:
@@ -1373,11 +1370,10 @@ class Compiler(Driver):
                 expected=retained_asset_targets(expected,projected_assets,projected_files,delta)
             verified_bindings=verify_export(expected,exported,image,standalone=self.standalone_exchange,
                 cleared_resources=cleared_resources,platform=request['platform'],changed_register_paths=changed_register_paths,
-                root_feature=feature)
+                root_feature=result_feature)
         def assemble(candidate):
-            # Validate before general retention could mask a conflicting compiler result.
-            if companion:
-                candidate=companion.restore(candidate)
+            # Validate before reassembling versions can hide a dangling entry.
+            root_companion.coverage(candidate,root,request['platform'])
             if branch_bodies:
                 candidate=install_native_branches(candidate,branch_bodies,branch_versions)
             index=compiled_graph.TypeIndex(target,candidate,request['platform'])
@@ -1727,7 +1723,8 @@ class Compiler(Driver):
             raise ValueError('form_cf changed during complete compilation')
         if resource_donor is not None and partial_records.stamp(resource_donor)!=resource_stamp:
             raise ValueError('resource_cf changed during complete compilation')
-        self.after = compiled_image.ImageEdits(self.images.enter_context(cf_records.open_compiler_image(output)))
+        compiled = self.images.enter_context(cf_records.open_compiler_image(output))
+        self.after = compiled_image.ImageEdits(root_companion.packet_view(before,compiled,root,request['platform']))
         for name,key in support.items():
             if target_support.get(name)==key and target_files.get(name)==baseline_files[name]:
                 self.after.retain(key,before)

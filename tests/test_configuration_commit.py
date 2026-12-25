@@ -483,7 +483,7 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.key=next(key for key in self.state['objects'][self.root]['externals'] if key.endswith('.f'))
         self.module_key=next(key for key in self.state['objects'][self.root]['externals'] if key.endswith('.7'))
 
-    def test_complete_rebuild_recovers_omitted_root_pair_without_packet_change(self):
+    def test_complete_rebuild_keeps_omission_in_cf_but_preserves_source_pair_in_packet_view(self):
         from crs_tools.repository import cf_versions
         from crs_tools.metadata import native_configuration_reader as cfg
         from test_repository_cache import context
@@ -526,6 +526,9 @@ class CompleteStandaloneTests(unittest.TestCase):
         with ibcmd_backend.Compiler(request) as driver, mock.patch.object(ibcmd_backend.Compiler,'load_indexed_tree',missing):
             dto = commit.compile_configuration(request,driver,cache_source=(self.cache,generation))
             self.assertTrue(omissions)
+            actual = cf_records.read_cf(driver.work/'target.cf')
+            self.assertNotIn(key,actual)
+            self.assertNotIn(key,cf_versions.versions(actual['versions']))
             self.assertEqual(dto['changed_ids'],[self.catalog])
             self.assertFalse(dto['removed_ids'])
             self.assertEqual(driver.after[key],self.image[key])

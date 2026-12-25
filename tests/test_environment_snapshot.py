@@ -3439,6 +3439,12 @@ with agent_worktree.guard(dict(git_directory=sys.argv[2]), 'workspace.prepare', 
         self.assertEqual(set(extension_image.read(Path(cfe['file'])).records),set(extension_image.read(source).records))
 
     def test_export_cf_from_reviewed_module(self):
+        self._export_reviewed_module(with_feature=True)
+
+    def test_export_cf_without_original_root_feature(self):
+        self._export_reviewed_module(with_feature=False)
+
+    def _export_reviewed_module(self, *, with_feature):
         from crs_tools.workspace import workspace_export as export
         import test_module_commit as sample
         import test_shared_native
@@ -3460,12 +3466,17 @@ with agent_worktree.guard(dict(git_directory=sys.argv[2]), 'workspace.prepare', 
         # A reviewed module edit must retain the root stream absent from Designer XML.
         import test_repository_cache as cache_fixture
         key = sample.ROOT+'.d'
-        image[key] = b'\xef\xbb\xbf{0,"YQ==","Yg=="}'
+        sibling = sample.ROOT+'.10'
+        image[sibling] = b'independent data'
+        streams = {sibling:cache_fixture.OLD}
+        if with_feature:
+            image[key] = b'\xef\xbb\xbf{0,"YQ==","Yg=="}'
+            streams[key] = cache_fixture.OLD
         versions = shared_native.cache.versions(image['versions'])
-        versions[key] = cache_fixture.OLD
+        versions.update(streams)
         image['versions'] = shared_native.cache.version_bytes(versions)
         objects = fixture.fixture.objects
-        objects[sample.ROOT] = cache_fixture.docs(sample.ROOT,cache_fixture.s.ZERO,streams={key:cache_fixture.OLD})
+        objects[sample.ROOT] = cache_fixture.docs(sample.ROOT,cache_fixture.s.ZERO,streams=streams)
         fixture.directory = self.work/'cache'
         fixture.store = shared_native.SharedCache(fixture.directory,fixture.pool)
         source = self.work/'source.cf'
@@ -3499,10 +3510,15 @@ with agent_worktree.guard(dict(git_directory=sys.argv[2]), 'workspace.prepare', 
         restored = sample.cf_records.read_records(target,set(image),expected_names=set(image))
         self.assertEqual({k for k in image if image[k]!=restored[k]}, {case.name,'versions'})
         self.assertIn(case.request['module_text'].encode(),restored[case.name])
-        self.assertEqual(restored[key],image[key])
-        self.assertEqual(shared_native.cache.versions(restored['versions'])[key],versions[key])
-        self.assertEqual(sample.cf_records.record_fingerprints(source)[0][key],
-                         sample.cf_records.record_fingerprints(target)[0][key])
+        stamps = shared_native.cache.versions(restored['versions'])
+        self.assertEqual(key in stamps,with_feature)
+        for name in streams:
+            self.assertEqual(stamps[name],versions[name])
+            self.assertEqual(sample.cf_records.record_fingerprints(source)[0][name],
+                             sample.cf_records.record_fingerprints(target)[0][name])
+        exact = self.work/'original.cf'
+        export._assemble(self.config,row,exact)
+        self.assertEqual(sample.cf_records.read_cf(exact),image)
         self.assertEqual(fixture.store.load_metadata(),before)
         with self.assertRaisesRegex(ValueError, 'Native cache'):
             export._assemble(self.config,dict(row,repository_version=str(uuid.uuid4())),self.work/'bad.cf')

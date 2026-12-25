@@ -994,7 +994,7 @@
       "name": "crs_tools.changes.root_companion",
       "language": "Python",
       "path": "src/crs_tools/changes/root_companion.py",
-      "purpose": "Проверяет владельца, версию и данные корневого потока .d при обратной сборке CF и сохраняет неизменённое содержимое .10."
+      "purpose": "Проверяет корневой поток .d в собранном CF и сохраняет состояние исходной записи только при отборе правок для пакета."
     },
     "python:crs_tools.changes.root_dynamic_settings_compilation": {
       "name": "crs_tools.changes.root_dynamic_settings_compilation",
@@ -27290,7 +27290,8 @@
       "caller": "python:crs_tools.build.ibcmd_backend",
       "callee": "python:crs_tools.changes.root_companion",
       "functions": [
-        "bind"
+        "coverage",
+        "packet_view"
       ]
     },
     {
@@ -42410,8 +42411,7 @@
       "caller": "python:crs_tools.changes.root_companion",
       "callee": "python:crs_tools.formats.cf_records",
       "functions": [
-        "require_root",
-        "write_cf"
+        "require_root"
       ]
     },
     {
@@ -42419,7 +42419,6 @@
       "callee": "python:crs_tools.formats.native_metadata",
       "functions": [
         "Parser",
-        "inflate",
         "require_root_companion"
       ]
     },
