@@ -10,7 +10,7 @@ from crs_tools.metadata import native_asset_owners
 from crs_tools.repository import cf_versions, repository_metadata
 from crs_tools.storage.frozen_inputs import frozen_bytes
 from crs_tools.workspace import complete_delta as delta, environment_snapshot as snapshot
-from crs_tools.workspace import git_baseline, partial_delta
+from crs_tools.workspace import git_baseline, historical_xml, partial_delta
 from crs_tools.workspace.timing import stage as timed
 
 
@@ -108,7 +108,75 @@ def _read(repository, row, folder, records, state, rows):
     return objects, values
 
 
-def _project(source, files, state, cf, previous, objects, values, config, folder, data):
+def _previous_bodies(repository, history, row, folder, records, objects, values, previous, data):
+    """Reuse the last verified body per owner. Bound recovery reads to two receipts."""
+    prior = previous[4]
+    needed = values.keys() & objects.keys() & prior.keys()
+    saved = data.get('bodies', {})
+    result = {k:saved[k][1] for k in needed if k in saved and saved[k][0]==prior[k]}
+    missing = needed - result.keys()
+    if not missing:
+        return result
+    boundary = row['preceding']['number']
+    candidates = sorted({boundary, row['prior']['number']}, reverse=True)
+    rows = history.descriptions_at(missing, boundary, candidates, include_deleted=True)
+    # A missing descriptor is a reason to use the platform, not to scan all history.
+    rows = {k:r for k,r in rows.items() if not r['deleted'] and r['local']==prior[k]}
+    if not rows:
+        return result
+    for k, docs, body, _ in records(repository, rows, row['head_version'], folder):
+        if (k not in rows or k in result or rows[k]['id']!=k or rows[k]['version'] not in candidates
+                or any(rows[k][f]!=objects[k][f] for f in ('class_id','parent_id'))
+                or repository_metadata.version_bytes(docs[0],8).hex()!=prior[k]):
+            raise ValueError('Historical predecessor differs from pinned inventory')
+        result[k] = body
+    return result
+
+
+def _direct(result, files, declarations, allowed, streams, state, cf, other, routes,
+            previous, target, objects, before, bodies):
+    retained = other.keys() & objects.keys()
+    if retained - bodies.keys() or any(
+            k not in routes or routes[k]['codec'] not in ('Module','ManagedForm')
+            for k in other.keys()-retained):
+        return None
+    changes, decoded = delta.verified_outputs(result, files, declarations, allowed, streams, state, cf)
+    for key, value in other.items():
+        raw = native.inflate(value)
+        if key in retained:
+            record = declarations[key]
+            path = record['path']
+            original = frozen_bytes(before, path, files[path])
+            old = native.inflate(bodies[key])
+            try:
+                changes[path] = historical_xml.declaration(old, raw, original, record)
+            except (ValueError, ET.ParseError, IndexError, TypeError):
+                return None
+        else:
+            route = routes[key]
+            oid, path = route['owner_id'], route['path']
+            if path not in changes:
+                return None
+            if route['codec']=='ManagedForm':
+                try:
+                    changes[path] = historical_xml.form(decoded[key], raw, changes[path])
+                except (ValueError, ET.ParseError, IndexError, TypeError):
+                    return None
+            else:
+                changes[path] = partial_delta.project_module(oid, objects[oid]['class_id'], key, path,
+                                                             changes[path], decoded[key], raw)
+                if not changes[path].decode('utf-8-sig'):
+                    raise ValueError('Empty historical module requires platform verification')
+    if retained:
+        # The end generation may already have removed inline children.
+        sections = dict(target[1])
+        sections.update({k:previous[1][k] for k in retained})
+        target = (target[0], sections, *target[2:])
+    return changes, target
+
+
+def _project(source, files, state, cf, previous, objects, values, config, folder, data,
+             *, before=None, bodies=None):
     versions = cf_versions.expected_versions(dict(objects=objects))
     prior = previous[4]
     target = data['dump']
@@ -135,17 +203,10 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
                 result[name] = read(name)
     # The pinned tree is a source of individual verified records, never an intermediate tree.
     other = {k:v for k,v in values.items() if k in owners or k in streams}
-    direct = all(k in routes and routes[k]['codec']=='Module' for k in other)
-    if direct:
-        changes, decoded = delta.verified_outputs(result, files, declarations, allowed, streams, state, cf)
-        for key, value in other.items():
-            oid, path = routes[key]['owner_id'], routes[key]['path']
-            if path not in changes:
-                raise ValueError('Missing historical module text')
-            changes[path] = partial_delta.project_module(oid, objects[oid]['class_id'], key, path,
-                                                         changes[path], decoded[key], native.inflate(value))
-            if not changes[path].decode('utf-8-sig'):
-                raise ValueError('Empty historical module requires platform verification')
+    direct = _direct(result, files, declarations, allowed, streams, state, cf, other, routes,
+                     previous, target, objects, before, bodies or {})
+    if direct is not None:
+        changes, target = direct
     else:
         # The platform needs a registration context. Only this receipt's records
         # and declarations are exported from it, even if later objects exist.
@@ -176,6 +237,7 @@ def project(repository, history, row, config, folder, args, records, source, dat
         delta._inventory(raw, state, data['permitted'])
         data['dump'] = blocks(raw)
     if data.get('tree') != before.tree:
+        data['bodies'] = {}
         files = before.inventory()
         if len(files) != previous['files'] or snapshot.index_hash(files) != previous['index_sha256']:
             raise ValueError('Historical CF inventory differs from Git')
@@ -190,10 +252,19 @@ def project(repository, history, row, config, folder, args, records, source, dat
             raise ValueError('Unsupported historical membership change')
         rows[oid] = item
     objects, values = _read(repository, row, folder, records, state, rows)
-    changes = _project(source, files, state, cf, prior, objects, values, config, folder, data)
+    bodies = _previous_bodies(repository, history, row, folder, records, objects, values, prior, data)
+    changes = _project(source, files, state, cf, prior, objects, values, config, folder, data,
+                       before=before, bodies=bodies)
     updates = {p:raw for p,raw in changes.items() if files.get(p,{}).get('sha256') != sha256(raw).hexdigest()}
     tree = source.git.tree(updates, base=before.tree) if updates else before.tree
     files.update({p:dict(bytes=len(b),sha256=sha256(b).hexdigest()) for p,b in updates.items()})
+    saved = data.setdefault('bodies', {})
+    versions = cf_versions.expected_versions(dict(objects=objects))
+    for k in objects:
+        if k in values:
+            saved[k] = versions[k], values[k]
+        else:
+            saved.pop(k, None)
     data['tree'] = tree
     return git_baseline.component(**args, binding=dict(previous, repository_version=row['repository_version']),
                                   directory=git_baseline.Tree(source.git, tree), files=dict(files), coverage='complete'), {}
