@@ -1,4 +1,6 @@
 """Use the exact published component, independent of branch tips and worktrees."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -6,6 +8,19 @@ import re
 from crs_tools.workspace import environment_snapshot as snapshot
 from crs_tools.storage.frozen_inputs import frozen_bytes, checked_bytes
 from crs_tools.workspace.git_repository import Git
+
+
+_verified_blobs = ContextVar('verified_git_blobs', default=None)
+
+
+@contextmanager
+def inventory_scope():
+    """Only share hashes computed from immutable Git blobs in this one sync."""
+    token = _verified_blobs.set({})
+    try:
+        yield
+    finally:
+        _verified_blobs.reset(token)
 
 
 def _oid(value):
@@ -50,6 +65,7 @@ class Tree:
     def inventory(self, target=None, *, previous=None):
         """Rebuild the SHA-256 inventory without checking out a second XML directory."""
         entries = []
+        hashes = _verified_blobs.get() if target is None and previous is None else None
         paths = set()
         files = {}
         for record in self.git.execute('ls-tree', '-rlz' if previous else '-rz', self.tree).stdout.split(b'\0'):
@@ -64,7 +80,11 @@ class Tree:
             if target is None and previous and name in previous:
                 files[name] = dict(bytes=int(size[0]), sha256=previous[name])
                 continue
-            entries.append((name, oid))
+            if hashes is not None and oid in hashes:
+                length, digest = hashes[oid]
+                files[name] = dict(bytes=length, sha256=digest)
+            else:
+                entries.append((name, oid))
 
         def record(name, pipe, size):
             remaining = size
@@ -89,6 +109,9 @@ class Tree:
             files[name] = dict(bytes=size, sha256=digest.hexdigest())
 
         self.git.read_blobs(entries, record)
+        if hashes is not None:
+            for name, oid in entries:
+                hashes[oid] = files[name]['bytes'], files[name]['sha256']
         return files
 
     def changed(self, before):

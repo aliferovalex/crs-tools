@@ -7,6 +7,7 @@ from crs_tools.workspace.timing import stage as timed
 from crs_tools.workspace import environment_snapshot as snapshot
 from crs_tools.workspace import environment_resume, revision_history, sync_report
 from crs_tools.workspace.git_repository import Git
+from crs_tools.repository.repository_objects import RepositoryAdvanced
 from crs_tools.workspace import environment as agent_environment
 
 
@@ -34,11 +35,28 @@ def read_head(session, folder, prior, *, include_revisions=False):
                 raise HistoryStateError('Snapshot revision missing or replaced', 'history_diverged')
             if include_revisions and number > prior['number'] and prior.get('coverage') != 'selected-objects-only':
                 revisions = revision_history.read(session, versions, ids, prior['number'], number)
+    unsupported = None
+    if len(revisions) > 1 and prior.get('kind') == 'cf':
+        seen = {}
+        for step in revisions:
+            if prior['coverage'] == 'partial' and step['number'] == number:
+                continue
+            for item in history.objects(step['number']):
+                oid = item['id']
+                identity = (item.get('class_id'), item.get('parent_id'), item.get('name'))
+                if (item['deleted'] or seen.setdefault(oid, identity) != identity
+                        or (prior['coverage'] == 'partial' and item['own_version'] == 1)):
+                    unsupported = 'unsupported_historical_registration'
+                    break
+            if unsupported:
+                break
     if session.version() != version:
         raise HistoryStateError('Repository advanced during preview')
     if ids is not None:
         remember_versions(repository, session.platform, version, ids)
     result = dict(repository_id=repository, repository_version=version, number=number)
+    if unsupported:
+        result['history_block'] = unsupported
     if revisions:
         result['revisions'] = revisions
     return result
@@ -66,6 +84,9 @@ def preview(config, probe, error_type):
             row['reason'] = error.code
             continue
         row['action'] = agent_environment.component_action(row, old, config['document']['repositories'][profile])
+        reason = row.pop('history_block', None)
+        if reason and row['action'] == 'refresh':
+            row.update(action='blocked', reason=reason)
     identities = Counter(row['repository_id'] for row in rows if 'repository_id' in row)
     for row in rows:
         if identities[row.get('repository_id')] > 1:
@@ -89,6 +110,62 @@ def synchronize(config, params, probe, export, error_type, *, prepare_main=None)
             if row['action'] == 'refresh':
                 row['new_revisions'] = row['number'] - row['previous_number']
         return plan
+    identities = {r['path']: [(i['number'], i['repository_version']) for i in r.get('revisions', ())]
+                  for r in plan['components']}
+    try:
+        return _publish(config, plan, probe, export, error_type, prepare_main)
+    except ValueError as exc:
+        # CLI translations keep the original cause. Never retry unrelated failures.
+        if not plan['commit'] or not _advanced(exc):
+            raise
+        with timed('preview.retry'):
+            retry = checked_plan(config, dict(params, expected_commit=plan['commit']), probe, error_type)
+            retry['commit_mode'] = plan['commit_mode']
+            if not _successor(plan, retry, identities):
+                raise
+        result = _publish(config, retry, probe, export, error_type, prepare_main)
+        result['replanned'] = True
+        return result
+
+
+def _advanced(exc):
+    seen = set()
+    while exc and id(exc) not in seen:
+        if isinstance(exc, RepositoryAdvanced):
+            return True
+        seen.add(id(exc))
+        exc = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+    return False
+
+
+def _successor(plan, retry, identities):
+    before = {item['path']:item for item in plan['components']}
+    after = {item['path']:item for item in retry['components']}
+    if plan['commit'] != retry['commit'] or before.keys() != after.keys():
+        return False
+    advanced = False
+    for path, old in before.items():
+        new = after[path]
+        if (old['repository_id'] != new['repository_id'] or old['profile'] != new['profile']
+                or new['number'] < old['number']):
+            return False
+        prefix = identities[path]
+        incoming = [(i['number'],i['repository_version']) for i in new.get('revisions', ())]
+        if incoming[:len(prefix)] != prefix:
+            return False
+        if new['number'] == old['number']:
+            if new['repository_version'] != old['repository_version']:
+                return False
+            continue
+        if old['action'] != 'reuse' and not any(
+                r['number'] == old['number'] and r['repository_version'] == old['repository_version']
+                for r in new.get('revisions', ())):
+            return False
+        advanced = True
+    return advanced
+
+
+def _publish(config, plan, probe, export, error_type, prepare_main):
     try:
         with timed('history.order'):
             revisions = revision_history.ordered(plan)
@@ -156,7 +233,7 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
             with timed('heads.recheck', row):
                 live = probe(row['profile'], row)
                 if any(row[key] != live[key] for key in ('repository_id', 'repository_version', 'number')):
-                    raise error_type('workspace_conflict', 'Source changed during export: ' + row['path'])
+                    raise error_type('workspace_conflict', 'Source changed during export: ' + row['path']) from RepositoryAdvanced()
 
     def staged(row):
         path = row['path']
@@ -298,7 +375,14 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
 
     def probe(name, prior):
         mode = revision_history.mode(config, params)
-        return invoke(name, prior=prior, include_revisions=bool(prior and 'tree' in prior and mode == 'per_revision'))
+        result = invoke(name, prior=prior, include_revisions=bool(prior and 'tree' in prior and mode == 'per_revision'))
+        if (len(result.get('revisions', ())) > 1 and prior and prior['kind'] == 'cf'
+                and prior['coverage'] == 'complete' and 'history_block' not in result):
+            from crs_tools.workspace import complete_history
+            reason = complete_history.preflight(config['git_directory'], prior, main or resolve(name, 'workspace.init'))
+            if reason:
+                result['history_block'] = reason
+        return result
 
     def export(row, folder):
         return invoke(row['profile'], target=row, folder=folder)
@@ -330,7 +414,8 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
                 main = dict(main or resolve(profile, 'workspace.init'), role_projections={})
                 environment_sources.validate(config, main)
         linked = managed and main.get('environment_sync', {}).get('environment') == config['environment']
-        with version_scope():
+        from crs_tools.workspace.git_baseline import inventory_scope
+        with version_scope(), inventory_scope():
             result = synchronize(config, params, probe, export, error_type,
                                  prepare_main=prepare_main if init_request is not None or linked else None)
     except repository_baseline.WorkspaceBindingError as exc:

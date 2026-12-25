@@ -1,0 +1,146 @@
+"""Offline contracts for checked complete CF history and bounded replanning."""
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from crs_tools.agent.config import CLIError
+from crs_tools.formats.xml_qnames import DUMP_INFO
+from crs_tools.repository.repository_objects import RepositoryAdvanced
+from crs_tools.workspace import complete_history as history, sync
+
+
+def dump(*items):
+    first = f'<ConfigDumpInfo xmlns="{DUMP_INFO[1:-1]}" format="Hierarchical" version="2.20">\r\n\t<ConfigVersions>\r\n'
+    rows = []
+    for key, v in items:
+        rows.append(f'\t\t<Metadata name="Document.{key}" id="{key}" configVersion="{v*40}">\r\n'
+                    f'\t\t\t<Metadata name="Document.{key}.Attribute.F{v}" id="field{key}"/>\r\n'
+                    '\t\t</Metadata>\r\n')
+    return (first + ''.join(rows) + '\t</ConfigVersions>\r\n</ConfigDumpInfo>').encode('utf-8-sig')
+
+
+class Receipts(TestCase):
+    def test_receipt_keeps_original_fields_and_omits_later_addition(self):
+        old = history.blocks(dump(('A','1'),('B','2')))
+        new = history.blocks(dump(('A','3'),('B','4'),('C','5')))
+        self.assertEqual(history.merge_dump(old,new,{'B':'4'*40}),dump(('A','1'),('B','4')))
+        self.assertEqual(history.merge_dump(old,new,{'C':'5'*40}),dump(('A','1'),('B','2'),('C','5')))
+        self.assertEqual(history.merge_dump(old,new,{'A':'6'*40}),
+                         dump(('A','3'),('B','2')).replace(b'3'*40,b'6'*40))
+
+    def test_ambiguous_or_moved_inventory_stops(self):
+        old = history.blocks(dump(('A','1')))
+        with self.assertRaises(ValueError):
+            history.blocks(dump(('A','1'),('A','2')))
+        with self.assertRaises(ValueError):
+            history.merge_dump(old,history.blocks(dump(('A','2')).replace(b'Document.A',b'Document.Z')), {})
+        with self.assertRaises(ValueError):
+            history.merge_dump(old,old,{'B':'5'*40})
+        with self.assertRaises(ValueError):
+            history.blocks(dump(('A','1')).replace(b'\r\n',b''))
+
+    def test_historical_platform_projection_checks_packed_not_decoded_hashes(self):
+        from pathlib import Path
+        from uuid import uuid4
+        oid = 'A'
+        prev = history.blocks(dump(('A','1')))
+        end = history.blocks(dump(('A','3')))
+        packed = {'A':dict(bytes=3,sha256='d'*64)}
+        state = dict(objects={},entries={'A':'b'*64},packed_entries=packed)
+        values = {'A':b'raw'}
+        records = {'A':dict(local=str(uuid4()),externals={})}
+        versions = history.cf_versions.expected_versions(dict(objects=records))
+        target = dump(('A','3')).replace(b'3'*40,versions['A'].encode())
+        with patch.object(history,'frozen_bytes',return_value=b'xml'), \
+                patch.object(history.delta,'_declarations',return_value=({},set())), \
+                patch.object(history.native,'inflated_fingerprint',return_value=(5,'a'*64)), \
+                patch.object(history.cf_records,'read_records',return_value={'root':b'r','version':b'v'}), \
+                patch.object(history.cf_records,'replace_records') as replace, \
+                patch.object(history.delta,'project',return_value={history.delta.DUMP:target}):
+            output = history._project(None,{},state,Path('base.cf'),prev,records,values,{},Path('work'),
+                    dict(dump=end,files={'Documents/A.xml':{}},permitted=set()))
+        self.assertEqual(replace.call_args.kwargs['expected_source'],packed)
+        self.assertEqual(output[history.delta.DUMP],target)
+        self.assertEqual(state['entries'][oid],'b'*64)
+
+    def test_hash_reuse_is_limited_to_verified_blobs_in_one_sync(self):
+        from crs_tools.workspace.git_baseline import Tree, inventory_scope
+        from io import BytesIO
+        git = Mock()
+        listing = b'100644 blob ' + b'a'*40 + b'\tfile.xml\x00'
+        git.execute.return_value.stdout = listing
+        def read(entries, consume):
+            for name, oid in entries:
+                consume(name, BytesIO(b'ok'), 2)
+        git.read_blobs.side_effect = read
+        before, after = Tree(git,'1'*40), Tree(git,'2'*40)
+        with inventory_scope():
+            expected = before.inventory()
+            self.assertEqual(after.inventory(), expected)
+            self.assertEqual(git.read_blobs.call_args.args[0], [])
+            git.execute.return_value.stdout = listing.replace(b'a'*40,b'b'*40)
+            after.inventory()
+            self.assertTrue(git.read_blobs.call_args.args[0])
+        with inventory_scope():
+            after.inventory()
+            self.assertTrue(git.read_blobs.call_args.args[0])
+
+    def test_preflight_missing_dump_blocks_before_baseline(self):
+        git = Mock()
+        git.head.return_value='parent'
+        prev = dict(number=1,coverage='complete',tree='old')
+        cfg = dict(environment='dev',components={'src/cf':'main'},document={'repositories':{'main':{}}})
+        with patch.object(history.git_baseline.Tree,'blob',side_effect=ValueError()):
+            reason = history.preflight('git',dict(tree='1'*40),{})
+        self.assertEqual(reason,'missing_historical_inventory')
+        with patch.object(history.git_baseline.Tree,'blob',return_value=b'<not-a-dump/>'):
+            self.assertEqual(history.preflight('git',dict(tree='1'*40),{}),'unsupported_historical_inventory')
+        probe = Mock(return_value=dict(number=3,revisions=[{},{}],repository_id='id',history_block=reason))
+        prepare = Mock()
+        with patch.object(sync.agent_environment,'local_snapshot',return_value=(git,'parent',{'src/cf':prev})), \
+                patch.object(sync.agent_environment,'component_action',return_value='refresh'):
+            plan = sync.synchronize(cfg, {}, probe, None, CLIError)
+            self.assertFalse(plan['ready'])
+            self.assertEqual(plan['components'][0]['reason'],'missing_historical_inventory')
+            with self.assertRaisesRegex(CLIError,'missing_historical_inventory'):
+                sync.synchronize(cfg,dict(dry_run=False),probe,None,CLIError,prepare_main=prepare)
+        prepare.assert_not_called()
+
+
+def plan(n, commit='base', prefix='2'):
+    versions = [dict(number=i,repository_version=prefix if i==2 else str(i),date='2026-01-01')
+                for i in range(2,n+1)]
+    return dict(commit=commit,ready=True,components=[dict(path='src/cf',profile='main',action='refresh',
+                repository_id='r',repository_version=str(n),number=n,previous_number=1,revisions=versions)])
+
+
+class Retry(TestCase):
+    def run_sync(self, plans, effects):
+        self.prepare = Mock(side_effect=effects)
+        with patch.object(sync,'preview',side_effect=plans), patch.object(sync,'publish_plan',return_value={}) as publish:
+            self.publish = publish
+            return sync.synchronize({},dict(dry_run=False,expected_commit='base'),None,None,CLIError,prepare_main=self.prepare)
+
+    def test_translated_advance_rechecks_and_publishes_once(self):
+        error = CLIError('backend_error','failed')
+        error.__cause__ = RepositoryAdvanced()
+        result = self.run_sync([plan(2),plan(3)], [error,{}])
+        self.assertTrue(result['replanned'])
+        self.assertEqual(self.prepare.call_count,2)
+        self.publish.assert_called_once()
+        self.assertEqual([r['number'] for _,r in self.publish.call_args.kwargs['revisions']],[2,3])
+
+    def test_never_retry_generic_failure_or_loop(self):
+        with self.assertRaises(ValueError):
+            self.run_sync([plan(2)], [ValueError('Repository changed during object read')])
+        self.assertEqual(self.prepare.call_count,1)
+        with self.assertRaises(RepositoryAdvanced):
+            self.run_sync([plan(2),plan(3)], [RepositoryAdvanced(),RepositoryAdvanced()])
+        self.assertEqual(self.prepare.call_count,2)
+        self.publish.assert_not_called()
+
+    def test_no_retry_for_changed_branch_history_or_unchanged_tip(self):
+        for second in (plan(3,'other'),plan(3,prefix='replaced'),plan(2)):
+            with self.assertRaises(ValueError):
+                self.run_sync([plan(2),second],[RepositoryAdvanced()])
+            self.prepare.assert_called_once()
+            self.publish.assert_not_called()
