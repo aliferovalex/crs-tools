@@ -1,4 +1,5 @@
 """Selective platform export for a complete, pinned Git baseline."""
+from contextlib import ExitStack
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -16,6 +17,7 @@ from crs_tools.metadata import metadata_structure, native_asset_owners
 from crs_tools.repository import cf_versions
 from crs_tools.storage import workspace_index
 from crs_tools.storage.frozen_inputs import frozen_bytes
+from crs_tools.workspace import historical_xml
 from crs_tools.workspace.timing import stage as timed
 
 
@@ -186,48 +188,127 @@ def permitted_gaps(source, files, basis):
     return permitted, bindings
 
 
-def _modules(source, files, raw, previous, old, old_cf, state, store, projector, permitted):
-    """Only existing ordinary modules with unchanged declarations and registration."""
-    if old['entries'].keys() != state['entries'].keys() or old['objects'].keys() != state['objects'].keys():
-        return None
+def project_owner(record, obj, keys, routes, inputs, module_projector):
+    """Project an owner atomically. Fetch/verify inputs outside the codec fallback."""
+    oid = record['id']
+    edits = {}
+    for key in sorted(keys):
+        body = key == oid
+        route = record if body else routes.get(key)
+        if not body and (not route or route['owner_id'] != oid
+                         or route['codec'] not in ('Module', 'ManagedForm')):
+            return None
+        path = route['path']
+        if path in edits:
+            raise ValueError('Ambiguous direct output: '+path)
+        pair = inputs(key, path)
+        if pair is None:
+            return None
+        original, before, after = pair
+        if not body and route['codec'] == 'Module':
+            value = module_projector(oid, obj['class_id'], key, path, original, before, after)
+            if not value or not value.decode('utf-8-sig'):
+                return None
+        else:
+            if before is None:
+                return None
+            try:
+                value = (historical_xml.declaration(before, after, original, record) if body
+                         else historical_xml.form(before, after, original))
+            except (ValueError, ET.ParseError, IndexError, TypeError):
+                return None
+        edits[path] = value
+    return edits
+
+
+def combine(changes, extra):
+    overlap = changes.keys() & extra.keys()
+    if overlap:
+        raise ValueError('Overlapping XML projections: '+min(overlap))
+    changes.update(extra)
+
+
+def remaining(owners, streams, objects, direct):
+    """Keep declarations with their streams, including when a direct owner is unchanged."""
+    if not direct.keys() <= owners:
+        raise ValueError('Direct owner outside platform inventory')
+    selected = owners - direct.keys()
+    pending = {key for oid in selected for key in objects[oid]['externals'] if key in streams}
+    proven = {key for oid in direct for key in objects[oid]['externals'] if key in streams}
+    if pending & proven or pending | proven != streams:
+        raise ValueError('Incomplete or ambiguous direct stream ownership')
+    return selected, pending
+
+
+def _direct(source, files, raw, previous, old, old_cf, state, store, projector, permitted):
     fmt, names, prior = previous
     wanted = cf_versions.expected_versions(state)
-    if prior.keys() - wanted.keys() or wanted.keys() - prior.keys() - permitted:
-        return None
-    current = fmt, names, {k:wanted[k] for k in prior}
-    owners, streams, _ = _selection(previous, current, old, state)
-    if not streams or any(old['entries'][k] != state['entries'][k] for k in owners):
-        return None
+    changed = {k for k in prior if k in wanted and wanted[k] != prior[k]}
+    objects = state['objects']
+    added = objects.keys() - old['objects'].keys()
+    parents = {objects[k]['parent_id'] for k in added}
+    eligible = {oid for oid, obj in objects.items()
+                if oid in old['objects'] and oid in names and oid not in parents
+                and (oid in changed or not changed.isdisjoint(obj['externals']))
+                and obj['externals'].keys() == old['objects'][oid]['externals'].keys()}
+    if not eligible:
+        return {}, None
+    stable = (old['entries'].keys() == state['entries'].keys()
+              and old['objects'].keys() == objects.keys() and prior.keys() <= wanted.keys()
+              and not (wanted.keys() - prior.keys() - permitted))
+    sections = None
+    if stable:
+        try:
+            sections = blocks(raw, previous)
+        except ValueError:
+            return {}, None
     declarations = {}
-    for oid in owners:
+    for oid in eligible:
         path = declaration(names[oid])[0]
         declarations[path] = frozen_bytes(source, path, files[path])
-    records, _ = _declarations(declarations, files, names, owners, state, set())
-    routes = native_asset_owners.routes(records, codecs={'Module'})
-    if not streams <= routes.keys():
-        return None
-    try:
-        sections = blocks(raw, previous)
-    except ValueError:
-        return None
-    changes = {DUMP:merge_dump(sections, sections, current[2])}
-    prior_reader = (cf_records.open_cf_records(old_cf, expected_names=old['entries'], file_backed=True)
-                    if old_cf.is_file() else store.reader(old, previous=True))
-    with prior_reader as read_old, store.reader(state) as read:
-        for key in streams:
-            route = routes[key]
-            oid, path = route['owner_id'], route['path']
-            if path not in files or path in changes or key not in state['objects'][oid]['externals']:
+    records, _ = _declarations(declarations, files, names, eligible, state, set())
+    routes = native_asset_owners.routes(records)
+    direct = {}
+    with ExitStack() as stack:
+        read = stack.enter_context(store.reader(state))
+        read_old = None
+        if old_cf.is_file():
+            read_old = stack.enter_context(cf_records.open_cf_records(
+                old_cf, expected_names=old['entries'], file_backed=True))
+        elif stable or store.has_previous():
+            read_old = stack.enter_context(store.reader(old, previous=True))
+
+        def inputs(key, path):
+            if path not in files:
                 return None
-            before, after = read_old(key)[1], read(key)[1]
-            original = frozen_bytes(source, path, files[path])
-            if cf_versions.digest(before) != old['entries'][key]:
-                raise ValueError('Previous module checksum mismatch')
-            updated = projector(oid, state['objects'][oid]['class_id'], key, path, original, before, after)
-            if not updated.decode('utf-8-sig'):
-                return None
-            changes[path] = updated
-    return changes
+            original = declarations[path] if path in declarations else frozen_bytes(source, path, files[path])
+            before = None
+            if read_old:
+                before = read_old(key)[1]
+                if cf_versions.digest(before) != old['entries'][key]:
+                    raise ValueError('Previous native checksum mismatch')
+            return original, before, read(key)[1]
+
+        for oid in eligible:
+            obj = objects[oid]
+            keys = obj['externals'].keys() & changed
+            if old['entries'][oid] != state['entries'][oid]:
+                keys.add(oid)
+            if not keys:
+                continue
+            edits = project_owner(records[oid], obj, keys, routes, inputs, projector)
+            if edits is not None:
+                direct[oid] = edits
+    if stable:
+        current = fmt, names, {k:wanted[k] for k in prior}
+        owners, streams, _ = _selection(previous, current, old, state)
+        if direct.keys() == owners:
+            remaining(owners, streams, objects, direct)
+            changes = {DUMP:merge_dump(sections, sections, current[2])}
+            for edits in direct.values():
+                combine(changes, edits)
+            return direct, changes
+    return direct, None
 
 
 def _templates(raw, previous, old, state):
@@ -296,10 +377,11 @@ def replacements(source, files, basis, old_cf, state, cf, config, *, store=None,
     if old['entries'] == state['entries'] and old['objects'] == state['objects']:
         return {}, current_feature
     if store and not cf.exists():
+        direct = {}
         if module_projector:
-            direct = _modules(source, files, raw, previous, old, old_cf, state, store, module_projector, permitted)
-            if direct is not None:
-                return direct, current_feature
+            direct, complete = _direct(source, files, raw, previous, old, old_cf, state, store, module_projector, permitted)
+            if complete is not None:
+                return complete, current_feature
         projection = (_templates(raw, previous, old, state)
                       if platform_export.tool_name(exporter(config)) == 'designer' else None)
         while True:
@@ -309,7 +391,7 @@ def replacements(source, files, basis, old_cf, state, cf, config, *, store=None,
                     store.restore_context(state, path, omit=set(projection[1].values()) if projection else set())
                 try:
                     return project(files, previous, old, state, path, config, permitted,
-                                   projection=projection), current_feature
+                                   projection=projection, direct=direct), current_feature
                 except platform_export.PlatformExportError:
                     # Only a platform refusal may retry once. Never bypass an integrity failure.
                     if not projection:
@@ -318,7 +400,7 @@ def replacements(source, files, basis, old_cf, state, cf, config, *, store=None,
     return project(files, previous, old, state, cf, config, permitted), current_feature
 
 
-def project(files, previous, old, state, cf, config, permitted, *, selection=None, projection=None):
+def project(files, previous, old, state, cf, config, permitted, *, selection=None, projection=None, direct=None):
     timeout = config.get('compiler_timeout_seconds') or 240
     with TemporaryDirectory(prefix='delta-', dir=cf.parent) as temp:
         work = Path(temp)
@@ -340,7 +422,11 @@ def project(files, previous, old, state, cf, config, permitted, *, selection=Non
                     added = state['objects'].keys() - old['objects'].keys()
                 else:
                     owners, streams, added = selection
-                    selection = sorted({current[1][k] for k in owners | streams})
+                if direct:
+                    owners, streams = remaining(owners, streams, state['objects'], direct)
+                    if not added <= owners:
+                        raise ValueError('Missing platform registration')
+                selection = sorted({current[1][k] for k in owners | streams})
             with timed('xml.project'):
                 session.objects(xml, selection)
                 output = index_files(xml)
@@ -351,5 +437,7 @@ def project(files, previous, old, state, cf, config, permitted, *, selection=Non
                     omit = set(projection[1].values())
                     image = dict(state, entries={k:v for k,v in state['entries'].items() if k not in omit})
                 changes = _outputs(output, files, current[1], owners, streams, image, cf, added)
+                for edits in (direct or {}).values():
+                    combine(changes, edits)
                 changes[DUMP] = target
                 return changes

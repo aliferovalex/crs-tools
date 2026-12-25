@@ -49,7 +49,7 @@ def module_file(data, key, before, after, source):
 
 
 def project_module(owner, class_id, key, name, original, before, after):
-    """Project one whole module from a verified pair of native CF or CFE records."""
+    """Project a whole module from a verified pair, or a plain replacement in a mixed CF export."""
     route = native_streams.module_source_path(name)
     if not route or route[2] is not None:
         raise UnsupportedDelta('Unknown module path: ' + name)
@@ -57,13 +57,19 @@ def project_module(owner, class_id, key, name, original, before, after):
     _, expected = module_commit.module_stream(owner, class_id, path)
     if expected != key:
         raise UnsupportedDelta('Module stream does not match the XML owner: ' + name)
-    if module_commit.addressed_text(original) != module_commit.snapshot_module_text(before, path):
+    if before is None:
+        # A mixed export may have only the target snapshot after cache migration.
+        # Only a self-contained plain module can be replaced without an old container.
+        if (path == module_commit.FORM_MODULE_PATH or not module_commit.addressed_text(original)
+                or not module_stream.default_module_companions(module_stream.module_companions(after))):
+            return None
+    elif module_commit.addressed_text(original) != module_commit.snapshot_module_text(before, path):
         raise ValueError('Frozen module differs from its source CF: ' + name)
     text = module_commit.snapshot_module_text(after, path)
     updated = text.encode('utf-8-sig' if original.startswith(b'\xef\xbb\xbf') else 'utf-8')
     if path == module_commit.FORM_MODULE_PATH:
         partial_form_files.verify_module_only(before, after, name, updated)
-    else:
+    elif before is not None:
         module_stream.verify_companions(before, after)
     return updated
 

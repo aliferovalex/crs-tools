@@ -395,6 +395,10 @@ class SharedCache(cache.Cache):
 
             yield cache.DeltaSource(state, service, None, tokens, check)
 
+    def has_previous(self):
+        with database(self.path) as db:
+            return bool(_head(db, self.env + ':xml'))
+
     @contextmanager
     def reader(self, index, *, previous=False, verify_chunks=False):
         """Use one verified SQLite snapshot for the whole projection, even on a retry."""

@@ -1,4 +1,4 @@
-"""Prove small historical XML edits against complete native record pairs."""
+"""Prove small XML edits against complete native record pairs."""
 from base64 import b64decode
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
