@@ -547,6 +547,14 @@ assert sys.path == before
         result = self._run_onescript_entry_point('xml_git', {})
         self.assertEqual(result, dict(ok=False, error="'cache_directory'"))
 
+    def test_historical_xml_does_not_depend_on_sync_or_platform_execution(self):
+        module = 'python:crs_tools.workspace.historical_xml'
+        self.assertIn(module, self.current['modules'])
+        for edge in self.current['imports']:
+            if edge['caller'] == module:
+                self.assertFalse(edge['callee'].startswith(('python:crs_tools.agent.', 'python:crs_tools.workspace.',
+                                                            'python:crs_tools.compiler.', 'python:crs_tools.repository.')), edge)
+
     def test_workspace_git_layers_load_without_legacy_preparation(self):
         imports = {(row['caller'], row['callee']) for row in self.current['imports']}
         prefix = 'python:crs_tools.workspace.'

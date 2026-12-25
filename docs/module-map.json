@@ -1926,6 +1926,12 @@
       "path": "src/crs_tools/workspace/git_repository.py",
       "purpose": "Проверяет версию Git и имена веток, читает объекты пакетно и управляет деревьями, коммитами и слиянием."
     },
+    "python:crs_tools.workspace.historical_xml": {
+      "name": "crs_tools.workspace.historical_xml",
+      "language": "Python",
+      "path": "src/crs_tools/workspace/historical_xml.py",
+      "purpose": "Восстанавливает XML декларации и условное оформление формы по подтверждённым парам нативных записей."
+    },
     "python:crs_tools.workspace.layers": {
       "name": "crs_tools.workspace.layers",
       "language": "Python",
@@ -21074,6 +21080,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
+      "callee": "python:crs_tools.workspace.historical_xml"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.workspace.partial_delta"
     },
     {
@@ -21547,6 +21557,42 @@
     {
       "caller": "python:crs_tools.workspace.git_repository",
       "callee": "python:crs_tools.exports.export_snapshot"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.changes.form_conditional_appearance"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.changes.xml_compare"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.changes.xml_metadata_references"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.exports.export_coverage"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.formats.native_metadata"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.formats.xml_namespaces"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.formats.xml_qnames"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.metadata.native_identity"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.metadata.native_tabular"
     },
     {
       "caller": "python:crs_tools.workspace.layers",
@@ -48987,6 +49033,14 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
+      "callee": "python:crs_tools.workspace.historical_xml",
+      "functions": [
+        "declaration",
+        "form"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.workspace.partial_delta",
       "functions": [
         "project_module"
@@ -49851,6 +49905,76 @@
       "callee": "python:crs_tools.exports.export_snapshot",
       "functions": [
         "write_files"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.changes.form_conditional_appearance",
+      "functions": [
+        "binding_paths",
+        "filter_comparisons",
+        "forms.attribute_entries",
+        "forms.bundle",
+        "storage"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.changes.xml_compare",
+      "functions": [
+        "XML_START_TAG.match",
+        "XML_TAG_NAME.match",
+        "canonical",
+        "element_spans"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.changes.xml_metadata_references",
+      "functions": [
+        "apply_edits"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.exports.export_coverage",
+      "functions": [
+        "declaration_node"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.formats.native_metadata",
+      "functions": [
+        "Parser",
+        "render",
+        "splice",
+        "val"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.formats.xml_namespaces",
+      "functions": [
+        "parse"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.metadata.native_identity",
+      "functions": [
+        "common_identity",
+        "common_identity_uuid",
+        "identifier"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.metadata.native_tabular",
+      "functions": [
+        "collection",
+        "feature_ids",
+        "kinds"
       ]
     },
     {
