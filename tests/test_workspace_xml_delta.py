@@ -238,6 +238,19 @@ class WorkspaceDeltaTests(unittest.TestCase):
         (old/'base.cf').unlink()
         return shared
 
+    def test_mixed_target_only_module_requires_standard_companions_and_correct_owner(self):
+        oid = self.case.selected
+        class_id = self.case.state['objects'][oid]['class_id']
+        def project(key):
+            return partial_delta.project_module(oid, class_id, key, self.module, b'original', None,
+                                                b'\xef\xbb\xbf// updated\r\n')
+        self.assertEqual(project(self.stream), b'// updated\r\n')
+        with self.assertRaisesRegex(partial_delta.UnsupportedDelta, 'owner'):
+            project(oid+'.other')
+        with mock.patch.object(partial_delta.module_stream, 'module_companions',
+                               return_value={'info': b'custom'}):
+            self.assertIsNone(project(self.stream))
+
     def test_complete_index_only_module_and_history(self):
         from crs_tools.cache import shared_native
         from crs_tools.workspace import git_baseline, revision_delta

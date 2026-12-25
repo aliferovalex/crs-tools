@@ -111,10 +111,10 @@ class NativeProjection(TestCase):
     def test_unsupported_form_returns_to_platform_without_masking_integrity_errors(self):
         route = dict(owner_id=OWNER,codec='ManagedForm',path='Ext/Form.xml')
         def attempt():
-            return history._direct({}, {}, {}, set(), {'key'}, {}, None,
-                {'key':native.compress(form('Equal',opaque='Y'))}, {'key':route},None,None,{},None,{})
+            return history._direct({}, {}, {OWNER: RECORD}, set(), {'key'}, {}, None,
+                {'key':native.compress(form('Equal',opaque='Y'))}, {'key':route},{OWNER:dict(externals={'key':'v'})},None,{},set())
         with patch.object(history.delta,'verified_outputs',return_value=({'Ext/Form.xml':form_xml()},{'key':form()})):
-            self.assertIsNone(attempt())
+            self.assertEqual(attempt(), ({}, {}))
         with patch.object(history.delta,'verified_outputs',side_effect=ValueError('bad checksum')):
             with self.assertRaisesRegex(ValueError,'checksum'):
                 attempt()

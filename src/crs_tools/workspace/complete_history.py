@@ -8,7 +8,7 @@ from crs_tools.metadata import native_asset_owners
 from crs_tools.repository import cf_versions, repository_metadata
 from crs_tools.storage.frozen_inputs import frozen_bytes
 from crs_tools.workspace import complete_delta as delta, environment_snapshot as snapshot
-from crs_tools.workspace import git_baseline, historical_xml, partial_delta
+from crs_tools.workspace import git_baseline, partial_delta
 from crs_tools.workspace.complete_delta import blocks, merge_dump
 from crs_tools.workspace.timing import stage as timed
 
@@ -95,45 +95,50 @@ def _previous_bodies(repository, history, row, folder, records, objects, values,
 
 
 def _direct(result, files, declarations, allowed, streams, state, cf, other, routes,
-            previous, target, objects, before, bodies):
-    retained = other.keys() & objects.keys()
-    if retained - bodies.keys() or any(
-            k not in routes or routes[k]['codec'] not in ('Module','ManagedForm')
-            for k in other.keys()-retained):
-        return None
+            objects, before, bodies, added):
+    """Reuse the pinned end tree only for records proved for this receipt."""
+    if not declarations:
+        return {}, {}
     changes, decoded = delta.verified_outputs(result, files, declarations, allowed, streams, state, cf)
-    for key, value in other.items():
-        raw = native.inflate(value)
-        if key in retained:
-            record = declarations[key]
-            path = record['path']
-            original = frozen_bytes(before, path, files[path])
-            old = native.inflate(bodies[key])
-            try:
-                changes[path] = historical_xml.declaration(old, raw, original, record)
-            except (ValueError, ET.ParseError, IndexError, TypeError):
+
+    def inputs(key, path):
+        if key in objects:
+            if key not in bodies or path not in files:
                 return None
-        else:
-            route = routes[key]
-            oid, path = route['owner_id'], route['path']
-            if path not in changes:
-                return None
-            if route['codec']=='ManagedForm':
-                try:
-                    changes[path] = historical_xml.form(decoded[key], raw, changes[path])
-                except (ValueError, ET.ParseError, IndexError, TypeError):
-                    return None
-            else:
-                changes[path] = partial_delta.project_module(oid, objects[oid]['class_id'], key, path,
-                                                             changes[path], decoded[key], raw)
-                if not changes[path].decode('utf-8-sig'):
-                    raise ValueError('Empty historical module requires platform verification')
-    if retained:
-        # The end generation may already have removed inline children.
-        sections = dict(target[1])
-        sections.update({k:previous[1][k] for k in retained})
-        target = (target[0], sections, *target[2:])
-    return changes, target
+            return frozen_bytes(before, path, files[path]), native.inflate(bodies[key]), native.inflate(other[key])
+        if path not in changes:
+            return None
+        return changes[path], decoded[key], native.inflate(other[key])
+
+    direct = {}
+    for oid, obj in objects.items():
+        keys = other.keys() & (obj['externals'].keys() | {oid})
+        edits = delta.project_owner(declarations[oid], obj, keys, routes, inputs, partial_delta.project_module)
+        if edits is not None:
+            direct[oid] = edits
+    # A new registration and its parent must be verified by the same exporter.
+    while True:
+        split = set()
+        for oid in added:
+            parent = objects[oid]['parent_id']
+            if (oid in direct) != (parent in direct):
+                split.update((oid, parent))
+        if not split:
+            break
+        for oid in split:
+            direct.pop(oid, None)
+    if not direct:
+        return {}, {}
+    pending, missing = delta.remaining(set(objects), streams, objects, direct)
+    for oid in pending:
+        changes.pop(declarations[oid]['path'])
+    for key in missing:
+        for path in list(changes):
+            if native_asset_owners.matches(routes[key], path):
+                del changes[path]
+    for edits in direct.values():
+        changes.update(edits)
+    return direct, changes
 
 
 def _project(source, files, state, cf, previous, objects, values, config, folder, data,
@@ -164,11 +169,10 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
                 result[name] = read(name)
     # The pinned tree is a source of individual verified records, never an intermediate tree.
     other = {k:v for k,v in values.items() if k in owners or k in streams}
-    direct = _direct(result, files, declarations, allowed, streams, state, cf, other, routes,
-                     previous, target, objects, before, bodies or {})
-    if direct is not None:
-        changes, target = direct
-    else:
+    direct, changes = _direct(result, files, declarations, allowed, streams, state, cf, other, routes,
+                              objects, before, bodies or {}, added)
+    if direct.keys() != owners:
+        pending, missing = delta.remaining(owners, streams, objects, direct)
         # The platform needs a registration context. Only this receipt's records
         # and declarations are exported from it, even if later objects exist.
         context = dict(state, objects={**state['objects'], **objects}, entries=dict(state['entries']))
@@ -183,11 +187,18 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
                 cf_records.replace_records(cf, temp, {'versions':table}, packed_updates=values,
                                            expected_source=state['packed_entries'], file_backed=True)
         proof = data['permitted']
-        changes = delta.project(files, None, None, context, temp, config, proof,
-                                selection=(owners, streams, added))
-        target = blocks(changes.pop(delta.DUMP))
+        exported = delta.project(files, None, None, context, temp, config, proof,
+                                 selection=(pending, missing, added & pending))
+        target = blocks(exported.pop(delta.DUMP))
+        delta.combine(changes, exported)
         if any(target[4].get(k) != v for k,v in versions.items()):
             raise ValueError('Platform changed historical version identities')
+    retained = other.keys() & direct.keys()
+    if retained:
+        # The end generation may already have removed inline children.
+        sections = dict(target[1])
+        sections.update({k:previous[1][k] for k in retained})
+        target = (target[0], sections, *target[2:])
     changes[delta.DUMP] = merge_dump(previous, target, versions)
     return changes
 

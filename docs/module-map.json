@@ -1822,7 +1822,7 @@
       "name": "crs_tools.workspace.complete_delta",
       "language": "Python",
       "path": "src/crs_tools/workspace/complete_delta.py",
-      "purpose": "Сверяет опись полной основы с нативными версиями, переносит модули из SQLite и проверяет адресную выгрузку платформы перед публикацией в Git."
+      "purpose": "Сверяет опись полной основы, переносит нативные изменения по владельцам для конечной версии и истории, объединяет результат с адресной выгрузкой платформы."
     },
     "python:crs_tools.workspace.complete_history": {
       "name": "crs_tools.workspace.complete_history",
@@ -21028,6 +21028,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_delta",
+      "callee": "python:crs_tools.workspace.historical_xml"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_delta",
       "callee": "python:crs_tools.workspace.timing"
     },
     {
@@ -21073,10 +21077,6 @@
     {
       "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.workspace.git_baseline"
-    },
-    {
-      "caller": "python:crs_tools.workspace.complete_history",
-      "callee": "python:crs_tools.workspace.historical_xml"
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
@@ -48934,6 +48934,14 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_delta",
+      "callee": "python:crs_tools.workspace.historical_xml",
+      "functions": [
+        "declaration",
+        "form"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_delta",
       "callee": "python:crs_tools.workspace.timing",
       "functions": [
         "stage"
@@ -49003,11 +49011,14 @@
         "_declarations",
         "_inventory",
         "blocks",
+        "combine",
         "declaration",
         "exporter",
         "merge_dump",
         "permitted_gaps",
         "project",
+        "project_owner",
+        "remaining",
         "verified_outputs"
       ]
     },
@@ -49025,21 +49036,6 @@
         "Git",
         "Tree",
         "component"
-      ]
-    },
-    {
-      "caller": "python:crs_tools.workspace.complete_history",
-      "callee": "python:crs_tools.workspace.historical_xml",
-      "functions": [
-        "declaration",
-        "form"
-      ]
-    },
-    {
-      "caller": "python:crs_tools.workspace.complete_history",
-      "callee": "python:crs_tools.workspace.partial_delta",
-      "functions": [
-        "project_module"
       ]
     },
     {
@@ -50245,6 +50241,8 @@
       "caller": "python:crs_tools.workspace.partial_delta",
       "callee": "python:crs_tools.formats.module_stream",
       "functions": [
+        "default_module_companions",
+        "module_companions",
         "verify_companions"
       ]
     },
