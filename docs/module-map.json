@@ -1822,7 +1822,7 @@
       "name": "crs_tools.workspace.complete_delta",
       "language": "Python",
       "path": "src/crs_tools/workspace/complete_delta.py",
-      "purpose": "Сверяет опись полной основы с нативными версиями и проверяет выборочную выгрузку Конфигуратора перед публикацией в Git."
+      "purpose": "Сверяет опись полной основы с нативными версиями, переносит модули из SQLite и проверяет адресную выгрузку платформы перед публикацией в Git."
     },
     "python:crs_tools.workspace.complete_history": {
       "name": "crs_tools.workspace.complete_history",
@@ -21036,7 +21036,7 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
-      "callee": "python:crs_tools.exports.export_snapshot"
+      "callee": "python:crs_tools.cache.shared_native"
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
@@ -21045,10 +21045,6 @@
     {
       "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.formats.native_metadata"
-    },
-    {
-      "caller": "python:crs_tools.workspace.complete_history",
-      "callee": "python:crs_tools.formats.xml_qnames"
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
@@ -31035,8 +31031,11 @@
         "refresh",
         "refresh_delta",
         "repository_binding",
+        "service_versions",
         "validate_inventory",
-        "verified_generations"
+        "verified_generations",
+        "version_bytes",
+        "versions"
       ]
     },
     {
@@ -31065,7 +31064,8 @@
       "functions": [
         "compress",
         "inflate",
-        "inflate_chunks"
+        "inflate_chunks",
+        "inflated_fingerprint"
       ]
     },
     {
@@ -48850,7 +48850,8 @@
       "callee": "python:crs_tools.compiler.platform_export",
       "functions": [
         "executable_path",
-        "loaded"
+        "loaded",
+        "tool_name"
       ]
     },
     {
@@ -48889,6 +48890,7 @@
       "caller": "python:crs_tools.workspace.complete_delta",
       "callee": "python:crs_tools.formats.cf_records",
       "functions": [
+        "open_cf_records",
         "read_records"
       ]
     },
@@ -48942,13 +48944,6 @@
       "callee": "python:crs_tools.cache.baseline_state",
       "functions": [
         "header"
-      ]
-    },
-    {
-      "caller": "python:crs_tools.workspace.complete_history",
-      "callee": "python:crs_tools.exports.export_snapshot",
-      "functions": [
-        "version_map"
       ]
     },
     {
@@ -49007,9 +49002,10 @@
       "functions": [
         "_declarations",
         "_inventory",
+        "blocks",
         "declaration",
-        "designer_inventory",
         "exporter",
+        "merge_dump",
         "permitted_gaps",
         "project",
         "verified_outputs"

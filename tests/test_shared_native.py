@@ -1,6 +1,8 @@
 """Offline shared-cache regressions over the existing CF and updateInfo fixtures."""
 import base64
+import copy
 import json
+import os
 from pathlib import Path
 import unittest
 from unittest import mock
@@ -73,6 +75,53 @@ class SharedNativeTests(unittest.TestCase):
                    document=dict(repositories=dict(main=dict(shared_native_directory='pool'))))
         shared_extension.settings(env,'extra',config)
         return config, dict(self.binding,platform='8.5.1.1529'), verified
+
+    def test_scoped_context_keeps_versions_and_pinned_snapshot(self):
+        self.refresh()
+        state = self.store.load_metadata()[0]
+        key = CHILD+'.0'
+        target = self.root/'scoped.cf'
+        self.store.restore_context(state,target,omit={key})
+        scoped = fx.cf_records.read_cf(target)
+        source = self.fixture.image
+        self.assertEqual(scoped.keys(), source.keys()-{key})
+        versions = cache.versions(source['versions'])
+        del versions[key]
+        self.assertEqual(versions, cache.versions(scoped['versions']))
+        for name in scoped.keys()-{'versions'}:
+            self.assertEqual(scoped[name], source[name])
+        for bad in (ROOT, 'versions', 'unregistered'):
+            with self.assertRaisesRegex(ValueError, 'external streams'):
+                self.store.restore_context(state,self.root/'bad.cf',omit={bad})
+        with self.assertRaisesRegex(ValueError,'disagree'):
+            self.store.restore_context(dict(state,repository_version=NEW),self.root/'bad.cf')
+        self.assertFalse((self.root/'bad.cf').exists())
+        self.assertEqual(self.store.load_metadata()[0],state)
+
+    def test_omitted_stream_is_still_authenticated(self):
+        self.refresh()
+        state = self.store.load_metadata()[0]
+        key = CHILD+'.0'
+        with shared.database(self.store.path,write=True) as db:
+            db.execute('UPDATE chunks SET data=zeroblob(length(data)) WHERE blob IN '
+                       '(SELECT blob FROM records WHERE env=? AND name=?)',(self.store.env,key))
+        with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+            self.store.restore_context(state,self.root/'invalid.cf',omit={key})
+        self.assertFalse((self.root/'invalid.cf').exists())
+
+    def test_historical_context_substitutes_only_selected_stream(self):
+        self.refresh()
+        state = self.store.load_metadata()[0]
+        key = CHILD+'.0'
+        objects = copy.deepcopy(state['objects'])
+        objects[CHILD]['externals'][key] = NEW
+        path = self.store.restore_context(state,self.root/'temporary.cf',historical=objects,
+                                          packed={key:fx.s.compress(b'earlier')})
+        image = fx.cf_records.read_cf(path)
+        self.assertEqual(cache.versions(image['versions'])[key], NEW)
+        self.assertEqual(image[key], b'earlier')
+        self.assertEqual(image[CHILD+'.1'], self.fixture.image[CHILD+'.1'])
+        self.assertEqual(self.store.load_metadata()[0],state)
 
     def test_cf_and_cfe_coexist_and_isolate_revisions(self):
         self.refresh()
@@ -811,7 +860,7 @@ class SharedNativeTests(unittest.TestCase):
     def test_no_removal_after_replacement_or_with_another_link(self):
         cf = self.temporary()
         link = self.root/'link.cf'
-        link.hardlink_to(cf)
+        os.link(cf, link)
         self.assertEqual(self.finish()['status'], 'deferred')
         self.assertTrue(cf.exists())
         link.unlink()

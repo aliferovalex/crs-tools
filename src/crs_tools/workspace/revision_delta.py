@@ -113,10 +113,16 @@ def extension(repository, history, row, config, folder, binding):
 def _configuration_basis(row, config):
     cache = repository_cache.Cache(config['cache_directory'])
     pin = repository_baseline.header(cache.directory)
+    state = cache.load_index(keyed=True)
     if pin.get('kind') == 'complete':
-        state, cf = cache.load_state()
-    else:
-        state = cache.load_index(keyed=True)
+        path = cache.directory/'generations'/state['generation']/'base.cf'
+        if config.get('shared_native_directory') and not path.exists() and not path.is_symlink():
+            state = cache.load_index()
+            cf = shared_native.SharedCache(cache.directory, config['shared_native_directory'])
+            with cf.reader(state):
+                pass
+        else:
+            state, cf = cache.load_state()
     if (pin.get('kind') not in ('partial','complete') or 'git_xml' not in pin
             or row['prior']['coverage'] != pin['kind']
             or pin['repository_version'] != row['head_version'] or pin['cache_generation'] != state['generation']

@@ -100,7 +100,7 @@ class WorkspaceDeltaTests(unittest.TestCase):
              mock.patch('crs_tools.compiler.ibcmd_runtime.require', side_effect=AssertionError('Compiler')):
             return baseline.initialize_workspace(self.repository, self.params, self.config)
 
-    def complete_git(self, *, feature=False):
+    def complete_git(self, *, feature=False, hierarchical=False):
         from crs_tools.repository.cf_versions import expected_versions
         from crs_tools.cache.baseline_state import git_layout
         from xml.etree import ElementTree as ET
@@ -125,7 +125,19 @@ class WorkspaceDeltaTests(unittest.TestCase):
         for node in tree.iter(export.D+'Metadata'):
             if node.get('id') == self.stream:
                 node.set('name', 'Document.CRSAPI_TestDocument.ObjectModule')
-        tree.write(self.dump, encoding='utf-8')
+        if hierarchical:
+            root = tree.getroot()
+            stream = next(node for node in root if node.get('id') == self.stream)
+            root.remove(stream)
+            root.find(export.D+'ConfigVersions').append(stream)
+            ET.indent(tree, space='\t')
+        def render_dump():
+            raw = ET.tostring(tree.getroot(), encoding='utf-8')
+            if hierarchical:
+                raw = raw.replace(b'ns0:', b'').replace(b'xmlns:ns0=', b'xmlns=')
+                raw = raw.replace(b'\n', b'\r\n')
+            return raw
+        self.dump.write_bytes(render_dump())
         index = export.index_files(c.xml)
         settings = dict(git_directory=c.work/'snapshot.git', environment='sample')
         manifest = dict(schema=1, kind='complete', baseline_id=c.identity,
@@ -161,7 +173,7 @@ class WorkspaceDeltaTests(unittest.TestCase):
         for node in tree.iter(export.D+'Metadata'):
             if node.get('configVersion'):
                 node.set('configVersion', target[node.get('id')])
-        self.incoming = ET.tostring(tree.getroot(), encoding='utf-8')
+        self.incoming = render_dump()
 
     def selective_designer(self, work, exe, timeout, step, *args):
         if step in ('create','load'):
@@ -213,6 +225,85 @@ class WorkspaceDeltaTests(unittest.TestCase):
                        '(SELECT blob FROM records WHERE env=? AND name=?)',(store.env,self.key))
         with self.assertRaises(ValueError):
             self.run_init()
+
+    def _index_only_complete(self, *, hierarchical=True):
+        from crs_tools.cache import shared_native
+        self.complete_git(feature=True, hierarchical=hierarchical)
+        cache = self.cache
+        shared = shared_native.SharedCache(cache.directory, self.config['shared_native_directory'])
+        old = cache.directory/'generations'/self.initial['cache_generation']
+        # Reproduce a retry with SQLite already ahead of both local pointers.
+        cache.write_pointer(dict(generation=old.name,
+                                 state_sha256=native.digest((old/'repository-state.json').read_bytes())))
+        (old/'base.cf').unlink()
+        return shared
+
+    def test_complete_index_only_module_and_history(self):
+        from crs_tools.cache import shared_native
+        from crs_tools.workspace import git_baseline, revision_delta
+        store = self._index_only_complete()
+        with mock.patch.object(shared_native, '_restore', side_effect=AssertionError('unexpected CF')), \
+                mock.patch.object(baseline.platform_export,'loaded',side_effect=AssertionError('platform')):
+            result = self.run_init()
+            self.assertTrue(result['incremental'])
+            self.assertEqual(result['cf_storage'], 'shared')
+            self.assertIsNone(result['cf_sha256'])
+            self.assertTrue(self.run_init()['reused'])
+            src = git_baseline.Source(result)
+            self.assertEqual(src.blob(self.module), b'// changed\r\n')
+            self.assertEqual(src.blob(self.dump.name), self.incoming)
+            row = dict(head_version=result['repository_version'],prior=dict(result,coverage='complete'))
+            _, _, state, reader = revision_delta._configuration_basis(
+                row, dict(self.config,git_directory=result['git_xml']['directory']))
+            self.assertIsInstance(reader, shared_native.SharedCache)
+            with reader.reader(state) as read:
+                self.assertEqual(read(self.stream)[1], self.image[self.stream].replace(b'original',b'changed'))
+            self.assertFalse((self.case.cache/'generations'/state['generation']/'base.cf').exists())
+            with self.assertRaisesRegex(ValueError, 'disagree'):
+                with store.reader(dict(state, shared_generation='stale')):
+                    pass
+
+    def test_complete_index_only_unsupported_dump_uses_temporary_input(self):
+        self._index_only_complete(hierarchical=False)
+        with mock.patch.object(baseline.platform_export, '_run', side_effect=self.selective_designer) as run:
+            result = self.run_init()
+        self.assertEqual(run.call_count,4)
+        self.assertEqual(result['cf_storage'], 'shared')
+        self.assertFalse(list((self.case.cache/'generations'/result['cache_generation']).rglob('*.cf')))
+
+    def test_scoped_platform_refusal_retries_once_but_corruption_stops(self):
+        from crs_tools.workspace import complete_delta as delta
+        from crs_tools.cache import shared_native
+        self._index_only_complete(hierarchical=False)
+        original = baseline.header(self.case.cache)
+        template = (None, {'owner':'stream'})
+        with mock.patch.object(delta, '_templates', return_value=template), \
+                mock.patch.object(shared_native.SharedCache, 'restore_context') as restore, \
+                mock.patch.object(delta, 'project') as project:
+            project.side_effect = ValueError('bad inventory')
+            with self.assertRaisesRegex(partial_delta.UnsupportedDelta, 'bad inventory'):
+                self.run_init()
+            self.assertEqual(restore.call_count,1)
+            restore.reset_mock()
+            project.side_effect = baseline.platform_export.PlatformExportError('refused')
+            with self.assertRaisesRegex(partial_delta.UnsupportedDelta, 'refused'):
+                self.run_init()
+            self.assertEqual([call.kwargs['omit'] for call in restore.call_args_list],
+                             [{'stream'},set()])
+            self.assertTrue(all(not call.args[1].parent.exists() for call in restore.call_args_list))
+        self.assertEqual(original,baseline.header(self.case.cache))
+
+    def test_complete_index_only_corrupt_module_cannot_advance(self):
+        from crs_tools.cache import shared_native
+        store = self._index_only_complete()
+        original = baseline.header(self.case.cache)
+        with shared_native.database(store.path,write=True) as db:
+            db.execute('UPDATE chunks SET data=zeroblob(length(data)) WHERE blob IN '
+                       '(SELECT blob FROM records WHERE env=? AND name=?)',(store.env,self.stream))
+        with mock.patch.object(shared_native,'_restore',side_effect=AssertionError('unexpected CF')):
+            with self.assertRaisesRegex(partial_delta.UnsupportedDelta,'checksum'):
+                self.run_init()
+        self.assertEqual(original, baseline.header(self.case.cache))
 
     def test_complete_git_uses_only_selected_outputs_and_reuses_version(self):
         from crs_tools.workspace.git_baseline import Source
@@ -741,13 +832,13 @@ class WorkspaceDeltaTests(unittest.TestCase):
         environment = dict(environment='demo', components={'src/cf':'primary'}, commit_mode='combined')
         settings = dict(self.config, limits={}, auto_remove_previous_cf=True, environment_sync=environment)
         request = dict(action='workspace.init', params=dict(allow_partial=True))
-        head = native.repository_binding(self.repository)
+        head = dict(native.repository_binding(self.repository), path='src/cf')
         def execute(req, cfg):
             self.assertEqual(req['action'], 'workspace.init')
             self.assertEqual(cfg['expected_workspace_head'], head)
             return baseline.initialize_workspace(self.repository, self.params, cfg)
         with mock.patch.object(agent_cli, 'python_repository_backend', side_effect=execute), \
-                mock.patch('crs_tools.workspace.sync.checked_plan', return_value=dict(components=[head])), \
+                mock.patch('crs_tools.workspace.sync.checked_plan', return_value=dict(components=[head],commit='a'*40)), \
                 mock.patch('crs_tools.workspace.sync.publish_plan', side_effect=[
                     agent_cli.CLIError('workspace_conflict', 'moved'), dict(ready=True)]):
             result = agent_cli.run_configured(request, settings)

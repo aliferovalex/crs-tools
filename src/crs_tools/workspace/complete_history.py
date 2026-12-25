@@ -1,16 +1,15 @@
 """Replay complete CF receipts. Only the selected owners may contribute XML."""
 from hashlib import sha256
-import re
 from xml.etree import ElementTree as ET
 
-from crs_tools.exports import export_snapshot
+from crs_tools.cache import shared_native
 from crs_tools.formats import cf_records, native_metadata as native
-from crs_tools.formats.xml_qnames import DUMP_INFO
 from crs_tools.metadata import native_asset_owners
 from crs_tools.repository import cf_versions, repository_metadata
 from crs_tools.storage.frozen_inputs import frozen_bytes
 from crs_tools.workspace import complete_delta as delta, environment_snapshot as snapshot
 from crs_tools.workspace import git_baseline, historical_xml, partial_delta
+from crs_tools.workspace.complete_delta import blocks, merge_dump
 from crs_tools.workspace.timing import stage as timed
 
 
@@ -37,44 +36,6 @@ def preflight(directory, prior, settings):
     except (ValueError, OSError):
         return 'missing_historical_exporter'
     return None
-
-
-def blocks(raw):
-    """Keep Designer's exact encoding, whitespace, nested fields and sort order."""
-    fmt, names, versions = delta.designer_inventory(raw)
-    root = ET.fromstring(raw)
-    group = root.find(DUMP_INFO+'ConfigVersions')
-    spans = list(re.finditer(rb'(?m)^([ \t]*)<Metadata\b[^>\r\n]*\bconfigVersion="([0-9a-fA-F]{40})"', raw))
-    if (group is None or not fmt or not spans or len(spans) != len(group)
-            or len(spans) != len(versions) or len(root) != 1):
-        raise ValueError('Unsupported hierarchical version inventory')
-    end = raw.rfind(b'</ConfigVersions>')
-    end = raw.rfind(b'\n', 0, end) + 1
-    sections = {}
-    for i, (node, match) in enumerate(zip(group, spans)):
-        key = node.get('id')
-        if (key not in versions or node.tag != DUMP_INFO+'Metadata'
-                or versions[key] != match[2].decode().lower()):
-            raise ValueError('Ambiguous platform version block')
-        stop = spans[i+1].start() if i+1 < len(spans) else end
-        sections[key] = (raw[match.start():match.start(2)], raw[match.end(2):stop])
-    return raw[:spans[0].start()], sections, raw[end:], names, versions
-
-
-def merge_dump(previous, target, versions):
-    start, old, end, names, prior = previous
-    prefix, current, suffix, labels, _ = target
-    if (start != prefix or end != suffix or any(labels.get(k) != name for k,name in names.items())
-            or not versions.keys() <= current.keys()):
-        raise ValueError('Historical metadata path or platform format changed')
-    expected = {**prior, **versions}
-    def block(k):
-        left, right = current[k] if k in versions else old[k]
-        return left + expected[k].encode() + right
-    raw = start + b''.join(block(k) for k in current if k in expected) + end
-    if export_snapshot.version_map({delta.DUMP:raw}) != expected:
-        raise ValueError('Historical XML versions differ from selected records')
-    return raw
 
 
 def _read(repository, row, folder, records, state, rows):
@@ -213,11 +174,14 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
         context = dict(state, objects={**state['objects'], **objects}, entries=dict(state['entries']))
         context['entries'].update({k:native.inflated_fingerprint(v)[1] for k,v in values.items()})
         temp = folder/'context.cf'
-        service = cf_records.read_records(cf, ('root','version'), expected_names=state['entries'])
-        table = cf_versions.service_versions(service, context['objects'])
         with timed('history.context'):
-            cf_records.replace_records(cf, temp, {'versions':table}, packed_updates=values,
-                                       expected_source=state['packed_entries'], file_backed=True)
+            if isinstance(cf, shared_native.SharedCache):
+                cf.restore_context(state, temp, historical=context['objects'], packed=values)
+            else:
+                service = cf_records.read_records(cf, ('root','version'), expected_names=state['entries'])
+                table = cf_versions.service_versions(service, context['objects'])
+                cf_records.replace_records(cf, temp, {'versions':table}, packed_updates=values,
+                                           expected_source=state['packed_entries'], file_backed=True)
         proof = data['permitted']
         changes = delta.project(files, None, None, context, temp, config, proof,
                                 selection=(owners, streams, added))

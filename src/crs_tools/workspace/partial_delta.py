@@ -305,11 +305,7 @@ def advance(repository, cache, basis, binding, config, check):
             complete_delta.exporter(config)
         except ValueError as exc:
             raise UnsupportedDelta(str(exc)) from exc
-        if current['repository_version'] != binding['repository_version'] or not (
-                cache.directory/'generations'/current['generation']/'base.cf').is_file():
-            with timed('native.refresh'):
-                shared_native.refresh_workspace(repository, cache.directory, binding, config, temporary_cf=bool(store))
-    elif current['repository_version'] != binding['repository_version']:
+    if current['repository_version'] != binding['repository_version']:
         with timed('native.refresh'):
             if store:
                 info = shared_native.refresh(repository, cache.directory, config['shared_native_directory'], binding=binding)
@@ -321,14 +317,15 @@ def advance(repository, cache, basis, binding, config, check):
             raise ValueError('Active XML baseline changed')
         state = cache.load_index(keyed=True)
         cf = cache.directory/'generations'/state['generation']/'base.cf'
-        if complete or not store or cf.exists():
+        indexed = store is not None and not cf.exists() and not cf.is_symlink()
+        if not indexed:
             state, cf = cache.load_state()
         else:
             state = cache.load_index()
         if state['root_id'] != basis['root_id'] or any(state[k] != v for k, v in binding.items()):
             raise ValueError('Native cache does not match the selected repository revision')
         old_cf = cache.directory / 'generations' / partial.key(basis['cache_generation']) / 'base.cf'
-        if (not store or old_cf.exists()) and native.cf_digest(old_cf) != basis['cf_sha256']:
+        if (not store or old_cf.exists() or old_cf.is_symlink()) and native.cf_digest(old_cf) != basis['cf_sha256']:
             raise ValueError('Frozen baseline CF was modified')
         with timed('coverage.read'):
             data = (dict(files=baseline_reader.complete_inventory(prior, basis)) if complete
@@ -343,8 +340,15 @@ def advance(repository, cache, basis, binding, config, check):
             with timed('native.compare'):
                 if complete:
                     changes, feature = complete_delta.replacements(
-                        source, old_files, basis, old_cf, state, cf, config, store=store)
-                    if cache.load_state() != (state, cf):
+                        source, old_files, basis, old_cf, state, cf, config, store=store,
+                        module_projector=project_module)
+                    if indexed:
+                        unchanged = not cf.exists() and not cf.is_symlink() and cache.load_index() == state
+                        with store.reader(state):
+                            pass
+                    else:
+                        unchanged = cache.load_state() == (state, cf)
+                    if not unchanged:
                         raise ValueError('Native cache changed during selective XML export')
                 else:
                     changes = replacements(data, source, old_cf, state, cf,
@@ -422,6 +426,7 @@ def advance(repository, cache, basis, binding, config, check):
                     from crs_tools.exports import configuration_export as export
                     index = export.ExportFiles(None, {k:(v['bytes'],v['sha256']) for k,v in files.items()})
                     manifest = dict(basis, baseline_id=folder.name, git_xml=staged, file_count=len(files),
+                                    cache_index_sha256=data['cache_index_sha256'],
                                     xml_fingerprint=export.fingerprint(index), cache_generation=state['generation'],
                                     cf_sha256=state['cf_sha256'], repository_version=state['repository_version'])
                     if feature:
