@@ -555,6 +555,16 @@ assert sys.path == before
                 self.assertFalse(edge['callee'].startswith(('python:crs_tools.agent.', 'python:crs_tools.workspace.',
                                                             'python:crs_tools.compiler.', 'python:crs_tools.repository.')), edge)
 
+    def test_root_companion_does_not_invoke_compiler_or_load_workspace(self):
+        helper = 'python:crs_tools.changes.root_companion'
+        imports = {(row['caller'], row['callee']) for row in self.current['imports']}
+        for caller in ('workspace.workspace_export','build.ibcmd_backend'):
+            self.assertIn(('python:crs_tools.'+caller,helper),imports)
+        for caller,callee in imports:
+            if caller == helper:
+                self.assertFalse(callee.startswith(('python:crs_tools.build.', 'python:crs_tools.workspace.',
+                                                    'python:crs_tools.agent.', 'python:crs_tools.compiler.')),callee)
+
     def test_workspace_git_layers_load_without_legacy_preparation(self):
         imports = {(row['caller'], row['callee']) for row in self.current['imports']}
         prefix = 'python:crs_tools.workspace.'

@@ -483,6 +483,55 @@ class CompleteStandaloneTests(unittest.TestCase):
         self.key=next(key for key in self.state['objects'][self.root]['externals'] if key.endswith('.f'))
         self.module_key=next(key for key in self.state['objects'][self.root]['externals'] if key.endswith('.7'))
 
+    def test_complete_rebuild_recovers_omitted_root_pair_without_packet_change(self):
+        from crs_tools.repository import cf_versions
+        from crs_tools.metadata import native_configuration_reader as cfg
+        from test_repository_cache import context
+        platform = self.state['platform']
+        docs = s.Parser(self.image[self.root].decode('utf-8-sig')).documents()
+        key = cfg.contained_objects(docs,self.root,platform)[cfg.ROOT_FEATURE_CLASS]+'.d'
+        stamp = str(uuid.uuid4())
+        self.state['objects'][self.root]['externals'][key] = stamp
+        self.image[key] = b'\xef\xbb\xbf{0,"YQ==","Yg=="}'
+        rows = cf_versions.versions(self.image['versions'])
+        self.image['versions'] = cf_versions.version_bytes({**rows,key:stamp})
+        ext = self.objects[self.root][0][11]
+        ext[0] = s.atom(int(s.val(ext[0]))+1)
+        ext.extend([s.atom(key,True),s.atom(stamp)])
+        generation = self.cache.publish(self.image,self.state)['generation']
+        _,source = self.cache.load_state()
+        request = dict(context=context(self.objects),repository_id=self.state['repository_id'],
+                       repository='fixture',platform=platform,repository_version=self.state['repository_version'],
+                       repository_version_after=self.state['repository_version'],directory=str(self.working),
+                       baseline_directory=self.basis['baseline_directory'],
+                       compiler=dict(backend='ibcmd',executable=self.executable,base_cf=str(source)))
+        raw = self.catalog_path.read_bytes()
+        self.catalog_path.write_bytes(raw.replace(b'<Comment/>',b'<Comment>Test retained</Comment>',1))
+        plan,_ = commit.prepare(request)
+        request.update(target_fingerprint=plan['target_fingerprint'],baseline_fingerprint=plan['baseline_fingerprint'])
+        original = ibcmd_backend.Compiler.load_indexed_tree
+        omissions = []
+
+        def missing(compiler,directory,output,*args,**kwargs):
+            # Reproduce Designer's omission on an otherwise real ibcmd-rs result.
+            original(compiler,directory,output,*args,**kwargs)
+            image = cf_records.read_cf(output)
+            image.pop(key,None)
+            rows = cf_versions.versions(image['versions'])
+            rows.pop(key,None)
+            image['versions'] = cf_versions.version_bytes(rows)
+            cf_records.write_cf(output,image)
+            omissions.append(output)
+
+        with ibcmd_backend.Compiler(request) as driver, mock.patch.object(ibcmd_backend.Compiler,'load_indexed_tree',missing):
+            dto = commit.compile_configuration(request,driver,cache_source=(self.cache,generation))
+            self.assertTrue(omissions)
+            self.assertEqual(dto['changed_ids'],[self.catalog])
+            self.assertFalse(dto['removed_ids'])
+            self.assertEqual(driver.after[key],self.image[key])
+            self.assertEqual(cf_versions.versions(driver.after['versions'])[key],stamp)
+            self.assertEqual(set(driver.delta.objects),{self.catalog})
+
     def prepare_and_advance(self,*,use_git=False,original_crcs=None,file_storage=False,direct_cache=False,expected_route=None,
                             form_cf=None,resource_cf=None):
         from crs_tools.workspace import repository_baseline
@@ -2648,8 +2697,8 @@ class CompleteStandaloneTests(unittest.TestCase):
 
         require_complete_export=ibcmd_backend.require_complete_export
 
-        def missing_binding(image,records,files):
-            bindings=require_complete_export(image,records,files)
+        def missing_binding(image,records,files,*,root_feature=None):
+            bindings=require_complete_export(image,records,files,root_feature=root_feature)
             bindings.pop(paths[1],None)
             return bindings
 

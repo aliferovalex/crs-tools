@@ -15,6 +15,12 @@ NS = "http://v8.1c.ru/8.2/crs"
 ZERO = "00000000-0000-0000-0000-000000000000"
 
 
+def require_root_companion(raw):
+    """Recognize only the measured opaque Configuration .d format."""
+    if not re.fullmatch(rb'\xef\xbb\xbf\{0,"[A-Za-z0-9+/]+={0,2}","[A-Za-z0-9+/]+={0,2}"\}', raw):
+        raise ValueError('Unsupported native root .d layout')
+
+
 SERIALIZER = bytes.fromhex("0201534b6ff4888dc14ea0d5ebb6bda0a70d")
 
 

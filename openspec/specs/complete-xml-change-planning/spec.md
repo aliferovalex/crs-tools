@@ -2236,3 +2236,19 @@ CRS SHALL provide the previous and projected paths of each file of a relocated U
 #### Scenario: An inline command keeps its UUID under the same owner
 - **WHEN** a command is renamed with or without a simultaneous module edit
 - **THEN** the review pairs the previous and current module paths by owner and command UUID and distinguishes a move from a content edit
+
+### Requirement: Сохранение потока .d при обратной сборке CF
+
+CRS SHALL сохранять отсутствующий в стандартной иерархической выгрузке поток .d только из привязанной нативной основы без добавления файлов или строк описи XML.
+
+#### Scenario: Независимое изменение
+- **WHEN** результат сборки без правок или с независимой правкой не содержит .d и его версии, а владелец, содержащаяся группа и содержимое .10 подтверждены
+- **THEN** CRS восстанавливает исходные ключ, версию и байты .d и не подменяет данные и версию .10
+
+#### Scenario: Неоднозначный результат
+- **WHEN** владелец или группа подменены, изменилось содержимое .10, осталась часть пары или имеется другая версия либо другие байты .d
+- **THEN** CRS останавливает сборку без затирания результата
+
+#### Scenario: Отсутствие в источнике
+- **WHEN** в проверенной основе нет .d
+- **THEN** CRS не создаёт такой поток и не принимает его неявное появление

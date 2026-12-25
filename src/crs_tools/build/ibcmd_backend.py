@@ -15,7 +15,7 @@ from pathlib import Path
 from xml.etree import ElementTree as E
 
 from crs_tools.build import partial_records
-from crs_tools.changes import compiled_image
+from crs_tools.changes import compiled_image, root_companion
 from crs_tools.metadata import compiled_graph
 from crs_tools.metadata.metadata_structure import bound_class_id
 from crs_tools.ibcmd import Driver, require_complete_export
@@ -145,14 +145,15 @@ def align_xml(text, template):
     return aligned
 
 
-def verify_export(target_files,exported,image=None,*,standalone=None,cleared_resources=None,platform=None,changed_register_paths=()):
+def verify_export(target_files,exported,image=None,*,standalone=None,cleared_resources=None,platform=None,
+                  changed_register_paths=(),root_feature=None):
     """A whole target tree cannot gain or lose an unrequested companion."""
     _,actual_files,records,_=configuration_export.inventory(exported,file_backed=True)
     verified_bindings={}
     standalone_exchange.restore_configuration_export(image,target_files,actual_files,standalone)
     if image is not None:
         from crs_tools.changes.object_resources import restore_complete_empty_resources
-        verified_bindings=require_complete_export(image,records,actual_files)
+        verified_bindings=require_complete_export(image,records,actual_files,root_feature=root_feature)
         try:actual_files.update(restore_complete_empty_resources(records,target_files,actual_files,image,cleared=cleared_resources))
         except ValueError as error:raise ExportMismatch(str(error)) from error
     expected_names=set(target_files)-{'ConfigDumpInfo.xml'}
@@ -634,7 +635,8 @@ class Compiler(Driver):
         root_index = self.indexed_roots.get((Path(normalized).resolve(), Path(source).resolve()))
         keep_index_bytes = root_dynamic_settings_compilation.retain_indexed_files(root_index, target_files.get('Configuration.xml'))
         indexed_files=configuration_export.index_files(source,exclude={'.ibcmd'})
-        indexed_bindings=require_complete_export(before,source_records,indexed_files)
+        indexed_bindings=require_complete_export(before,source_records,indexed_files,
+                                                 root_feature=request.get('_root_feature'))
         projected_assets={}
         target_names=target_files.keys()-set(cleared)
         precompiled=set(precompiled)
@@ -746,7 +748,10 @@ class Compiler(Driver):
         retained_renames=support_delta.get('renamed',{}).keys()-support_delta.get('changed',{}).keys()
         independent_files=support.keys()|target_support.keys() if topology else set()
         independent_records=set(support.values())|set(target_support.values()) if topology else set()
-        bindings=require_complete_export(before,source_records,baseline_files)
+        companion=root_companion.bind(before,root,request['platform'],repository_metadata.cached_stream_versions(objects[root][0]))
+        feature=companion.coverage if companion else None
+        request=dict(request,_root_feature=feature)
+        bindings=require_complete_export(before,source_records,baseline_files,root_feature=feature)
         from crs_tools.changes import reference_name_projection
 
         comparison,self.projected_reference_files=reference_name_projection.project_complete(
@@ -1256,11 +1261,11 @@ class Compiler(Driver):
             except ValueError as error:
                 raise ExportMismatch(str(error)) from error
         def verify(path, *, exported=None, subsystem_content=None):
-            if (topology or standalone is not None or explicit_removals or prefix is not None
+            if (companion or topology or standalone is not None or explicit_removals or prefix is not None
                     or calculation_owners or donor_files or renamed_registrations or retained_streams):
                 replaced=path.with_suffix('.verified.cf')
                 with cf_records.open_compiler_image(path) as original:
-                    image=original
+                    image=companion.restore(original) if companion else original
                     if topology:
                         verify_support(image)
                         if self.route=='overlay':
@@ -1319,7 +1324,11 @@ class Compiler(Driver):
                         image.retain(root, before)
                         image['versions'] = updated_record_versions(image['versions'], before['versions'], {root})
                     if image is not original and image.changes_records():
-                        cf_records.write_cf(replaced,image,file_backed=True)
+                        if companion:
+                            packed = b''.join(before.members[companion.key].data) if isinstance(before,cf_records.CompilerImage) else None
+                            companion.write(replaced,image,original,packed=packed)
+                        else:
+                            cf_records.write_cf(replaced,image,file_backed=True)
                 if replaced.exists():
                     replaced.replace(path)
             if module_paths:
@@ -1330,6 +1339,8 @@ class Compiler(Driver):
         verified_bindings={}
         def verify_image(path,image,*,exported=None,subsystem_content=None):
             nonlocal verified_bindings
+            if companion:
+                companion.restore(image,verify_only=True)
             if explicit_removals.keys()&image.keys():
                 raise ExportMismatch('An explicitly removed resource remains in the CF')
             try:
@@ -1361,8 +1372,12 @@ class Compiler(Driver):
                 delta=compiled_image.Delta(before,image,source_records,target,objects,target_index=index)
                 expected=retained_asset_targets(expected,projected_assets,projected_files,delta)
             verified_bindings=verify_export(expected,exported,image,standalone=self.standalone_exchange,
-                cleared_resources=cleared_resources,platform=request['platform'],changed_register_paths=changed_register_paths)
+                cleared_resources=cleared_resources,platform=request['platform'],changed_register_paths=changed_register_paths,
+                root_feature=feature)
         def assemble(candidate):
+            # Validate before general retention could mask a conflicting compiler result.
+            if companion:
+                candidate=companion.restore(candidate)
             if branch_bodies:
                 candidate=install_native_branches(candidate,branch_bodies,branch_versions)
             index=compiled_graph.TypeIndex(target,candidate,request['platform'])
