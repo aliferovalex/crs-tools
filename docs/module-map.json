@@ -1290,6 +1290,12 @@
       "path": "src/crs_tools/exports/native_export_recovery.py",
       "purpose": "Повторяет выгрузку проверенных нативных записей через временный CF. В индексе сохраняет исходный CF и нативные версии."
     },
+    "python:crs_tools.exports.object_rows": {
+      "name": "crs_tools.exports.object_rows",
+      "language": "Python",
+      "path": "src/crs_tools/exports/object_rows.py",
+      "purpose": "Отбирает зависимости существующего документа или справочника из SQLite, проверяет адресную декларацию и вложенные регистрации полной описи."
+    },
     "python:crs_tools.exports.object_view_context": {
       "name": "crs_tools.exports.object_view_context",
       "language": "Python",
@@ -19201,6 +19207,74 @@
       "callee": "python:crs_tools.repository.cf_versions"
     },
     {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.changes.metadata_type_references"
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.changes.partial_cf"
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.compiler.export_xml"
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.exports.partial_baseline"
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.exports.partial_rows"
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.formats.native_metadata"
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.formats.xml_qnames"
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.ibcmd"
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.metadata.compiled_graph"
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.metadata.metadata_structure"
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.metadata.metadata_type_sets"
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.metadata.native_features"
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.metadata.native_identity"
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.metadata.native_object_profiles"
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.repository.repository_metadata"
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.runtime.resource_limits"
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.storage.frozen_inputs"
+    },
+    {
       "caller": "python:crs_tools.exports.object_view_context",
       "callee": "python:crs_tools.changes.metadata_type_references"
     },
@@ -21030,6 +21104,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_delta",
+      "callee": "python:crs_tools.exports.object_rows"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_delta",
       "callee": "python:crs_tools.exports.partial_vendor_support"
     },
     {
@@ -21075,6 +21153,10 @@
     {
       "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.cache.shared_native"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_history",
+      "callee": "python:crs_tools.exports.object_rows"
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
@@ -45608,6 +45690,126 @@
       ]
     },
     {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.changes.metadata_type_references",
+      "functions": [
+        "type_ids"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.changes.partial_cf",
+      "functions": [
+        "fragment_image",
+        "provider_paths"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.compiler.export_xml",
+      "functions": [
+        "declaration"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.exports.partial_baseline",
+      "functions": [
+        "register_types",
+        "type_ids"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.exports.partial_rows",
+      "functions": [
+        "_convert",
+        "_verify"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.formats.native_metadata",
+      "functions": [
+        "Parser",
+        "val"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.ibcmd",
+      "functions": [
+        "Driver"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.metadata.compiled_graph",
+      "functions": [
+        "features",
+        "named_features"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.metadata.metadata_structure",
+      "functions": [
+        "folder",
+        "profile"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.metadata.metadata_type_sets",
+      "functions": [
+        "profile"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.metadata.native_features",
+      "functions": [
+        "features",
+        "scopes"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.metadata.native_identity",
+      "functions": [
+        "atoms",
+        "common_identity"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.metadata.native_object_profiles",
+      "functions": [
+        "layout"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.repository.repository_metadata",
+      "functions": [
+        "wire_version"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.runtime.resource_limits",
+      "functions": [
+        "ContextBudget"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.storage.frozen_inputs",
+      "functions": [
+        "frozen_bytes"
+      ]
+    },
+    {
       "caller": "python:crs_tools.exports.object_view_context",
       "callee": "python:crs_tools.changes.metadata_type_references",
       "functions": [
@@ -48970,6 +49172,13 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_delta",
+      "callee": "python:crs_tools.exports.object_rows",
+      "functions": [
+        "render"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_delta",
       "callee": "python:crs_tools.exports.partial_vendor_support",
       "functions": [
         "embedded_bindings",
@@ -49047,6 +49256,14 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
+      "callee": "python:crs_tools.exports.object_rows",
+      "functions": [
+        "eligible",
+        "render"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.formats.cf_records",
       "functions": [
         "read_records",
@@ -49110,6 +49327,7 @@
         "project",
         "project_owner",
         "remaining",
+        "try_declaration",
         "verified_outputs"
       ]
     },
