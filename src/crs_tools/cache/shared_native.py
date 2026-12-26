@@ -5,7 +5,6 @@ import heapq
 import json
 import mmap
 import os
-import re
 from pathlib import Path
 import sqlite3
 import struct
@@ -341,8 +340,7 @@ def root_feature(index, store, *, previous=False):
     # reader checks the version table, snapshot identity, packed and decoded hashes.
     with store.reader(index, previous=previous) as read:
         raw = read(key)[1]
-    if not re.fullmatch(rb'\xef\xbb\xbf\{0,"[A-Za-z0-9+/]+={0,2}","[A-Za-z0-9+/]+={0,2}"\}', raw):
-        raise ValueError('Unsupported native root .d layout')
+    native.require_root_companion(raw)
     return dict(root_id=root, key=key, version=owner['externals'][key],
                 sha256=index['entries'][key], generation=index['generation'],
                 repository_version=index['repository_version'])

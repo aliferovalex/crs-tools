@@ -990,6 +990,12 @@
       "path": "src/crs_tools/changes/root_append.py",
       "purpose": "Готовит адресный снимок корня и компактный список дескрипторов для добавления объектов без загрузки полного графа."
     },
+    "python:crs_tools.changes.root_companion": {
+      "name": "crs_tools.changes.root_companion",
+      "language": "Python",
+      "path": "src/crs_tools/changes/root_companion.py",
+      "purpose": "Проверяет корневой поток .d в собранном CF и сохраняет состояние исходной записи только при отборе правок для пакета."
+    },
     "python:crs_tools.changes.root_dynamic_settings_compilation": {
       "name": "crs_tools.changes.root_dynamic_settings_compilation",
       "language": "Python",
@@ -9676,6 +9682,10 @@
     },
     {
       "caller": "python:crs_tools.build.ibcmd_backend",
+      "callee": "python:crs_tools.changes.root_companion"
+    },
+    {
+      "caller": "python:crs_tools.build.ibcmd_backend",
       "callee": "python:crs_tools.changes.root_dynamic_settings_compilation"
     },
     {
@@ -17399,6 +17409,30 @@
       "callee": "python:crs_tools.repository.repository_metadata"
     },
     {
+      "caller": "python:crs_tools.changes.root_companion",
+      "callee": "python:crs_tools.changes.compiled_image"
+    },
+    {
+      "caller": "python:crs_tools.changes.root_companion",
+      "callee": "python:crs_tools.formats.cf_records"
+    },
+    {
+      "caller": "python:crs_tools.changes.root_companion",
+      "callee": "python:crs_tools.formats.native_metadata"
+    },
+    {
+      "caller": "python:crs_tools.changes.root_companion",
+      "callee": "python:crs_tools.metadata.native_configuration_reader"
+    },
+    {
+      "caller": "python:crs_tools.changes.root_companion",
+      "callee": "python:crs_tools.repository.cf_versions"
+    },
+    {
+      "caller": "python:crs_tools.changes.root_companion",
+      "callee": "python:crs_tools.repository.repository_metadata"
+    },
+    {
       "caller": "python:crs_tools.changes.root_dynamic_settings_compilation",
       "callee": "python:crs_tools.changes.graphical_template_compile"
     },
@@ -22536,6 +22570,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.workspace_export",
+      "callee": "python:crs_tools.changes.root_companion"
+    },
+    {
+      "caller": "python:crs_tools.workspace.workspace_export",
       "callee": "python:crs_tools.compiler.platform_export"
     },
     {
@@ -27250,6 +27288,14 @@
     },
     {
       "caller": "python:crs_tools.build.ibcmd_backend",
+      "callee": "python:crs_tools.changes.root_companion",
+      "functions": [
+        "coverage",
+        "packet_view"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.build.ibcmd_backend",
       "callee": "python:crs_tools.changes.root_dynamic_settings_compilation",
       "functions": [
         "indexed_load",
@@ -31065,7 +31111,8 @@
         "compress",
         "inflate",
         "inflate_chunks",
-        "inflated_fingerprint"
+        "inflated_fingerprint",
+        "require_root_companion"
       ]
     },
     {
@@ -42354,6 +42401,50 @@
       ]
     },
     {
+      "caller": "python:crs_tools.changes.root_companion",
+      "callee": "python:crs_tools.changes.compiled_image",
+      "functions": [
+        "install_versioned_streams"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.changes.root_companion",
+      "callee": "python:crs_tools.formats.cf_records",
+      "functions": [
+        "require_root"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.changes.root_companion",
+      "callee": "python:crs_tools.formats.native_metadata",
+      "functions": [
+        "Parser",
+        "require_root_companion"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.changes.root_companion",
+      "callee": "python:crs_tools.metadata.native_configuration_reader",
+      "functions": [
+        "contained_objects"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.changes.root_companion",
+      "callee": "python:crs_tools.repository.cf_versions",
+      "functions": [
+        "digest",
+        "versions"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.changes.root_companion",
+      "callee": "python:crs_tools.repository.repository_metadata",
+      "functions": [
+        "compiler_uuid"
+      ]
+    },
+    {
       "caller": "python:crs_tools.changes.root_dynamic_settings_compilation",
       "callee": "python:crs_tools.changes.graphical_template_compile",
       "functions": [
@@ -51729,6 +51820,13 @@
       "callee": "python:crs_tools.changes.extension_image",
       "functions": [
         "read"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.workspace_export",
+      "callee": "python:crs_tools.changes.root_companion",
+      "functions": [
+        "require_owner"
       ]
     },
     {
