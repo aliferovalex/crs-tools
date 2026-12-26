@@ -42,20 +42,86 @@ class Receipts(TestCase):
         self.assertIs(result[1]['A'], prior[1]['A'])
         self.assertIs(result[1]['B'], target[1]['B'])
 
+    def test_receipt_parses_only_selected_sections_in_target_order(self):
+        old = dump(('A','1'),('B','2'))
+        end = dump(('C','4'),('B','3'),('A','5'),('D','6'))
+        with patch.object(history.ET, 'fromstring', wraps=history.ET.fromstring) as parse:
+            prior, target = history.blocks(old, history=True), history.blocks(end)
+            first, step = history.merge_blocks(prior, target, {'B':'3'*40})
+            second, result = history.merge_blocks(step, target, {'A':'5'*40, 'C':'4'*40})
+            self.assertEqual([call.args[0] for call in parse.call_args_list],
+                             [old, end, dump(('B','3')), dump(('C','4'),('A','5'))])
+        self.assertEqual(first, dump(('B','3'),('A','1')))
+        self.assertEqual(second, dump(('C','4'),('B','3'),('A','5')))
+        self.assertEqual(step, history.blocks(first))
+        self.assertEqual(result, history.blocks(second))
+        for checked in (prior, step, result):
+            for index in (1, 3, 4):
+                with self.assertRaises(TypeError):
+                    checked[index]['A'] = 'other'
+
+    def test_nested_edit_with_same_version_and_future_fields(self):
+        old = dump(('A','1'),('B','2'))
+        target = dump(('A','1'),('B','3')).replace(b'Attribute.F1', b'Attribute.Renamed')
+        previous, current = history.blocks(old, history=True), history.blocks(target)
+        with patch.object(history.ET, 'fromstring', wraps=history.ET.fromstring) as parse:
+            raw, merged = history.merge_blocks(previous, current, {'A':'1'*40})
+            parse.assert_called_once_with(dump(('A','1')).replace(b'Attribute.F1', b'Attribute.Renamed'))
+        self.assertEqual(raw, old.replace(b'Attribute.F1', b'Attribute.Renamed'))
+        self.assertEqual(merged, history.blocks(raw))
+        self.assertEqual(history.merge_blocks(merged, current, {})[0], raw)
+
+    def test_uncertain_boundaries_use_full_validation(self):
+        old = dump(('A','1'),('B','2'))
+        new = dump(('A','3'),('B','4'))
+        def unusual(raw):
+            return raw.replace(b'</Metadata>', b'</Metadata><!--extra-->', 1)
+        for before, after in ((unusual(old), new), (old, unusual(new))):
+            previous, current = history.blocks(before, history=True), history.blocks(after)
+            with patch.object(history.ET, 'fromstring', wraps=history.ET.fromstring) as parse:
+                raw, merged = history.merge_blocks(previous, current, {'A':'3'*40})
+                parse.assert_called_once_with(raw)
+            self.assertEqual(merged, history.blocks(raw))
+            self.assertEqual(raw, history.delta.merge_dump(history.blocks(before),current,{'A':'3'*40}))
+
+    def test_history_refuses_missing_section_and_invalid_selected_version(self):
+        previous = history.blocks(dump(('A','1'),('B','2')), history=True)
+        target = history.blocks(dump(('A','3'),('B','4')))
+        with self.assertRaisesRegex(ValueError, 'versions'):
+            history.merge_blocks(previous, target, {'A':'g'*40})
+        del target[1]['B']
+        with self.assertRaisesRegex(ValueError, 'versions'):
+            history.merge_blocks(previous, target, {'A':'3'*40})
+
+    def test_history_self_closing_stream_and_ambiguous_nested_registration(self):
+        old = dump(('A','1'),('B','2'))
+        previous = history.blocks(old, history=True)
+        target = history.blocks(dump(('A','3'),('B','4')))
+        left, right = target[1]['A']
+        target[1]['A'] = left, b'"/>\r\n'
+        with patch.object(history.ET, 'fromstring', wraps=history.ET.fromstring) as parse:
+            raw, merged = history.merge_blocks(previous, target, {'A':'3'*40})
+            self.assertNotIn(b'Document.B', parse.call_args.args[0])
+        self.assertEqual(merged, history.blocks(raw))
+        self.assertIn(b'Document.B.Attribute.F2', raw)
+        target[1]['A'] = left, right.replace(b'id="fieldA"', b'id="B" configVersion="'+b'1'*40+b'"')
+        with self.assertRaises(ValueError):
+            history.merge_blocks(merged, target, {'A':'3'*40})
+
     def test_prior_sections_bound_to_tree_digest_and_verified_git_bytes(self):
         from hashlib import sha256
         original, changed = dump(('A','1')), dump(('A','2'))
         before = Mock(tree='old')
         before.blob.return_value = original
         file = dict(bytes=len(original), sha256=sha256(original).hexdigest())
-        sections = history.blocks(original)
+        sections = history.blocks(original, history=True)
         data = dict(tree='old', prior_dump=(file['sha256'], sections))
         with patch.object(history, 'blocks', wraps=history.blocks) as split:
             self.assertIs(history._prior_dump(before, file, data), sections)
             split.assert_not_called()
             before.tree = 'restored'
             self.assertEqual(history._prior_dump(before, file, data), sections)
-            split.assert_called_once_with(original)
+            split.assert_called_once_with(original, history=True)
             before.tree = 'old'
             before.blob.return_value = changed
             with self.assertRaisesRegex(ValueError, 'modified'):
@@ -65,7 +131,7 @@ class Receipts(TestCase):
             self.assertEqual(split.call_count, 2)
 
     def test_merged_inventory_checks_real_xml_even_if_versions_match(self):
-        base = history.blocks(dump(('A','1')))
+        base = history.blocks(dump(('A','1')), history=True)
         target = history.blocks(dump(('A','2')))
         left, right = target[1]['A']
         target[1]['A'] = left.replace(b'Document.A', b'Document.Z'), right

@@ -241,7 +241,7 @@ def _prior_dump(before, file, data):
     cached = data.get('prior_dump')
     if cached and data.get('tree') == before.tree and cached[0] == file['sha256']:
         return cached[1]
-    return blocks(raw)
+    return blocks(raw, history=True)
 
 
 def project(repository, history, row, config, folder, args, records, source, data, state, cf):
