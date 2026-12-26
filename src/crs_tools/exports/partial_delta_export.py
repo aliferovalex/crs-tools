@@ -11,8 +11,8 @@ from crs_tools.compiler.compiler_report import CompilationRejected
 from crs_tools.exports import export_coverage, partial_baseline as partial, partial_rows
 from crs_tools.changes import compiled_metadata, partial_role_rights as rights
 from crs_tools.changes.partial_cf import (
-    ProjectionError, catalog_context, context, context_groups, fragment_image, provider_ids,
-    provider_paths, with_parents, xml_providers,
+    ProjectionError, context, context_groups, dependency_context, fragment_image, provider_ids,
+    provider_paths, xml_providers,
 )
 from crs_tools.metadata import metadata_identifiers, native_collections, native_streams
 from crs_tools.changes import partial_delta_inventory as inventory
@@ -272,17 +272,14 @@ def update_types(data, changes):
     objects = data['objects']
     updated = {oid: row['definition']['path'] for oid, row in objects.items()
                if row['definition'] and row['definition']['path'] in changes}
-    index = {}
-    for value, owners in data['type_owners'].items():
-        retained = [oid for oid in owners if oid in objects and oid not in updated]
-        if retained:
-            index[value] = retained
+    values = {}
     for oid, path in updated.items():
         raw = changes[path]
         if digest(raw) != data['files'][path]['sha256']:
             raise ProjectionError('Changed type declaration checksum: ' + path)
-        partial.register_types(index, oid, partial.type_ids(partial.metadata_xml(raw, oid)))
-    data.update(type_owners=index, type_scope=partial.type_scope(data))
+        values[oid] = partial.type_ids(partial.metadata_xml(raw, oid))
+    data.update(type_owners=partial.replace_types(data['type_owners'], objects, values),
+                type_scope=partial.type_scope(data))
 
 
 def _type_owners(data, source, wanted):
@@ -297,15 +294,7 @@ def _type_owners(data, source, wanted):
                                                for oid in index[value]) for value in wanted)):
         paths = _git_xml_matches(source, wanted, declarations=True) if isinstance(source, git_baseline.Tree) else None
         index = _read_types(data, source, paths)
-    owners = {}
-    for value in sorted(wanted):
-        ids = index.get(value)
-        if not ids:
-            raise ProjectionError('Missing schema TypeId declaration: ' + value)
-        if len(ids) != 1:
-            raise ProjectionError('Ambiguous schema TypeId: ' + value)
-        owners[value] = ids[0]
-    return owners
+    return partial.unique_type_owners(index, wanted, error=ProjectionError)
 
 
 def dependent_files(data, source, renames, changed, deleted, old, new, proofs=None):
@@ -356,25 +345,28 @@ def _role_providers(data, paths, source):
     return {key: {resolved[p] for p in refs if p in resolved} for key, refs in references.items()}
 
 
-def _projection_groups(data, state, previous, old, new, keys, paths, source, added, removed, parents, *, budget=None, pinned=frozenset()):
+def _projection_groups(data, state, previous, old, new, keys, paths, source, added, removed, parents, *, budget=None, pinned=frozenset(), links=None):
     root, current = data['root_id'], state['objects']
     if pinned:
         paths = {p: k for p, k in paths.items() if k not in pinned}
 
     def dependencies(selection):
         # Only the target is compiled for independently verified direct grants.
-        paired = context(data, selection - pinned, old, new)
+        def scope(keys, read):
+            groups = links.groups(keys) if links else None
+            return context(data, keys, read, new, groups=groups)
+
+        paired = scope(selection - pinned, old)
         direct = selection & pinned
-        return paired | context(data, direct, new, new) if direct else paired
+        return paired | scope(direct, new) if direct else paired
 
     if not (added or removed or parents) and _existing_rights(data, keys):
         targets = _role_providers(data, paths, source)
 
         def resolve(selection):
             ids = set().union(*(targets[k] for k in selection - pinned))
-            bodies = dependencies(selection) | with_parents(data, ids)
             # Only external rights changed. The declarations of all providers are stable.
-            return catalog_context(current, root, bodies, new, state['platform'])
+            return dependency_context(current, root, dependencies(selection) | ids, new, state['platform'])
 
         budget = budget or limits.ContextBudget()
 
@@ -385,9 +377,10 @@ def _projection_groups(data, state, previous, old, new, keys, paths, source, add
         return [(selection, bodies, bodies) for selection, bodies in context_groups(keys, resolve, check)]
 
     if added or removed:
-        other = dict(objects=current,root_id=root,entries={k:dict(owner_id=oid)
-                     for oid,obj in current.items() for k in (oid,*obj['externals']) if k in added or k in keys})
-        bodies = context(data, keys | removed, old, old) | context(other, keys | added, new, new)
+        links = links or inventory.dependencies(previous, current, root)
+        bodies = context(data, keys | removed, old, old, groups=links.groups(keys | removed, previous=True))
+        bodies |= context(dict(objects=current, root_id=root), keys | added, new, new,
+                          groups=links.groups(keys | added))
     else:
         bodies = dependencies(keys)
     bodies |= providers(data,paths,source,read=old,platform=state['platform'])
@@ -408,17 +401,13 @@ def _projection_groups(data, state, previous, old, new, keys, paths, source, add
         if not selection:
             return set()
         required = {owners[value] for value in types}
-        if not required <= records.keys():
-            raise ProjectionError('Missing native schema type owner')
-        scope = bodies & records.keys()
-        if required:
-            scope |= with_parents(dict(objects=records, root_id=root), required)
-        return catalog_context(records, root, scope, read, state['platform'])
+        return dependency_context(records, root, bodies & records.keys(), read, state['platform'],
+                                  required=required)
 
     return [(keys, closed(previous, old, keys | removed, before), closed(current, new, keys | added, after))]
 
 
-def project(data, state, previous, old, new, keys, config, source, added, removed, parents, *, compiler_factory, prior=None):
+def project(data, state, previous, old, new, keys, config, source, added, removed, parents, *, compiler_factory, prior=None, links=None):
     root = data['root_id']
     current = state['objects']
     if not parents <= keys:
@@ -470,7 +459,7 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
 
         def plan(selection, selected_paths):
             return _projection_groups(data, state, previous, old, new, selection, selected_paths, source,
-                                      added, removed, parents, budget=budget, pinned=pinned.keys())
+                                      added, removed, parents, budget=budget, pinned=pinned.keys(), links=links)
 
         groups = plan(keys, paths)
         pair = None

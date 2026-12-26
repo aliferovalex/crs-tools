@@ -11,7 +11,11 @@ from crs_tools.runtime import resource_limits as limits
 
 
 def version_map(files):
-    raw=files.get('ConfigDumpInfo.xml')
+    return parse_inventory(files.get('ConfigDumpInfo.xml'))[1]
+
+
+def parse_inventory(raw):
+    """Validate a hierarchical inventory once and share its root with XML consumers."""
     if raw is None or b'<!DOCTYPE' in raw.upper():raise ValueError('XML baseline needs ConfigDumpInfo.xml')
     root=E.fromstring(raw)
     if root.tag!=DUMP_INFO+'ConfigDumpInfo' or root.get('format')!='Hierarchical':raise ValueError('Only hierarchical XML is supported')
@@ -22,7 +26,7 @@ def version_map(files):
         oid=row.get('id')
         if not oid or oid in result or not re.fullmatch('[0-9a-fA-F]{40}',value):raise ValueError('Invalid XML versions')
         result[oid]=value.lower()
-    return result
+    return root, result
 
 
 def check_versions(actual,wanted,permitted=(),*,error):

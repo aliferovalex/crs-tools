@@ -346,7 +346,7 @@
       "name": "crs_tools.cache.shared_native",
       "language": "Python",
       "path": "src/crs_tools/cache/shared_native.py",
-      "purpose": "Разделяет блоки CF и CFE между средами в SQLite, публикует дельту, подтверждает корневой поток .d и собирает CF по требованию."
+      "purpose": "Разделяет блоки CF и CFE между средами в SQLite, следит за актуальностью снимка при обновлении и чтении истории CF, публикует дельту, подтверждает корневой поток .d и собирает CF по требованию."
     },
     "python:crs_tools.changes": {
       "name": "crs_tools.changes",
@@ -850,7 +850,7 @@
       "name": "crs_tools.changes.partial_cf",
       "language": "Python",
       "path": "src/crs_tools/changes/partial_cf.py",
-      "purpose": "Собирает фрагменты CF для экспорта дельты и компиляции существующих объектов. Проверяет владельцев и восстанавливает состав фрагмента перед сборкой пакета."
+      "purpose": "Замыкает контекст обеих XML-основ по родителям и владельцам справочников. Собирает и проверяет фрагменты CF для экспорта дельты и компиляции."
     },
     "python:crs_tools.changes.partial_command_interfaces": {
       "name": "crs_tools.changes.partial_command_interfaces",
@@ -862,7 +862,7 @@
       "name": "crs_tools.changes.partial_delta_inventory",
       "language": "Python",
       "path": "src/crs_tools/changes/partial_delta_inventory.py",
-      "purpose": "Сопоставляет поколения по версиям и индексам CF, проверяет регистрацию объектов, новые встроенные объявления и эквивалентность форматов ресурсов регистра. Обновляет состав файлов снимка."
+      "purpose": "Группирует изменённые записи по владельцам двух поколений CF для обеих XML-основ. Проверяет регистрации, встроенные объявления и форматы ресурсов регистра. Обновляет состав файлов снимка."
     },
     "python:crs_tools.changes.partial_dependencies": {
       "name": "crs_tools.changes.partial_dependencies",
@@ -1194,6 +1194,12 @@
       "path": "src/crs_tools/exports/chart_flag_export.py",
       "purpose": "Восстанавливает XML плана счетов с небулевыми признаками учёта. Временный CF использует штатный экспорт реквизитов ibcmd-rs, а восстановленная декларация сохраняет области, порядок, имена и UUID признаков."
     },
+    "python:crs_tools.exports.complete_types": {
+      "name": "crs_tools.exports.complete_types",
+      "language": "Python",
+      "path": "src/crs_tools/exports/complete_types.py",
+      "purpose": "Связывает индекс владельцев TypeId полной основы с поколением SQLite и деревом Git, обновляет связи по изменённым декларациям."
+    },
     "python:crs_tools.exports.configuration_export": {
       "name": "crs_tools.exports.configuration_export",
       "language": "Python",
@@ -1294,7 +1300,7 @@
       "name": "crs_tools.exports.object_rows",
       "language": "Python",
       "path": "src/crs_tools/exports/object_rows.py",
-      "purpose": "Отбирает зависимости существующего документа или справочника из SQLite, проверяет адресную декларацию и вложенные регистрации полной описи."
+      "purpose": "Отбирает зависимости существующего документа, справочника или общего модуля из SQLite, проверяет адресную декларацию и вложенные регистрации полной описи."
     },
     "python:crs_tools.exports.object_view_context": {
       "name": "crs_tools.exports.object_view_context",
@@ -1318,7 +1324,7 @@
       "name": "crs_tools.exports.partial_baseline",
       "language": "Python",
       "path": "src/crs_tools/exports/partial_baseline.py",
-      "purpose": "Строит и проверяет карту покрытия XML над полным CF, сверяет привязку индекса, версии и файлы."
+      "purpose": "Строит и проверяет карту частичного покрытия XML, объединяет и разрешает владельцев TypeId для обоих режимов."
     },
     "python:crs_tools.exports.partial_delta_export": {
       "name": "crs_tools.exports.partial_delta_export",
@@ -1391,6 +1397,12 @@
       "language": "Python",
       "path": "src/crs_tools/exports/task_template_export.py",
       "purpose": "Восстанавливает коллекцию макетов задачи после выгрузки временной декларации через ibcmd-rs."
+    },
+    "python:crs_tools.exports.xml_inventory": {
+      "name": "crs_tools.exports.xml_inventory",
+      "language": "Python",
+      "path": "src/crs_tools/exports/xml_inventory.py",
+      "purpose": "Строит общую опись файлов и связи объектов с нативными записями и выходными путями полной и частичной основ."
     },
     "python:crs_tools.formats": {
       "name": "crs_tools.formats",
@@ -1834,13 +1846,19 @@
       "name": "crs_tools.workspace.complete_delta",
       "language": "Python",
       "path": "src/crs_tools/workspace/complete_delta.py",
-      "purpose": "Сверяет опись полной основы, переносит нативные изменения по владельцам для конечной версии и истории, объединяет результат с адресной выгрузкой платформы."
+      "purpose": "Сверяет опись полной основы и план добавлений, переносит изменения по владельцам для конечной версии и истории, передаёт платформе оставшиеся группы."
     },
     "python:crs_tools.workspace.complete_history": {
       "name": "crs_tools.workspace.complete_history",
       "language": "Python",
       "path": "src/crs_tools/workspace/complete_history.py",
       "purpose": "Формирует промежуточную полную XML-основу по проверенным записям конкретного помещения и описи Конфигуратора."
+    },
+    "python:crs_tools.workspace.complete_registrations": {
+      "name": "crs_tools.workspace.complete_registrations",
+      "language": "Python",
+      "path": "src/crs_tools/workspace/complete_registrations.py",
+      "purpose": "Проверяет добавления объектов и потоков по SQLite, восстанавливает списки корня и регистрации иерархической описи Git."
     },
     "python:crs_tools.workspace.diagnostic_analysis": {
       "name": "crs_tools.workspace.diagnostic_analysis",
@@ -1944,6 +1962,12 @@
       "path": "src/crs_tools/workspace/historical_xml.py",
       "purpose": "Восстанавливает XML декларации и условное оформление формы по подтверждённым парам нативных записей."
     },
+    "python:crs_tools.workspace.history_git": {
+      "name": "crs_tools.workspace.history_git",
+      "language": "Python",
+      "path": "src/crs_tools/workspace/history_git.py",
+      "purpose": "Читает закреплённые файлы и строит деревья промежуточных версий полной CF в одном процессе Git. Сохраняет подтверждённые точки возобновления до публикации среды."
+    },
     "python:crs_tools.workspace.layers": {
       "name": "crs_tools.workspace.layers",
       "language": "Python",
@@ -2020,7 +2044,7 @@
       "name": "crs_tools.workspace.revision_delta",
       "language": "Python",
       "path": "src/crs_tools/workspace/revision_delta.py",
-      "purpose": "Проверяет адресные снимки промежуточных версий и связывает их с проекцией CF и дельтой CFE без загрузки архивов."
+      "purpose": "Проверяет адресные снимки промежуточных версий, подключает общий нативный снимок на серию полной CF и готовит дельты CFE без загрузки архивов."
     },
     "python:crs_tools.workspace.revision_history": {
       "name": "crs_tools.workspace.revision_history",
@@ -4124,7 +4148,7 @@
     {
       "module": "python:crs_tools.exports.partial_delta_export",
       "function": "project",
-      "signature": "project(data, state, previous, old, new, keys, config, source, added, removed, parents, *, compiler_factory, prior=None)",
+      "signature": "project(data, state, previous, old, new, keys, config, source, added, removed, parents, *, compiler_factory, prior=None, links=None)",
       "inputs": "Карта покрытия, два локальных CF и ключ потока формы с изменённым макетом",
       "outputs": "Проверенное содержимое Form.xml без неизменённого Module.bsl"
     },
@@ -16072,6 +16096,10 @@
     },
     {
       "caller": "python:crs_tools.changes.partial_delta_inventory",
+      "callee": "python:crs_tools.exports.xml_inventory"
+    },
+    {
+      "caller": "python:crs_tools.changes.partial_delta_inventory",
       "callee": "python:crs_tools.formats.native_metadata"
     },
     {
@@ -18527,6 +18555,30 @@
       "callee": "python:crs_tools.runtime.resource_limits"
     },
     {
+      "caller": "python:crs_tools.exports.complete_types",
+      "callee": "python:crs_tools.compiler.export_xml"
+    },
+    {
+      "caller": "python:crs_tools.exports.complete_types",
+      "callee": "python:crs_tools.exports.partial_baseline"
+    },
+    {
+      "caller": "python:crs_tools.exports.complete_types",
+      "callee": "python:crs_tools.exports.xml_inventory"
+    },
+    {
+      "caller": "python:crs_tools.exports.complete_types",
+      "callee": "python:crs_tools.metadata.native_asset_owners"
+    },
+    {
+      "caller": "python:crs_tools.exports.complete_types",
+      "callee": "python:crs_tools.repository.cf_versions"
+    },
+    {
+      "caller": "python:crs_tools.exports.complete_types",
+      "callee": "python:crs_tools.storage.workspace_index"
+    },
+    {
       "caller": "python:crs_tools.exports.configuration_export",
       "callee": "python:crs_tools.cache.baseline_state"
     },
@@ -19564,6 +19616,10 @@
     },
     {
       "caller": "python:crs_tools.exports.partial_baseline",
+      "callee": "python:crs_tools.exports.xml_inventory"
+    },
+    {
+      "caller": "python:crs_tools.exports.partial_baseline",
       "callee": "python:crs_tools.formats.cf_container"
     },
     {
@@ -20209,6 +20265,22 @@
     {
       "caller": "python:crs_tools.exports.task_template_export",
       "callee": "python:crs_tools.metadata.native_object_reader"
+    },
+    {
+      "caller": "python:crs_tools.exports.xml_inventory",
+      "callee": "python:crs_tools.exports.configuration_inventory"
+    },
+    {
+      "caller": "python:crs_tools.exports.xml_inventory",
+      "callee": "python:crs_tools.exports.export_coverage"
+    },
+    {
+      "caller": "python:crs_tools.exports.xml_inventory",
+      "callee": "python:crs_tools.metadata.native_asset_owners"
+    },
+    {
+      "caller": "python:crs_tools.exports.xml_inventory",
+      "callee": "python:crs_tools.repository.cf_versions"
     },
     {
       "caller": "python:crs_tools.formats.cf_records",
@@ -21048,6 +21120,18 @@
     },
     {
       "caller": "python:crs_tools.workspace.baseline_publication",
+      "callee": "python:crs_tools.exports.complete_types"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_publication",
+      "callee": "python:crs_tools.storage.workspace_index"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_publication",
+      "callee": "python:crs_tools.workspace.baseline_reader"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_publication",
       "callee": "python:crs_tools.workspace.git_baseline"
     },
     {
@@ -21064,11 +21148,23 @@
     },
     {
       "caller": "python:crs_tools.workspace.baseline_reader",
+      "callee": "python:crs_tools.exports.complete_types"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_reader",
       "callee": "python:crs_tools.exports.configuration_export"
     },
     {
       "caller": "python:crs_tools.workspace.baseline_reader",
       "callee": "python:crs_tools.exports.partial_baseline"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_reader",
+      "callee": "python:crs_tools.exports.partial_vendor_support"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_reader",
+      "callee": "python:crs_tools.exports.xml_inventory"
     },
     {
       "caller": "python:crs_tools.workspace.baseline_reader",
@@ -21140,6 +21236,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_delta",
+      "callee": "python:crs_tools.workspace.complete_registrations"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_delta",
       "callee": "python:crs_tools.workspace.historical_xml"
     },
     {
@@ -21201,6 +21301,46 @@
     {
       "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.workspace.timing"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.changes.partial_cf"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.changes.partial_delta_inventory"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.exports.object_rows"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.formats.native_metadata"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.metadata.native_collections"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.metadata.native_identity"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.metadata.native_streams"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.repository.cf_versions"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.runtime.resource_limits"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.storage.frozen_inputs"
     },
     {
       "caller": "python:crs_tools.workspace.diagnostic_analysis",
@@ -21707,6 +21847,18 @@
       "callee": "python:crs_tools.metadata.native_tabular"
     },
     {
+      "caller": "python:crs_tools.workspace.history_git",
+      "callee": "python:crs_tools.workspace.environment_snapshot"
+    },
+    {
+      "caller": "python:crs_tools.workspace.history_git",
+      "callee": "python:crs_tools.workspace.git_baseline"
+    },
+    {
+      "caller": "python:crs_tools.workspace.history_git",
+      "callee": "python:crs_tools.workspace.git_repository"
+    },
+    {
       "caller": "python:crs_tools.workspace.layers",
       "callee": "python:crs_tools.cache.baseline_state"
     },
@@ -21732,11 +21884,11 @@
     },
     {
       "caller": "python:crs_tools.workspace.maintenance.generation_retention",
-      "callee": "python:crs_tools.exports.partial_baseline"
+      "callee": "python:crs_tools.storage.workspace_index"
     },
     {
       "caller": "python:crs_tools.workspace.maintenance.generation_retention",
-      "callee": "python:crs_tools.storage.workspace_index"
+      "callee": "python:crs_tools.workspace.baseline_reader"
     },
     {
       "caller": "python:crs_tools.workspace.maintenance.generation_retention",
@@ -21840,6 +21992,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.partial_delta",
+      "callee": "python:crs_tools.exports.complete_types"
+    },
+    {
+      "caller": "python:crs_tools.workspace.partial_delta",
       "callee": "python:crs_tools.exports.configuration_export"
     },
     {
@@ -21853,6 +22009,10 @@
     {
       "caller": "python:crs_tools.workspace.partial_delta",
       "callee": "python:crs_tools.exports.partial_vendor_support"
+    },
+    {
+      "caller": "python:crs_tools.workspace.partial_delta",
+      "callee": "python:crs_tools.exports.xml_inventory"
     },
     {
       "caller": "python:crs_tools.workspace.partial_delta",
@@ -22180,6 +22340,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.repository_baseline",
+      "callee": "python:crs_tools.exports.complete_types"
+    },
+    {
+      "caller": "python:crs_tools.workspace.repository_baseline",
       "callee": "python:crs_tools.exports.configuration_export"
     },
     {
@@ -22201,6 +22365,10 @@
     {
       "caller": "python:crs_tools.workspace.repository_baseline",
       "callee": "python:crs_tools.exports.platform_fallback"
+    },
+    {
+      "caller": "python:crs_tools.workspace.repository_baseline",
+      "callee": "python:crs_tools.exports.xml_inventory"
     },
     {
       "caller": "python:crs_tools.workspace.repository_baseline",
@@ -22421,6 +22589,10 @@
     {
       "caller": "python:crs_tools.workspace.sync",
       "callee": "python:crs_tools.workspace.git_repository"
+    },
+    {
+      "caller": "python:crs_tools.workspace.sync",
+      "callee": "python:crs_tools.workspace.history_git"
     },
     {
       "caller": "python:crs_tools.workspace.sync",
@@ -39924,6 +40096,13 @@
     },
     {
       "caller": "python:crs_tools.changes.partial_delta_inventory",
+      "callee": "python:crs_tools.exports.xml_inventory",
+      "functions": [
+        "owners"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.changes.partial_delta_inventory",
       "callee": "python:crs_tools.formats.native_metadata",
       "functions": [
         "Parser",
@@ -44484,6 +44663,54 @@
       ]
     },
     {
+      "caller": "python:crs_tools.exports.complete_types",
+      "callee": "python:crs_tools.compiler.export_xml",
+      "functions": [
+        "declaration"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.complete_types",
+      "callee": "python:crs_tools.exports.partial_baseline",
+      "functions": [
+        "register_types",
+        "replace_types",
+        "type_ids",
+        "type_scope"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.complete_types",
+      "callee": "python:crs_tools.exports.xml_inventory",
+      "functions": [
+        "bind_streams",
+        "companions",
+        "complete"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.complete_types",
+      "callee": "python:crs_tools.metadata.native_asset_owners",
+      "functions": [
+        "routes"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.complete_types",
+      "callee": "python:crs_tools.repository.cf_versions",
+      "functions": [
+        "digest"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.complete_types",
+      "callee": "python:crs_tools.storage.workspace_index",
+      "functions": [
+        "decode",
+        "write_coverage"
+      ]
+    },
+    {
       "caller": "python:crs_tools.exports.configuration_export",
       "callee": "python:crs_tools.cache.baseline_state",
       "functions": [
@@ -45700,6 +45927,8 @@
       "caller": "python:crs_tools.exports.object_rows",
       "callee": "python:crs_tools.changes.partial_cf",
       "functions": [
+        "ProjectionError",
+        "dependency_context",
         "fragment_image",
         "provider_paths"
       ]
@@ -45716,7 +45945,8 @@
       "callee": "python:crs_tools.exports.partial_baseline",
       "functions": [
         "register_types",
-        "type_ids"
+        "type_ids",
+        "unique_type_owners"
       ]
     },
     {
@@ -45778,7 +46008,8 @@
       "callee": "python:crs_tools.metadata.native_identity",
       "functions": [
         "atoms",
-        "common_identity"
+        "common_identity",
+        "identifier"
       ]
     },
     {
@@ -46307,8 +46538,7 @@
       "caller": "python:crs_tools.exports.partial_baseline",
       "callee": "python:crs_tools.exports.export_coverage",
       "functions": [
-        "companion_outputs",
-        "covered_object"
+        "companion_outputs"
       ]
     },
     {
@@ -46328,6 +46558,15 @@
         "permitted_version_gap",
         "vendor_path",
         "verify_native"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.partial_baseline",
+      "callee": "python:crs_tools.exports.xml_inventory",
+      "functions": [
+        "build",
+        "identities",
+        "owners"
       ]
     },
     {
@@ -46444,13 +46683,12 @@
       "callee": "python:crs_tools.changes.partial_cf",
       "functions": [
         "ProjectionError",
-        "catalog_context",
         "context",
         "context_groups",
+        "dependency_context",
         "fragment_image",
         "provider_ids",
         "provider_paths",
-        "with_parents",
         "xml_providers"
       ]
     },
@@ -46458,6 +46696,7 @@
       "caller": "python:crs_tools.exports.partial_delta_export",
       "callee": "python:crs_tools.changes.partial_delta_inventory",
       "functions": [
+        "dependencies",
         "equivalent_body",
         "merge",
         "names",
@@ -46506,8 +46745,10 @@
         "coverage",
         "metadata_xml",
         "register_types",
+        "replace_types",
         "type_ids",
-        "type_scope"
+        "type_scope",
+        "unique_type_owners"
       ]
     },
     {
@@ -47517,6 +47758,35 @@
       "callee": "python:crs_tools.metadata.native_object_reader",
       "functions": [
         "stored_collections"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.xml_inventory",
+      "callee": "python:crs_tools.exports.configuration_inventory",
+      "functions": [
+        "bind_companions"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.xml_inventory",
+      "callee": "python:crs_tools.exports.export_coverage",
+      "functions": [
+        "covered_object"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.xml_inventory",
+      "callee": "python:crs_tools.metadata.native_asset_owners",
+      "functions": [
+        "matches",
+        "module_binary_path"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.xml_inventory",
+      "callee": "python:crs_tools.repository.cf_versions",
+      "functions": [
+        "record_versions"
       ]
     },
     {
@@ -49065,11 +49335,33 @@
     },
     {
       "caller": "python:crs_tools.workspace.baseline_publication",
+      "callee": "python:crs_tools.exports.complete_types",
+      "functions": [
+        "save"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_publication",
+      "callee": "python:crs_tools.storage.workspace_index",
+      "functions": [
+        "release_xml"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_publication",
+      "callee": "python:crs_tools.workspace.baseline_reader",
+      "functions": [
+        "complete_index"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_publication",
       "callee": "python:crs_tools.workspace.git_baseline",
       "functions": [
         "Source",
         "discard",
-        "initial"
+        "initial",
+        "stage"
       ]
     },
     {
@@ -49096,6 +49388,15 @@
     },
     {
       "caller": "python:crs_tools.workspace.baseline_reader",
+      "callee": "python:crs_tools.exports.complete_types",
+      "functions": [
+        "Declarations",
+        "load",
+        "read"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_reader",
       "callee": "python:crs_tools.exports.configuration_export",
       "functions": [
         "ExportFiles",
@@ -49107,7 +49408,23 @@
       "caller": "python:crs_tools.workspace.baseline_reader",
       "callee": "python:crs_tools.exports.partial_baseline",
       "functions": [
+        "lookup",
+        "replace_types",
         "verify"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_reader",
+      "callee": "python:crs_tools.exports.partial_vendor_support",
+      "functions": [
+        "frozen_bindings"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_reader",
+      "callee": "python:crs_tools.exports.xml_inventory",
+      "functions": [
+        "identities"
       ]
     },
     {
@@ -49121,7 +49438,8 @@
       "caller": "python:crs_tools.workspace.baseline_reader",
       "callee": "python:crs_tools.workspace.git_baseline",
       "functions": [
-        "Source"
+        "Source",
+        "inventory_scope"
       ]
     },
     {
@@ -49135,7 +49453,7 @@
       "caller": "python:crs_tools.workspace.complete_delta",
       "callee": "python:crs_tools.changes.partial_delta_inventory",
       "functions": [
-        "owners"
+        "dependencies"
       ]
     },
     {
@@ -49167,21 +49485,22 @@
       "callee": "python:crs_tools.exports.export_snapshot",
       "functions": [
         "check_versions",
-        "version_map"
+        "parse_inventory"
       ]
     },
     {
       "caller": "python:crs_tools.workspace.complete_delta",
       "callee": "python:crs_tools.exports.object_rows",
       "functions": [
-        "render"
+        "render",
+        "xml_suffix"
       ]
     },
     {
       "caller": "python:crs_tools.workspace.complete_delta",
       "callee": "python:crs_tools.exports.partial_vendor_support",
       "functions": [
-        "embedded_bindings",
+        "frozen_bindings",
         "permitted_version_gap",
         "vendor_path"
       ]
@@ -49230,6 +49549,14 @@
       "callee": "python:crs_tools.storage.workspace_index",
       "functions": [
         "decode"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_delta",
+      "callee": "python:crs_tools.workspace.complete_registrations",
+      "functions": [
+        "common_module",
+        "plan"
       ]
     },
     {
@@ -49317,12 +49644,12 @@
       "callee": "python:crs_tools.workspace.complete_delta",
       "functions": [
         "_declarations",
-        "_inventory",
         "blocks",
+        "check_inventory",
         "combine",
         "declaration",
         "exporter",
-        "merge_dump",
+        "merge_blocks",
         "permitted_gaps",
         "project",
         "project_owner",
@@ -49352,6 +49679,81 @@
       "callee": "python:crs_tools.workspace.timing",
       "functions": [
         "stage"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.changes.partial_cf",
+      "functions": [
+        "fragment_image"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.changes.partial_delta_inventory",
+      "functions": [
+        "_native_name",
+        "_registered_classes",
+        "registrations",
+        "replace_registrations"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.exports.object_rows",
+      "functions": [
+        "convert_rows",
+        "native_suffix"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.formats.native_metadata",
+      "functions": [
+        "Parser"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.metadata.native_collections",
+      "functions": [
+        "project_root_members"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.metadata.native_identity",
+      "functions": [
+        "common_identity",
+        "identifier"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.metadata.native_streams",
+      "functions": [
+        "routes"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.repository.cf_versions",
+      "functions": [
+        "digest"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.runtime.resource_limits",
+      "functions": [
+        "ContextBudget"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.storage.frozen_inputs",
+      "functions": [
+        "frozen_bytes"
       ]
     },
     {
@@ -50280,6 +50682,22 @@
       ]
     },
     {
+      "caller": "python:crs_tools.workspace.history_git",
+      "callee": "python:crs_tools.workspace.environment_snapshot",
+      "functions": [
+        "_encoded",
+        "_object_id",
+        "checked_path"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.history_git",
+      "callee": "python:crs_tools.workspace.git_repository",
+      "functions": [
+        "blob_header"
+      ]
+    },
+    {
       "caller": "python:crs_tools.workspace.layers",
       "callee": "python:crs_tools.cache.baseline_state",
       "functions": [
@@ -50327,18 +50745,18 @@
     },
     {
       "caller": "python:crs_tools.workspace.maintenance.generation_retention",
-      "callee": "python:crs_tools.exports.partial_baseline",
-      "functions": [
-        "lookup"
-      ]
-    },
-    {
-      "caller": "python:crs_tools.workspace.maintenance.generation_retention",
       "callee": "python:crs_tools.storage.workspace_index",
       "functions": [
         "decode",
         "preview_generations",
         "release_generations"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.maintenance.generation_retention",
+      "callee": "python:crs_tools.workspace.baseline_reader",
+      "functions": [
+        "lookup"
       ]
     },
     {
@@ -50477,7 +50895,7 @@
       "callee": "python:crs_tools.changes.partial_delta_inventory",
       "functions": [
         "candidates",
-        "owners",
+        "dependencies",
         "prior_index",
         "prior_records"
       ]
@@ -50496,6 +50914,14 @@
         "apply",
         "plan",
         "working_file"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.partial_delta",
+      "callee": "python:crs_tools.exports.complete_types",
+      "functions": [
+        "advance",
+        "save"
       ]
     },
     {
@@ -50538,6 +50964,13 @@
         "support_identity",
         "vendor_path",
         "verify_output_owners"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.partial_delta",
+      "callee": "python:crs_tools.exports.xml_inventory",
+      "functions": [
+        "identities"
       ]
     },
     {
@@ -50603,7 +51036,7 @@
       "caller": "python:crs_tools.workspace.partial_delta",
       "callee": "python:crs_tools.workspace.baseline_reader",
       "functions": [
-        "complete_inventory",
+        "complete_index",
         "editable_directory",
         "header"
       ]
@@ -50613,6 +51046,7 @@
       "callee": "python:crs_tools.workspace.complete_delta",
       "functions": [
         "exporter",
+        "prior_state",
         "replacements"
       ]
     },
@@ -51150,6 +51584,13 @@
     },
     {
       "caller": "python:crs_tools.workspace.repository_baseline",
+      "callee": "python:crs_tools.exports.complete_types",
+      "functions": [
+        "from_records"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.repository_baseline",
       "callee": "python:crs_tools.exports.configuration_export",
       "functions": [
         "file_equal",
@@ -51193,6 +51634,13 @@
       "callee": "python:crs_tools.exports.platform_fallback",
       "functions": [
         "configuration"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.repository_baseline",
+      "callee": "python:crs_tools.exports.xml_inventory",
+      "functions": [
+        "complete"
       ]
     },
     {
@@ -51247,7 +51695,8 @@
       "functions": [
         "WorkspaceBindingError",
         "publish",
-        "publish_initial_git"
+        "publish_initial_git",
+        "upgrade_inventory"
       ]
     },
     {
@@ -51616,6 +52065,13 @@
       "callee": "python:crs_tools.workspace.git_repository",
       "functions": [
         "Git"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.sync",
+      "callee": "python:crs_tools.workspace.history_git",
+      "functions": [
+        "HistoryGit"
       ]
     },
     {

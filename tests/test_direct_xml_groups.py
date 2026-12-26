@@ -76,7 +76,7 @@ class DirectGroups(TestCase):
         prev, end = map(history.blocks,(inventory('1'),inventory('3')))
         objects = {oid:dict(local=str(uuid4()),externals={}) for oid in (OWNER,second)}
         versions = delta.cf_versions.expected_versions(dict(objects=objects))
-        current = history.merge_dump(prev,end,versions)
+        current = history.delta.merge_dump(prev,end,versions)
         records = {OWNER:RECORD,second:dict(RECORD,id=second,path='Documents/Other.xml',name='Other')}
         content = {r['path']:declaration() for r in records.values()}
         files = {p:identity(v) for p,v in content.items()}
@@ -90,8 +90,9 @@ class DirectGroups(TestCase):
                 patch.object(history.cf_records,'read_records',return_value={'root':b'r','version':b'v'}), \
                 patch.object(history.cf_records,'replace_records'), \
                 patch.object(delta,'project',return_value=fallback) as platform:
-            out = history._project(source,files,state,Path('base.cf'),prev,objects,values,{},Path('.'),
+            out, merged = history._project(source,files,state,Path('base.cf'),prev,objects,values,{},Path('.'),
                  dict(dump=end,files=files,permitted=set()),before=source,bodies={OWNER:native.compress(document())})
+        self.assertEqual(merged, history.blocks(out[history.delta.DUMP]))
         self.assertEqual(platform.call_args.kwargs['selection'],({second},set(),set()))
         self.assertEqual(out[RECORD['path']],declaration().replace(b'Before',b'After'))
         self.assertEqual(out[records[second]['path']],b'platform')

@@ -191,10 +191,87 @@ class WorkspaceDeltaTests(unittest.TestCase):
         shutil.copyfile(self.case.xml/declaration, target/declaration)
         (target/self.module).write_bytes(b'\xef\xbb\xbf// changed\r\n')
 
+    def test_reuse_upgrades_complete_git_once_without_republishing_xml(self):
+        with mock.patch.object(self, 'advance'):
+            self.complete_git()
+        before = baseline.header(self.case.cache)
+        self.assertNotIn('type_index_ref', before)
+        self.repository.session.version.return_value = before['repository_version']
+        result = self.run_init()
+        self.assertTrue(result['reused'])
+        self.assertNotIn('type_index_ref', result)
+        current = baseline.header(self.case.cache)
+        self.assertIn('type_index_ref', current)
+        for key in ('baseline_id', 'git_xml', 'cache_generation', 'xml_fingerprint'):
+            self.assertEqual(current[key], before[key])
+        with mock.patch('crs_tools.workspace.git_baseline.Tree.inventory', side_effect=AssertionError):
+            self.assertTrue(self.run_init()['reused'])
+
+    def test_inventory_upgrades_type_only_snapshot_and_rolls_back_failure(self):
+        from crs_tools.exports import complete_types
+        from crs_tools.cache import baseline_state
+        from crs_tools.workspace import baseline_reader, git_baseline
+        with mock.patch.object(self, 'advance'):
+            self.complete_git()
+        pin = baseline.header(self.case.cache)
+        self.repository.session.version.return_value = pin['repository_version']
+        pin['cache_index_sha256'] = self.cache.index_checksum(pin['cache_generation'])
+        folder = self.case.cache/'baselines'/pin['baseline_id']
+        inventory = baseline_reader.complete_index(folder, pin, self.cache.load_index())
+        complete_types.save(folder, pin, inventory['type_owners'])
+        pending = [dict(baseline_id=uuid.uuid4().hex)]
+        baseline_state.activate(self.cache, dict(baseline_state.git_pointer(pin), pending_cf=pending))
+        with mock.patch.object(baseline_publication, 'activate', side_effect=ValueError('interrupted')):
+            with self.assertRaisesRegex(ValueError, 'interrupted'):
+                self.run_init()
+        self.assertEqual(baseline.header(self.case.cache), pin)
+        self.assertEqual(git_baseline.Source(pin).tree, pin['git_xml']['tree'])
+        self.assertTrue(self.run_init()['reused'])
+        new = baseline.header(self.case.cache)
+        self.assertEqual(json.loads((self.case.cache/'baseline.json').read_bytes())['pending_cf'], pending)
+        self.assertNotEqual(new['baseline_id'], pin['baseline_id'])
+        self.assertEqual(new['git_xml']['tree'], pin['git_xml']['tree'])
+        self.assertEqual(complete_types.load(folder, pin, keyed=False), inventory['type_owners'])
+        current = folder.parent/new['baseline_id']
+        with mock.patch.object(git_baseline.Tree, 'inventory', side_effect=AssertionError):
+            data = baseline_reader.lookup(current, new)
+            self.assertFalse(data['objects'].loaded)
+            self.assertIn(self.stream, data['objects'][self.case.selected]['entries'])
+            self.assertIn(self.module, data['entries'][self.stream]['outputs'])
+            self.assertEqual(data['files'][self.module]['owner_ids'], [self.case.selected])
+            self.assertTrue(self.run_init()['reused'])
+        baseline_reader.verify_xml(current, new, verify_all_files=True)
+        with mock.patch.object(git_baseline.Tree, 'inventory', return_value={}):
+            with self.assertRaisesRegex(ValueError, 'modified'):
+                baseline_reader.verify_xml(current, new, verify_all_files=True)
+
+    def test_missing_inventory_block_rejects_reuse_without_rescanning(self):
+        import sqlite3
+        from crs_tools.storage import workspace_index
+        from crs_tools.workspace import git_baseline
+        with mock.patch.object(self, 'advance'):
+            self.complete_git()
+        self.repository.session.version.return_value = self.cache.load_index()['repository_version']
+        self.run_init()
+        current = baseline.header(self.case.cache)
+        with sqlite3.connect(self.case.cache/workspace_index.DATABASE) as db:
+            db.execute("DELETE FROM parts WHERE snapshot=? AND section='files'",
+                       ('baselines/'+current['baseline_id'],))
+        with mock.patch.object(git_baseline.Tree, 'inventory', side_effect=AssertionError):
+            with self.assertRaisesRegex(ValueError,'checksum'):
+                self.run_init()
+        self.assertEqual(baseline.header(self.case.cache), current)
+
     def test_complete_git_root_feature_survives_selected_delta_and_reuse(self):
         from crs_tools.workspace.git_baseline import Source
         from crs_tools.cache import shared_native
         self.complete_git(feature=True)
+        self.assertIn('type_index_ref', self.initial)
+        from crs_tools.workspace import baseline_reader
+        inventory = baseline_reader.lookup(self.case.cache/'baselines'/self.initial['baseline_id'], self.initial)
+        self.assertIn(self.key, inventory['objects'][self.initial['root_id']]['entries'])
+        self.assertEqual(inventory['entries'][self.key]['outputs'], [])
+        self.assertEqual(inventory['files'][self.module]['owner_ids'], [self.case.selected])
         dump = 'ConfigDumpInfo.xml'
         self.assertEqual(Source(self.initial).blob(dump),self.dump.read_bytes())
         with mock.patch.object(baseline.platform_export,'_run',side_effect=self.selective_designer):
@@ -252,8 +329,9 @@ class WorkspaceDeltaTests(unittest.TestCase):
             self.assertIsNone(project(self.stream))
 
     def test_complete_index_only_module_and_history(self):
+        from contextlib import ExitStack
         from crs_tools.cache import shared_native
-        from crs_tools.workspace import git_baseline, revision_delta
+        from crs_tools.workspace import complete_history, git_baseline, revision_delta
         store = self._index_only_complete()
         with mock.patch.object(shared_native, '_restore', side_effect=AssertionError('unexpected CF')), \
                 mock.patch.object(baseline.platform_export,'loaded',side_effect=AssertionError('platform')):
@@ -266,11 +344,18 @@ class WorkspaceDeltaTests(unittest.TestCase):
             self.assertEqual(src.blob(self.module), b'// changed\r\n')
             self.assertEqual(src.blob(self.dump.name), self.incoming)
             row = dict(head_version=result['repository_version'],prior=dict(result,coverage='complete'))
-            _, _, state, reader = revision_delta._configuration_basis(
-                row, dict(self.config,git_directory=result['git_xml']['directory']))
-            self.assertIsInstance(reader, shared_native.SharedCache)
-            with reader.reader(state) as read:
-                self.assertEqual(read(self.stream)[1], self.image[self.stream].replace(b'original',b'changed'))
+            config = dict(self.config, git_directory=result['git_xml']['directory'])
+            with ExitStack() as resources, mock.patch.object(complete_history,'project') as project, \
+                    mock.patch.object(shared_native, '_snapshot', wraps=shared_native._snapshot) as snapshot:
+                row.update(series=dict(resources=resources), preceding={})
+                for number in (1, 2):
+                    row.update(number=number)
+                    revision_delta.configuration(None, None, row, config, None, {})
+                    _, data, state, reader = row['series']['basis']
+                    self.assertIsInstance(reader, shared_native.SharedCache)
+                    self.assertEqual(data['native'](self.stream)[1], self.image[self.stream].replace(b'original',b'changed'))
+                self.assertEqual(snapshot.call_count, 1)
+                self.assertEqual(project.call_count, 2)
             self.assertFalse((self.case.cache/'generations'/state['generation']/'base.cf').exists())
             with self.assertRaisesRegex(ValueError, 'disagree'):
                 with store.reader(dict(state, shared_generation='stale')):
@@ -328,6 +413,8 @@ class WorkspaceDeltaTests(unittest.TestCase):
             self.assertEqual(result['kind'], 'complete')
             self.assertEqual(result['changed_files'], sorted([self.module, self.dump.name]))
             current = Source(result)
+            self.assertNotIn('type_index_ref', result)
+            self.assertIn('type_index_ref', baseline.header(self.case.cache))
             self.assertEqual(current.changed(original.tree), set(result['changed_files']))
             self.assertEqual(current.blob(self.module), b'\xef\xbb\xbf// changed\r\n')
             self.assertTrue(self.run_init()['reused'])
@@ -446,6 +533,11 @@ class WorkspaceDeltaTests(unittest.TestCase):
                 result = baseline.initialize_workspace(self.repository,self.params,self.config)
         git = Git(root/'xml.git','storage/test')
         folder = target/'baselines'/result['baseline_id']
+        from crs_tools.workspace import baseline_reader
+        data = baseline_reader.lookup(folder, baseline.header(target))
+        self.assertIn(self.stream, data['objects'][c.selected]['entries'])
+        self.assertIn(self.module, data['entries'][self.stream]['outputs'])
+        self.assertEqual(data['files'][self.module]['owner_ids'], [c.selected])
         component = partial_component(folder, binding=baseline.header(target), profile='test',
                                                endpoint='tcp://localhost/test', number=1)
         commit = snapshot.publish(git,'test',[component],expected=git.head())

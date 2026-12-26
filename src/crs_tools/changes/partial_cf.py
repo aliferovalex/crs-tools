@@ -57,10 +57,10 @@ def context_groups(keys, resolve, check):
     return groups
 
 
-def context(data, keys, old, new):
+def context(data, keys, old, new, *, groups=None):
     """Use the union so a removed reference is also resolvable in the source."""
     owners = data['objects']
-    bodies = {data['entries'][k]['owner_id'] for k in keys}
+    bodies = set(groups) if groups is not None else {data['entries'][k]['owner_id'] for k in keys}
     # Include the owner even for a root resource. Otherwise the compiler
     # can lose its declaration and its resource-to-file mapping.
     for key in keys | bodies:
@@ -92,6 +92,14 @@ def _check_size(bodies):
         raise ContextLimit('Fragment exceeds read_context_bodies')
 
 
+def dependency_context(records, root, bodies, read, platform, *, required=(), ensure=None):
+    """Close one snapshot independently, never borrowing a missing provider from the other."""
+    if not set(required) <= records.keys():
+        raise ProjectionError('Missing native schema type owner')
+    scope = with_parents(dict(objects=records, root_id=root), bodies | set(required))
+    return catalog_context(records, root, scope, read, platform, ensure=ensure)
+
+
 def catalog_context(records, root, bodies, read, platform, *, ensure=None):
     """Close Catalog.Owners by UUID, retaining only registered child declarations."""
     catalog = metadata_identifiers.class_id('Catalog')
@@ -117,8 +125,9 @@ def catalog_context(records, root, bodies, read, platform, *, ensure=None):
         following = set()
         for oid in sorted(pending):
             kind = kinds[records[oid]['class_id']]
+            raw = read(oid)[1]  # A failed cache read is not a format refusal.
             try:
-                body, = native_metadata.Parser(read(oid)[1].decode('utf-8-sig')).documents()
+                body, = native_metadata.Parser(raw.decode('utf-8-sig')).documents()
                 if kind == 'Catalog':
                     owners = native_object_reader.catalog_owners(body, oid, platform)
                 else:

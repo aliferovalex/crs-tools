@@ -17,7 +17,7 @@ from crs_tools.metadata import metadata_structure, native_asset_owners
 from crs_tools.repository import cf_versions
 from crs_tools.storage import workspace_index
 from crs_tools.storage.frozen_inputs import frozen_bytes
-from crs_tools.workspace import historical_xml
+from crs_tools.workspace import complete_registrations, historical_xml
 from crs_tools.workspace.timing import stage as timed
 
 
@@ -35,15 +35,20 @@ def exporter(config):
 
 def _inventory(raw, state, permitted=()):
     result = designer_inventory(raw)
-    versions = result[2]
-    export_snapshot.check_versions(versions, cf_versions.expected_versions(state), permitted,
-                                   error='platform inventory differs from native versions')
+    check_inventory(result[2], state, permitted)
     return result
 
 
+def check_inventory(versions, state, permitted):
+    export_snapshot.check_versions(versions, cf_versions.expected_versions(state), permitted,
+                                   error='platform inventory differs from native versions')
+
+
 def designer_inventory(raw):
-    versions = export_snapshot.version_map({DUMP: raw})
-    root = ET.fromstring(raw)
+    return _designer_inventory(*export_snapshot.parse_inventory(raw))
+
+
+def _designer_inventory(root, versions):
     names = {r.get('id'): r.get('name') for r in root.iter(DUMP_INFO+'Metadata')
              if r.get('configVersion') is not None}
     if any(not name or not all(p.isidentifier() for p in name.split('.')) for name in names.values()):
@@ -53,8 +58,12 @@ def designer_inventory(raw):
 
 def blocks(raw, inventory=None):
     """Keep Designer's exact encoding, whitespace, nested fields and sort order."""
-    fmt, names, versions = inventory or designer_inventory(raw)
-    root = ET.fromstring(raw)
+    if inventory is None:
+        root, versions = export_snapshot.parse_inventory(raw)
+        inventory = _designer_inventory(root, versions)
+    else:
+        root = ET.fromstring(raw)
+    fmt, names, versions = inventory
     group = root.find(DUMP_INFO+'ConfigVersions')
     spans = list(re.finditer(rb'(?m)^([ \t]*)<Metadata\b[^>\r\n]*\bconfigVersion="([0-9a-fA-F]{40})"', raw))
     if (group is None or not fmt or not spans or len(spans) != len(group)
@@ -74,22 +83,38 @@ def blocks(raw, inventory=None):
 
 
 def merge_dump(previous, target, versions):
+    return merge_blocks(previous, target, versions)[0]
+
+
+def merge_blocks(previous, target, versions):
+    """Return exact XML and its verified sections in the platform's order."""
     start, old, end, names, prior = previous
     prefix, current, suffix, labels, _ = target
     if (start != prefix or end != suffix or any(labels.get(k) != name for k,name in names.items())
             or not versions.keys() <= current.keys()):
         raise ValueError('Historical metadata path or platform format changed')
     expected = {**prior, **versions}
-    def block(k):
-        left, right = current[k] if k in versions else old[k]
-        return left + expected[k].encode() + right
-    raw = start + b''.join(block(k) for k in current if k in expected) + end
-    if export_snapshot.version_map({DUMP:raw}) != expected:
+    selected = {k:current[k] if k in versions else old[k] for k in current if k in expected}
+    raw = start + b''.join(left + expected[k].encode() + right
+                           for k,(left,right) in selected.items()) + end
+    root, actual = export_snapshot.parse_inventory(raw)
+    if actual != expected:
         raise ValueError('Historical XML versions differ from selected records')
-    return raw
+    group = root.find(DUMP_INFO+'ConfigVersions')
+    if (group is None or len(root) != 1 or len(group) != len(selected)
+            or any(node.tag != DUMP_INFO+'Metadata' or node.get('configVersion') is None
+                   or node.get('id') != k or node.get('name') != labels[k]
+                   for k,node in zip(selected, group))):
+        raise ValueError('Historical XML registrations differ from selected records')
+    return raw, (start, selected, end, {k:labels[k] for k in selected}, actual)
 
 
-def _selection(previous, current, old, state):
+def _dependencies(old, state):
+    with timed('xml.dependencies'):
+        return partial_delta_inventory.dependencies(old['objects'], state['objects'], state['root_id'])
+
+
+def _selection(previous, current, old, state, links=None):
     fmt, names, versions = previous
     new_fmt, target, incoming = current
     if not fmt or fmt != new_fmt or any(target.get(k) != name for k,name in names.items()):
@@ -99,11 +124,9 @@ def _selection(previous, current, old, state):
             or any(old['entries'][k] != state['entries'][k]
                    for k in old['entries'].keys() - changed - {'versions'})):
         raise ValueError('Changed native content outside the version delta')
-    owners = {oid for oid, row in state['objects'].items()
-              if oid in changed or not changed.isdisjoint(row['externals'])}
-    entries = {k:dict(owner_id=oid) for oid,obj in old['objects'].items() for k in obj['externals']}
-    parents = partial_delta_inventory.owners(old['objects'], state['objects'], state['root_id'], entries)
-    if not parents <= owners:
+    links = links or _dependencies(old, state)
+    owners = set(links.groups(changed))
+    if not links.parents <= owners:
         raise ValueError('Missing changed registration owner')
     selected = changed | owners
     if not selected or selected == incoming.keys():
@@ -179,11 +202,7 @@ def verified_outputs(files, before, records, allowed, streams, state, cf, *, rea
 
 
 def permitted_gaps(source, files, basis):
-    support = {k:None for k in files if vendor.vendor_path(k)}
-    if support:
-        for path in ('Configuration.xml', vendor.LIST_PATH):
-            support[path] = frozen_bytes(source, path, files[path])
-    bindings = vendor.embedded_bindings(support)
+    bindings = vendor.frozen_bindings(source, files)
     permitted = vendor.permitted_version_gap(bindings)
     if basis.get('root_feature'):
         permitted.add(basis['root_feature']['key'])
@@ -259,28 +278,30 @@ def remaining(owners, streams, objects, direct):
     return selected, pending
 
 
-def _direct(source, files, raw, previous, old, old_cf, state, store, projector, permitted, *, config=None):
+def _direct(source, files, raw, previous, old, old_cf, state, store, projector, permitted, *, config=None, type_owners=None, links=None):
     fmt, names, prior = previous
     wanted = cf_versions.expected_versions(state)
     changed = {k for k in prior if k in wanted and wanted[k] != prior[k]}
     objects = state['objects']
     added = objects.keys() - old['objects'].keys()
-    parents = {objects[k]['parent_id'] for k in added}
-    eligible = {oid for oid, obj in objects.items()
-                if oid in old['objects'] and oid in names and oid not in parents
-                and (oid in changed or not changed.isdisjoint(obj['externals']))
-                and obj['externals'].keys() == old['objects'][oid]['externals'].keys()}
-    if not eligible:
+    links = links or _dependencies(old, state)
+    groups = links.groups(changed)
+    eligible = {oid for oid in groups.keys() - links.parents
+                if oid in old['objects'] and oid in names
+                and objects[oid]['externals'].keys() == old['objects'][oid]['externals'].keys()}
+    additions = fmt == '2.20' and bool(state['entries'].keys() - old['entries'].keys())
+    if not eligible and not additions:
         return {}, None
     stable = (old['entries'].keys() == state['entries'].keys()
               and old['objects'].keys() == objects.keys() and prior.keys() <= wanted.keys()
               and not (wanted.keys() - prior.keys() - permitted))
     sections = None
-    if stable:
+    if stable or additions:
         try:
             sections = blocks(raw, previous)
         except ValueError:
-            return {}, None
+            if stable:
+                return {}, None
     declarations = {}
     for oid in eligible:
         path = declaration(names[oid])[0]
@@ -290,11 +311,22 @@ def _direct(source, files, raw, previous, old, old_cf, state, store, projector, 
     direct = {}
     with ExitStack() as stack:
         read = stack.enter_context(store.reader(state))
+        plan = None
+        context_changes = changed
+        if additions and sections:
+            with timed('xml.registrations'):
+                wanted = {k:v for k,v in wanted.items() if k in prior or k not in permitted}
+                plan = complete_registrations.plan(source, files, old, state, sections, wanted, read)
+            if plan is None:
+                sections = None
+            elif plan[1] is not None:
+                # The reverse projection proved the root changed only by registrations.
+                context_changes = changed - {state['root_id']}
         read_old = None
-        if old_cf.is_file():
+        if eligible and old_cf.is_file():
             read_old = stack.enter_context(cf_records.open_cf_records(
                 old_cf, expected_names=old['entries'], file_backed=True))
-        elif stable or store.has_previous():
+        elif eligible and (stable or store.has_previous()):
             read_old = stack.enter_context(store.reader(old, previous=True))
 
         def inputs(key, path):
@@ -310,7 +342,7 @@ def _direct(source, files, raw, previous, old, old_cf, state, store, projector, 
 
         for oid in eligible:
             obj = objects[oid]
-            keys = obj['externals'].keys() & changed
+            keys = groups[oid] - {oid}
             if old['entries'][oid] != state['entries'][oid]:
                 keys.add(oid)
             if not keys:
@@ -322,20 +354,27 @@ def _direct(source, files, raw, previous, old, old_cf, state, store, projector, 
                 if sections is None or not config:
                     return None
                 result = object_rows.render(config, records[oid], obj, raw_body, sections,
-                                            source, files, state, read, changed)
+                                            source, files, state, read, context_changes, type_owners=type_owners)
                 if result is None:
                     return None
                 xml, replacement = result
+                if plan and replacement != plan[0][1][oid]:
+                    raise ValueError('Direct declaration differs from planned registrations: '+oid)
                 return xml
 
             edits = project_owner(records[oid], obj, keys, routes, inputs, projector, render=render)
             if edits is not None:
                 direct[oid] = edits
-                if replacement:
+                if replacement and stable:
                     sections[1][oid] = replacement
+        if plan:
+            with timed('xml.registration_outputs'):
+                result = _finish_additions(source, files, previous, old, state, read, direct, config,
+                                           projector, sections, plan, added, links)
+            return direct, result
     if stable:
         current = fmt, names, {k:wanted[k] for k in prior}
-        owners, streams, _ = _selection(previous, current, old, state)
+        owners, streams, _ = _selection(previous, current, old, state, links)
         if direct.keys() == owners:
             remaining(owners, streams, objects, direct)
             changes = {DUMP:merge_dump(sections, sections, current[2])}
@@ -343,6 +382,69 @@ def _direct(source, files, raw, previous, old, old_cf, state, store, projector, 
                 combine(changes, edits)
             return direct, changes
     return direct, None
+
+
+def _added_modules(source, files, old, state, read, names, added, streams, config, projector, links):
+    """Only take whole owners. A new plain module has no previous file to splice."""
+    direct = {}
+    objects = state['objects']
+    for oid in links.groups(streams - old['entries'].keys()):
+        obj = objects[oid]
+        keys = obj['externals'].keys() & streams
+        path, kind, label = declaration(names[oid])
+        if oid in added:
+            if kind != 'CommonModule' or not config.get('ibcmd') or keys != {oid+'.0'}:
+                continue
+            result = complete_registrations.common_module(config, state, read, oid, path, label)
+            if result and result.keys().isdisjoint(files):
+                direct[oid] = result
+            continue
+        if (kind not in ('Document', 'Catalog', 'DataProcessor', 'Report', 'CommonModule')
+                or old['entries'][oid] != state['entries'][oid]
+                or not keys.isdisjoint(old['entries'])):
+            continue
+        declaration_xml = frozen_bytes(source, path, files[path])
+        records, _ = _declarations({path:declaration_xml}, files, names, {oid}, state, set())
+        routes = native_asset_owners.routes(records)
+        if any(key not in routes or routes[key]['codec'] != 'Module'
+               or routes[key]['path'] in files for key in keys):
+            continue
+        def inputs(key, path):
+            raw = read(key)[1]
+            if cf_versions.digest(raw) != state['entries'][key]:
+                raise ValueError('Added module checksum mismatch')
+            return None, None, raw
+        edits = project_owner(records[oid], obj, keys, routes, inputs, projector)
+        if edits is not None:
+            direct[oid] = edits
+    return direct
+
+
+def _finish_additions(source, files, previous, old, state, read, direct, config,
+                      projector, sections, plan, added, links):
+    new, root_xml = plan
+    target = merge_dump(sections, new, new[4])
+    current = (previous[0], new[3], new[4])
+    owners, streams, _ = _selection(previous, current, old, state, links)
+    direct.update(_added_modules(source, files, old, state, read, new[3], added, streams,
+                                 config, projector, links))
+    pending, missing = remaining(owners, streams, state['objects'], direct)
+    root = state['root_id']
+    if added & direct.keys():
+        proven = {'Configuration.xml':root_xml}
+        for oid in added & direct.keys():
+            combine(proven, direct[oid])
+        selected = added & direct.keys()
+        _declarations(proven, files, current[1], selected | {root}, state, selected)
+    if root_xml is not None and pending == {root} and not missing:
+        direct[root] = {'Configuration.xml':root_xml}
+        pending.clear()
+    if pending:
+        return target, current, root_xml, new[1]
+    changes = {DUMP:target}
+    for edits in direct.values():
+        combine(changes, edits)
+    return changes
 
 
 def _templates(raw, previous, old, state):
@@ -384,9 +486,7 @@ def _restore_templates(raw, projection):
                             for k,(left,right) in current.items()) + end
 
 
-def replacements(source, files, basis, old_cf, state, cf, config, *, store=None, module_projector=None):
-    if DUMP not in files:
-        raise ValueError('Complete Git delta requires a versioned hierarchical dump')
+def prior_state(basis, old_cf):
     index = old_cf.with_name(workspace_index.NATIVE)
     raw = index.read_bytes()
     if basis.get('cache_index_sha256') and cf_versions.digest(raw) != basis['cache_index_sha256']:
@@ -395,6 +495,13 @@ def replacements(source, files, basis, old_cf, state, cf, config, *, store=None,
     if (old['generation'] != basis['cache_generation']
             or any(old[k] != basis[k] for k in ('root_id','platform','repository_id','repository_version','cf_sha256'))):
         raise ValueError('Previous native index differs from pinned XML')
+    return old
+
+
+def replacements(source, files, basis, old_cf, state, cf, config, *, store=None, module_projector=None, type_owners=None, previous_state=None):
+    if DUMP not in files:
+        raise ValueError('Complete Git delta requires a versioned hierarchical dump')
+    old = previous_state if previous_state is not None else prior_state(basis, old_cf)
     permitted, bindings = permitted_gaps(source, files, basis)
     current_feature = None
     if basis.get('root_feature'):
@@ -410,12 +517,15 @@ def replacements(source, files, basis, old_cf, state, cf, config, *, store=None,
     previous = _inventory(raw, old, permitted)
     if old['entries'] == state['entries'] and old['objects'] == state['objects']:
         return {}, current_feature
+    links = _dependencies(old, state)
     if store and not cf.exists():
         direct = {}
+        additions = None
         if module_projector:
-            direct, complete = _direct(source, files, raw, previous, old, old_cf, state, store, module_projector, permitted, config=config)
-            if complete is not None:
-                return complete, current_feature
+            direct, additions = _direct(source, files, raw, previous, old, old_cf, state, store,
+                                        module_projector, permitted, config=config, type_owners=type_owners, links=links)
+            if isinstance(additions, dict):
+                return additions, current_feature
         projection = (_templates(raw, previous, old, state)
                       if platform_export.tool_name(exporter(config)) == 'designer' else None)
         while True:
@@ -425,16 +535,16 @@ def replacements(source, files, basis, old_cf, state, cf, config, *, store=None,
                     store.restore_context(state, path, omit=set(projection[1].values()) if projection else set())
                 try:
                     return project(files, previous, old, state, path, config, permitted,
-                                   projection=projection, direct=direct), current_feature
+                                   projection=projection, direct=direct, additions=additions, links=links), current_feature
                 except platform_export.PlatformExportError:
                     # Only a platform refusal may retry once. Never bypass an integrity failure.
                     if not projection:
                         raise
                     projection = None
-    return project(files, previous, old, state, cf, config, permitted), current_feature
+    return project(files, previous, old, state, cf, config, permitted, links=links), current_feature
 
 
-def project(files, previous, old, state, cf, config, permitted, *, selection=None, projection=None, direct=None):
+def project(files, previous, old, state, cf, config, permitted, *, selection=None, projection=None, direct=None, additions=None, links=None):
     timeout = config.get('compiler_timeout_seconds') or 240
     with TemporaryDirectory(prefix='delta-', dir=cf.parent) as temp:
         work = Path(temp)
@@ -443,27 +553,40 @@ def project(files, previous, old, state, cf, config, permitted, *, selection=Non
         xml.mkdir()
         with platform_export.loaded(cf, work, exporter(config), timeout) as session:
             with timed('xml.inventory'):
-                session.inventory(info)
-                rows = index_files(info)
-                if set(rows) != {DUMP}:
-                    raise ValueError('Expected only the platform version inventory')
-                target = rows[DUMP]
-                if projection:
-                    target = _restore_templates(target, projection)
-                current = _inventory(target, state, permitted)
+                root_xml = None
+                if additions:
+                    target, current, root_xml, sections = additions
+                else:
+                    session.inventory(info)
+                    rows = index_files(info)
+                    if set(rows) != {DUMP}:
+                        raise ValueError('Expected only the platform version inventory')
+                    target = rows[DUMP]
+                    if projection:
+                        target = _restore_templates(target, projection)
+                    current = _inventory(target, state, permitted)
                 if selection is None:
-                    owners, streams, selection = _selection(previous, current, old, state)
+                    owners, streams, selection = _selection(previous, current, old, state, links)
                     added = state['objects'].keys() - old['objects'].keys()
                 else:
                     owners, streams, added = selection
                 if direct:
                     owners, streams = remaining(owners, streams, state['objects'], direct)
+                    if additions:
+                        added = added - direct.keys()
                     if not added <= owners:
                         raise ValueError('Missing platform registration')
-                selection = sorted({current[1][k] for k in owners | streams})
+                requested = owners | streams
+                if root_xml is not None:
+                    requested.discard(state['root_id'])
+                selection = sorted({current[1][k] for k in requested})
             with timed('xml.project'):
                 session.objects(xml, selection)
                 output = index_files(xml)
+                if root_xml is not None:
+                    if output.get('Configuration.xml', root_xml) != root_xml:
+                        raise ValueError('Platform root differs from verified registrations')
+                    output['Configuration.xml'] = root_xml
                 if len(output) >= len(files)-1:
                     raise ValueError('Expected only selected platform outputs')
                 image = state
@@ -471,6 +594,14 @@ def project(files, previous, old, state, cf, config, permitted, *, selection=Non
                     omit = set(projection[1].values())
                     image = dict(state, entries={k:v for k,v in state['entries'].items() if k not in omit})
                 changes = _outputs(output, files, current[1], owners, streams, image, cf, added)
+                if additions:
+                    for oid in owners:
+                        name = current[1][oid]
+                        path, kind, _ = declaration(name)
+                        if kind in ('Document', 'Catalog'):
+                            node = ET.fromstring(changes[path])[0]
+                            if sections[oid][1] != object_rows.xml_suffix(node, name):
+                                raise ValueError('Platform nested registrations differ from SQLite')
                 for edits in (direct or {}).values():
                     combine(changes, edits)
                 changes[DUMP] = target

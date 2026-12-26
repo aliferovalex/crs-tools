@@ -165,6 +165,15 @@ def store(path, data, *, descriptors=None, previous=None, removed=(), inline=Fal
                     [k for k in _SECTIONS if k in data]])
     parts = []
     with _database(root, write=True) as db:
+        if inline and data.get('kind') == 'complete-types':
+            # A crash can leave a completed legacy upgrade before the pointer switch.
+            existing = db.execute('SELECT header FROM snapshots WHERE id=?', (identity,)).fetchone()
+            if existing:
+                if existing[0] != header or _read_sections(db, root, identity, header, (), None) != data:
+                    raise ValueError('Different complete type index already stored')
+                parts = db.execute('SELECT p.section,p.bucket,b.hash FROM parts p JOIN blocks b '
+                                   'ON b.id=p.block WHERE p.snapshot=?', (identity,))
+                return _json(_reference(identity, header, parts))+b'\n'
         db.execute('INSERT INTO snapshots VALUES (?,?)', (identity, header))
         blocks = dict(db.execute('SELECT hash,id FROM blocks'))
         rows = []
@@ -295,7 +304,7 @@ def retained_indexes(root, component):
         matches = []
         for identity, header in db.execute("SELECT id,header FROM snapshots WHERE id LIKE 'baselines/%'"):
             data, _ = json.loads(header)
-            if all(data.get(k) == component[k] for k in binding):
+            if data.get('kind') != 'complete-types' and all(data.get(k) == component[k] for k in binding):
                 matches.append((identity, header))
         if len(matches) != 1:
             raise ValueError('Missing or ambiguous retained coverage')

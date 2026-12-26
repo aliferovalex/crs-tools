@@ -645,6 +645,39 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             scoped.inline_renames(data,owner,node('Old'),node('New',str(uuid.uuid4())))
 
+    def test_registration_frontier_and_groups_use_native_bindings_on_each_side(self):
+        from crs_tools.changes import partial_delta_inventory as inventory
+        from crs_tools.workspace import complete_delta as complete
+
+        def records(child):
+            return {'root':dict(parent_id=None, class_id='root', externals={}),
+                    'doc':dict(parent_id='root', class_id='doc', externals={'foreign.0':'v'}),
+                    child:dict(parent_id='doc', class_id='form', externals={}),
+                    child+'child':dict(parent_id=child, class_id='sub', externals={})}
+
+        left, right = records('old'), records('new')
+        links = inventory.dependencies(left, right, 'root')
+        self.assertEqual(links.parents, {'doc'})
+        self.assertEqual(links.groups({'old','foreign.0'}, previous=True),
+                         {'old':{'old'}, 'doc':{'foreign.0'}})
+        self.assertEqual(links.groups({'doc','foreign.0','newchild'}),
+                         {'doc':{'doc','foreign.0'}, 'newchild':{'newchild'}})
+        with self.assertRaisesRegex(ValueError, 'Missing native record'):
+            links.groups({'old'})
+        entries = {key:dict(owner_id=oid) for key,oid in links.before.items()}
+        entries['foreign.0']['owner_id'] = 'root'
+        with self.assertRaisesRegex(ValueError, 'Invalid source'):
+            inventory.dependencies(left, right, 'root', entries)
+        right['new']['parent_id'] = 'newchild'
+        with self.assertRaisesRegex(ValueError, 'parent chain'):
+            inventory.dependencies(left, right, 'root')
+        names = {'root':'Configuration.Main', 'doc':'Document.D', 'foreign.0':'Document.D.Module'}
+        state = dict(root_id='root', objects=left, entries=dict.fromkeys(names))
+        plan = complete._selection(('2', names, dict.fromkeys(names,'v1')),
+                                   ('2', names, dict.fromkeys(names,'v1') | {'foreign.0':'v2'}),
+                                   state, state)
+        self.assertEqual(plan, ({'doc'}, {'foreign.0'}, ['Document.D', 'Document.D.Module']))
+
     def test_external_record_cannot_change_owner(self):
         from crs_tools.changes import partial_delta_inventory as inventory
         previous = {oid:dict(parent_id='',class_id='class',externals={}) for oid in ('root','old')}
@@ -656,7 +689,7 @@ class SelectionTests(unittest.TestCase):
             if remove:
                 del current['old']
             with self.assertRaisesRegex(ValueError, 'stream ownership'):
-                inventory.owners(previous, current, 'root', {'stream':dict(owner_id='old')})
+                inventory.dependencies(previous, current, 'root')
 
     def test_compact_root_proves_reorder_with_new_and_existing_collections(self):
         from crs_tools.changes import partial_delta_inventory as inventory
@@ -687,7 +720,7 @@ class SelectionTests(unittest.TestCase):
                    if r['xml_name'] == 'Role')
         records = {key: dict(class_id=cls, parent_id='root', externals={}) for key in ('one', 'two')}
         records['root'] = dict(class_id='root', parent_id=None, externals={})
-        self.assertEqual(inventory.owners(records, records, 'root', {}), set())
+        self.assertEqual(inventory.dependencies(records, records, 'root').parents, set())
         data = dict(root_id='root', objects={'root': dict(definition=dict(kind='Configuration'))})
         factory = mock.Mock()
         with mock.patch.object(scoped.limits, 'get', return_value=2), \

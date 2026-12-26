@@ -783,6 +783,65 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(self.checkpoints(), {b:second})
         self.assertEqual(self.git.head(), second)
 
+    def test_streamed_history_survives_interruption_and_resumes_from_verified_tree(self):
+        start = self.publish(self.main, self.extra, expected=None)
+        a,b,c = (self.make('primary', n) for n in (10,11,12))
+        extension = self.make('extra', 3, 'Расширение')
+        config = self.registry(c, extension)
+        heads = self.heads(c, extension)
+        heads['primary']['revisions'] = [self.revision(v, i) for i,v in enumerate((a,b,c), 1)]
+        exports, sessions, closed = [], [], []
+        module = 'CommonModules/Имя модуля/Ext/Module.bsl'
+
+        def export(row, directory):
+            n = row['number']
+            exports.append(n)
+            if not row.get('historical'):
+                return (extension if row['kind'] == 'cfe' else c), {}
+            stream = row['series']['git_history']
+            self.assertNotIn(stream, closed)
+            if stream not in sessions:
+                row['series']['resources'].callback(closed.append, stream)
+            sessions.append(stream)
+            meta, folder, files = (a if n == 10 else b)
+            base = row['preceding']['tree']
+            self.assertEqual(stream.view(base).blob(module), f'// {n-1}\r\n'.encode())
+            tree = stream.project(base, {module:(folder/module).read_bytes()})
+            if exports == [10, 11]:
+                raise cli.CLIError('export', 'interrupted')
+            return git_baseline.component(profile='primary', endpoint=meta['endpoint'], binding=meta,
+                                          number=n, directory=tree, files=files, coverage='complete'), {}
+
+        def run():
+            return agent_sync.synchronize(config, dict(dry_run=False),
+                                          lambda profile, prior: heads[profile], export, cli.CLIError)
+
+        with self.assertRaisesRegex(cli.CLIError, 'interrupted'):
+            run()
+        self.assertIs(sessions[0], sessions[1])
+        self.assertEqual(closed, [sessions[0]])
+        self.assertIsNotNone(sessions[0].proc.poll())
+        self.assertEqual(self.git.head(), start)
+        (ref, oid), = self.checkpoints().items()
+        # A stale legacy entry must not hide a verified attempt for this revision.
+        legacy = ref.rsplit('-', 1)[0]
+        self.assertNotEqual(ref, legacy)
+        self.git.execute('update-ref', legacy, start)
+        exports.clear()
+        result = run()
+        self.assertNotIn(10, exports)
+        self.assertEqual(result['resumed_components'], ['src/cf#10'])
+        self.assertEqual(len(result['commits']), 4)
+        self.assertEqual(self.checkpoints(), {})
+        self.assertNotEqual(sessions[-1], sessions[0])
+        self.assertEqual(closed, [sessions[0], sessions[-1]])
+        self.assertEqual(sessions[-1].proc.returncode, 0)
+        self.assertFalse(self.git.execute('for-each-ref', 'refs/crs-import/').stdout)
+        for step in result['commits']:
+            if step['path'] == 'src/cf':
+                raw = self.git.execute('show',step['commit']+':src/cf/'+module).stdout
+                self.assertEqual(raw, f"// {step['number']}\r\n".encode())
+
     def test_revision_interruption_gap_and_resume(self):
         start = self.publish(self.main, expected=None)
         a, b = self.make('primary', 10), self.make('primary', 11)
@@ -1207,9 +1266,11 @@ class EnvironmentTests(unittest.TestCase):
         heads = self.heads(main, self.extra)
         export = Mock(side_effect=[(main, dict(mode='module_delta')), (self.extra, {})])
         probe = Mock(side_effect=[heads['primary'], heads['extra'], heads['primary'],
-                                  dict(heads['extra'], number=3)])
+                                  dict(heads['extra'], number=3, repository_version=str(uuid.uuid4())),
+                                  heads['primary'], heads['extra']])
         with self.assertRaisesRegex(cli.CLIError, 'Source changed'):
             agent_sync.synchronize(config, dict(dry_run=False), probe, export, cli.CLIError)
+        self.assertEqual(probe.call_count, 6)
         self.assertEqual(self.git.head(), head)
         result = agent_sync.synchronize(config, dict(dry_run=False), lambda name, old: heads[name], export, cli.CLIError)
         self.assertEqual(result['resumed_components'], ['src/cf', 'src/cfe/Расширение'])
@@ -1263,8 +1324,10 @@ class EnvironmentTests(unittest.TestCase):
         def advance(row, work):
             heads['primary']['repository_version'] = str(uuid.uuid4())
             return self.extra, {}
-        with self.assertRaisesRegex(cli.CLIError, 'Source changed'):
+        with self.assertRaisesRegex(cli.CLIError, r'src/cf \(revision_conflict\)') as conflict:
             apply(advance)
+        self.assertEqual(conflict.exception.code, 'workspace_conflict')
+        self.assertIn('Source changed during export: src/cf', str(conflict.exception.__context__))
         self.assertEqual(self.git.head(), head)
         self.assertEqual(self.git.execute('for-each-ref', 'refs/crs-import').stdout, b'')
 

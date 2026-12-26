@@ -287,7 +287,10 @@ def reuse_current(cache, working_directory, *, repository_version, repository_id
                        ('repository_id', 'platform', 'root_id', 'repository_version', 'cf_sha256'))):
             return None
         folder = cache.directory/'baselines'/manifest['baseline_id']
-        verify_xml(folder, manifest)
+        if manifest.get('kind') == 'complete' and 'git_xml' in manifest and 'inventory_schema' not in manifest:
+            manifest = baseline_publication.upgrade_inventory(cache, folder, manifest, state)
+        else:
+            verify_xml(folder, manifest)
         if working is not None and allow_partial:
             from crs_tools.exports import partial_baseline
 
@@ -382,7 +385,7 @@ def initialize_workspace(repository, params, config):
         with timed('xml.initialize'):
             result = dict(initialize(options), reused=False)
     if 'git_xml' in result:
-        for key in ('baseline_directory', 'coverage_file', 'manifest_file', 'coverage_ref'):
+        for key in ('baseline_directory', 'coverage_file', 'manifest_file', 'coverage_ref', 'type_index_ref', 'inventory_schema'):
             result.pop(key, None)
         cf = cache.directory/'generations'/result['cache_generation']/'base.cf'
         if shared and not cf.is_file():
@@ -469,7 +472,12 @@ def initialize(request, *, require_dump_info=False):
         if xml != folder/'xml':
             rows = _file_rows(files)
             manifest.update(kind='complete',file_count=len(rows))
-            return baseline_publication.publish_initial_git(cache,folder,manifest,request['git_export'],xml,rows)
+            from crs_tools.exports import complete_types, xml_inventory
+            definitions = {oid:{k:r[k] for k in ('path','name','kind')} for oid,r in records.items()}
+            inventory = xml_inventory.complete(state, rows, definitions, bindings)
+            return baseline_publication.publish_initial_git(cache,folder,manifest,request['git_export'],xml,rows,
+                                                            types=complete_types.from_records(records),
+                                                            inventory=inventory)
         return baseline_publication.publish(cache,folder,manifest)
 
 

@@ -151,8 +151,9 @@ class NativeProjection(TestCase):
         with patch.object(history.delta,'_declarations',return_value=({OWNER:record},set(files))), \
                 patch.object(history.delta,'verified_outputs',return_value=({record['path']:b'final'},{})), \
                 patch.object(history.cf_records,'replace_records',side_effect=AssertionError('unexpected CF')):
-            out = history._project(tree,files,{},None,previous,records,{OWNER:native.compress(current)},
+            out, merged = history._project(tree,files,{},None,previous,records,{OWNER:native.compress(current)},
                     {},Path('.'),dict(dump=end,files=files),before=tree,bodies={OWNER:native.compress(current)})
+        self.assertEqual(merged, history.blocks(out[history.delta.DUMP]))
         self.assertEqual(out[record['path']],original)
         self.assertIn(b'Attribute.F1',out[history.delta.DUMP])
         self.assertNotIn(b'Attribute.F3',out[history.delta.DUMP])

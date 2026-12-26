@@ -62,12 +62,16 @@ def _checked_reference(reference):
     return reference
 
 
+def blob_header(pipe, oid):
+    header = pipe.readline(128).split()
+    if len(header) != 3 or header[:2] != [oid, b'blob'] or not header[2].isdigit():
+        raise ValueError('Invalid Git blob response')
+    return int(header[2])
+
+
 def _read_batch(pipe, entries, consume):
     for name, oid in entries:
-        header = pipe.readline(128).split()
-        if len(header) != 3 or header[:2] != [oid, b'blob'] or not header[2].isdigit():
-            raise ValueError('Invalid Git blob response')
-        consume(name, pipe, int(header[2]))
+        consume(name, pipe, blob_header(pipe, oid))
         if pipe.read(1) != b'\n':
             raise ValueError('Invalid Git blob boundary')
     if pipe.read(1):

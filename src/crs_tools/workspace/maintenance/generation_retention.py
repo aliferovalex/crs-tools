@@ -9,7 +9,7 @@ import subprocess
 
 from crs_tools.workspace import environment as agent_environment
 from crs_tools.workspace import layers as workspace_layers
-from crs_tools.exports import partial_baseline
+from crs_tools.workspace import baseline_reader
 from crs_tools.cache import baseline_state
 from crs_tools.cache import repository_cache
 from crs_tools.storage import workspace_index
@@ -128,8 +128,8 @@ def finish(config, baseline_id, *, dry_run=False, inspected=None, expected_plan=
             if any(state[k] != current[k] for k in
                    ('repository_id','platform','repository_version','root_id','cf_sha256')):
                 raise ValueError('native_and_xml_differ')
-            if current.get('kind') == 'partial':
-                coverage = partial_baseline.lookup(root/'baselines'/baseline_id, current)
+            if current.get('kind') == 'partial' or 'inventory_schema' in current:
+                coverage = baseline_reader.lookup(root/'baselines'/baseline_id, current)
                 if coverage.get('cache_index_sha256', expected) != expected:
                     raise ValueError('coverage_and_native_differ')
             protected = baseline_state.retained_inputs(root, current)

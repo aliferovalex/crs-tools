@@ -21,7 +21,7 @@ import shutil
 import stat
 from crs_tools.compiler.export_xml import Q, metadata_xml
 from crs_tools.metadata import compiled_graph
-from crs_tools.exports.export_coverage import covered_object
+from crs_tools.exports import xml_inventory
 
 from crs_tools.formats import cf_container
 from crs_tools.exports.export_snapshot import check_versions, expected_versions, version_map
@@ -185,13 +185,33 @@ def register_types(index, oid, values):
         index[value] = sorted({*index.get(value, ()), oid})
 
 
+def replace_types(previous, objects, updated):
+    """Drop retired owners and replace all aliases of each changed declaration."""
+    index = {}
+    for value, owners in previous.items():
+        retained = [oid for oid in owners if oid in objects and oid not in updated]
+        if retained:
+            index[value] = retained
+    for oid, values in updated.items():
+        register_types(index, oid, values)
+    return index
+
+
+def unique_type_owners(index, wanted, *, error=ValueError):
+    owners = {}
+    for value in sorted(wanted):
+        ids = index.get(value)
+        if not ids:
+            raise error('Missing schema TypeId declaration: ' + value)
+        if len(ids) != 1:
+            raise error('Ambiguous schema TypeId: ' + value)
+        owners[value] = ids[0]
+    return owners
+
+
 def coverage(state,cf,xml,report,*,index_file=None,missing_root=False):
     """Bind the complete storage report, XML version map and native cache."""
-    owners={oid:oid for oid in state['objects']}
-    for oid,row in state['objects'].items():
-        for name in row['externals']:
-            if name in owners:raise ValueError('Ambiguous partial native stream owner')
-            owners[name]=oid
+    owners=xml_inventory.owners(state['objects'])
     native=native_versions(cf,state)
     expected=set(owners)|cf_versions.SERVICE
     from crs_tools.exports.platform_fallback import PlatformCoverage
@@ -237,11 +257,6 @@ def coverage(state,cf,xml,report,*,index_file=None,missing_root=False):
         check_dump_versions(version_map({'ConfigDumpInfo.xml':dump}),expected_versions(state),
             partial_vendor_support.permitted_version_gap(vendor_support,opaque_support))
     bind_companions(entries,files,xml)
-    file_owners={name:set() for name in files}
-    for name,row in entries.items():
-        for path in row['outputs']:
-            if path not in files:raise ValueError('Reported partial output is missing: '+path)
-            if row['owner_id']:file_owners[path].add(row['owner_id'])
     def definition(item):
         oid,paths=item;definitions=[]
         for name in paths:
@@ -262,17 +277,14 @@ def coverage(state,cf,xml,report,*,index_file=None,missing_root=False):
                 parsed.update(pool.map(definition,batch));batch=[];batch_bytes=0
             batch.append((oid,paths));batch_bytes+=size
         parsed.update(pool.map(definition,batch))
-    objects={}
+    definitions = {oid:values[0] for oid,values in parsed.items() if values}
     owners={}
-    for oid,record in state['objects'].items():
-        definitions = parsed[oid]
-        if definitions:
-            register_types(owners, oid, definitions[0].pop('type_ids'))
-        objects[oid] = covered_object(oid, record, entries, definitions[0] if definitions else None)
-    for name,row in files.items():row['owner_ids']=sorted(file_owners[name])
+    for oid, definition in definitions.items():
+        register_types(owners, oid, definition.pop('type_ids'))
+    inventory = xml_inventory.build(state['objects'], entries, definitions, files)
     result=dict(schema=1,repository_id=state['repository_id'],repository_version=state['repository_version'],
                 cache_generation=state['generation'],cf_sha256=state['cf_sha256'],root_id=state['root_id'],
-                counts=counts,objects=objects,entries=entries,files=files,
+                counts=counts,**inventory,
                 compilation='existing_identity_preserving_overlay',automatic_deletion=False)
     result.update(type_owners=owners, type_scope=type_scope(result))
     if vendor_support:result['vendor_support']=vendor_support
@@ -345,7 +357,7 @@ def verify(folder,manifest,*,all_files=False,keyed=()):
     if all_files:
         actual=(git_baseline.Source(manifest).inventory() if 'git_xml' in manifest
                 else scan(folder/'xml',shared=shared,file_backed=bool(shared)))
-        expected={name:{k:row[k] for k in ('bytes','sha256')} for name,row in data['files'].items()}
+        expected=xml_inventory.identities(data['files'])
         if actual!=expected:raise ValueError('Frozen partial baseline XML was modified')
     else:
         # Ordinary reads/materialization need the verified coverage and selected

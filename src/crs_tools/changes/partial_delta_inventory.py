@@ -1,5 +1,7 @@
 """Prove an incoming inventory change against native owner collections and frozen XML."""
 from collections import Counter
+from dataclasses import dataclass
+from crs_tools.exports import xml_inventory
 from crs_tools.storage import workspace_index
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
@@ -57,7 +59,24 @@ def candidates(data, old_cf, state, previous, prior=None):
             or prior['entries'][k] != current[k]}
 
 
-def owners(previous, current, root, entries):
+@dataclass(frozen=True)
+class Dependencies:
+    before: dict
+    after: dict
+    parents: set
+
+    def groups(self, keys, *, previous=False):
+        """Group only requested records. Dependencies never become export targets."""
+        bindings = self.before if previous else self.after
+        result = {}
+        for key in keys:
+            if key not in bindings:
+                raise ProjectionError('Missing native record owner: ' + key)
+            result.setdefault(bindings[key], set()).add(key)
+        return result
+
+
+def dependencies(previous, current, root, entries=None):
     """Only whole object trees may enter or leave. Surviving streams keep their owner."""
     shared = previous.keys() & current.keys()
     if root not in shared:
@@ -68,10 +87,12 @@ def owners(previous, current, root, entries):
             raise ProjectionError('Changed object ownership or class: ' + oid)
     # A new or removed stream has only one producer. A surviving stream cannot move,
     # including between two objects which are themselves added and removed.
-    for oid, obj in current.items():
-        for key in obj['externals']:
-            if key in entries and entries[key]['owner_id'] != oid:
-                raise ProjectionError('Changed stream ownership: ' + key)
+    left, right = xml_inventory.owners(previous), xml_inventory.owners(current)
+    for key, oid in left.items():
+        if entries is not None and (key not in entries or entries[key]['owner_id'] != oid):
+            raise ProjectionError('Invalid source record owner: ' + key)
+        if key in right and right[key] != oid:
+            raise ProjectionError('Changed stream ownership: ' + key)
     parents = set()
     for objects in (previous, current):
         for oid in objects.keys() - shared:
@@ -82,7 +103,7 @@ def owners(previous, current, root, entries):
                 seen.add(oid)
                 oid = objects[oid]['parent_id']
             parents.add(oid)
-    return parents
+    return Dependencies(left, right, parents)
 
 
 def _registered_classes(kind):
@@ -247,10 +268,16 @@ def root_xml(source, data, target, changes, *, read_before=None, read_after=None
     oid = data['root_id']
     name = data['objects'][oid]['definition']['path']
     raw = frozen_bytes(source,name,data['files'][name])
+    return name, replace_registrations(raw, oid, data['objects'], target, changes,
+                                       read_before=read_before, read_after=read_after)
+
+
+def replace_registrations(raw, oid, previous, target, changes, *, read_before=None, read_after=None):
+    """Preserve the frozen XML outside proven root collections."""
     original = metadata_xml(raw,oid)
     eol = b'\r\n' if b'\r\n' in raw else b'\n'
     for kind,(old,new) in changes.items():
-        prior = names(data['objects'],kind,old,parent=oid,read=read_before)
+        prior = names(previous,kind,old,parent=oid,read=read_before)
         wanted = names(target,kind,new,parent=oid,read=read_after)
         verify_registration(original,kind,prior)
         def block(values):
@@ -260,7 +287,7 @@ def root_xml(source, data, target, changes, *, read_before=None, read_after=None
             raise ValueError('No unique root registration block: ' + kind)
         raw = raw.replace(before, block(wanted), 1)
         verify_registration(metadata_xml(raw,oid),kind,wanted)
-    return name,raw
+    return raw
 
 
 def update_dump(original, incoming, added, removed):

@@ -1,5 +1,6 @@
 """Preview and publish a registered environment using read-only depot access."""
 from collections import Counter
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from crs_tools.workspace.timing import stage as timed
@@ -7,6 +8,7 @@ from crs_tools.workspace.timing import stage as timed
 from crs_tools.workspace import environment_snapshot as snapshot
 from crs_tools.workspace import environment_resume, revision_history, sync_report
 from crs_tools.workspace.git_repository import Git
+from crs_tools.workspace.history_git import HistoryGit
 from crs_tools.repository.repository_objects import RepositoryAdvanced
 from crs_tools.workspace import environment as agent_environment
 
@@ -249,12 +251,14 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
     previous = dict(old)
     series = {}
     steps = []
-    with TemporaryDirectory(prefix='crs-revisions-') as directory:
+    with TemporaryDirectory(prefix='crs-revisions-') as directory, HistoryGit(git) as stream, ExitStack() as resources:
         for path, entry in revisions:
             head = targets[path]
             component = None
             if entry['number'] != head['number']:
                 context = series.setdefault(path, dict(work=Path(directory)))
+                if head['kind'] == 'cf' and old[path]['coverage'] == 'complete':
+                    context.update(git_history=stream, resources=resources)
                 historical = dict(head, historical=True, number=entry['number'],
                                   repository_version=entry['repository_version'],
                                   head_version=head['repository_version'], head_number=head['number'],
