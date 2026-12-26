@@ -62,7 +62,7 @@ def _convert(driver, folder, image, selected, platform):
     names.write_bytes(('\n'.join(sorted(selected)) + '\n').encode())
     report = driver.execute('mssql-dump-config', '--rows-dir', rows, '--output-dir', target,
                             '--file-name-list', names, '--extract-metadata-xml', '--extract-module-text',
-                            '--no-binary-rows', '--platform', platform, '--no-prompt')
+                            '--no-binary-rows', '--platform', platform)
     return report, target
 
 

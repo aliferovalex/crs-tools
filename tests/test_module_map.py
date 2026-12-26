@@ -65,6 +65,12 @@ class ModuleMapTests(unittest.TestCase):
         self.assertIn((projection, 'python:crs_tools.exports.export_coverage'), imports)
         self.assertNotIn((projection, 'python:crs_tools.workspace.environment_export'), imports)
         self.assertNotIn(('python:crs_tools.workspace.complete_delta', projection), imports)
+        rows = 'python:crs_tools.exports.object_rows'
+        for consumer in ('complete_history', 'complete_delta'):
+            self.assertIn(('python:crs_tools.workspace.' + consumer, rows), imports)
+        self.assertIn((rows, 'python:crs_tools.exports.partial_rows'), imports)
+        self.assertFalse(any(caller == rows and callee.startswith('python:crs_tools.workspace.')
+                             for caller, callee in imports))
         catalog = 'python:crs_tools.workspace.diagnostic_catalog'
         self.assertIn(('python:crs_tools.workspace.diagnostic_history', catalog), imports)
         self.assertFalse(any(caller == catalog for caller, _ in imports))

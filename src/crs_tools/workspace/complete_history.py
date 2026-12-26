@@ -1,8 +1,10 @@
 """Replay complete CF receipts. Only the selected owners may contribute XML."""
+from contextlib import ExitStack
 from hashlib import sha256
 from xml.etree import ElementTree as ET
 
 from crs_tools.cache import shared_native
+from crs_tools.exports import object_rows
 from crs_tools.formats import cf_records, native_metadata as native
 from crs_tools.metadata import native_asset_owners
 from crs_tools.repository import cf_versions, repository_metadata
@@ -95,11 +97,11 @@ def _previous_bodies(repository, history, row, folder, records, objects, values,
 
 
 def _direct(result, files, declarations, allowed, streams, state, cf, other, routes,
-            objects, before, bodies, added):
+            objects, before, bodies, added, *, render=None, reader=None):
     """Reuse the pinned end tree only for records proved for this receipt."""
     if not declarations:
         return {}, {}
-    changes, decoded = delta.verified_outputs(result, files, declarations, allowed, streams, state, cf)
+    changes, decoded = delta.verified_outputs(result, files, declarations, allowed, streams, state, cf, reader=reader)
 
     def inputs(key, path):
         if key in objects:
@@ -113,7 +115,14 @@ def _direct(result, files, declarations, allowed, streams, state, cf, other, rou
     direct = {}
     for oid, obj in objects.items():
         keys = other.keys() & (obj['externals'].keys() | {oid})
-        edits = delta.project_owner(declarations[oid], obj, keys, routes, inputs, partial_delta.project_module)
+
+        def convert(raw):
+            if render and oid not in added:
+                return render(oid, declarations[oid], raw)
+            return None
+
+        edits = delta.project_owner(declarations[oid], obj, keys, routes, inputs,
+                                    partial_delta.project_module, render=convert)
         if edits is not None:
             direct[oid] = edits
     # A new registration and its parent must be verified by the same exporter.
@@ -142,7 +151,7 @@ def _direct(result, files, declarations, allowed, streams, state, cf, other, rou
 
 
 def _project(source, files, state, cf, previous, objects, values, config, folder, data,
-             *, before=None, bodies=None):
+             *, before=None, bodies=None, recover=None):
     versions = cf_versions.expected_versions(dict(objects=objects))
     prior = previous[4]
     target = data['dump']
@@ -169,8 +178,40 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
                 result[name] = read(name)
     # The pinned tree is a source of individual verified records, never an intermediate tree.
     other = {k:v for k,v in values.items() if k in owners or k in streams}
-    direct, changes = _direct(result, files, declarations, allowed, streams, state, cf, other, routes,
-                              objects, before, bodies or {}, added)
+    rendered = {}
+    reader = None
+
+    def sqlite(key):
+        nonlocal reader
+        if reader is None:
+            reader = stack.enter_context(cf.reader(state))
+        return reader(key)
+
+    def render(oid, record, raw):
+        if (not config.get('ibcmd') or not isinstance(cf, shared_native.SharedCache)
+                or not object_rows.eligible(objects[oid], state['root_id'])):
+            return None
+        if raw is None:
+            raw = native.inflate(other[oid])
+        with timed('history.object_rows'):
+            converted = object_rows.render(config, record, objects[oid], raw, previous, before,
+                                           files, state, sqlite, owners, end=(target, read))
+        if converted is None:
+            # Preserve the old bounded text projection if the row converter declined.
+            if recover and (not bodies or oid not in bodies):
+                prior_body = recover(oid)
+                if prior_body is not None:
+                    path = record['path']
+                    original = frozen_bytes(before, path, files[path])
+                    return delta.try_declaration(native.inflate(prior_body), raw, original, record)
+            return None
+        xml, rendered[oid] = converted
+        return xml
+
+    with ExitStack() as stack:
+        direct, changes = _direct(result, files, declarations, allowed, streams, state, cf, other, routes,
+                                  objects, before, bodies or {}, added, render=render,
+                                  reader=sqlite if isinstance(cf, shared_native.SharedCache) else None)
     if direct.keys() != owners:
         pending, missing = delta.remaining(owners, streams, objects, direct)
         # The platform needs a registration context. Only this receipt's records
@@ -197,7 +238,7 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
     if retained:
         # The end generation may already have removed inline children.
         sections = dict(target[1])
-        sections.update({k:previous[1][k] for k in retained})
+        sections.update({k:rendered.get(k, previous[1][k]) for k in retained})
         target = (target[0], sections, *target[2:])
     changes[delta.DUMP] = merge_dump(previous, target, versions)
     return changes
@@ -227,9 +268,18 @@ def project(repository, history, row, config, folder, args, records, source, dat
             raise ValueError('Unsupported historical membership change')
         rows[oid] = item
     objects, values = _read(repository, row, folder, records, state, rows)
-    bodies = _previous_bodies(repository, history, row, folder, records, objects, values, prior, data)
+    # Render a whole supported declaration before requesting a missing predecessor.
+    needed = {k:v for k,v in objects.items() if not (
+        config.get('ibcmd') and isinstance(cf, shared_native.SharedCache)
+        and object_rows.eligible(v, state['root_id']) and k not in data.get('bodies', {}))}
+    bodies = _previous_bodies(repository, history, row, folder, records, needed, values, prior, data)
+
+    def recover(oid):
+        return _previous_bodies(repository, history, row, folder, records, {oid:objects[oid]},
+                                values, prior, data).get(oid)
+
     changes = _project(source, files, state, cf, prior, objects, values, config, folder, data,
-                       before=before, bodies=bodies)
+                       before=before, bodies=bodies, recover=recover)
     updates = {p:raw for p,raw in changes.items() if files.get(p,{}).get('sha256') != sha256(raw).hexdigest()}
     tree = source.git.tree(updates, base=before.tree) if updates else before.tree
     files.update({p:dict(bytes=len(b),sha256=sha256(b).hexdigest()) for p,b in updates.items()})

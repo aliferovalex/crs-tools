@@ -8,7 +8,7 @@ from xml.etree import ElementTree as ET
 from crs_tools.changes import partial_delta_inventory
 from crs_tools.cache import shared_native
 from crs_tools.compiler import platform_export
-from crs_tools.exports import export_snapshot, partial_vendor_support as vendor
+from crs_tools.exports import export_snapshot, object_rows, partial_vendor_support as vendor
 from crs_tools.exports.configuration_inventory import index_files
 from crs_tools.exports.export_coverage import declaration_node, require_complete_export
 from crs_tools.formats import cf_records
@@ -148,8 +148,10 @@ def _outputs(files, before, names, owners, streams, state, cf, added=()):
     return verified_outputs(files, before, records, allowed, streams, state, cf)[0]
 
 
-def verified_outputs(files, before, records, allowed, streams, state, cf):
-    if streams and isinstance(cf, shared_native.SharedCache):
+def verified_outputs(files, before, records, allowed, streams, state, cf, *, reader=None):
+    if streams and reader:
+        image = {key:reader(key)[1] for key in streams}
+    elif streams and isinstance(cf, shared_native.SharedCache):
         with cf.reader(state) as read:
             image = {key:read(key)[1] for key in streams}
     else:
@@ -188,7 +190,14 @@ def permitted_gaps(source, files, basis):
     return permitted, bindings
 
 
-def project_owner(record, obj, keys, routes, inputs, module_projector):
+def try_declaration(before, after, original, record):
+    try:
+        return historical_xml.declaration(before, after, original, record)
+    except (ValueError, ET.ParseError, IndexError, TypeError):
+        return None
+
+
+def project_owner(record, obj, keys, routes, inputs, module_projector, *, render=None):
     """Project an owner atomically. Fetch/verify inputs outside the codec fallback."""
     oid = record['id']
     edits = {}
@@ -202,10 +211,21 @@ def project_owner(record, obj, keys, routes, inputs, module_projector):
         if path in edits:
             raise ValueError('Ambiguous direct output: '+path)
         pair = inputs(key, path)
+        if body:
+            value = None
+            if pair and pair[1] is not None:
+                original, before, after = pair
+                value = try_declaration(before, after, original, record)
+            if value is None and render:
+                value = render(pair[2] if pair else None)
+            if value is None:
+                return None
+            edits[path] = value
+            continue
         if pair is None:
             return None
         original, before, after = pair
-        if not body and route['codec'] == 'Module':
+        if route['codec'] == 'Module':
             value = module_projector(oid, obj['class_id'], key, path, original, before, after)
             if not value or not value.decode('utf-8-sig'):
                 return None
@@ -213,8 +233,7 @@ def project_owner(record, obj, keys, routes, inputs, module_projector):
             if before is None:
                 return None
             try:
-                value = (historical_xml.declaration(before, after, original, record) if body
-                         else historical_xml.form(before, after, original))
+                value = historical_xml.form(before, after, original)
             except (ValueError, ET.ParseError, IndexError, TypeError):
                 return None
         edits[path] = value
@@ -240,7 +259,7 @@ def remaining(owners, streams, objects, direct):
     return selected, pending
 
 
-def _direct(source, files, raw, previous, old, old_cf, state, store, projector, permitted):
+def _direct(source, files, raw, previous, old, old_cf, state, store, projector, permitted, *, config=None):
     fmt, names, prior = previous
     wanted = cf_versions.expected_versions(state)
     changed = {k for k in prior if k in wanted and wanted[k] != prior[k]}
@@ -296,9 +315,24 @@ def _direct(source, files, raw, previous, old, old_cf, state, store, projector, 
                 keys.add(oid)
             if not keys:
                 continue
-            edits = project_owner(records[oid], obj, keys, routes, inputs, projector)
+            replacement = None
+
+            def render(raw_body):
+                nonlocal replacement
+                if sections is None or not config:
+                    return None
+                result = object_rows.render(config, records[oid], obj, raw_body, sections,
+                                            source, files, state, read, changed)
+                if result is None:
+                    return None
+                xml, replacement = result
+                return xml
+
+            edits = project_owner(records[oid], obj, keys, routes, inputs, projector, render=render)
             if edits is not None:
                 direct[oid] = edits
+                if replacement:
+                    sections[1][oid] = replacement
     if stable:
         current = fmt, names, {k:wanted[k] for k in prior}
         owners, streams, _ = _selection(previous, current, old, state)
@@ -379,7 +413,7 @@ def replacements(source, files, basis, old_cf, state, cf, config, *, store=None,
     if store and not cf.exists():
         direct = {}
         if module_projector:
-            direct, complete = _direct(source, files, raw, previous, old, old_cf, state, store, module_projector, permitted)
+            direct, complete = _direct(source, files, raw, previous, old, old_cf, state, store, module_projector, permitted, config=config)
             if complete is not None:
                 return complete, current_feature
         projection = (_templates(raw, previous, old, state)
