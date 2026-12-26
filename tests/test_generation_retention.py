@@ -79,6 +79,18 @@ class GenerationRetentionTests(unittest.TestCase):
         self.assertTrue(self.path(self.new).exists())
         self.assertEqual(run(dry_run=True)['status'],'unchanged')
 
+    def test_complete_indexes_follow_their_generations(self):
+        for state, bid in [(self.old_state, 'd'*32), (self.active, self.bid)]:
+            gen = state['generation']
+            data = dict(self.meta, kind='complete-types', repository_version=state['repository_version'],
+                        cache_generation=gen, cache_index_sha256=native.digest(self.path(gen).read_bytes()),
+                        type_owners={'type':['shared']})
+            index.write_coverage(self.root/'baselines'/bid, data, inline=True)
+        self.assertEqual(self.finish()['released_snapshots'], 2)
+        with index._database(self.root) as db:
+            self.assertEqual(set(db.execute('SELECT id FROM snapshots')),
+                             {('generations/'+self.new,), ('baselines/'+self.bid,)})
+
     def test_release_index_and_coverage_preserves_shared_blocks_and_next_refresh(self):
         for gen, bid in [(self.old,'d'*32),(self.new,self.bid)]:
             data = dict(self.meta,cache_generation=gen,files={'one':1},
@@ -188,7 +200,8 @@ class GenerationRetentionTests(unittest.TestCase):
         from crs_tools.agent import cli as agent_cli
         from crs_tools.workspace import workspace_status as status
         env = dict(self.config['environment_sync'], config_path=self.root/'crs.config.json',
-                   environment='lab', components={'src/cf':'lab'}, tasks_directory=self.root/'tasks',
+                   git_directory=self.root/'xml.git', environment='lab',
+                   components={'src/cf':'lab'}, tasks_directory=self.root/'tasks',
                    task_branch_prefix='task/', document=dict(repositories={'lab':self.config}))
         with patch.object(status, '_tasks', return_value={}), patch.object(status, '_components', return_value=[]):
             before = status.status(env, {}, self.fail)

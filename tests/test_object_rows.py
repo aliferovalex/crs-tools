@@ -33,7 +33,7 @@ class RowDeclarations(TestCase):
         self.obj = dict(parent_id=self.root, local=uid(), externals={},
                         class_id=metadata_structure.profile(kind)['class_id'])
         self.state = dict(platform=self.platform, root_id=self.root,
-                          objects={self.oid: self.obj, self.root:dict(parent_id=n.ZERO, local=uid(), externals={})})
+                          objects={self.oid: self.obj, self.root:dict(class_id='root', parent_id=n.ZERO, local=uid(), externals={})})
         self.layout = native_object_profiles.layout(kind, self.platform)
         self.body, = n.Parser(self.layout['template']).documents()
         common = native_inline.at(self.body, native_object_profiles.common_path(self.layout))
@@ -92,6 +92,10 @@ class RowDeclarations(TestCase):
                 del self.body[self.layout['inline_collections']['Attribute']['slot']][2:]
                 self.body[self.layout['inline_collections']['Attribute']['slot']][1] = n.atom(0)
                 self.assertEqual(self.render(self.original), (self.original, (b'prefix', b'"/>\r\n')))
+
+    def test_existing_common_module_declaration_from_rows(self):
+        self.setup_owner('CommonModule')
+        self.assertEqual(self.render(self.original), (self.original, (b'prefix', b'"/>\r\n')))
 
     def test_append_order_and_inventory_are_independent(self):
         self.field, second = sorted((uid(), uid()), reverse=True)
@@ -180,6 +184,75 @@ class RowDeclarations(TestCase):
                                                  self.oid, set()), {self.oid, self.root, key})
         with self.assertRaisesRegex(ValueError, 'ambiguous'):
             rows._providers(self.body, declarations, self.state, self.previous, self.oid, set())
+
+    def test_index_adds_provider_absent_from_original_xml_and_checks_version(self):
+        token, key = uid(), uid()
+        self.body.append([n.atom('Pattern', True), [n.atom('#', True), n.atom(token)]])
+        from test_catalog_owners import catalog
+        item = dict(parent_id=self.root, local=uid(), externals={},
+                    class_id=metadata_structure.profile('Catalog')['class_id'])
+        self.read.side_effect = lambda k: (None, catalog(key, []) if k == key else b'service')
+        self.state['objects'][key] = item
+        self.previous[3][key] = 'Catalog.NewType'
+        self.previous[4][key] = repository_metadata.wire_version(item['local'])
+        path = 'Catalogs/NewType.xml'
+        provider = (
+            f'<MetaDataObject xmlns="{xml_namespaces.MD}" xmlns:xr="{xml_namespaces.READABLE}">'
+            f'<Catalog uuid="{key}"><Properties><Name>NewType</Name></Properties>'
+            f'<InternalInfo><xr:GeneratedType name="CatalogRef.NewType"><xr:TypeId>{token}</xr:TypeId>'
+            '</xr:GeneratedType></InternalInfo></Catalog></MetaDataObject>').encode()
+        self.files[path] = entry(provider)
+        self.source.blob.side_effect = {self.path:self.original, path:provider}.__getitem__
+        with patch.object(rows, 'convert_rows', return_value=None) as convert:
+            self.render(None)
+            convert.assert_not_called()
+            self.render(None, type_owners={token:[key]})
+            self.assertIn(key, convert.call_args.args[2])
+            self.render(None, type_owners={token:[key,uid()]})
+            self.previous[4][key] = '0'*40
+            self.render(None, type_owners={token:[key]})
+            convert.assert_called_once()
+
+    def test_both_snapshots_close_indirect_owners_without_exporting_context(self):
+        from crs_tools.changes import partial_delta_inventory as inventory
+        from crs_tools.exports import partial_delta_export as scoped
+        from test_catalog_owners import catalog
+
+        a, b, c, form, unrelated = (uid() for _ in range(5))
+        self.body.append(n.atom(a))
+        records = self.state['objects']
+        for key in (a, b, c, form, unrelated):
+            records[key] = dict(parent_id=b if key == form else self.root, local=uid(), externals={},
+                                class_id=scoped.metadata_identifiers.class_id(
+                                    'CatalogForm' if key == form else 'Catalog'))
+            self.previous[4][key] = repository_metadata.wire_version(records[key]['local'])
+        image = {self.oid:n.text_bytes([self.body]), a:catalog(a,[b]), b:catalog(b,[c],form),
+                 c:catalog(c,[a]), form:b'child', self.root:b'root', 'root':b'service', 'version':b'1'}
+        entries = {k:dict(owner_id=k) for k in records}
+        links = inventory.dependencies(records, records, self.root, entries)
+        data = dict(root_id=self.root, entries=entries, objects={k:dict(r, definition=None)
+                                                             for k,r in records.items()})
+        self.read.side_effect = lambda k: (None,image[k])
+        keys = {self.oid}
+        expected = set(records) - {unrelated}
+        groups = scoped._projection_groups(data, self.state, records, self.read, self.read, keys,
+                                            {}, self.source, set(), set(), set(), links=links)
+        self.assertEqual(groups, [(keys, expected, expected)])
+        self.read.reset_mock()
+        with patch.object(rows, 'convert_rows', return_value=None) as convert:
+            self.render(None)
+            _, _, fragment, selected, paths = convert.call_args.args
+            self.assertEqual(fragment.keys(), expected | {'root', 'version', 'versions'})
+            self.assertEqual(selected.keys(), keys)
+            self.assertEqual(paths, {self.path:self.oid})
+            self.assertEqual(sum(call.args == (b,) for call in self.read.call_args_list), 1)
+            for key in (c, form):
+                with patch.dict(self.previous[4], {key:'0'*40}):
+                    self.assertIsNone(self.render(None))
+            convert.assert_called_once()
+            self.read.side_effect = ValueError('bad checksum')
+            with self.assertRaisesRegex(ValueError, 'bad checksum'):
+                self.render(None)
 
     def test_prior_text_projection_stays_available_without_converter(self):
         pair = (b'old xml', b'unchanged', b'unchanged')

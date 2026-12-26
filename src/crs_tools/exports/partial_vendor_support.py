@@ -361,6 +361,14 @@ def protected_records(data):
     return set(data.get('vendor_support',{}).values())|set(data.get('opaque_vendor_streams',()))
 
 
+def frozen_bindings(source, files):
+    support = {k:None for k in files if vendor_path(k)}
+    if support:
+        for path in ('Configuration.xml', LIST_PATH):
+            support[path] = frozen_bytes(source, path, files[path])
+    return embedded_bindings(support)
+
+
 def embedded_bindings(files,records=None):
     """Resolve verified layouts, leaving unknown lists on the existing opaque route."""
     identity=support_identity(files.get(LIST_PATH),files)

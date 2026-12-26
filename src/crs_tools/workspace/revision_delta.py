@@ -119,8 +119,6 @@ def _configuration_basis(row, config):
         if config.get('shared_native_directory') and not path.exists() and not path.is_symlink():
             state = cache.load_index()
             cf = shared_native.SharedCache(cache.directory, config['shared_native_directory'])
-            with cf.reader(state):
-                pass
         else:
             state, cf = cache.load_state()
     if (pin.get('kind') not in ('partial','complete') or 'git_xml' not in pin
@@ -132,7 +130,7 @@ def _configuration_basis(row, config):
     pinned = git_baseline.Source(pin)
     source = git_baseline.Tree(git_baseline.Git(config['git_directory']), pinned.tree)
     if pin['kind'] == 'complete':
-        files = repository_baseline.complete_inventory(None, pin)
+        files = repository_baseline.complete_inventory(cache.directory/'baselines'/pin['baseline_id'], pin)
         return source, dict(files=files, pin=pin), state, cf
     data = partial_baseline.verify(cache.directory/'baselines'/pin['baseline_id'],pin)
     if 'ConfigDumpInfo.xml' in data['files'] or snapshot.index_hash(data['files']) != pin['git_xml']['index_sha256']:
@@ -165,6 +163,8 @@ def configuration(repository, history, row, config, folder, args):
     previous = row['preceding']
     if 'pin' in data:
         from crs_tools.workspace import complete_history
+        if isinstance(store, shared_native.SharedCache) and 'native' not in data:
+            data['native'] = series['resources'].enter_context(store.history_reader(state))
         return complete_history.project(repository, history, row, config, folder, args, records,
                                         source, data, state, store)
     if series.get('tree') != previous['tree']:

@@ -17,7 +17,7 @@ from crs_tools.storage.frozen_inputs import frozen_bytes
 
 @lru_cache(maxsize=1)
 def _classes():
-    return {kind:metadata_structure.profile(kind)['class_id'] for kind in ('Document', 'Catalog')}
+    return {kind:metadata_structure.profile(kind)['class_id'] for kind in ('Document', 'Catalog', 'CommonModule')}
 
 
 def eligible(obj, root):
@@ -65,20 +65,38 @@ def _block(record, old, updated, previous, body, platform):
         raise ValueError('Unverified previous declaration inventory')
     if _stored(old) != _stored(updated):
         raise ValueError('Stored child membership changed')
-    rows = _children(updated, prefix)
+    suffix = native_suffix(body, kind, prefix, platform)
+    if suffix != xml_suffix(updated, prefix):
+        raise ValueError('Native feature path differs from XML')
+    return left, suffix
+
+
+def xml_suffix(node, prefix):
+    return _suffix(_children(node, prefix))
+
+
+def native_suffix(body, kind, prefix, platform):
+    """Derive the same flat registrations before XML conversion is available."""
     layout = native_object_profiles.layout(kind, platform)
     scopes = native_features.scopes(body, layout)
-    if set(native_features.features(body, layout)) != rows.keys() or scopes.keys() != rows.keys():
-        raise ValueError('Native feature membership differs from XML')
+    if set(native_features.features(body, layout)) != scopes.keys():
+        raise ValueError('Incomplete native feature scopes')
+    labels = {key:native.val(native_identity.common_identity(body, key)[2]) for key in scopes}
+    rows = {}
     for key, scope in scopes.items():
-        label = native.val(native_identity.common_identity(body, key)[2])
         if scope.startswith('TabularSection.'):
-            scope = rows[scope.split('.')[1]]+'.Attribute'
-        else:
-            scope = prefix+'.'+scope
-        if rows[key] != scope+'.'+label:
-            raise ValueError('Native feature path differs from XML')
-    return left, _suffix(rows)
+            section = scope.split('.')[1]
+            if scopes.get(section) != 'TabularSection':
+                raise ValueError('Missing tabular section')
+            scope = 'TabularSection.'+labels[section]+'.Attribute'
+        elif scope not in ('TabularSection', 'Command', 'Attribute'):
+            raise ValueError('Unsupported native feature')
+        if not labels[key].isidentifier() or native_identity.identifier(key) != key:
+            raise ValueError('Invalid native feature')
+        rows[key] = prefix+'.'+scope+'.'+labels[key]
+    if len(set(v.casefold() for v in rows.values())) != len(rows):
+        raise ValueError('Ambiguous native feature path')
+    return _suffix(rows)
 
 
 def _root_header(raw):
@@ -89,11 +107,12 @@ def _root_header(raw):
     return ET.tostring(root)
 
 
-def _providers(body, declarations, state, previous, oid, changed):
+def _providers(body, declarations, state, previous, oid, changed, *, indexed=None, wanted=None):
     """Prove type hints against the pinned declarations, never by name alone."""
     objects = state['objects']
     root = state['root_id']
-    wanted = metadata_type_references.type_ids(body) - set(metadata_type_sets.profile().values())
+    if wanted is None:
+        wanted = metadata_type_references.type_ids(body) - set(metadata_type_sets.profile().values())
     atoms = native_identity.atoms(body)
     if (atoms & previous[4].keys()) - objects.keys():
         raise ValueError('Dependency absent from the current snapshot')
@@ -110,6 +129,8 @@ def _providers(body, declarations, state, previous, oid, changed):
         if len(types.get(value, ())) != 1:
             raise ValueError('Missing or ambiguous generated type provider')
         provider, = types[value]
+        if indexed and value in indexed and indexed[value] != provider:
+            raise ValueError('Different generated type provider in frozen declaration')
         keys.add(provider)
     for key in keys - {root, oid}:
         item = objects[key]
@@ -119,7 +140,7 @@ def _providers(body, declarations, state, previous, oid, changed):
     return keys
 
 
-def render(config, record, obj, raw, previous, source, files, state, read, changed, *, end=None):
+def render(config, record, obj, raw, previous, source, files, state, read, changed, *, end=None, type_owners=None):
     """Return only the declaration and its validated inventory block. Never export context."""
     oid, kind, path = record['id'], record['kind'], record['path']
     root = state['root_id']
@@ -150,6 +171,17 @@ def render(config, record, obj, raw, previous, source, files, state, read, chang
     except (IndexError, KeyError, TypeError, ET.ParseError, ValueError):
         return None
     declarations = {(kind, title):original}
+    indexed = {}
+    wanted = None
+    if type_owners is not None:
+        try:
+            wanted = metadata_type_references.type_ids(body) - set(metadata_type_sets.profile().values())
+            indexed = partial_baseline.unique_type_owners(type_owners, (v for v in wanted if v in type_owners))
+            for provider in set(indexed.values()) - {oid}:
+                family, label = previous[3][provider].split('.')
+                hints.add(((family, label),))
+        except (IndexError, KeyError, TypeError, ValueError):
+            return None
     for hint in hints:
         if len(hint) == 1 and hint[0] not in declarations:
             family, label = hint[0]
@@ -157,33 +189,59 @@ def render(config, record, obj, raw, previous, source, files, state, read, chang
             if name in files:
                 declarations[hint[0]] = frozen_bytes(source, name, files[name])
     try:
-        keys = _providers(body, declarations, state, previous, oid, changed)
+        keys = _providers(body, declarations, state, previous, oid, changed, indexed=indexed, wanted=wanted)
     except (IndexError, KeyError, TypeError, ET.ParseError, ValueError):
         return None
 
+    # The selected body may belong to an intermediate commit. Never substitute the end body.
+    cached = {oid: (None, raw)}
+
+    def fetch(key):
+        if key not in cached:
+            cached[key] = read(key)
+        return cached[key]
+
+    verified = set(keys)  # Initial providers were checked against this commit by _providers.
+
+    def verify(ids):
+        for key in ids - verified:
+            version = repository_metadata.wire_version(state['objects'][key]['local'])
+            if key in changed or previous[4].get(key) != version:
+                raise partial_cf.ProjectionError('Dependency differs from the selected version')
+        verified.update(ids)
+        budget.check_index(state, verified)
+
     budget = resource_limits.ContextBudget()
     try:
-        budget.check_index(state, keys)
-    except resource_limits.ContextCapacityExceeded:
+        keys = partial_cf.dependency_context(state['objects'], root, keys, fetch, state['platform'],
+                                             ensure=verify)
+    except (resource_limits.ContextCapacityExceeded, partial_cf.ProjectionError):
         return None
     # Keep cache reads outside the converter fallback. An integrity error must abort.
     selected = {k: state['objects'][k] for k in keys}
     selected[oid] = obj
     try:
         image, _ = partial_cf.fragment_image(
-            lambda k: (None, raw) if k == oid else read(k), selected, keys, set(), budget=budget)
+            fetch, selected, keys, set(), budget=budget)
     except resource_limits.ContextCapacityExceeded:
         return None
+    result = convert_rows(config, state['platform'], image, {oid:record}, {path:oid})
+    if result is None:
+        return None
+    try:
+        _, updated = export_xml.declaration(result[path].decode('utf-8-sig'))
+        block = _block(record, old, updated, previous, body, state['platform'])
+        return result[path], block
+    except (IndexError, KeyError, TypeError, ET.ParseError, ValueError):
+        return None
+
+
+def convert_rows(config, platform, image, records, paths):
     options = dict(compiler=dict(backend='ibcmd', executable=config['ibcmd']),
                    compiler_timeout_seconds=config.get('compiler_timeout_seconds'))
     try:
         with ibcmd.Driver(options, base_free=True) as driver:
-            report, folder = partial_rows._convert(driver, driver.work, image, {oid}, state['platform'])
-            result = partial_rows._verify(report, folder, {oid:record}, {path:oid}, image, {}, {}, {oid})
-            if result is None:
-                return None
-            _, updated = export_xml.declaration(result[path].decode('utf-8-sig'))
-            block = _block(record, old, updated, previous, body, state['platform'])
-            return result[path], block
+            report, folder = partial_rows._convert(driver, driver.work, image, set(paths.values()), platform)
+            return partial_rows._verify(report, folder, records, paths, image, {}, {}, set(records))
     except (IndexError, KeyError, TypeError, ET.ParseError, ValueError):
         return None

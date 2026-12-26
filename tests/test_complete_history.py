@@ -22,10 +22,71 @@ class Receipts(TestCase):
     def test_receipt_keeps_original_fields_and_omits_later_addition(self):
         old = history.blocks(dump(('A','1'),('B','2')))
         new = history.blocks(dump(('A','3'),('B','4'),('C','5')))
-        self.assertEqual(history.merge_dump(old,new,{'B':'4'*40}),dump(('A','1'),('B','4')))
-        self.assertEqual(history.merge_dump(old,new,{'C':'5'*40}),dump(('A','1'),('B','2'),('C','5')))
-        self.assertEqual(history.merge_dump(old,new,{'A':'6'*40}),
+        self.assertEqual(history.delta.merge_dump(old,new,{'B':'4'*40}),dump(('A','1'),('B','4')))
+        self.assertEqual(history.delta.merge_dump(old,new,{'C':'5'*40}),dump(('A','1'),('B','2'),('C','5')))
+        self.assertEqual(history.delta.merge_dump(old,new,{'A':'6'*40}),
                          dump(('A','3'),('B','2')).replace(b'3'*40,b'6'*40))
+
+    def test_sections_and_versions_use_one_parse_per_document(self):
+        old = dump(('A','1'),('B','2'))
+        end = dump(('C','4'),('B','3'),('A','5'),('D','6'))
+        with patch.object(history.ET, 'fromstring', wraps=history.ET.fromstring) as parse:
+            prior, target = history.blocks(old), history.blocks(end)
+            first, step = history.merge_blocks(prior, target, {'B':'3'*40})
+            second, result = history.merge_blocks(step, target, {'C':'4'*40})
+            self.assertEqual([call.args[0] for call in parse.call_args_list], [old, end, first, second])
+        self.assertEqual(first, dump(('B','3'),('A','1')))
+        self.assertEqual(second, dump(('C','4'),('B','3'),('A','1')))
+        self.assertEqual(step, history.blocks(first))
+        self.assertEqual(result, history.blocks(second))
+        self.assertIs(result[1]['A'], prior[1]['A'])
+        self.assertIs(result[1]['B'], target[1]['B'])
+
+    def test_prior_sections_bound_to_tree_digest_and_verified_git_bytes(self):
+        from hashlib import sha256
+        original, changed = dump(('A','1')), dump(('A','2'))
+        before = Mock(tree='old')
+        before.blob.return_value = original
+        file = dict(bytes=len(original), sha256=sha256(original).hexdigest())
+        sections = history.blocks(original)
+        data = dict(tree='old', prior_dump=(file['sha256'], sections))
+        with patch.object(history, 'blocks', wraps=history.blocks) as split:
+            self.assertIs(history._prior_dump(before, file, data), sections)
+            split.assert_not_called()
+            before.tree = 'restored'
+            self.assertEqual(history._prior_dump(before, file, data), sections)
+            split.assert_called_once_with(original)
+            before.tree = 'old'
+            before.blob.return_value = changed
+            with self.assertRaisesRegex(ValueError, 'modified'):
+                history._prior_dump(before, file, data)
+            file['sha256'] = sha256(changed).hexdigest()
+            self.assertEqual(history._prior_dump(before, file, data), history.delta.blocks(changed))
+            self.assertEqual(split.call_count, 2)
+
+    def test_merged_inventory_checks_real_xml_even_if_versions_match(self):
+        base = history.blocks(dump(('A','1')))
+        target = history.blocks(dump(('A','2')))
+        left, right = target[1]['A']
+        target[1]['A'] = left.replace(b'Document.A', b'Document.Z'), right
+        with self.assertRaisesRegex(ValueError, 'registrations'):
+            history.merge_blocks(base, target, {'A':'2'*40})
+        target[1]['A'] = left.replace(b'id="A"', b'id="B"'), right
+        with self.assertRaisesRegex(ValueError, 'versions'):
+            history.merge_blocks(base, target, {'A':'2'*40})
+
+    def test_shared_parser_still_rejects_unsafe_format_and_duplicates(self):
+        raw = dump(('A','1'))
+        snapshot = history.delta.export_snapshot
+        self.assertEqual(snapshot.version_map({history.delta.DUMP:raw}), {'A':'1'*40})
+        for bad in (raw.replace(b'Hierarchical', b'Flat'), raw.replace(b'1'*40,b'Z'*40),
+                    dump(('A','1'),('A','2')), raw.replace(b'<ConfigDumpInfo',b'<!DOCTYPE X><ConfigDumpInfo')):
+            with self.assertRaises(ValueError):
+                history.blocks(bad)
+            with self.assertRaises(ValueError):
+                snapshot.version_map({history.delta.DUMP:bad})
+        with self.assertRaisesRegex(ValueError, 'Unsafe'):
+            history.blocks(raw.replace(b'Document.A', b'Document...A'))
 
     def test_template_requires_exact_owner_payload_and_inventory(self):
         delta = history.delta
@@ -51,9 +112,9 @@ class Receipts(TestCase):
         with self.assertRaises(ValueError):
             history.blocks(dump(('A','1'),('A','2')))
         with self.assertRaises(ValueError):
-            history.merge_dump(old,history.blocks(dump(('A','2')).replace(b'Document.A',b'Document.Z')), {})
+            history.delta.merge_dump(old,history.blocks(dump(('A','2')).replace(b'Document.A',b'Document.Z')), {})
         with self.assertRaises(ValueError):
-            history.merge_dump(old,old,{'B':'5'*40})
+            history.delta.merge_dump(old,old,{'B':'5'*40})
         with self.assertRaises(ValueError):
             history.blocks(dump(('A','1')).replace(b'\r\n',b''))
 
@@ -75,8 +136,9 @@ class Receipts(TestCase):
                 patch.object(history.cf_records,'read_records',return_value={'root':b'r','version':b'v'}), \
                 patch.object(history.cf_records,'replace_records') as replace, \
                 patch.object(history.delta,'project',return_value={history.delta.DUMP:target}):
-            output = history._project(None,{},state,Path('base.cf'),prev,records,values,{},Path('work'),
+            output, merged = history._project(None,{},state,Path('base.cf'),prev,records,values,{},Path('work'),
                     dict(dump=end,files={'Documents/A.xml':{}},permitted=set()))
+        self.assertEqual(merged, history.blocks(output[history.delta.DUMP]))
         self.assertEqual(replace.call_args.kwargs['expected_source'],packed)
         self.assertEqual(output[history.delta.DUMP],target)
         self.assertEqual(state['entries'][oid],'b'*64)

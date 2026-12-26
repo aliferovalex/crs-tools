@@ -346,6 +346,70 @@ def root_feature(index, store, *, previous=False):
                 repository_version=index['repository_version'])
 
 
+def _record_reader(db, env, index):
+    streams = {k:v for obj in index['objects'].values() for k,v in obj['externals'].items()
+               if repository_metadata.PACKED_VERSION.fullmatch(v)}
+
+    def read(name):
+        packed = SharedCache._selected(db, env, index, (name,))[name]
+        if name in streams:
+            cache.check_packed_stream(name, streams[name], hashlib.sha1(packed).hexdigest())
+        raw = native.inflate(packed)
+        if cache.digest(raw) != index['entries'][name]:
+            raise ValueError('Decoded shared record checksum mismatch: ' + name)
+        return packed, raw
+
+    return read
+
+
+def _restore_context(db, env, state, service, target, *, omit=(), historical=None, packed=None):
+    updates = {}
+    if historical is not None:
+        if omit or not packed or not packed.keys() <= state['entries'].keys() - cache.SERVICE:
+            raise ValueError('Invalid historical platform context')
+        state['objects'] = historical
+        updates.update(packed)
+        updates['versions'] = native.compress(cache.service_versions(service, historical))
+    elif omit:
+        streams = {key for obj in state['objects'].values() for key in obj['externals']}
+        if not set(omit) <= streams:
+            raise ValueError('Only external streams can be omitted from platform input')
+        # Check compressed bytes without inflating or writing unchanged payloads.
+        for _, _, _, chunks in _members(db, env, omit, {}, False):
+            for _ in chunks:
+                pass
+        table = cache.versions(service['versions'])
+        for key in omit:
+            del table[key]
+            del state['packed_entries'][key]
+        updates['versions'] = native.compress(cache.version_bytes(table))
+    for key, data in updates.items():
+        state['entries'][key] = native.inflated_fingerprint(data)[1]
+        state['packed_entries'][key] = dict(bytes=len(data), sha256=cache.digest(data))
+    _restore(db, env, state, target, replacements=updates)
+
+
+class _HistoryReader:
+    def __init__(self, db, env, state, service, check):
+        self.db, self.env, self.check = db, env, check
+        self.state, self.service = state, service
+        self._read = _record_reader(db, env, state)
+
+    def __call__(self, name):
+        with self.db:
+            self.check()
+            return self._read(name)
+
+    def restore_context(self, target, historical, packed):
+        # The platform projection mutates only its own maps, never the watched snapshot.
+        state = dict(self.state, entries=dict(self.state['entries']),
+                     packed_entries=dict(self.state['packed_entries']))
+        with self.db:
+            self.check()
+            _restore_context(self.db, self.env, state, self.service, target,
+                             historical=historical, packed=packed)
+
+
 class SharedCache(cache.Cache):
     """Reuse the CF delta planner and packet validation with SQLite publication."""
 
@@ -367,16 +431,22 @@ class SharedCache(cache.Cache):
 
     @contextmanager
     def delta_source(self):
+        tokens = {}
+        with self._observe(tokens=tokens) as (_, state, service, check):
+            yield cache.DeltaSource(state, service, None, tokens, check)
+
+    @contextmanager
+    def _observe(self, *, tokens=None):
         """Watch commits on one connection without holding a read lock across RPC."""
         path, env = self.path, self.env
         stamp = cache.cf_stamp(path)
         with database(path) as observer:
             version = observer.execute('PRAGMA data_version').fetchone()
-            tokens = {}
             state, service = _snapshot(observer, env, tokens=tokens)
             observer.commit()
 
             def check(writer=None):
+                nonlocal version, stamp
                 # The writer already holds BEGIN IMMEDIATE. A preview needs a fresh read view.
                 if writer is None:
                     observer.execute('BEGIN')
@@ -387,11 +457,23 @@ class SharedCache(cache.Cache):
                     raise ValueError('Shared native cache changed before publication')
                 # data_version is only comparable on the same connection. A different
                 # component may have committed in the meantime, so validate again.
-                if not version or current != stamp or observer.execute('PRAGMA data_version').fetchone() != version:
+                observed = observer.execute('PRAGMA data_version').fetchone()
+                if not version or current != stamp or observed != version:
                     if _snapshot(db, env) != (state, service):
                         raise ValueError('Shared native snapshot changed during delta')
+                    if writer is None:
+                        stamp, version = current, observed
 
-            yield cache.DeltaSource(state, service, None, tokens, check)
+            yield observer, state, service, check
+
+    @contextmanager
+    def history_reader(self, index):
+        """Validate one CF basis per replay. Keep the connection, not a read lock."""
+        with self._observe() as (db, state, service, check):
+            _match(index, state)
+            yield _HistoryReader(db, self.env, state, service, check)
+            with db:
+                check()
 
     def has_previous(self):
         with database(self.path) as db:
@@ -411,49 +493,14 @@ class SharedCache(cache.Cache):
                         'SELECT id,sha,size FROM blobs WHERE id IN (SELECT blob FROM records WHERE env=?)', (env,)):
                     for _ in _parts(db, blob, sha, size):
                         pass
-            streams = {k:v for obj in state['objects'].values() for k,v in obj['externals'].items()
-                       if repository_metadata.PACKED_VERSION.fullmatch(v)}
-
-            def read(name):
-                packed = self._selected(db, env, index, (name,))[name]
-                if name in streams:
-                    cache.check_packed_stream(name, streams[name], hashlib.sha1(packed).hexdigest())
-                raw = native.inflate(packed)
-                if cache.digest(raw) != index['entries'][name]:
-                    raise ValueError('Decoded shared record checksum mismatch: ' + name)
-                return packed, raw
-
-            yield read
+            yield _record_reader(db, env, state)
 
     def restore_context(self, index, target, *, omit=(), historical=None, packed=None):
         """Build a private platform input, never a published cache generation."""
         with database(self.path) as db:
             state, service = _snapshot(db, self.env)
             _match(index, state)
-            updates = {}
-            if historical is not None:
-                if omit or not packed or not packed.keys() <= state['entries'].keys() - cache.SERVICE:
-                    raise ValueError('Invalid historical platform context')
-                state['objects'] = historical
-                updates.update(packed)
-                updates['versions'] = native.compress(cache.service_versions(service, historical))
-            elif omit:
-                streams = {key for obj in state['objects'].values() for key in obj['externals']}
-                if not set(omit) <= streams:
-                    raise ValueError('Only external streams can be omitted from platform input')
-                # Check compressed bytes without inflating or writing unchanged payloads.
-                for _, _, _, chunks in _members(db, self.env, omit, {}, False):
-                    for _ in chunks:
-                        pass
-                table = cache.versions(service['versions'])
-                for key in omit:
-                    del table[key]
-                    del state['packed_entries'][key]
-                updates['versions'] = native.compress(cache.version_bytes(table))
-            for key, data in updates.items():
-                state['entries'][key] = native.inflated_fingerprint(data)[1]
-                state['packed_entries'][key] = dict(bytes=len(data), sha256=cache.digest(data))
-            _restore(db, self.env, state, target, replacements=updates)
+            _restore_context(db, self.env, state, service, target, omit=omit, historical=historical, packed=packed)
         return target
 
     def selected(self, state, names):

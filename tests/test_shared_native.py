@@ -76,6 +76,82 @@ class SharedNativeTests(unittest.TestCase):
         shared_extension.settings(env,'extra',config)
         return config, dict(self.binding,platform='8.5.1.1529'), verified
 
+    def test_history_checks_one_basis_even_for_a_private_platform_context(self):
+        self.refresh()
+        state = self.store.load_metadata()[0]
+        key = CHILD+'.0'
+        objects = copy.deepcopy(state['objects'])
+        objects[CHILD]['externals'][key] = NEW
+        with mock.patch.object(shared, '_snapshot', wraps=shared._snapshot) as snapshot:
+            with self.store.history_reader(state) as read:
+                self.assertEqual(read(key)[1], self.fixture.image[key])
+                self.assertFalse(read.db.in_transaction)
+                target = self.root/'earlier.cf'
+                read.restore_context(target, objects, {key:fx.s.compress(b'earlier')})
+                image = fx.cf_records.read_cf(target)
+                self.assertEqual(image[key], b'earlier')
+                self.assertEqual(cache.versions(image['versions'])[key], NEW)
+                self.assertEqual(image[CHILD+'.1'], self.fixture.image[CHILD+'.1'])
+                self.assertEqual(read(key)[1], self.fixture.image[key])
+                self.assertEqual(read('versions')[1], self.fixture.image['versions'])
+            self.assertEqual(snapshot.call_count, 1)
+            with self.assertRaises(shared.sqlite3.ProgrammingError):
+                read.db.execute('SELECT 1')
+            with self.store.history_reader(state) as retry:
+                self.assertEqual(retry(key)[1], self.fixture.image[key])
+            self.assertEqual(snapshot.call_count, 2)
+
+    def test_history_rechecks_other_commits_once_without_blocking_a_writer(self):
+        self.refresh()
+        state = self.store.load_metadata()[0]
+        with mock.patch.object(cache, 'cf_stamp', return_value=(1,2,3,4,5)), \
+                mock.patch.object(shared, '_snapshot', wraps=shared._snapshot) as snapshot:
+            with self.store.history_reader(state) as read:
+                self.assertEqual(read(CHILD)[1], self.fixture.image[CHILD])
+                with shared.database(self.store.path, write=True) as db:
+                    db.execute('CREATE TABLE other_component(value)')
+                for _ in range(3):
+                    self.assertEqual(read(CHILD)[1], self.fixture.image[CHILD])
+            self.assertEqual(snapshot.call_count, 2)
+
+    def test_history_detects_corruption_even_with_same_file_stamp(self):
+        self.refresh()
+        state = self.store.load_metadata()[0]
+        with mock.patch.object(cache, 'cf_stamp', return_value=(1,2,3,4,5)), \
+                self.assertRaisesRegex(ValueError, 'snapshot checksum mismatch'), \
+                self.store.history_reader(state) as read:
+            read(CHILD)
+            with shared.database(self.store.path, write=True) as db:
+                db.execute('UPDATE records SET decoded=zeroblob(32) WHERE name=?', (ROOT,))
+            read(CHILD)
+            self.fail('accepted invalid binding')
+        with self.assertRaises(shared.sqlite3.ProgrammingError):
+            read.db.execute('SELECT 1')
+
+    def test_history_detects_changed_bytes_even_with_unchanged_binding(self):
+        self.refresh()
+        state = self.store.load_metadata()[0]
+        with self.assertRaisesRegex(ValueError, 'record checksum mismatch'), self.store.history_reader(state) as read:
+            read(CHILD)
+            with shared.database(self.store.path, write=True) as db:
+                db.execute('UPDATE chunks SET data=zeroblob(length(data)) WHERE blob IN '
+                           '(SELECT blob FROM records WHERE env=? AND name=?)', (self.store.env,CHILD))
+            read(CHILD)
+            self.fail('accepted corrupted payload')
+
+    def test_history_rejects_replaced_file_or_generation_even_after_last_read(self):
+        self.refresh()
+        state = self.store.load_metadata()[0]
+        with self.assertRaisesRegex(ValueError, 'disagree'), self.store.history_reader(dict(state,repository_version=NEW)):
+            self.fail('accepted another version')
+        with mock.patch.object(cache, 'cf_stamp', side_effect=[(1,2,3), (2,2,3)]), \
+                self.assertRaisesRegex(ValueError, 'changed before publication'), self.store.history_reader(state):
+            pass
+        with self.assertRaisesRegex(ValueError, 'changed before publication'), self.store.history_reader(state) as read:
+            read(CHILD)
+            with shared.database(self.store.path, write=True) as db:
+                db.execute('UPDATE snapshots SET generation=? WHERE env=?', ('changed',self.store.env))
+
     def test_scoped_context_keeps_versions_and_pinned_snapshot(self):
         self.refresh()
         state = self.store.load_metadata()[0]

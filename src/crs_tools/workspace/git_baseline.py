@@ -62,10 +62,12 @@ class Tree:
 
         self.git.read_blobs(entries.items(), verified)
 
-    def inventory(self, target=None, *, previous=None):
+    def inventory(self, target=None, *, previous=None, observe=None):
         """Rebuild the SHA-256 inventory without checking out a second XML directory."""
         entries = []
         hashes = _verified_blobs.get() if target is None and previous is None else None
+        if observe and (previous is not None or target is not None):
+            raise ValueError('Observation requires a complete inventory')
         paths = set()
         files = {}
         for record in self.git.execute('ls-tree', '-rlz' if previous else '-rz', self.tree).stdout.split(b'\0'):
@@ -80,7 +82,7 @@ class Tree:
             if target is None and previous and name in previous:
                 files[name] = dict(bytes=int(size[0]), sha256=previous[name])
                 continue
-            if hashes is not None and oid in hashes:
+            if hashes is not None and oid in hashes and not (observe and observe[0](name)):
                 length, digest = hashes[oid]
                 files[name] = dict(bytes=length, sha256=digest)
             else:
@@ -89,6 +91,7 @@ class Tree:
         def record(name, pipe, size):
             remaining = size
             digest = sha256()
+            capture = bytearray() if observe and observe[0](name) else None
             output = None
             if target is not None:
                 path = target / name
@@ -100,6 +103,8 @@ class Tree:
                     if not chunk:
                         raise ValueError('Truncated saved XML blob')
                     digest.update(chunk)
+                    if capture is not None:
+                        capture.extend(chunk)
                     if output:
                         output.write(chunk)
                     remaining -= len(chunk)
@@ -107,6 +112,8 @@ class Tree:
                 if output:
                     output.close()
             files[name] = dict(bytes=size, sha256=digest.hexdigest())
+            if capture is not None:
+                observe[1](name, capture)
 
         self.git.read_blobs(entries, record)
         if hashes is not None:

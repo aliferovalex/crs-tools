@@ -1,5 +1,4 @@
 """Replay complete CF receipts. Only the selected owners may contribute XML."""
-from contextlib import ExitStack
 from hashlib import sha256
 from xml.etree import ElementTree as ET
 
@@ -11,7 +10,7 @@ from crs_tools.repository import cf_versions, repository_metadata
 from crs_tools.storage.frozen_inputs import frozen_bytes
 from crs_tools.workspace import complete_delta as delta, environment_snapshot as snapshot
 from crs_tools.workspace import git_baseline, partial_delta
-from crs_tools.workspace.complete_delta import blocks, merge_dump
+from crs_tools.workspace.complete_delta import blocks, merge_blocks
 from crs_tools.workspace.timing import stage as timed
 
 
@@ -179,13 +178,7 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
     # The pinned tree is a source of individual verified records, never an intermediate tree.
     other = {k:v for k,v in values.items() if k in owners or k in streams}
     rendered = {}
-    reader = None
-
-    def sqlite(key):
-        nonlocal reader
-        if reader is None:
-            reader = stack.enter_context(cf.reader(state))
-        return reader(key)
+    reader = data['native'] if isinstance(cf, shared_native.SharedCache) else None
 
     def render(oid, record, raw):
         if (not config.get('ibcmd') or not isinstance(cf, shared_native.SharedCache)
@@ -195,7 +188,7 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
             raw = native.inflate(other[oid])
         with timed('history.object_rows'):
             converted = object_rows.render(config, record, objects[oid], raw, previous, before,
-                                           files, state, sqlite, owners, end=(target, read))
+                                           files, state, reader, owners, end=(target, read))
         if converted is None:
             # Preserve the old bounded text projection if the row converter declined.
             if recover and (not bodies or oid not in bodies):
@@ -208,10 +201,8 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
         xml, rendered[oid] = converted
         return xml
 
-    with ExitStack() as stack:
-        direct, changes = _direct(result, files, declarations, allowed, streams, state, cf, other, routes,
-                                  objects, before, bodies or {}, added, render=render,
-                                  reader=sqlite if isinstance(cf, shared_native.SharedCache) else None)
+    direct, changes = _direct(result, files, declarations, allowed, streams, state, cf, other, routes,
+                              objects, before, bodies or {}, added, render=render, reader=reader)
     if direct.keys() != owners:
         pending, missing = delta.remaining(owners, streams, objects, direct)
         # The platform needs a registration context. Only this receipt's records
@@ -220,8 +211,8 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
         context['entries'].update({k:native.inflated_fingerprint(v)[1] for k,v in values.items()})
         temp = folder/'context.cf'
         with timed('history.context'):
-            if isinstance(cf, shared_native.SharedCache):
-                cf.restore_context(state, temp, historical=context['objects'], packed=values)
+            if reader is not None:
+                reader.restore_context(temp, context['objects'], values)
             else:
                 service = cf_records.read_records(cf, ('root','version'), expected_names=state['entries'])
                 table = cf_versions.service_versions(service, context['objects'])
@@ -240,18 +231,32 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
         sections = dict(target[1])
         sections.update({k:rendered.get(k, previous[1][k]) for k in retained})
         target = (target[0], sections, *target[2:])
-    changes[delta.DUMP] = merge_dump(previous, target, versions)
-    return changes
+    changes[delta.DUMP], merged = merge_blocks(previous, target, versions)
+    return changes, merged
+
+
+def _prior_dump(before, file, data):
+    # Recheck the pinned bytes even when we can reuse the previous parse.
+    raw = frozen_bytes(before, delta.DUMP, file)
+    cached = data.get('prior_dump')
+    if cached and data.get('tree') == before.tree and cached[0] == file['sha256']:
+        return cached[1]
+    return blocks(raw)
 
 
 def project(repository, history, row, config, folder, args, records, source, data, state, cf):
     previous = row['preceding']
-    before = git_baseline.Tree(source.git, previous['tree'])
+    stream = row['series']['git_history']
+    if source.git.directory != stream.git.directory:
+        raise ValueError('Historical CF belongs to another Git repository')
+    source = stream.view(source.tree)
+    before = stream.view(previous['tree'])
     if 'dump' not in data:
         raw = frozen_bytes(source, delta.DUMP, data['files'][delta.DUMP])
         data['permitted'] = delta.permitted_gaps(source, data['files'], data['pin'])[0]
-        delta._inventory(raw, state, data['permitted'])
-        data['dump'] = blocks(raw)
+        target = blocks(raw)
+        delta.check_inventory(target[4], state, data['permitted'])
+        data['dump'] = target
     if data.get('tree') != before.tree:
         data['bodies'] = {}
         files = before.inventory()
@@ -259,7 +264,7 @@ def project(repository, history, row, config, folder, args, records, source, dat
             raise ValueError('Historical CF inventory differs from Git')
         data['previous'] = files
     files = data['previous']
-    prior = blocks(frozen_bytes(before, delta.DUMP, files[delta.DUMP]))
+    prior = _prior_dump(before, files[delta.DUMP], data)
     rows = {}
     for item in history.objects(row['number']):
         oid = item['id']
@@ -278,11 +283,12 @@ def project(repository, history, row, config, folder, args, records, source, dat
         return _previous_bodies(repository, history, row, folder, records, {oid:objects[oid]},
                                 values, prior, data).get(oid)
 
-    changes = _project(source, files, state, cf, prior, objects, values, config, folder, data,
-                       before=before, bodies=bodies, recover=recover)
-    updates = {p:raw for p,raw in changes.items() if files.get(p,{}).get('sha256') != sha256(raw).hexdigest()}
-    tree = source.git.tree(updates, base=before.tree) if updates else before.tree
-    files.update({p:dict(bytes=len(b),sha256=sha256(b).hexdigest()) for p,b in updates.items()})
+    changes, merged = _project(source, files, state, cf, prior, objects, values, config, folder, data,
+                               before=before, bodies=bodies, recover=recover)
+    entries = {p:dict(bytes=len(raw), sha256=sha256(raw).hexdigest()) for p,raw in changes.items()}
+    updates = {p:raw for p,raw in changes.items() if files.get(p,{}).get('sha256') != entries[p]['sha256']}
+    projected = stream.project(before.tree, updates)
+    files.update({p:entries[p] for p in updates})
     saved = data.setdefault('bodies', {})
     versions = cf_versions.expected_versions(dict(objects=objects))
     for k in objects:
@@ -290,6 +296,8 @@ def project(repository, history, row, config, folder, args, records, source, dat
             saved[k] = versions[k], values[k]
         else:
             saved.pop(k, None)
-    data['tree'] = tree
-    return git_baseline.component(**args, binding=dict(previous, repository_version=row['repository_version']),
-                                  directory=git_baseline.Tree(source.git, tree), files=dict(files), coverage='complete'), {}
+    result = git_baseline.component(**args, binding=dict(previous, repository_version=row['repository_version']),
+                                    directory=projected, files=dict(files), coverage='complete')
+    data['tree'] = projected.tree
+    data['prior_dump'] = entries[delta.DUMP]['sha256'], merged
+    return result, {}

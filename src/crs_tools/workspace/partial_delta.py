@@ -60,13 +60,13 @@ def project_module(owner, class_id, key, name, original, before, after):
     if before is None:
         # A mixed export may have only the target snapshot after cache migration.
         # Only a self-contained plain module can be replaced without an old container.
-        if (path == module_commit.FORM_MODULE_PATH or not module_commit.addressed_text(original)
+        if (path == module_commit.FORM_MODULE_PATH or (original is not None and not module_commit.addressed_text(original))
                 or not module_stream.default_module_companions(module_stream.module_companions(after))):
             return None
     elif module_commit.addressed_text(original) != module_commit.snapshot_module_text(before, path):
         raise ValueError('Frozen module differs from its source CF: ' + name)
     text = module_commit.snapshot_module_text(after, path)
-    updated = text.encode('utf-8-sig' if original.startswith(b'\xef\xbb\xbf') else 'utf-8')
+    updated = text.encode('utf-8-sig' if original is None or original.startswith(b'\xef\xbb\xbf') else 'utf-8')
     if path == module_commit.FORM_MODULE_PATH:
         partial_form_files.verify_module_only(before, after, name, updated)
     elif before is not None:
@@ -117,7 +117,8 @@ def _records(path, names, index, shared, *, previous=False):
 def replacements(data, source, old_cf, state, cf, config, *, store=None):
     """Read both native indexes once. Decode only service records and selected members."""
     previous = inventory.prior_records(data)
-    parents = inventory.owners(previous, state['objects'], data['root_id'], data['entries'])
+    with timed('xml.dependencies'):
+        links = inventory.dependencies(previous, state['objects'], data['root_id'], data['entries'])
     left, right = data['entries'].keys(), state['entries'].keys()
     added, removed = right-left, left-right
     if store and not old_cf.is_file() and not data.get('cache_index_sha256'):
@@ -164,7 +165,7 @@ def replacements(data, source, old_cf, state, cf, config, *, store=None):
                 raise UnsupportedDelta('Scoped XML export requires ibcmd-rs')
             with timed('xml.project'):
                 projected = partial_delta_export.project(data,state,previous,old,new,project,config,
-                                                          source,added,removed,parents, compiler_factory=ibcmd_backend.Compiler,
+                                                          source,added,removed,links.parents, links=links, compiler_factory=ibcmd_backend.Compiler,
                                                           prior=prior if data.get('cache_index_sha256') else None)
                 if support and any(vendor.vendor_path(path) for path in projected):
                     raise UnsupportedDelta('Ambiguous vendor support output: ' + list_name)
@@ -334,8 +335,16 @@ def advance(repository, cache, basis, binding, config, check):
         if (not store or old_cf.exists() or old_cf.is_symlink()) and native.cf_digest(old_cf) != basis['cf_sha256']:
             raise ValueError('Frozen baseline CF was modified')
         with timed('coverage.read'):
-            data = (dict(files=baseline_reader.complete_inventory(prior, basis)) if complete
-                    else partial.verify(prior, basis))
+            if complete:
+                try:
+                    previous_state = complete_delta.prior_state(basis, old_cf)
+                except ValueError as exc:
+                    raise UnsupportedDelta('Cannot verify previous native index: '+str(exc)) from exc
+                prior_data = baseline_reader.complete_index(prior, basis, previous_state)
+                from crs_tools.exports import xml_inventory
+                data = dict(files=xml_inventory.identities(prior_data['files']))
+            else:
+                data = partial.verify(prior, basis)
         old_files = data['files'].copy()
         proofs = {}
         try:
@@ -347,7 +356,7 @@ def advance(repository, cache, basis, binding, config, check):
                 if complete:
                     changes, feature = complete_delta.replacements(
                         source, old_files, basis, old_cf, state, cf, config, store=store,
-                        module_projector=project_module)
+                        module_projector=project_module, type_owners=prior_data['type_owners'], previous_state=previous_state)
                     if indexed:
                         unchanged = not cf.exists() and not cf.is_symlink() and cache.load_index() == state
                         with store.reader(state):
@@ -437,6 +446,10 @@ def advance(repository, cache, basis, binding, config, check):
                                     cf_sha256=state['cf_sha256'], repository_version=state['repository_version'])
                     if feature:
                         manifest['root_feature'] = feature
+                    from crs_tools.exports import complete_types
+                    with timed('coverage.write'):
+                        types, inventory_data = complete_types.advance(source, prior_data, state, changes, files)
+                        complete_types.save(folder, manifest, types, inventory=inventory_data)
                     result = _publish_git(cache, basis, folder, manifest, verify)
                 else:
                     with timed('coverage.write'):

@@ -34,10 +34,17 @@ class Exports:
         self.prefix = 'refs/crs-sync/' + _key(config['environment']) + '/'
         refs = git.execute('for-each-ref', '--format=%(refname) %(objectname)', self.prefix).stdout
         self.refs = {}
+        self.attempts = {}
         for line in refs.decode().splitlines():
             ref, oid = line.split()
-            if re.fullmatch(self.prefix + '[0-9a-f]{64}', ref):
-                self.refs[ref] = oid
+            if re.fullmatch(self.prefix + '[0-9a-f]{64}(?:-[0-9a-f]{32})?', ref):
+                self._remember(ref, oid)
+
+    def _remember(self, ref, oid):
+        if ref not in self.refs:
+            key = ref[:len(self.prefix) + 64]
+            self.attempts.setdefault(key, []).append(ref)
+        self.refs[ref] = oid
 
     def _binding(self, row):
         source = self.config['document']['repositories'][row['profile']]
@@ -73,17 +80,27 @@ class Exports:
             raise ValueError('Export differs from its file inventory')
         tree = snapshot.stage_component(self.git, source, old, stage)
         saved = dict(self._context(row), component=meta, verification=_verification(proof), tree=tree)
-        blob = snapshot._oid(self.git, 'hash-object', '-w', '--stdin', input=snapshot._encoded(saved))
-        oid = snapshot._tree(self.git, {'metadata': ('100644', 'blob', blob), 'xml': ('040000', 'tree', tree)})
         ref = self._ref(row)
-        self.git.execute('update-ref', '--no-deref', ref, oid, self.refs.get(ref, '0' * 40))
-        self.refs[ref] = oid
+        stream = row.get('series', {}).get('git_history')
+        if stream is not None and stream.pending is not None:
+            if not row.get('historical') or row['kind'] != 'cf' or meta['coverage'] != 'complete':
+                raise ValueError('Unexpected component in Git history stream')
+            ref, oid = stream.checkpoint(ref, saved)
+        else:
+            blob = snapshot._oid(self.git, 'hash-object', '-w', '--stdin', input=snapshot._encoded(saved))
+            oid = snapshot._tree(self.git, {'metadata': ('100644', 'blob', blob), 'xml': ('040000', 'tree', tree)})
+            self.git.execute('update-ref', '--no-deref', ref, oid, self.refs.get(ref, '0' * 40))
+        self._remember(ref, oid)
         return meta, snapshot.StagedTree(tree), files
 
     def restore(self, row):
-        oid = self.refs.get(self._ref(row))
-        if not oid:
-            return None
+        for ref in self.attempts.get(self._ref(row), ()):
+            result = self._restore(row, self.refs[ref])
+            if result is not None:
+                return result
+        return None
+
+    def _restore(self, row, oid):
         try:
             saved = json.loads(self.git.execute('cat-file', 'blob', oid + ':metadata').stdout)
             if any(saved[k] != v for k, v in self._context(row).items()):
