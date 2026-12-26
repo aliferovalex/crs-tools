@@ -50274,6 +50274,7 @@
       "callee": "python:crs_tools.metadata.native_tabular",
       "functions": [
         "collection",
+        "common",
         "feature_ids",
         "kinds"
       ]

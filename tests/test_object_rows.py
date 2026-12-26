@@ -93,6 +93,26 @@ class RowDeclarations(TestCase):
                 self.body[self.layout['inline_collections']['Attribute']['slot']][1] = n.atom(0)
                 self.assertEqual(self.render(self.original), (self.original, (b'prefix', b'"/>\r\n')))
 
+    def test_append_order_and_inventory_are_independent(self):
+        self.field, second = sorted((uid(), uid()), reverse=True)
+        self.add_field()
+        layout = self.layout['inline_collections']['Attribute']
+        row = self.body[layout['slot']]
+        item, = n.Parser(layout['template']).documents()
+        common = item[0][1][1][1]
+        common[1][2], common[2] = n.atom(second), n.atom('Other', True)
+        row[1:] = [n.atom(2), row[2], item]
+        extra = (f'<Attribute uuid="{second}"><Properties><Name>Other</Name>'
+                 '</Properties></Attribute>').encode()
+        raw = self.xml(self.field).replace(b'</ChildObjects>', extra+b'</ChildObjects>')
+        xml, (_, block) = self.render(raw)
+        self.assertEqual(xml, raw)
+        self.assertLess(xml.index(self.field.encode()), xml.index(second.encode()))
+        self.assertGreater(block.index(self.field.encode()), block.index(second.encode()))
+        self.assertIsNone(self.render(raw.replace(b'Other', b'flag')))
+        self.previous[1][self.oid] = (b'prefix', block)
+        self.assertIsNone(self.render(raw))
+
     def test_incomplete_or_substituted_result_cannot_replace_inventory(self):
         self.add_field()
         for xml in (None, self.original, self.xml(uid()), self.xml(self.field).replace(b'Flag', b'Other')):
