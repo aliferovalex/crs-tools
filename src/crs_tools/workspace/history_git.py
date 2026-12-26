@@ -72,7 +72,8 @@ class HistoryGit:
         if self.interrupted:
             raise ValueError('Git history stream interrupted')
         if self.proc is None:
-            cmd, env = self.git.command('fast-import', '--quiet', '--done')
+            # Keep each checkpoint packed without changing other imports or repository settings.
+            cmd, env = self.git.command('-c', 'fastimport.unpackLimit=0', 'fast-import', '--quiet', '--done')
             self.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.DEVNULL)
         # Limit only Git I/O. Fetching a revision or converting XML can take much longer.

@@ -40,10 +40,24 @@ class HistoryGitTests(unittest.TestCase):
             self.assertEqual(stream.view(other).blob(self.name), b'other')
             stream.checkpoint(self.ref[:-1]+'c', dict(tree=other))
             self.assertEqual(stream.view(expected).blob(self.name), changes[self.name])
-        start.assert_called_once_with('fast-import', '--quiet', '--done')
+        start.assert_called_once_with('-c', 'fastimport.unpackLimit=0', 'fast-import', '--quiet', '--done')
         self.assertEqual(self.git.execute('rev-parse',ref).stdout.strip(), oid.encode())
         self.assertEqual(self.git.execute('rev-parse',oid+':xml').stdout.strip(), expected.encode())
         self.assertEqual(self.git.execute('for-each-ref','refs/heads/','refs/crs-import/').stdout,b'')
+
+    def test_small_checkpoint_stays_packed_only_for_history_import(self):
+        self.git.execute('config', '--local', 'fastimport.unpackLimit', '100')
+        objects = self.git.directory / 'objects'
+        packs = set((objects / 'pack').glob('*.pack'))
+        with self.stream as stream:
+            tree = stream.project(self.base, {self.name:b'packed checkpoint'}).tree
+            ref, oid = stream.checkpoint(self.ref, dict(tree=tree))
+            self.assertTrue(set((objects / 'pack').glob('*.pack')) - packs)
+            blob = self.git.execute('rev-parse', ref + ':xml/' + self.name).stdout.decode().strip()
+            for key in (oid, tree, blob):
+                self.assertFalse((objects / key[:2] / key[2:]).exists())
+            self.assertEqual(self.git.execute('cat-file', 'blob', blob).stdout, b'packed checkpoint')
+        self.assertEqual(self.git.execute('config', '--local', 'fastimport.unpackLimit').stdout.strip(), b'100')
 
     def test_concurrent_attempts_keep_independent_durable_checkpoints(self):
         config = dict(environment='test')
@@ -89,10 +103,20 @@ class HistoryGitTests(unittest.TestCase):
         with self.assertRaises(ValueError), self.stream as stream:
             tree = stream.project(self.base,{self.name:b'first'}).tree
             ref, oid = stream.checkpoint(self.ref, dict(tree=tree))
+            stream.project(tree, {self.name:b'unconfirmed'})
             stream.proc.stdin.close()
             self.assertNotEqual(stream.proc.wait(timeout=10), 0)
         self.assertEqual(self.git.execute('rev-parse',ref).stdout.strip(),oid.encode())
         self.assertEqual(self.git.execute('cat-file','blob',oid+':xml/'+self.name).stdout,b'first')
+
+        self.assertEqual(self.git.execute('for-each-ref', '--format=%(refname)', 'refs/crs-sync/').stdout,
+                         ref.encode()+b'\n')
+        self.assertFalse(self.git.execute('for-each-ref', 'refs/heads/').stdout)
+        with history_git.HistoryGit(self.git) as retry:
+            self.assertEqual(retry.view(tree).blob(self.name), b'first')
+            next_tree = retry.project(tree, {self.name:b'second'}).tree
+            _, next_oid = retry.checkpoint(self.ref[:-1]+'c', dict(tree=next_tree))
+        self.assertEqual(self.git.execute('cat-file','blob',next_oid+':xml/'+self.name).stdout,b'second')
 
     def test_partial_or_wrong_blob_response_is_rejected(self):
         key = b'1'*40
