@@ -49662,6 +49662,7 @@
       "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.workspace.environment_snapshot",
       "functions": [
+        "IndexBlocks",
         "index_hash"
       ]
     },

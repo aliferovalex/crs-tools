@@ -18,6 +18,77 @@ def dump(*items):
     return (first + ''.join(rows) + '\t</ConfigVersions>\r\n</ConfigDumpInfo>').encode('utf-8-sig')
 
 
+class IndexBlocksTests(TestCase):
+    def test_hash_matches_full_json_at_boundaries_and_after_membership_changes(self):
+        blocks = history.snapshot.IndexBlocks()
+        files = {}
+
+        def check():
+            self.assertEqual(history.snapshot.index_hash(files, blocks=blocks),
+                             history.snapshot.index_hash(files))
+
+        check()
+        for i in range(513):
+            files[f'Имя "{i}"\n.xml'] = dict(bytes=i, sha256=f'{i:064x}')
+            if i in (0, 510, 511, 512):
+                check()
+        files['A.xml'] = files.pop(next(iter(files)))
+        check()
+        del files['A.xml']
+        check()
+        files.clear()
+        check()
+
+    def test_only_changed_blocks_are_encoded_even_with_mutable_rows(self):
+        snapshot = history.snapshot
+        blocks = snapshot.IndexBlocks()
+        files = {str(i): dict(bytes=i, sha256='a'*64) for i in range(1025)}
+        for count, change in [(3, {}), (0, {}), (1, dict(bytes=7)), (1, dict(sha256='b'*64))]:
+            files = dict(reversed(list(files.items())))
+            files['1'].update(change)
+            expected = snapshot.index_hash(files)
+            with patch.object(snapshot, '_encoded', wraps=snapshot._encoded) as encode:
+                self.assertEqual(snapshot.index_hash(files, blocks=blocks), expected)
+                self.assertEqual(encode.call_count, count)
+        for size in (True, 1.0):
+            files['1']['bytes'] = size
+            with self.assertRaisesRegex(ValueError, 'inventory entry'):
+                snapshot.index_hash(files, blocks=blocks)
+
+    def test_predecessor_gap_discards_blocks_and_verifies_inventory_from_git(self):
+        stream = Mock()
+        source = Mock(git=stream.git)
+        stream.view.return_value.inventory.return_value = {}
+        series = dict(git_history=stream, index_blocks=Mock())
+        previous = dict(tree='new', files=0, index_sha256='wrong')
+        row = dict(series=series, preceding=previous)
+        with self.assertRaisesRegex(ValueError, 'inventory differs from Git'):
+            history.project(None, None, row, {}, None, {}, None, source, dict(tree='old', dump=()), {}, None)
+        self.assertNotIn('index_blocks', series)
+
+    def test_save_rechecks_values_and_restore_discards_cached_blocks(self):
+        from crs_tools.workspace.environment_resume import Exports
+        git = Mock()
+        git.execute.return_value.stdout = b''
+        exports = Exports(git, dict(environment='test'), None)
+        files = {'A.xml': dict(bytes=1, sha256='a'*64)}
+        blocks = history.snapshot.IndexBlocks()
+        meta = dict(files=1, index_sha256=history.snapshot.index_hash(files, blocks=blocks))
+        stream = Mock()
+        row = dict(kind='cf', path='src/cf', historical=True, repository_version='v',
+                   series=dict(git_history=stream, index_blocks=blocks))
+        files['A.xml']['sha256'] = 'b'*64
+        with patch.object(exports, '_matches', return_value=True):
+            with self.assertRaisesRegex(ValueError, 'differs from its file inventory'):
+                exports.save(row, (meta, None, files), {}, None, None)
+        stream.checkpoint.assert_not_called()
+        ref = exports._ref(row)
+        exports._remember(ref, 'oid')
+        with patch.object(exports, '_restore', return_value=(meta, {})):
+            self.assertIsNotNone(exports.restore(row))
+        self.assertNotIn('index_blocks', row['series'])
+
+
 class Receipts(TestCase):
     def test_receipt_keeps_original_fields_and_omits_later_addition(self):
         old = history.blocks(dump(('A','1'),('B','2')))

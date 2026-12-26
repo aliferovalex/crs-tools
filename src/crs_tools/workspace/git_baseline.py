@@ -149,7 +149,7 @@ class Source(Tree):
                 raise ValueError('Git component differs from the frozen baseline')
 
 
-def component(*, profile, endpoint, binding, number, directory, files, coverage, extension=None):
+def component(*, profile, endpoint, binding, number, directory, files, coverage, extension=None, index_blocks=None):
     """Describe a verified export. Only an explicit subset of its binding goes to Git."""
     if coverage not in ('partial', 'complete') or type(number) is not int or number < 1:
         raise ValueError('Invalid coverage or repository version number')
@@ -167,7 +167,7 @@ def component(*, profile, endpoint, binding, number, directory, files, coverage,
     row = dict(kind=kind, path=path, profile=snapshot.snapshot_name(profile), endpoint=snapshot.snapshot_endpoint(endpoint),
                repository_id=snapshot.snapshot_id(binding['repository_id']), root_id=binding['root_id'],
                platform=binding['platform'], repository_version=snapshot.snapshot_id(binding['repository_version']),
-               number=number, coverage=coverage, files=len(files), index_sha256=snapshot.index_hash(files))
+               number=number, coverage=coverage, files=len(files), index_sha256=snapshot.index_hash(files, blocks=index_blocks))
     return row, folder, files
 
 

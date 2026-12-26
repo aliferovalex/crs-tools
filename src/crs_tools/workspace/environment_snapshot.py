@@ -123,7 +123,42 @@ class TreeDelta(NamedTuple):
     replacements: dict
 
 
-def index_hash(files):
+class IndexBlocks:
+    """Reuse canonical JSON fragments within one complete CF history series."""
+
+    def __init__(self):
+        self._paths = {}
+        self._blocks = []
+
+    def digest(self, files):
+        if self._paths.keys() != files.keys():
+            paths = sorted(files)
+            self._paths = dict.fromkeys(paths)
+            self._blocks = [(paths[i:i + 512], None, None) for i in range(0, len(paths), 512)]
+
+        digest = sha256(b'{')
+        for i, (names, previous, encoded) in enumerate(self._blocks):
+            rows = []
+            for name in names:
+                row = files[name]
+                size, checksum = row['bytes'], row['sha256']
+                # Equal Python values such as 1, True and 1.0 encode differently.
+                if type(size) is not int or type(checksum) is not str:
+                    raise ValueError('Invalid file inventory entry')
+                rows.append((size, checksum))
+            if rows != previous:
+                encoded = _encoded(dict(zip(names, rows)))[1:-1]
+                self._blocks[i] = names, rows, encoded
+            if i:
+                digest.update(b',')
+            digest.update(encoded)
+        digest.update(b'}')
+        return digest.hexdigest()
+
+
+def index_hash(files, *, blocks=None):
+    if blocks is not None:
+        return blocks.digest(files)
     return sha256(_encoded({name: (row['bytes'], row['sha256']) for name, row in files.items()})).hexdigest()
 
 

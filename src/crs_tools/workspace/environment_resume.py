@@ -76,13 +76,16 @@ class Exports:
         meta, _, files = source
         if not self._matches(row, meta):
             raise ValueError('Export differs from preview')
-        if len(files) != meta['files'] or snapshot.index_hash(files) != meta['index_sha256']:
+        series = row.get('series', {})
+        stream = series.get('git_history')
+        streaming = stream is not None and stream.pending is not None
+        blocks = series.get('index_blocks') if streaming else None
+        if len(files) != meta['files'] or snapshot.index_hash(files, blocks=blocks) != meta['index_sha256']:
             raise ValueError('Export differs from its file inventory')
         tree = snapshot.stage_component(self.git, source, old, stage)
         saved = dict(self._context(row), component=meta, verification=_verification(proof), tree=tree)
         ref = self._ref(row)
-        stream = row.get('series', {}).get('git_history')
-        if stream is not None and stream.pending is not None:
+        if streaming:
             if not row.get('historical') or row['kind'] != 'cf' or meta['coverage'] != 'complete':
                 raise ValueError('Unexpected component in Git history stream')
             ref, oid = stream.checkpoint(ref, saved)
@@ -97,6 +100,7 @@ class Exports:
         for ref in self.attempts.get(self._ref(row), ()):
             result = self._restore(row, self.refs[ref])
             if result is not None:
+                row.get('series', {}).pop('index_blocks', None)
                 return result
         return None
 

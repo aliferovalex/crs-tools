@@ -246,7 +246,8 @@ def _prior_dump(before, file, data):
 
 def project(repository, history, row, config, folder, args, records, source, data, state, cf):
     previous = row['preceding']
-    stream = row['series']['git_history']
+    series = row['series']
+    stream = series['git_history']
     if source.git.directory != stream.git.directory:
         raise ValueError('Historical CF belongs to another Git repository')
     source = stream.view(source.tree)
@@ -258,6 +259,7 @@ def project(repository, history, row, config, folder, args, records, source, dat
         delta.check_inventory(target[4], state, data['permitted'])
         data['dump'] = target
     if data.get('tree') != before.tree:
+        series.pop('index_blocks', None)
         data['bodies'] = {}
         files = before.inventory()
         if len(files) != previous['files'] or snapshot.index_hash(files) != previous['index_sha256']:
@@ -296,8 +298,11 @@ def project(repository, history, row, config, folder, args, records, source, dat
             saved[k] = versions[k], values[k]
         else:
             saved.pop(k, None)
+    if 'index_blocks' not in series:
+        series['index_blocks'] = snapshot.IndexBlocks()
     result = git_baseline.component(**args, binding=dict(previous, repository_version=row['repository_version']),
-                                    directory=projected, files=dict(files), coverage='complete')
+                                    directory=projected, files=dict(files), coverage='complete',
+                                    index_blocks=series['index_blocks'])
     data['tree'] = projected.tree
     data['prior_dump'] = entries[delta.DUMP]['sha256'], merged
     return result, {}
