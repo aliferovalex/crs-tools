@@ -46,6 +46,19 @@ class HistoryGitTests(unittest.TestCase):
         self.assertEqual(self.git.execute('rev-parse',oid+':xml').stdout.strip(), expected.encode())
         self.assertEqual(self.git.execute('for-each-ref','refs/heads/','refs/crs-import/').stdout,b'')
 
+    def test_verify_blob_requires_confirmed_tree_and_never_fetches_contents(self):
+        name = 'ConfigDumpInfo.xml'
+        raw = b'\xef\xbb\xbf<ConfigDumpInfo/>\r\n'
+        with self.stream as stream, patch.object(stream, 'blob') as fetch:
+            view = stream.project(self.base, {name:raw})
+            with self.assertRaisesRegex(ValueError, 'Unconfirmed'):
+                view.verify_blob(name, raw)
+            stream.checkpoint(self.ref, dict(tree=view.tree))
+            view.verify_blob(name, raw)
+            fetch.assert_not_called()
+        with self.assertRaisesRegex(ValueError, 'differ from Git blob'), history_git.HistoryGit(self.git) as retry:
+            retry.view(view.tree).verify_blob(name, raw.replace(b'Info', b'Data'))
+
     def test_small_checkpoint_stays_packed_only_for_history_import(self):
         self.git.execute('config', '--local', 'fastimport.unpackLimit', '100')
         self.git.execute('config', '--local', 'pack.compression', '9')

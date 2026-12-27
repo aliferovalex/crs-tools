@@ -100,7 +100,9 @@ class Exports:
         for ref in self.attempts.get(self._ref(row), ()):
             result = self._restore(row, self.refs[ref])
             if result is not None:
-                row.get('series', {}).pop('index_blocks', None)
+                series = row.get('series', {})
+                series.pop('index_blocks', None)
+                series.pop('prior_dump', None)
                 return result
         return None
 

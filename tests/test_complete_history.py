@@ -76,7 +76,7 @@ class IndexBlocksTests(TestCase):
         meta = dict(files=1, index_sha256=history.snapshot.index_hash(files, blocks=blocks))
         stream = Mock()
         row = dict(kind='cf', path='src/cf', historical=True, repository_version='v',
-                   series=dict(git_history=stream, index_blocks=blocks))
+                   series=dict(git_history=stream, index_blocks=blocks, prior_dump=object()))
         files['A.xml']['sha256'] = 'b'*64
         with patch.object(exports, '_matches', return_value=True):
             with self.assertRaisesRegex(ValueError, 'differs from its file inventory'):
@@ -87,6 +87,7 @@ class IndexBlocksTests(TestCase):
         with patch.object(exports, '_restore', return_value=(meta, {})):
             self.assertIsNotNone(exports.restore(row))
         self.assertNotIn('index_blocks', row['series'])
+        self.assertNotIn('prior_dump', row['series'])
 
 
 class Receipts(TestCase):
@@ -186,20 +187,39 @@ class Receipts(TestCase):
         before.blob.return_value = original
         file = dict(bytes=len(original), sha256=sha256(original).hexdigest())
         sections = history.blocks(original, history=True)
-        data = dict(tree='old', prior_dump=(file['sha256'], sections))
+        cached = ('old', original, sections)
+        series = dict(prior_dump=cached)
         with patch.object(history, 'blocks', wraps=history.blocks) as split:
-            self.assertIs(history._prior_dump(before, file, data), sections)
+            self.assertIs(history._prior_dump(before, file, series), sections)
+            before.verify_blob.assert_called_once_with(history.delta.DUMP, original)
+            before.blob.assert_not_called()
             split.assert_not_called()
+            self.assertNotIn('prior_dump', series)
             before.tree = 'restored'
-            self.assertEqual(history._prior_dump(before, file, data), sections)
+            series['prior_dump'] = cached
+            self.assertEqual(history._prior_dump(before, file, series), sections)
             split.assert_called_once_with(original, history=True)
+            before.blob.assert_called_once_with(history.delta.DUMP)
             before.tree = 'old'
             before.blob.return_value = changed
             with self.assertRaisesRegex(ValueError, 'modified'):
-                history._prior_dump(before, file, data)
+                history._prior_dump(before, file, series)
             file['sha256'] = sha256(changed).hexdigest()
-            self.assertEqual(history._prior_dump(before, file, data), history.delta.blocks(changed))
+            self.assertEqual(history._prior_dump(before, file, series), history.delta.blocks(changed))
             self.assertEqual(split.call_count, 2)
+
+    def test_bad_cached_dump_fails_without_reading_another_copy(self):
+        from hashlib import sha256
+        raw = dump(('A','1'))
+        before = Mock(tree='same')
+        file = dict(bytes=len(raw), sha256=sha256(raw).hexdigest())
+        for wrong in (raw[:-1], dump(('A','2'))):
+            series = dict(prior_dump=('same', wrong, history.blocks(raw, history=True)))
+            with self.assertRaisesRegex(ValueError, 'modified'):
+                history._prior_dump(before, file, series)
+            self.assertNotIn('prior_dump', series)
+        before.verify_blob.assert_not_called()
+        before.blob.assert_not_called()
 
     def test_merged_inventory_checks_real_xml_even_if_versions_match(self):
         base = history.blocks(dump(('A','1')), history=True)

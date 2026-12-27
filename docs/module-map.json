@@ -49636,6 +49636,7 @@
       "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.storage.frozen_inputs",
       "functions": [
+        "checked_bytes",
         "frozen_bytes"
       ]
     },
