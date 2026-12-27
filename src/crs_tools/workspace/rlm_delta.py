@@ -3,7 +3,7 @@ from contextlib import contextmanager, nullcontext, ExitStack
 from hashlib import sha256
 from importlib import metadata
 from functools import wraps
-from time import monotonic
+from time import perf_counter
 import inspect
 import json
 from pathlib import Path
@@ -289,31 +289,76 @@ def _synonym_context(bsl, conn, plan, details):
 
 
 @contextmanager
+def _measure(details, key):
+    start = perf_counter()
+    try:
+        yield
+    finally:
+        seconds = details['seconds']
+        seconds[key] = round(seconds.get(key, 0) + (perf_counter() - start), 4)
+
+
+@contextmanager
+def _timed_hook(owner, name, key, details):
+    original = getattr(owner, name, None)
+    if not callable(original):
+        yield
+        return
+
+    @wraps(original)
+    def run(*args, **kwargs):
+        with _measure(details, key):
+            result = original(*args, **kwargs)
+        if key == 'bsl':
+            details['parsed_modules'] = len(result)
+        return result
+    setattr(owner, name, run)
+    try:
+        yield
+    finally:
+        setattr(owner, name, original)
+
+
+@contextmanager
 def _profile(bsl, details):
     """Time disjoint phases inside this isolated index worker only."""
-    seconds = details['seconds'] = {}
-    def trace(fn, key):
-        @wraps(fn)
-        def run(*args, **kwargs):
-            start = monotonic()
-            result = fn(*args, **kwargs)
-            seconds[key] = round(seconds.get(key, 0) + monotonic() - start, 4)
-            if key == 'bsl':
-                details['parsed_modules'] = len(result)
-            return result
-        return run
-
     with ExitStack() as stack:
         for name, key in (('_parse_bsl_files', 'bsl'), ('_known_register_names', 'registers'),
+                          ('_collect_metadata_tables', 'metadata'), ('_insert_metadata_tables_selective', 'metadata_sql'),
                           ('_parse_configuration_meta', 'configuration'), ('_collect_object_synonyms', 'synonyms'),
                           ('_refresh_rights_selective', 'rights'), ('_collect_role_data', 'roles_full'),
                           ('_collect_file_paths', 'navigation'), ('_apply_file_paths', 'paths_sql'),
                           ('_collect_extension_overrides', 'overrides')):
-            original = getattr(bsl, name, None)
-            if callable(original):
-                stack.callback(setattr, bsl, name, original)
-                setattr(bsl, name, trace(original, key))
+            stack.enter_context(_timed_hook(bsl, name, key, details))
         yield
+
+
+def _common_exports(conn, paths):
+    """Prove the contribution to RLM's casefolded common-module resolver."""
+    expected = {}
+    for path in paths:
+        if path == 'ConfigDumpInfo.xml':
+            continue
+        parts = path.split('/')
+        if (len(parts) != 4 or parts[0] != 'CommonModules' or parts[2:] != ['Ext', 'Module.bsl']
+                or not parts[1] or parts[1].casefold() in expected):
+            return None
+        expected[parts[1].casefold()] = path
+    targets = {}
+    for mid, path, name in conn.execute(
+            "SELECT id,rel_path,object_name FROM modules WHERE category='CommonModules' AND module_type='Module'"):
+        key = name.casefold() if name else None
+        if key not in expected:
+            continue
+        if key in targets or expected[key] != path:
+            return None
+        exports = set()
+        for (method,) in conn.execute('SELECT name FROM methods WHERE module_id=? AND is_export=1', (mid,)):
+            if not method or method.casefold() in exports:
+                return None
+            exports.add(method.casefold())
+        targets[key] = (path, exports)
+    return targets if targets.keys() == expected.keys() else None
 
 
 def _maintain(bsl, conn, plan):
@@ -355,7 +400,7 @@ def update(bsl, plan):
     if not supports_delta(bsl) or bsl.get_index_db_path(plan['root']).resolve() != Path(plan['database']):
         return False
 
-    details = dict(format_source='rlm')
+    details = dict(format_source='rlm', seconds={})
     report = dict(scans={}, stats=dict(scanned=0, reused=0), delta=details)
     scans = _scan_context(plan, report)
     only_extensions = not plan['paths']
@@ -371,6 +416,24 @@ def update(bsl, plan):
         details.update(format_source='unchanged', sqlite='unchanged', overrides_only=True)
 
     class Builder(bsl.IndexBuilder):
+        original_exports = None
+
+        def _reresolve_qualified_callers(self, *args, **kwargs):
+            before = self.original_exports
+            if before and not kwargs and len(args) == 3 and args[2] == set() and args[1] == before.keys():
+                with _measure(details, 'exports'):
+                    unchanged = before == _common_exports(args[0], plan['paths'])
+                if unchanged:
+                    details['callers'] = 'unchanged_exports'
+                    return 0
+            details['callers'] = 'rlm'
+            with _measure(details, 'callers'):
+                return super()._reresolve_qualified_callers(*args, **kwargs)
+
+        def _refresh_call_resolution_stats(self, *args, **kwargs):
+            with _measure(details, 'call_stats'):
+                return super()._refresh_call_resolution_stats(*args, **kwargs)
+
         def _update_locked(self, base_path, db_path, conn, operation=None):
             # IndexBuilder.update owns the build lock and connection. Decline
             # only BEFORE invalidating snapshots or writing to the database.
@@ -388,9 +451,20 @@ def update(bsl, plan):
                 if only_extensions:
                     counts = dict(added=0, changed=0, removed=0)
                 else:
+                    module_delta = (plan.get('module_delta') and plan['release'] == '1.53.0'
+                                    and meta.get('source_format') == 'cf'
+                                    and meta.get('has_configuration_xml') == '1')
+                    metadata = meta['has_metadata'] == '1'
+                    if module_delta and metadata and 'ConfigDumpInfo.xml' in plan['paths']:
+                        metadata = False
+                        details['metadata'] = 'inventory_only'
+                    if (module_delta and meta['has_calls'] == '1'
+                            and meta.get('qualified_callers_reresolved') == '1'):
+                        with _measure(details, 'exports'):
+                            self.original_exports = _common_exports(conn, plan['paths'])
                     counts = self._update_git_fast(
                         conn, base_path, Path(base_path), set(plan['paths']), plan['commit'], 'src/cf',
-                        meta['has_calls'] == '1', meta['has_metadata'] == '1',
+                        meta['has_calls'] == '1', metadata,
                         meta['has_fts'] == '1', meta['has_synonyms'] == '1', bsl._GitDirtyResult(set()))
                 if refresh:
                     _refresh_overrides(bsl, conn, plan, report)
@@ -398,15 +472,20 @@ def update(bsl, plan):
             if (counts != plan['counts'] or result.get('git_head_commit') != plan['commit']
                     or result.get('git_dirty_unreliable') != '0' or json.loads(result['git_dirty_paths']) != []):
                 raise ValueError('Unexpected RLM delta result')
-            conn.commit()
+            with _measure(details, 'commit'):
+                conn.commit()
             if not only_extensions:
-                start = monotonic()
-                details['sqlite'] = _maintain(bsl, conn, plan)
-                details['seconds']['sqlite'] = round(monotonic() - start, 4)
+                with _measure(details, 'sqlite'):
+                    details['sqlite'] = _maintain(bsl, conn, plan)
                 details['modules'] = counts
             return report
 
-    return Builder().update(plan['root'])
+    start = perf_counter()
+    with _timed_hook(getattr(bsl, '_BuildLock', None), 'acquire', 'lock', details):
+        result = Builder().update(plan['root'])
+    details['worker_seconds'] = round(perf_counter() - start, 4)
+    details['seconds']['other'] = max(0, round(details['worker_seconds'] - sum(details['seconds'].values()), 4))
+    return result
 
 
 def main():
