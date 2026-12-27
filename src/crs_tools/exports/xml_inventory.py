@@ -54,8 +54,9 @@ def complete(state, files, definitions, bindings):
         if key not in outputs or key in objects:
             raise ValueError('Unknown native stream: '+key)
         outputs[key].append(path)
-    if claimed | bindings.keys() != files.keys() - {'ConfigDumpInfo.xml'}:
-        raise ValueError('Incomplete native file bindings')
+    unmatched = (claimed | bindings.keys()) ^ (files.keys() - {'ConfigDumpInfo.xml'})
+    if unmatched:
+        raise ValueError(f'Incomplete native file bindings ({len(unmatched)}): '+min(unmatched))
     entries = {key:dict(owner_id=owner, version=versions[key], outputs=outputs[key],
                         status='supported' if outputs[key] else 'opaque', reason='')
                for key,owner in keys.items()}

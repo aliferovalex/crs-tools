@@ -76,6 +76,18 @@ class SharedNativeTests(unittest.TestCase):
         shared_extension.settings(env,'extra',config)
         return config, dict(self.binding,platform='8.5.1.1529'), verified
 
+    def test_streamed_vendor_input_checks_generation_and_content(self):
+        self.refresh()
+        state = self.store.load_metadata()[0]
+        state['shared_generation'] = state['generation']
+        key = CHILD+'.0'
+        self.assertEqual(b''.join(self.store.decoded_chunks(state, key)), self.fixture.image[key])
+        with self.assertRaisesRegex(ValueError,'snapshot changed'):
+            list(self.store.decoded_chunks(dict(state, shared_generation=NEW), key))
+        state['entries'][key] = '0'*64
+        with self.assertRaisesRegex(ValueError,'content changed'):
+            list(self.store.decoded_chunks(state,key))
+
     def test_history_checks_one_basis_even_for_a_private_platform_context(self):
         self.refresh()
         state = self.store.load_metadata()[0]

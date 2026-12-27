@@ -1830,6 +1830,12 @@
       "path": "src/crs_tools/workspace/__init__.py",
       "purpose": "Общие компоненты локальной среды."
     },
+    "python:crs_tools.workspace.baseline_completion": {
+      "name": "crs_tools.workspace.baseline_completion",
+      "language": "Python",
+      "path": "src/crs_tools/workspace/baseline_completion.py",
+      "purpose": "Проверяет частичную Git-основу по описи платформы и SQLite, дополняет материалы форм и готовит полное покрытие той же версии."
+    },
     "python:crs_tools.workspace.baseline_publication": {
       "name": "crs_tools.workspace.baseline_publication",
       "language": "Python",
@@ -2615,7 +2621,7 @@
     {
       "module": "python:crs_tools.exports.export_coverage",
       "function": "require_complete_export",
-      "signature": "require_complete_export(image, records, files, *, exact_streams=(), root_feature=None)",
+      "signature": "require_complete_export(image, records, files, *, exact_streams=(), root_feature=None, vendor_chunks=None)",
       "inputs": "Проверенные байты потоков, XML-декларации и файлы экспорта",
       "outputs": "Точная карта файл → поток; все страницы/вложения справки, картинка с двоичными данными и расширение макета. Например Help.xml + Help/ru.html + Help/_files/a.png → UUID.1"
     },
@@ -3833,7 +3839,7 @@
     {
       "module": "python:crs_tools.exports.export_coverage",
       "function": "require_complete_export",
-      "signature": "require_complete_export(image, records, files, *, exact_streams=(), root_feature=None)",
+      "signature": "require_complete_export(image, records, files, *, exact_streams=(), root_feature=None, vendor_chunks=None)",
       "inputs": "Образ CF, записи полной XML-выгрузки, словарь путь → байты",
       "outputs": "Успех либо отказ с именем отсутствующего файла/неизвестного потока; например Form.0 → Form.xml + непустой Module.bsl"
     },
@@ -6311,7 +6317,7 @@
     {
       "module": "python:crs_tools.workspace.environment_snapshot",
       "function": "publish",
-      "signature": "publish(git, environment, sources, *, expected, removal_sha256=None, stage=import_tree, recheck=None, steps=(), commits=None)",
+      "signature": "publish(git, environment, sources, *, expected, removal_sha256=None, stage=import_tree, recheck=None, steps=(), commits=None, completion=None)",
       "inputs": "Проверенные деревья компонентов, ожидаемый коммит и повторная сверка источников",
       "outputs": "Git строит цепочку коммитов за один импорт. После проверки ветка среды переключается один раз"
     },
@@ -21107,6 +21113,94 @@
       "callee": "python:crs_tools.storage.frozen_inputs"
     },
     {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.cache.baseline_state"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.cache.repository_cache"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.cache.shared_native"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.compiler.platform_export"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.exports.complete_types"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.exports.configuration_inventory"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.exports.export_coverage"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.exports.export_snapshot"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.exports.partial_baseline"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.exports.partial_vendor_support"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.exports.xml_inventory"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.formats.xml_qnames"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.metadata.metadata_structure"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.metadata.native_asset_owners"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.repository.cf_versions"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.storage.workspace_index"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.workspace.baseline_publication"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.workspace.baseline_reader"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.workspace.complete_delta"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.workspace.environment_snapshot"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.workspace.git_baseline"
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.workspace.timing"
+    },
+    {
       "caller": "python:crs_tools.workspace.baseline_publication",
       "callee": "python:crs_tools.cache.baseline_state"
     },
@@ -22393,6 +22487,10 @@
     {
       "caller": "python:crs_tools.workspace.repository_baseline",
       "callee": "python:crs_tools.runtime.resource_limits"
+    },
+    {
+      "caller": "python:crs_tools.workspace.repository_baseline",
+      "callee": "python:crs_tools.workspace.baseline_completion"
     },
     {
       "caller": "python:crs_tools.workspace.repository_baseline",
@@ -49310,6 +49408,162 @@
       ]
     },
     {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.cache.baseline_state",
+      "functions": [
+        "git_layout",
+        "header"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.cache.repository_cache",
+      "functions": [
+        "VerifiedImage"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.cache.shared_native",
+      "functions": [
+        "SharedCache",
+        "root_feature"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.compiler.platform_export",
+      "functions": [
+        "loaded"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.exports.complete_types",
+      "functions": [
+        "save"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.exports.configuration_inventory",
+      "functions": [
+        "ExportFiles",
+        "fingerprint",
+        "index_files"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.exports.export_coverage",
+      "functions": [
+        "declaration_node",
+        "require_complete_export"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.exports.export_snapshot",
+      "functions": [
+        "verify_complete_versions"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.exports.partial_baseline",
+      "functions": [
+        "register_types",
+        "type_ids",
+        "verify"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.exports.partial_vendor_support",
+      "functions": [
+        "frozen_bindings",
+        "permitted_version_gap"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.exports.xml_inventory",
+      "functions": [
+        "complete",
+        "identities",
+        "owners"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.metadata.metadata_structure",
+      "functions": [
+        "bound_class_id"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.metadata.native_asset_owners",
+      "functions": [
+        "asset_component"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.repository.cf_versions",
+      "functions": [
+        "digest",
+        "record_versions"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.storage.workspace_index",
+      "functions": [
+        "release_xml"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.workspace.baseline_publication",
+      "functions": [
+        "publish"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.workspace.baseline_reader",
+      "functions": [
+        "_file_rows"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.workspace.complete_delta",
+      "functions": [
+        "check_inventory",
+        "designer_inventory",
+        "exporter"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.workspace.git_baseline",
+      "functions": [
+        "Git",
+        "Source",
+        "discard",
+        "stage"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.baseline_completion",
+      "callee": "python:crs_tools.workspace.timing",
+      "functions": [
+        "stage"
+      ]
+    },
+    {
       "caller": "python:crs_tools.workspace.baseline_publication",
       "callee": "python:crs_tools.cache.baseline_state",
       "functions": [
@@ -51691,6 +51945,13 @@
     },
     {
       "caller": "python:crs_tools.workspace.repository_baseline",
+      "callee": "python:crs_tools.workspace.baseline_completion",
+      "functions": [
+        "promote"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.repository_baseline",
       "callee": "python:crs_tools.workspace.baseline_publication",
       "functions": [
         "WorkspaceBindingError",
@@ -52039,6 +52300,8 @@
       "caller": "python:crs_tools.workspace.sync",
       "callee": "python:crs_tools.workspace.environment_snapshot",
       "functions": [
+        "StagedTree",
+        "index_hash",
         "publish",
         "read_snapshot",
         "snapshot_id"
@@ -52057,6 +52320,7 @@
       "caller": "python:crs_tools.workspace.sync",
       "callee": "python:crs_tools.workspace.git_baseline",
       "functions": [
+        "Source",
         "inventory_scope"
       ]
     },

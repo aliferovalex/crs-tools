@@ -259,6 +259,14 @@ class ExportCoverageTests(unittest.TestCase):
             return output.getvalue()
         empty=dict(info=b'\xef\xbb\xbf{3,1,0,"",0}',text=b'\xef\xbb\xbf')
         self.check('Table',{'.1':container(empty)},{})
+        path='ExternalDataSources/Test/Tables/Example/Ext/ManagerModule.bsl'
+        record=dict(kind='Table',path='ExternalDataSources/Test/Tables/Example.xml')
+        image={OID+'.1':container(empty)}
+        self.assertEqual(coverage.require_complete_export(image,{OID:record},{path:empty['text']}),
+                         {path:OID+'.1'})
+        for bad in (b'',b'code',empty['text']+b' '):
+            with self.assertRaisesRegex(ValueError,'empty table module'):
+                coverage.require_complete_export(image,{OID:record},{path:bad})
         for raw in (b'',b'\xef\xbb\xbf',container(dict(empty,info=b'other')),
                     container(dict(empty,text=b'')),container(dict(empty,text=b'code')),
                     container(dict(empty,extra=b'x')),container(dict(text=empty['text']))):

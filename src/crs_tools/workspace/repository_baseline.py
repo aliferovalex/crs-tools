@@ -331,14 +331,24 @@ def initialize_workspace(repository, params, config):
         from crs_tools.repository.repository_objects import RepositoryAdvanced
         raise WorkspaceBindingError('Main configuration changed since preview') from RepositoryAdvanced()
     allow_partial = params.get('allow_partial', bool(git_only and prior and prior.get('kind') == 'partial'))
-    if git_only and prior and (prior.get('kind') == 'partial') != allow_partial:
+    completing = git_only and prior and prior.get('kind') == 'partial' and allow_partial is False
+    if completing and (directory is not None or not expected or prior['repository_version'] != binding['repository_version']):
+        raise WorkspaceBindingError('Synchronize the partial Git baseline before requesting full coverage')
+    if git_only and prior and prior.get('kind') != 'partial' and allow_partial:
         raise WorkspaceBindingError('Use the active Git baseline mode or initialize a separate cache')
     if git_only and prior and any(prior[k] != binding[k] for k in ('repository_id', 'platform')):
         raise WorkspaceBindingError('Git baseline belongs to another repository or platform')
     executable = config.get('ibcmd')
     shared = config.get('shared_native_directory') if git_only else None
-    with timed('baseline.reuse'):
-        result = reuse_current(cache, directory, allow_partial=allow_partial, shared=shared, **binding)
+    if completing:
+        from crs_tools.workspace import baseline_completion
+        try:
+            result = baseline_completion.promote(cache, prior, config, repository)
+        except (ValueError, KeyError, ET.ParseError, OSError) as exc:
+            raise WorkspaceBindingError('Cannot complete partial Git baseline: '+str(exc)) from exc
+    else:
+        with timed('baseline.reuse'):
+            result = reuse_current(cache, directory, allow_partial=allow_partial, shared=shared, **binding)
     if result is not None:
         repository.check_version(binding['repository_version'])
     elif prior and not (git_only and directory is not None):

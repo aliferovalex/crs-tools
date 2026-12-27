@@ -174,6 +174,9 @@ def _publish(config, plan, probe, export, error_type, prepare_main):
     except ValueError as exc:
         raise error_type('workspace_conflict', str(exc)) from exc
     if prepare_main:
+        if (config.get('complete_requested') and plan['components'][0].get('previous_coverage') == 'partial'
+                and any(r['action'] != 'reuse' for r in plan['components'])):
+            raise error_type('workspace_conflict', 'Synchronize pending revisions before completing the Git baseline')
         with timed('baseline', plan['components'][0]):
             config = dict(config, required_baseline=prepare_main(plan['components'][0]))
     with timed('git.publish'):
@@ -249,6 +252,13 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
 
     targets = {row['path']: row for row in plan['components']}
     previous = dict(old)
+    completion = None
+    if (pin and pin.get('kind') == 'complete' and old.get('src/cf', {}).get('coverage') == 'partial'
+            and old['src/cf']['repository_version'] == pin['repository_version']):
+        completion = pin['git_xml']
+        if (revisions or any(row['action'] != 'reuse' for row in plan['components'])
+                or completion.get('origin_commit') != expected or completion.get('commit') is not None):
+            raise error_type('workspace_conflict', 'Completion requires its unchanged partial parent')
     series = {}
     steps = []
     with TemporaryDirectory(prefix='crs-revisions-') as directory, HistoryGit(git) as stream, ExitStack() as resources:
@@ -272,7 +282,16 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
     series.clear()
     for row in plan['components']:
         path = row['path']
-        if row['action'] == 'reuse':
+        if completion and path == 'src/cf':
+            from crs_tools.workspace.git_baseline import Source
+            tree = Source(pin)
+            files = tree.inventory()
+            if len(files) != pin['file_count'] or snapshot.index_hash(files) != completion['index_sha256']:
+                raise ValueError('Staged complete XML differs from Git')
+            meta = dict(old[path], coverage='complete', files=len(files), index_sha256=completion['index_sha256'])
+            meta.pop('tree')
+            source = (meta, snapshot.StagedTree(tree.tree), files)
+        elif row['action'] == 'reuse':
             reused = dict(old[path])
             reused.pop('tree')
             source = (reused, None, None)
@@ -289,7 +308,8 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
     evidence = (pin or {}).get('git_xml', {}).get('removal_sha256')
     commits = []
     commit = snapshot.publish(git, plan['environment'], sources, expected=expected, recheck=recheck,
-                              removal_sha256=evidence, steps=steps, commits=commits)
+                              removal_sha256=evidence, steps=steps, commits=commits,
+                              **({'completion': completion} if completion else {}))
     exports.finish()
     return dict(plan, dry_run=False, previous_commit=expected, commit=commit, changed=expected != commit,
                 resumed_components=resumed, commits=commits)
@@ -420,6 +440,8 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
         linked = managed and main.get('environment_sync', {}).get('environment') == config['environment']
         from crs_tools.workspace.git_baseline import inventory_scope
         with version_scope(), inventory_scope():
+            if init_request and init_request['params'].get('allow_partial') is False:
+                config = dict(config, complete_requested=True)
             result = synchronize(config, params, probe, export, error_type,
                                  prepare_main=prepare_main if init_request is not None or linked else None)
     except repository_baseline.WorkspaceBindingError as exc:

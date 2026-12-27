@@ -315,6 +315,14 @@ assert not {'_crs_path', 'repository_cache', 'shared_native', 'cf_retention', 'r
 """
         subprocess.run([sys.executable, '-I', '-B', '-c', code, str(ROOT / 'src')], check=True)
 
+    def test_completion_cannot_call_the_dispatcher_or_publish_the_environment(self):
+        imports = {row['callee'] for row in self.current['imports']
+                   if row['caller'] == 'python:crs_tools.workspace.baseline_completion'}
+        self.assertIn('python:crs_tools.workspace.baseline_publication', imports)
+        self.assertFalse(any(name.startswith('python:crs_tools.agent.') for name in imports))
+        self.assertFalse(imports & {'python:crs_tools.workspace.repository_baseline',
+                                    'python:crs_tools.workspace.sync'})
+
     def test_platform_fallback_does_not_depend_on_command_or_workspace_handlers(self):
         helpers = {'python:crs_tools.' + name for name in
                    ('compiler.platform_export', 'exports.platform_extension', 'exports.platform_fallback')}

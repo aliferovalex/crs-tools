@@ -256,6 +256,70 @@ class BaselineTests(unittest.TestCase):
              mock.patch.object(baseline.ibcmd_backend.Compiler,'execute',autospec=True,side_effect=execute):
             return baseline.initialize(dict(self.request,**extra))
 
+    @unittest.skipUnless(shutil.which('git'), 'Git is required')
+    def test_promote_real_partial_tree_and_reopen_sqlite_after_publication(self):
+        from crs_tools.workspace import baseline_completion as completion, git_baseline, environment_snapshot
+        from crs_tools.cache import baseline_state
+        from crs_tools.exports import xml_inventory
+        from crs_tools.workspace.git_repository import Git
+
+        cache = repository_cache.Cache(self.cache)
+        state = dict(self.state, entries={oid:'f'*64 for oid in self.state['objects']},
+                     cf_sha256=None, shared_generation='b'*32)
+        folder = self.work/'src'/'cf'
+        shutil.copytree(self.fixture/'baseline',folder)
+        _,files,records,_ = export.inventory(folder)
+        info = (folder/'ConfigDumpInfo.xml').read_bytes()
+        (folder/'ConfigDumpInfo.xml').unlink()
+        del files['ConfigDumpInfo.xml']
+        rows = {k:dict(bytes=len(v),sha256=repository_cache.digest(v)) for k,v in files.items()}
+        definitions = {oid:{k:r[k] for k in ('path','name','kind')} for oid,r in records.items()}
+        data = xml_inventory.complete(state,rows,definitions,{})
+        data['cache_index_sha256'] = 'f'*64
+        git = Git(self.work/'xml.git','storage/test')
+        git.initialize()
+        component = git_baseline.component(profile='main',endpoint='tcp://localhost/main',number=7,
+                          binding=state,directory=folder,files=rows,coverage='partial')
+        start = environment_snapshot.publish(git,'test',[component],expected=None)
+        meta = environment_snapshot.read_snapshot(git,start,'test')['src/cf']
+        link = dict(directory=str(git.directory), environment='test',commit=start,
+                    tree=meta['tree'],index_sha256=meta['index_sha256'])
+        basis = dict(schema=1,kind='partial',git_xml=link,baseline_id='1'*32,file_count=len(files),
+                     cache_generation=state['generation'],cf_sha256=None,**self.state,**baseline_state.git_layout())
+        baseline_state.activate(cache,baseline_state.git_pointer(basis))
+        settings = dict(environment_sync=dict(environment='test',git_directory=git.directory,
+                        source_directory=folder.parent),shared_native_directory=self.work/'pool')
+        session = mock.Mock()
+        store = mock.Mock()
+        store.reader.side_effect = lambda state:nullcontext(None)
+        pointer = self.cache/'baseline.json'
+        original = pointer.read_bytes()
+        with mock.patch.object(cache,'load_index',return_value=state), \
+                mock.patch.object(cache,'index_checksum',return_value='f'*64), \
+                mock.patch.object(completion.partial_baseline,'verify',return_value=data), \
+                mock.patch.object(completion.shared_native,'SharedCache',return_value=store), \
+                mock.patch.object(completion.complete_delta,'exporter',return_value=self.exe), \
+                mock.patch.object(completion.platform_export,'loaded',side_effect=lambda *a:nullcontext(session)):
+            session.inventory.side_effect = lambda out:(out/'ConfigDumpInfo.xml').write_bytes(
+                info.replace(b'configVersion="',b'configVersion="0',1))
+            with self.assertRaisesRegex(ValueError,'XML versions'):
+                completion.promote(cache,basis,settings,mock.Mock())
+            self.assertEqual(pointer.read_bytes(),original)
+            self.assertEqual(git.head(),start)
+            session.inventory.side_effect = lambda out:(out/'ConfigDumpInfo.xml').write_bytes(info)
+            result = completion.promote(cache,basis,settings,mock.Mock())
+        session.dump.assert_not_called()
+        session.objects.assert_not_called()
+        self.assertEqual(git.head(),start)
+        current = baseline_state.header(self.cache)
+        self.assertEqual(current['kind'],'complete')
+        self.assertEqual(current['baseline_id'],result['baseline_id'])
+        tree = git_baseline.Source(current)
+        self.assertEqual(tree.changed(meta['tree']),{'ConfigDumpInfo.xml'})
+        self.assertEqual(tree.blob('ConfigDumpInfo.xml'),info)
+        self.assertEqual(baseline.complete_inventory(self.cache/'baselines'/current['baseline_id'],current,audit=True),
+                         tree.inventory())
+
     def test_initialize_without_git_and_read_frozen_basis(self):
         result=self.initialize();loaded=baseline.read(self.cache)
         self.assertEqual(loaded,result)
