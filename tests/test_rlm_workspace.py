@@ -483,6 +483,21 @@ class RlmWorkspaceTests(unittest.TestCase):
         self.assertEqual(plan['listing']['modules'], 1)
         self.assertEqual(plan['navigation'], rlm.rlm_delta.navigation_digest(self.files))
 
+    def test_inventory_and_existing_module_keep_navigation_and_previous_scans(self):
+        self.files['ConfigDumpInfo.xml'] = b'old inventory'
+        source = self.git_projection()
+        self.files['ConfigDumpInfo.xml'] = b'new inventory'
+        self.publish()
+        self.inventory = rlm._inventory(self.source.parent, self.result)
+        source.changed.return_value.add('ConfigDumpInfo.xml')
+        report, run = self.sync_git(source, extensions={'ext':'tree'}, response=dict(scans={}, stats={}))
+        self.assertEqual(report['mode'], 'git_delta', report)
+        plan = json.loads(run.call_args.kwargs['input'])
+        self.assertTrue(plan['module_delta'])
+        self.assertIn('previous_scans', plan)
+        self.assertEqual(plan['navigation'], rlm.rlm_delta.navigation_digest(self.files))
+        self.assertEqual(set(plan['paths']), {self.module, 'ConfigDumpInfo.xml'})
+
     def test_verified_paths_reach_delta_and_target_commit(self):
         source = self.git_projection()
         report, run = self.sync_git(source)
@@ -718,6 +733,132 @@ class FormatAndStatisticsTests(unittest.TestCase):
         conn.execute.side_effect = sqlite3.OperationalError('failed')
         with self.assertRaises(sqlite3.OperationalError):
             self.delta._maintain(mock.Mock(), conn, self.plan)
+
+
+class ModuleDeltaTests(unittest.TestCase):
+    module = 'CommonModules/Пример/Ext/Module.bsl'
+    inventory = 'ConfigDumpInfo.xml'
+
+    def test_only_verified_replacements_are_eligible(self):
+        current = {'Configuration.xml', self.module, self.inventory, 'Documents/A.xml'}
+        template = 'Documents/A/Templates/Печать.xml'
+        mixed = {self.module, self.inventory, template}
+        for release, before, after, paths in [
+                ('1.53.0', current, current, {self.inventory}),
+                ('1.53.0', current, current | {template}, mixed),
+                ('1.53.0', current | {template}, current, mixed),
+                ('1.53.0', current | {template}, current | {template}, mixed),
+                ('1.53.0', current, current, {self.module, 'Documents/A.xml'}),
+                ('1.53.0', current, current, {self.module, 'Configuration.xml'}),
+                ('1.53.0', current - {self.inventory}, current, {self.module, self.inventory}),
+                ('1.53.0', current - {self.module}, current, {self.module, self.inventory}),
+                ('1.53.0', current, current - {self.module}, {self.module, self.inventory}),
+                ('1.54.0', current, current, {self.module, self.inventory})]:
+            with self.subTest(release=release, paths=paths):
+                plan = dict(release=release)
+                rlm._listing_plan(plan, after, before, paths)
+                self.assertNotIn('module_delta', plan)
+
+    def test_failed_phase_is_timed_and_restores_original_hook(self):
+        from types import SimpleNamespace
+        read = mock.Mock(side_effect=RuntimeError('metadata unavailable'))
+        bsl = SimpleNamespace(_collect_metadata_tables=read)
+        details = dict(seconds={})
+        with self.assertRaisesRegex(RuntimeError, 'metadata unavailable'):
+            with rlm.rlm_delta._profile(bsl, details):
+                bsl._collect_metadata_tables()
+        self.assertIs(bsl._collect_metadata_tables, read)
+        self.assertGreaterEqual(details['seconds']['metadata'], 0)
+
+    def run_delta(self, change='', *, managers=None, expected_scan=False, version='1.53.0',
+                  migrated='1', mixed=False):
+        from types import SimpleNamespace
+        from crs_tools.workspace import rlm_delta
+        with tempfile.TemporaryDirectory() as work, closing(sqlite3.connect(':memory:')) as db:
+            path = Path(work).resolve()/'index.db'
+            db.executescript('CREATE TABLE index_meta(key TEXT PRIMARY KEY,value TEXT);'
+                             'CREATE TABLE modules(id,rel_path,object_name,category,module_type);'
+                             'CREATE TABLE methods(module_id,name,is_export);'
+                             "INSERT INTO methods VALUES(1,'Вызов',1),(1,'Внутри',0);")
+            db.execute("INSERT INTO modules VALUES(1,?,'Пример','CommonModules','Module')", (self.module,))
+            meta = dict(base_path=work, builder_version='19', version='19', git_dirty_unreliable='0',
+                        git_head_commit='old', git_dirty_paths='[]', has_calls='1', has_metadata='1',
+                        has_fts='0', has_synonyms='0', has_configuration_xml='1', source_format='cf',
+                        qualified_callers_reresolved=migrated)
+            db.executemany('INSERT INTO index_meta VALUES(?,?)', meta.items())
+            db.commit()
+            paths = {self.module, self.inventory}
+            if mixed:
+                paths.add('Documents/A.xml')
+            files = paths | {'Configuration.xml'}
+            plan = dict(root=work, database=str(path), release=version, compact=False, commit='new',
+                        counts=dict(added=0, changed=1, removed=0), paths=sorted(paths), head='old', dirty='[]')
+            rlm._listing_plan(plan, files, files, paths)
+            calls = mock.Mock()
+
+            class Lock:
+                def acquire(self):
+                    calls.lock()
+
+            class Index:
+                def update(self, root):
+                    Lock().acquire()
+                    return self._update_locked(root, path, db)
+
+                def _update_git_fast(self, conn, base_path, base, git_changed, git_head, prefix,
+                                     build_calls, has_metadata, has_fts, has_synonyms, reusable_dirty):
+                    calls.update(git_changed, has_metadata)
+                    if has_metadata:
+                        bsl._collect_metadata_tables()
+                        bsl._insert_metadata_tables_selective()
+                    if change:
+                        conn.execute(change)
+                    self._reresolve_qualified_callers(conn, {'пример'}, managers or set())
+                    self._refresh_call_resolution_stats(conn)
+                    conn.execute("UPDATE index_meta SET value='new' WHERE key='git_head_commit'")
+                    return plan['counts']
+
+                def _update_locked(self, base_path, db_path, conn, operation=None):
+                    raise AssertionError('unexpected fallback')
+
+                _reresolve_qualified_callers = staticmethod(calls.resolve)
+                _refresh_call_resolution_stats = staticmethod(calls.stats)
+
+            bsl = SimpleNamespace(BUILDER_VERSION=19, IndexBuilder=Index, get_index_db_path=lambda _:path,
+                                  _GitDirtyResult=set, remove_snapshot=lambda _:None, _BuildLock=Lock,
+                                  _collect_metadata_tables=calls.read, _insert_metadata_tables_selective=calls.write)
+            original = Lock.acquire
+            result = rlm_delta.update(bsl, plan)
+            self.assertIs(Lock.acquire, original)
+            details = result['delta']
+            seconds = details['seconds']
+            self.assertTrue({'lock','commit','sqlite','call_stats','other'} <= seconds.keys())
+            self.assertGreaterEqual(details['worker_seconds'], 0)
+            self.assertEqual(calls.resolve.call_count, int(expected_scan))
+            self.assertEqual(details['callers'], 'rlm' if expected_scan else 'unchanged_exports')
+            calls.stats.assert_called_once_with(db)
+            metadata = mixed or version != '1.53.0'
+            calls.update.assert_called_once_with(paths, metadata)
+            self.assertEqual(calls.read.call_count, int(metadata))
+            self.assertEqual('metadata_sql' in seconds, metadata)
+            self.assertEqual('metadata' in seconds, metadata)
+            self.assertEqual('callers' in seconds, expected_scan)
+
+    def test_only_equal_exports_skip_incoming_resolution(self):
+        self.run_delta()
+        self.run_delta("UPDATE methods SET name='Изменено' WHERE is_export=0")
+        self.run_delta("UPDATE methods SET name='ВЫЗОВ' WHERE is_export=1")
+        for change in ["UPDATE methods SET is_export=0", "UPDATE methods SET is_export=1",
+                       "UPDATE methods SET name='Новое' WHERE is_export=1",
+                       "INSERT INTO methods VALUES(1,'ВЫЗОВ',1)",
+                       "INSERT INTO modules VALUES(2,'other','ПРИМЕР','CommonModules','Module')",
+                       "UPDATE modules SET rel_path='other'", "DELETE FROM modules"]:
+            with self.subTest(change=change):
+                self.run_delta(change, expected_scan=True)
+        self.run_delta(managers={('Documents','a')}, expected_scan=True)
+        self.run_delta(version='1.54.0', expected_scan=True)
+        self.run_delta(migrated='0', expected_scan=True)
+        self.run_delta(mixed=True, expected_scan=True)
 
 
 class OverrideScanTests(unittest.TestCase):

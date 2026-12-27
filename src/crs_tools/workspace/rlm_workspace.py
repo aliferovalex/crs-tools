@@ -303,6 +303,12 @@ def _listing_plan(plan, files, previous, names):
                 return path.endswith('.bsl') and path.count('/') <= 3
             growth = sum((path in files) - (path in previous) for path in names if shallow(path))
             plan.update(listing=listing, previous_modules=listing['modules'] - growth)
+            # The root inventory is a navigation file, not a metadata descriptor.
+            if (plan.get('release') == '1.53.0'
+                    and all(path in previous and path in files and
+                            (path.endswith('.bsl') or path == 'ConfigDumpInfo.xml') for path in names)
+                    and any(path.endswith('.bsl') for path in names)):
+                plan['module_delta'] = True
             if any(not path.lower().endswith('.bsl') for path in names):
                 plan['navigation'] = rlm_delta.navigation_digest(files)
 
@@ -326,7 +332,7 @@ def _update_delta(settings, source, old, state, names, extensions=None, *, exten
         plan['extensions'] = extensions
         plan['previous_tree'] = old['tree']
         plan['tree'] = state['tree']
-        if all(path.lower().endswith('.bsl') for path in names):
+        if plan.get('module_delta') or all(path.lower().endswith('.bsl') for path in names):
             plan['previous_scans'] = old.get('override_scans', {})
     done = subprocess.run([str(python), '-I', '-B', rlm_delta.__file__],
                           input=json.dumps(plan, ensure_ascii=False).encode(), capture_output=True,
