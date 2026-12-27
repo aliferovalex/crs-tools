@@ -84,6 +84,11 @@ class ModuleMapTests(unittest.TestCase):
         self.assertIn((stream, 'python:crs_tools.workspace.git_repository'), imports)
         self.assertFalse(any(caller == stream and callee.endswith(('.sync', '.environment_resume',
                                                                    '.complete_history')) for caller, callee in imports))
+        history = 'python:crs_tools.workspace.complete_history'
+        for supplier in ('cache.repository_cache', 'exports.partial_vendor_support'):
+            provider = 'python:crs_tools.' + supplier
+            self.assertIn((history, provider), imports)
+            self.assertNotIn((provider, history), imports)
         registrations = 'python:crs_tools.workspace.complete_registrations'
         self.assertIn(('python:crs_tools.workspace.complete_delta', registrations), imports)
         self.assertNotIn((registrations, 'python:crs_tools.workspace.complete_delta'), imports)

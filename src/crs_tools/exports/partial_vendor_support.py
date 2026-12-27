@@ -244,6 +244,21 @@ def bind_paths(root,raw,names):
     return {} if identity is None else support_bindings(*root_identity(root),identity)
 
 
+def verified_list(root, bindings, before, after, streams):
+    """Project settings only, never a new supplier, attachment or feature."""
+    identity = support_identity(before, bindings, require_known=True)
+    if (support_bindings(*root_identity(root), identity) != bindings
+            or support_identity(after, bindings, require_known=True) != identity):
+        raise ValueError('Changed vendor support binding: ' + LIST_PATH)
+    key = bindings[LIST_PATH]
+    if not streams.get(key):
+        raise ValueError('Missing vendor support list version: ' + key)
+    supplier, attachment = identity
+    if supplier and not attachment and root.get('uuid') + '.' + supplier in streams:
+        raise ValueError('Unexpected nested vendor CF: ' + supplier)
+    return after
+
+
 def native_delta(source,target,unchanged):
     """Compare contents and paths independently for each native key."""
     if source and not target:

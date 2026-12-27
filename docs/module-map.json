@@ -1858,7 +1858,7 @@
       "name": "crs_tools.workspace.complete_history",
       "language": "Python",
       "path": "src/crs_tools/workspace/complete_history.py",
-      "purpose": "Формирует промежуточную полную XML-основу по проверенным записям конкретного помещения и описи Конфигуратора."
+      "purpose": "Формирует промежуточную полную XML-основу по проверенным записям конкретного помещения и описи Конфигуратора. Проверяет происхождение списка поддержки и потоков вне описи."
     },
     "python:crs_tools.workspace.complete_registrations": {
       "name": "crs_tools.workspace.complete_registrations",
@@ -2050,7 +2050,7 @@
       "name": "crs_tools.workspace.revision_delta",
       "language": "Python",
       "path": "src/crs_tools/workspace/revision_delta.py",
-      "purpose": "Проверяет адресные снимки промежуточных версий, подключает общий нативный снимок на серию полной CF и готовит дельты CFE без загрузки архивов."
+      "purpose": "Проверяет адресные снимки промежуточных версий, подключает общий нативный снимок на серию полной CF и готовит дельты CFE. При отсутствии снимка расширения один раз получает проверенную голову."
     },
     "python:crs_tools.workspace.revision_history": {
       "name": "crs_tools.workspace.revision_history",
@@ -21352,11 +21352,19 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
+      "callee": "python:crs_tools.cache.repository_cache"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.cache.shared_native"
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.exports.object_rows"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_history",
+      "callee": "python:crs_tools.exports.partial_vendor_support"
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
@@ -49778,8 +49786,11 @@
       "callee": "python:crs_tools.exports.partial_vendor_support",
       "functions": [
         "frozen_bindings",
+        "metadata_xml",
         "permitted_version_gap",
-        "vendor_path"
+        "root_identity",
+        "vendor_path",
+        "verified_list"
       ]
     },
     {
@@ -49861,6 +49872,13 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
+      "callee": "python:crs_tools.cache.repository_cache",
+      "functions": [
+        "check_packed_stream"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.exports.object_rows",
       "functions": [
         "eligible",
@@ -49869,8 +49887,18 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
+      "callee": "python:crs_tools.exports.partial_vendor_support",
+      "functions": [
+        "metadata_xml",
+        "root_identity",
+        "verified_list"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.formats.cf_records",
       "functions": [
+        "open_cf_records",
         "read_records",
         "replace_records"
       ]
@@ -49880,7 +49908,8 @@
       "callee": "python:crs_tools.formats.native_metadata",
       "functions": [
         "inflate",
-        "inflated_fingerprint"
+        "inflated_fingerprint",
+        "require_root_companion"
       ]
     },
     {
@@ -49895,6 +49924,7 @@
       "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.repository.cf_versions",
       "functions": [
+        "digest",
         "expected_versions",
         "service_versions"
       ]
@@ -49903,8 +49933,10 @@
       "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.repository.repository_metadata",
       "functions": [
+        "PACKED_VERSION.fullmatch",
         "cached_stream_versions",
         "cached_version",
+        "compiler_uuid",
         "revision",
         "version_bytes",
         "wire_version"
@@ -49933,6 +49965,7 @@
         "project",
         "project_owner",
         "remaining",
+        "root_records",
         "try_declaration",
         "verified_outputs"
       ]
@@ -49942,7 +49975,9 @@
       "callee": "python:crs_tools.workspace.environment_snapshot",
       "functions": [
         "IndexBlocks",
-        "index_hash"
+        "index_hash",
+        "projection_identity",
+        "read_snapshot"
       ]
     },
     {
@@ -51240,10 +51275,8 @@
       "callee": "python:crs_tools.exports.partial_vendor_support",
       "functions": [
         "partial_version_gaps",
-        "root_identity",
-        "support_bindings",
-        "support_identity",
         "vendor_path",
+        "verified_list",
         "verify_output_owners"
       ]
     },
@@ -52046,14 +52079,16 @@
       "caller": "python:crs_tools.workspace.revision_delta",
       "callee": "python:crs_tools.build.extension_refresh",
       "functions": [
-        "merge_delta"
+        "merge_delta",
+        "refresh"
       ]
     },
     {
       "caller": "python:crs_tools.workspace.revision_delta",
       "callee": "python:crs_tools.cache.repository_cache",
       "functions": [
-        "Cache"
+        "Cache",
+        "repository_binding"
       ]
     },
     {
