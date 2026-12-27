@@ -1392,6 +1392,12 @@
       "path": "src/crs_tools/exports/spreadsheet_template_export.py",
       "purpose": "Восстанавливает XML табличного макета с подтверждённой пустой таблицей форматов MOXCEL. Удаляет временный формат после проверки всех ссылок на форматы."
     },
+    "python:crs_tools.exports.structural_delta": {
+      "name": "crs_tools.exports.structural_delta",
+      "language": "Python",
+      "path": "src/crs_tools/exports/structural_delta.py",
+      "purpose": "Проверяет конечные переносы и удаления поддеревьев CF по UUID, регистрациям, владельцам файлов и зависимостям обеих XML-основ."
+    },
     "python:crs_tools.exports.task_template_export": {
       "name": "crs_tools.exports.task_template_export",
       "language": "Python",
@@ -4153,14 +4159,14 @@
     {
       "module": "python:crs_tools.changes.partial_delta_inventory",
       "function": "registrations",
-      "signature": "registrations(oid, kind, before, after, previous, current, platform, *, compact_root=False)",
+      "signature": "registrations(oid, kind, before, after, previous, current, platform, *, compact_root=False, renamed=())",
       "inputs": "Тело владельца до и после добавления формы, UUID и классы дочерних объектов",
       "outputs": "Проверенные последовательности UUID в изменённой коллекции форм"
     },
     {
       "module": "python:crs_tools.exports.partial_delta_export",
       "function": "project",
-      "signature": "project(data, state, previous, old, new, keys, config, source, added, removed, parents, *, compiler_factory, prior=None, links=None)",
+      "signature": "project(data, state, previous, old, new, keys, config, source, added, removed, parents, *, compiler_factory, prior=None, links=None, structure=None)",
       "inputs": "Карта покрытия, два локальных CF и ключ потока формы с изменённым макетом",
       "outputs": "Проверенное содержимое Form.xml без неизменённого Module.bsl"
     },
@@ -20255,6 +20261,34 @@
       "callee": "python:crs_tools.formats.xml_namespaces"
     },
     {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.changes.native_owner_paths"
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.changes.partial_delta_inventory"
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.compiler.export_xml"
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.exports.object_rows"
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.exports.partial_delta_export"
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.formats.xml_qnames"
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.storage.frozen_inputs"
+    },
+    {
       "caller": "python:crs_tools.exports.task_template_export",
       "callee": "python:crs_tools.exports.export_coverage"
     },
@@ -22121,6 +22155,10 @@
     {
       "caller": "python:crs_tools.workspace.partial_delta",
       "callee": "python:crs_tools.exports.partial_vendor_support"
+    },
+    {
+      "caller": "python:crs_tools.workspace.partial_delta",
+      "callee": "python:crs_tools.exports.structural_delta"
     },
     {
       "caller": "python:crs_tools.workspace.partial_delta",
@@ -46843,6 +46881,7 @@
         "equivalent_body",
         "merge",
         "names",
+        "recount",
         "registrations",
         "root_xml",
         "update_dump",
@@ -47849,6 +47888,54 @@
       "functions": [
         "parse",
         "render"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.changes.native_owner_paths",
+      "functions": [
+        "owner_chain",
+        "stored_path"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.changes.partial_delta_inventory",
+      "functions": [
+        "_native_name",
+        "names",
+        "registrations",
+        "verify_registration",
+        "verify_subtrees"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.compiler.export_xml",
+      "functions": [
+        "metadata_xml"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.exports.object_rows",
+      "functions": [
+        "_children"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.exports.partial_delta_export",
+      "functions": [
+        "_git_xml_matches",
+        "selected_outputs"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.storage.frozen_inputs",
+      "functions": [
+        "frozen_bytes"
       ]
     },
     {
@@ -51293,6 +51380,13 @@
         "vendor_path",
         "verified_list",
         "verify_output_owners"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.partial_delta",
+      "callee": "python:crs_tools.exports.structural_delta",
+      "functions": [
+        "plan"
       ]
     },
     {

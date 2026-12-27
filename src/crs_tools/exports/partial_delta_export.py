@@ -198,9 +198,9 @@ def inline_renames(data, key, prior, actual, *, old=None, new=None, records=None
     return {path: after[oid] for oid, path in before.items() if path != after[oid]}
 
 
-def _git_xml_matches(source, tokens, *, declarations=False):
+def _git_xml_matches(source, tokens, *, declarations=False, ignore_case=False):
     # External resources cannot declare a generated type. Search only the pinned tree.
-    options = ('-i',) if declarations else ()
+    options = ('-i',) if declarations or ignore_case else ()
     exclude = (':(exclude,glob)**/Ext/*',) if declarations else ()
     with timed('xml.search'):
         matches = source.git.execute('grep', '-a', '-F', '-l', '-z', *options, '-f', '-', source.tree,
@@ -407,11 +407,15 @@ def _projection_groups(data, state, previous, old, new, keys, paths, source, add
     return [(keys, closed(previous, old, keys | removed, before), closed(current, new, keys | added, after))]
 
 
-def project(data, state, previous, old, new, keys, config, source, added, removed, parents, *, compiler_factory, prior=None, links=None):
+def project(data, state, previous, old, new, keys, config, source, added, removed, parents, *,
+            compiler_factory, prior=None, links=None, structure=None):
     root = data['root_id']
     current = state['objects']
     if not parents <= keys:
         raise ProjectionError('Changed object lacks its owner registration')
+    if structure:
+        parents = structure.parents.keys()
+        keys = keys | structure.moving | parents
     compact = root in keys and any(
         sum(r['parent_id'] == root for r in side.values()) + 1 > limits.get('read_context_bodies')
         for side in (previous, current))
@@ -423,8 +427,8 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
         # A permutation changes the registration but adds or removes no children.
         parents = parents | {root}
         keys = keys - {root}
-    plans = {}
-    for oid in parents:
+    plans = structure.plans if structure else {}
+    for oid in parents - plans.keys():
         definition = data['objects'][oid]['definition']
         if not definition:
             raise ProjectionError('Cannot verify registration of an opaque parent')
@@ -485,9 +489,10 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
                     continue
                 with TemporaryDirectory(dir=driver.work) as work:
                     try:
-                        files = export_fragment(driver, Path(work), data, state, read, records,
+                        coverage = structure.target if structure and side == 'after' else data
+                        files = export_fragment(driver, Path(work), coverage, state, read, records,
                                                 left if side == 'before' else right, selection, result=result,
-                                                transitions=transitions if side == 'after' else None)
+                                                transitions=transitions if side == 'after' and not structure else None)
                     except limits.ContextCapacityExceeded:
                         raise
                     except ProjectionError as exc:
@@ -539,7 +544,7 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
     for name, key in paths.items():
         if key in pinned:
             rights.verify_direct_export(name, after[name], pinned[key])
-    definitions = dict(data['objects'])
+    definitions = dict(structure.target['objects'] if structure else data['objects'])
     for oid in added & current.keys():
         definitions[oid] = target['objects'][oid]
     changed = {name:raw for name,raw in after.items() if before.get(name)!=raw}
@@ -564,6 +569,8 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
             changed.update(dependent_files(data, source, renames, changed, deleted, old, new,
                                            config.get('role_projections')))
     observed = {paths[n] for n in changed.keys() | outgoing if n in paths}
+    if structure:
+        observed.update(structure.moving)
     mismatch = observed ^ (keys - equivalent.keys())
     if mismatch:
         key = min(mismatch)
@@ -573,6 +580,15 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
     if compact:
         name, raw = inventory.root_xml(source,data,definitions,plans[root],read_before=old,read_after=new)
         changed[name] = raw
+    if structure:
+        structure.verify(changed)
+        inventory.verify_subtrees(current, structure.moving, new, definitions, after, state['platform'])
+        dump = 'ConfigDumpInfo.xml'
+        if dump in data['files']:
+            changed[dump] = structure.dump(frozen_bytes(source,dump,data['files'][dump]))
+        data.update(structure.target)
+        inventory.recount(data)
+        return changed
     if added or removed:
         inventory.verify_subtrees(previous,removed,old,data['objects'],before,state['platform'])
         inventory.verify_subtrees(current,added,new,definitions,after,state['platform'])

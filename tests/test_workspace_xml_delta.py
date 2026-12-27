@@ -1079,10 +1079,12 @@ class WorkspaceDeltaTests(unittest.TestCase):
         self.start()
         self.advance()
         # This fixture publishes one snapshot and supplies no intermediate revisions.
-        environment = dict(environment='demo', components={'src/cf':'primary'}, commit_mode='combined')
+        environment = dict(environment='demo', components={'src/cf':'primary'}, commit_mode='combined',
+                           git_directory=self.case.work/'missing.git')
         settings = dict(self.config, limits={}, auto_remove_previous_cf=True, environment_sync=environment)
         request = dict(action='workspace.init', params=dict(allow_partial=True))
-        head = dict(native.repository_binding(self.repository), path='src/cf')
+        head = dict(native.repository_binding(self.repository), path='src/cf', action='refresh',
+                    number=2, previous_number=1)
         def execute(req, cfg):
             self.assertEqual(req['action'], 'workspace.init')
             self.assertEqual(cfg['expected_workspace_head'], head)

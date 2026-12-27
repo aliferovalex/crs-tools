@@ -15,7 +15,7 @@ from crs_tools.changes import module_commit
 from crs_tools.formats import module_stream
 from crs_tools.metadata import native_streams
 from crs_tools.exports import partial_baseline as partial
-from crs_tools.exports import partial_delta_export
+from crs_tools.exports import partial_delta_export, structural_delta
 from crs_tools.changes import partial_delta_inventory as inventory
 from crs_tools.changes import partial_form_files
 from crs_tools.changes import partial_refresh
@@ -128,6 +128,7 @@ def replacements(data, source, old_cf, state, cf, config, *, store=None):
     with _records(old_cf, left, prior, store, previous=True) as old, _records(cf, right, state, store) as new:
         for reader, names, records in ((old,left,previous),(new,right,state['objects'])):
             native.validate_inventory(names,{k:reader(k)[1] for k in ('root','versions')},data['root_id'],records)
+        structure = structural_delta.plan(data, previous, state, old, new, links, changed, source)
         for key in sorted(changed):
             before, after = old(key)[1], new(key)[1]
             if native.digest(after) != state['entries'][key]:
@@ -139,7 +140,7 @@ def replacements(data, source, old_cf, state, cf, config, *, store=None):
             if key == list_key or list_name in data['entries'][key]['outputs']:
                 support = (key, before, after)
                 continue
-            if key in state['objects'] or not any(
+            if (structure and key in structure.moving) or key in state['objects'] or not any(
                     name.endswith('.bsl') for name in data['entries'][key]['outputs']):
                 project.add(key)
                 continue
@@ -161,7 +162,8 @@ def replacements(data, source, old_cf, state, cf, config, *, store=None):
             with timed('xml.project'):
                 projected = partial_delta_export.project(data,state,previous,old,new,project,config,
                                                           source,added,removed,links.parents, links=links, compiler_factory=ibcmd_backend.Compiler,
-                                                          prior=prior if data.get('cache_index_sha256') else None)
+                                                          prior=prior if data.get('cache_index_sha256') else None,
+                                                          structure=structure)
                 if support and any(vendor.vendor_path(path) for path in projected):
                     raise UnsupportedDelta('Ambiguous vendor support output: ' + list_name)
                 files.update(projected)
@@ -285,6 +287,19 @@ def refresh(repository, cache, basis, binding, config):
         return advance(repository,cache,basis,binding,config,check)
 
 
+def _complete_structure(source, data, prior, old_cf, state, cf, store):
+    previous, current = prior['objects'], state['objects']
+    root = state['root_id']
+    candidates = {oid for oid in previous.keys() & current.keys() - {root}
+                  if prior['entries'][oid] != state['entries'][oid]}
+    if not candidates and previous.keys() <= current.keys():
+        return None
+    links = inventory.dependencies(previous, current, root, data['entries'])
+    with _records(old_cf, prior['entries'].keys(), prior, store, previous=True) as old, \
+            _records(cf, state['entries'].keys(), state, store) as new:
+        return structural_delta.plan(data, previous, state, old, new, links, candidates, source)
+
+
 def advance(repository, cache, basis, binding, config, check):
     working = None if basis.get('workspace_layout') == 'git' else baseline_reader.editable_directory(basis)
     prior = cache.directory / 'baselines' / basis['baseline_id']
@@ -350,10 +365,14 @@ def advance(repository, cache, basis, binding, config, check):
             with timed('native.compare'):
                 if complete:
                     evidence = {}
+                    structure = _complete_structure(source, prior_data, previous_state, old_cf, state, cf, store)
                     changes, feature = complete_delta.replacements(
                         source, old_files, basis, old_cf, state, cf, config, store=store,
                         module_projector=project_module, type_owners=prior_data['type_owners'], previous_state=previous_state,
-                        evidence=evidence)
+                        evidence=evidence, structure=structure)
+                    if structure:
+                        prior_data = structure.target
+                        data['files'] = xml_inventory.identities(prior_data['files'])
                     if indexed:
                         unchanged = not cf.exists() and not cf.is_symlink() and cache.load_index() == state
                         with store.reader(state):
