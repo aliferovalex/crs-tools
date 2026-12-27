@@ -40,13 +40,15 @@ class HistoryGitTests(unittest.TestCase):
             self.assertEqual(stream.view(other).blob(self.name), b'other')
             stream.checkpoint(self.ref[:-1]+'c', dict(tree=other))
             self.assertEqual(stream.view(expected).blob(self.name), changes[self.name])
-        start.assert_called_once_with('-c', 'fastimport.unpackLimit=0', 'fast-import', '--quiet', '--done')
+        start.assert_called_once_with('-c', 'fastimport.unpackLimit=0', '-c', 'pack.compression=1',
+                                      'fast-import', '--quiet', '--done')
         self.assertEqual(self.git.execute('rev-parse',ref).stdout.strip(), oid.encode())
         self.assertEqual(self.git.execute('rev-parse',oid+':xml').stdout.strip(), expected.encode())
         self.assertEqual(self.git.execute('for-each-ref','refs/heads/','refs/crs-import/').stdout,b'')
 
     def test_small_checkpoint_stays_packed_only_for_history_import(self):
         self.git.execute('config', '--local', 'fastimport.unpackLimit', '100')
+        self.git.execute('config', '--local', 'pack.compression', '9')
         objects = self.git.directory / 'objects'
         packs = set((objects / 'pack').glob('*.pack'))
         with self.stream as stream:
@@ -58,6 +60,7 @@ class HistoryGitTests(unittest.TestCase):
                 self.assertFalse((objects / key[:2] / key[2:]).exists())
             self.assertEqual(self.git.execute('cat-file', 'blob', blob).stdout, b'packed checkpoint')
         self.assertEqual(self.git.execute('config', '--local', 'fastimport.unpackLimit').stdout.strip(), b'100')
+        self.assertEqual(self.git.execute('config', 'pack.compression').stdout.strip(), b'9')
 
     def test_concurrent_attempts_keep_independent_durable_checkpoints(self):
         config = dict(environment='test')
