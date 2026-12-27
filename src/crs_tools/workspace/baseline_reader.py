@@ -66,7 +66,7 @@ def complete_index(folder, manifest, state):
     return dict(parsed.finish(state, files, vendor), type_owners=owners)
 
 
-def lookup(folder, manifest):
+def lookup(folder, manifest, *, verify_complete=()):
     """Addressed access to the same three sections for both Git coverage modes."""
     from crs_tools.exports import complete_types, partial_baseline
     if manifest.get('kind') == 'partial':
@@ -74,8 +74,11 @@ def lookup(folder, manifest):
     if 'inventory_schema' not in manifest:
         raise ValueError('Complete baseline requires inventory migration')
     from crs_tools.workspace import git_baseline
-    git_baseline.Source(manifest)
-    return complete_types.read(folder, manifest, keyed=('objects','entries','files'))
+    source = git_baseline.Source(manifest)
+    data = complete_types.read(folder, manifest, keyed=('objects','entries','files'))
+    if verify_complete:
+        source.verify_files(data['files'], verify_complete)
+    return data
 
 
 def verify_xml(folder, manifest, *, verify_all_files=False, keyed=()):

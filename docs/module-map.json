@@ -8076,6 +8076,10 @@
     },
     {
       "caller": "python:crs_tools.agent.indexed",
+      "callee": "python:crs_tools.repository.cf_versions"
+    },
+    {
+      "caller": "python:crs_tools.agent.indexed",
       "callee": "python:crs_tools.storage.frozen_inputs"
     },
     {
@@ -8085,6 +8089,10 @@
     {
       "caller": "python:crs_tools.agent.indexed",
       "callee": "python:crs_tools.storage.workspace_index"
+    },
+    {
+      "caller": "python:crs_tools.agent.indexed",
+      "callee": "python:crs_tools.workspace.baseline_reader"
     },
     {
       "caller": "python:crs_tools.agent.indexed",
@@ -10497,6 +10505,10 @@
     {
       "caller": "python:crs_tools.build.partial_compilation",
       "callee": "python:crs_tools.workspace.baseline_reader"
+    },
+    {
+      "caller": "python:crs_tools.build.partial_preparation",
+      "callee": "python:crs_tools.build.addressed_content"
     },
     {
       "caller": "python:crs_tools.build.partial_preparation",
@@ -24303,6 +24315,7 @@
       "callee": "python:crs_tools.agent.partial",
       "functions": [
         "baseline",
+        "bind_complete",
         "prepare"
       ]
     },
@@ -24335,7 +24348,8 @@
       "caller": "python:crs_tools.agent.indexed",
       "callee": "python:crs_tools.build.partial_preparation",
       "functions": [
-        "assemble"
+        "assemble",
+        "verify_source_owner"
       ]
     },
     {
@@ -24359,7 +24373,6 @@
       "callee": "python:crs_tools.exports.partial_baseline",
       "functions": [
         "json_file",
-        "lookup",
         "metadata_xml",
         "preparation_coverage",
         "scan"
@@ -24371,6 +24384,13 @@
       "functions": [
         "read_records",
         "record_fingerprints"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.agent.indexed",
+      "callee": "python:crs_tools.repository.cf_versions",
+      "functions": [
+        "record_versions"
       ]
     },
     {
@@ -24393,6 +24413,15 @@
       "callee": "python:crs_tools.storage.workspace_index",
       "functions": [
         "store"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.agent.indexed",
+      "callee": "python:crs_tools.workspace.baseline_reader",
+      "functions": [
+        "header",
+        "locate",
+        "lookup"
       ]
     },
     {
@@ -29317,6 +29346,13 @@
       "functions": [
         "editable_directory",
         "read_with_coverage"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.build.partial_preparation",
+      "callee": "python:crs_tools.build.addressed_content",
+      "functions": [
+        "assemble_verified"
       ]
     },
     {
