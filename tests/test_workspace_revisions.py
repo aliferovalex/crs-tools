@@ -57,7 +57,7 @@ class RevisionTests(unittest.TestCase):
             return sync.read_head(self.repo.session, self.work, prior, include_revisions=True)
         with patch.object(History, 'versions', return_value=versions), \
                 patch('crs_tools.changes.native_history.RepositoryObjects', return_value=self.repo), \
-                patch('crs_tools.repository.repository_user_rpc.read_users',
+                patch('crs_tools.repository.repository_user_rpc._statistics',
                       return_value={self.user: (dict(name='Иван'), 'never copied')}) as users:
             with self.assertRaisesRegex(HistoryStateError, 'Missing'):
                 probe()
@@ -72,6 +72,86 @@ class RevisionTests(unittest.TestCase):
             with self.assertRaises(HistoryStateError):
                 probe()
             self.assertNotIn('revisions', sync.read_head(self.repo.session, self.work, prior))
+
+    def test_scoped_authors_keep_git_metadata_and_preview_registration_checks(self):
+        from crs_tools.workspace import revision_history
+        from crs_tools.repository.repository_user_rpc import STATISTICS
+        from xml.etree import ElementTree as ET
+        from test_agent_mcp import crs_reply
+        old = str(uuid4())
+        prior = dict(repository_id=self.repository, repository_version=old, number=6, coverage='complete')
+        row = dict(number=8, id=self.version, user=self.user, comment='Full\ncomment',
+                   date='2026-03-12T10:01:05', labels=[dict(number=8, name='test')])
+        versions = [dict(number=6, id=old), dict(row, number=7, id=str(uuid4()), labels=[]), row]
+        requests = []
+
+        def receive(method, write, params):
+            self.assertEqual(method, STATISTICS)
+            node = ET.Element('params')
+            params(node)
+            self.assertEqual(node[1].attrib, dict(value='true'))
+            requests.append([ref.attrib['value'] for ref in node[0]])
+            write(crs_reply(f'<crs:users><crs:value><crs:first value="{self.user}"/><crs:second>'
+                            f'<crs:info><crs:id value="{self.user}"/><crs:name value="Old"/>'
+                            '<crs:rights value="1"/></crs:info><crs:removed value="true"/>'
+                            '</crs:second></crs:value></crs:users>'))
+
+        self.repo.session.receive.side_effect = receive
+        def probe(authors=True):
+            return sync.read_head(self.repo.session, self.work, prior, include_revisions=True,
+                                  include_authors=authors)
+        with patch.object(History, 'versions', return_value=versions), \
+                patch.object(History, 'objects', return_value=[]) as objects, \
+                patch('crs_tools.changes.native_history.RepositoryObjects', return_value=self.repo):
+            for kind in ('cf', 'cfe'):
+                prior['kind'] = kind
+                root = str(uuid4())
+                self.repo.depot_identifiers.return_value = (self.repository, root)
+                self.repo.session.platform = '8.3.27.1936'
+                self.assertEqual(len(probe(False)['revisions']), 2)
+                self.assertEqual(requests, [])
+                if kind == 'cf':
+                    self.assertEqual(objects.call_count, 2)
+                    objects.return_value = [dict(id=root, deleted=True)]
+                    self.assertIn('history_block', probe(False))
+                    objects.return_value = []
+                with patch.object(History, 'versions', return_value=versions[1:]):
+                    with self.assertRaises(HistoryStateError):
+                        probe(False)
+                selected = probe()['revisions']
+                self.assertEqual(requests, [[root]])
+                self.repo.session.platform = '8.3.25.1'
+                legacy = probe()['revisions']
+                self.assertEqual(requests.pop(), [])
+                self.assertEqual(selected, legacy)
+                for actual, expected in zip(selected, legacy):
+                    meta = dict(actual, path=kind, profile='lab', repository_id=self.repository)
+                    self.assertEqual(revision_history.commit_metadata(meta, actual),
+                                     revision_history.commit_metadata(meta, expected))
+                    self.assertEqual(actual['author'], 'Old')
+                requests.clear()
+                self.repo.session.platform = '8.3.27.1936'
+                self.repo.session.version.return_value = old
+                self.assertNotIn('revisions', probe())
+                self.assertEqual(requests, [])
+                self.repo.session.version.return_value = self.version
+
+    def test_unknown_author_keeps_uuid_after_one_full_fallback(self):
+        from crs_tools.agent.queries import versions
+        from crs_tools.workspace import revision_history
+        old, root = str(uuid4()), str(uuid4())
+        self.repo.session.platform = '8.3.27.1936'
+        self.repo.session.depot_info_ids = dict(depotID=self.repository, rootID=root)
+        item = dict(number=7, id=self.version, user=self.user, comment='test',
+                    date='2026-03-12T10:01:05', labels=[])
+        params = dict(offset=0, limit=1, include_user_names=True)
+        self.repo.versions.return_value = [item]
+        with patch('crs_tools.repository.repository_user_rpc._statistics', return_value={}) as stats:
+            page = versions(self.repo, self.repo.session, params)
+            self.assertEqual(page['versions'], [dict(item, user_name=None)])
+            rows = revision_history.read(self.repo.session, [item], {6:old, 7:self.version}, 6, 7)
+            self.assertEqual(rows[0]['author'], self.user)
+            self.assertEqual([x.kwargs['author_root'] for x in stats.call_args_list], [root, None, root, None])
 
     def historical(self, kind, root):
         path = 'src/cf' if kind == 'cf' else 'src/cfe/Example'

@@ -624,6 +624,46 @@ class MCPTests(unittest.TestCase):
                 self.assertEqual(results[10]['total'], 0)
                 self.assertEqual({call.get('name') for _, call, _ in seen}, set(replies))
 
+    def test_history_names_share_authenticated_root_and_one_statistics_request(self):
+        from test_label_write import USER, history_response
+        from crs_tools.repository.repository_user_rpc import STATISTICS
+        q = '{' + CRS_NS + '}'
+        root, depot = str(uuid.uuid4()), str(uuid.uuid4())
+        replies = {
+            AUTH: (200, crs_reply(f'<crs:info><crs:info><crs:depotID value="{depot}"/>'
+                                  f'<crs:rootID value="{root}"/></crs:info></crs:info>')),
+            'DevDepot_devDepotVersions': (200, ET.tostring(history_response([42], {}))),
+            STATISTICS: (200, crs_reply(f'<crs:users><crs:value><crs:first value="{USER}"/><crs:second>'
+                                        f'<crs:removed value="true"/><crs:info><crs:id value="{USER}"/>'
+                                        '<crs:name value="Former"/><crs:rights value="1"/>'
+                                        '<crs:password value="sensitive"/></crs:info>'
+                                        '</crs:second></crs:value></crs:users>'))}
+        with tempfile.TemporaryDirectory() as tmp, repository_socket('http', replies) as (url, seen), \
+                mock.patch.dict(os.environ, CRS_MCP_EMPTY_PASSWORD=''):
+            cfg = connection_config(Path(tmp), url)
+            cfg.write_text(cfg.read_text(encoding='utf-8').replace('8.5.1.1529','8.3.27.1936'), encoding='utf-8')
+            server, output = self.server(mcp.CLIRunner(cfg, tmp))
+            start(server)
+            for i, args in enumerate([dict(user='former', include_user_names=True),
+                                      dict(include_user_names=True), dict(user=USER),
+                                      dict(include_user_names=True, offset=10)], 2):
+                server.receive(request('tools/call', i, name='crs_history_versions', arguments=dict(profile='lab', **args)))
+            server.pool.shutdown(wait=True)
+            results = {r['id']: r['result']['structuredContent'] for r in self.messages(output)[1:]}
+            self.assertTrue(all(v['ok'] for v in results.values()), results)
+            self.assertNotIn('sensitive', str(results))
+            for i in [2,3]:
+                row = results[i]['result']['versions'][0]
+                self.assertEqual((row['user'], row['user_name']), (USER, 'Former'))
+            self.assertNotIn('user_name', results[4]['result']['versions'][0])
+            self.assertEqual(results[5]['result']['versions'], [])
+            self.assertEqual(sum(call.get('name') == AUTH for _, call, _ in seen), 4)
+            stats = [call.find(q+'params') for _, call, _ in seen if call.get('name') == STATISTICS]
+            self.assertEqual(len(stats), 2)
+            for params in stats:
+                self.assertEqual([x.get('value') for x in params.findall(q+'objRefs/'+q+'value')], [root])
+                self.assertEqual(params.find(q+'removed').get('value'), 'true')
+
     def test_version_object_filter_rejects_replaced_candidate_history(self):
         from test_label_write import history_response
         from test_object_changes_api import objects

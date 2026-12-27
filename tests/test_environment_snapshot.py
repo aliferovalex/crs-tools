@@ -339,6 +339,7 @@ class EnvironmentTests(unittest.TestCase):
         current = dict(key, baseline_id='a'*32, working_directory=str(self.work/'editable'))
         sources = {'primary': self.main, 'extra': self.extra}
         intermediate = {}
+        author_flags = []
 
         def backend(request, settings):
             if request['action'] == 'workspace.init':
@@ -349,6 +350,7 @@ class EnvironmentTests(unittest.TestCase):
                 target = params['target']
                 return (intermediate[target['number']] if target.get('historical') else row), {}
             head = self.heads(row)[request['profile']]
+            author_flags.append(params['include_authors'])
             if not params['include_revisions']:
                 head.pop('revisions')
             elif request['profile'] == 'extra':
@@ -368,10 +370,13 @@ class EnvironmentTests(unittest.TestCase):
             env = settings['environment_sync']
             preview = cli.run_configured(dict(action='workspace.sync', profile='test', params={}), env)
             self.assertTrue(preview['dry_run'])
+            self.assertEqual(author_flags, [False, False])
+            author_flags.clear()
             self.assertFalse(source.exists())
             cleanup.assert_not_called()
             xml_cleanup.assert_not_called()
             initialized = run()
+            self.assertTrue(author_flags and all(author_flags))
             first = initialized['sync']
             times = initialized['timings']
             stages = times['stages_seconds']

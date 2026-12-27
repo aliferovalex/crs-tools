@@ -13,12 +13,18 @@ from crs_tools.repository.repository_objects import RepositoryAdvanced
 from crs_tools.workspace import environment as agent_environment
 
 
-def read_head(session, folder, prior, *, include_revisions=False):
+def read_head(session, folder, prior, *, include_revisions=False, include_authors=True):
     """Use only depot information, current version and (when needed) version headers."""
     from crs_tools.changes.native_history import History, HistoryStateError, version_identities, remember_versions
     history = History(session, folder)
     revisions = []
-    repository = history.repository.repository_id()
+    from crs_tools.repository.repository_user_rpc import scoped_authors
+    component = None
+    if include_revisions and include_authors and scoped_authors(session):
+        component = history.repository.depot_identifiers()
+        repository = component[0]
+    else:
+        repository = history.repository.repository_id()
     version = session.version()
     snapshot.snapshot_id(repository)
     snapshot.snapshot_id(version)
@@ -36,7 +42,8 @@ def read_head(session, folder, prior, *, include_revisions=False):
             if ids.get(prior['number']) != prior['repository_version']:
                 raise HistoryStateError('Snapshot revision missing or replaced', 'history_diverged')
             if include_revisions and number > prior['number'] and prior.get('coverage') != 'selected-objects-only':
-                revisions = revision_history.read(session, versions, ids, prior['number'], number)
+                revisions = revision_history.read(session, versions, ids, prior['number'], number,
+                                                  include_authors=include_authors, component=component)
     unsupported = None
     if len(revisions) > 1 and prior.get('kind') == 'cf':
         seen = {}
@@ -404,7 +411,8 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
 
     def probe(name, prior):
         mode = revision_history.mode(config, params)
-        result = invoke(name, prior=prior, include_revisions=bool(prior and 'tree' in prior and mode == 'per_revision'))
+        result = invoke(name, prior=prior, include_revisions=bool(prior and 'tree' in prior and mode == 'per_revision'),
+                        include_authors=params.get('dry_run', True) is False)
         if (len(result.get('revisions', ())) > 1 and prior and prior['kind'] == 'cf'
                 and prior['coverage'] == 'complete' and 'history_block' not in result):
             from crs_tools.workspace import complete_history

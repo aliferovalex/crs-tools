@@ -66,6 +66,7 @@ def validate(action, params, *, allowed, fail, string, guid):
             params['user_id'] = guid(params['user_id'], 'user_id')
         if 'user_name' in params:
             string(params['user_name'], 'user_name')
+    if action in ('locks.list', 'sessions.list', 'history.versions'):
         if type(params.setdefault('include_user_names', False)) is not bool:
             fail('include_user_names must be a boolean')
     if action in ('locks.list', 'history.versions') and 'object_id' in params:
@@ -124,14 +125,15 @@ def owner_page(session, field, rows, params):
     return result
 
 
-def authors(session, user):
-    from crs_tools.agent.users import read_users
-
+def authors(session, user, *, names=None):
+    from crs_tools.repository.repository_user_rpc import author_names
     try:
         return {str(UUID(user))}
     except ValueError:
-        return {oid for oid, (row, _) in read_users(session).items()
-                if row['name'].casefold() == user.casefold()}
+        found = author_names(session, login=user)
+        if names is not None:
+            names.update(found)
+        return {oid for oid, name in found.items() if name.casefold() == user.casefold()}
 
 
 def matches_label(row, label):
@@ -140,7 +142,8 @@ def matches_label(row, label):
 
 def versions(history, session, params):
     user = params.get('user')
-    author_ids = authors(session, user) if user is not None else None
+    names = {}
+    author_ids = authors(session, user, names=names) if user is not None else None
     label = params.get('label')
     release = params.get('config_version')
     first = params.get('from_version', 1)
@@ -166,7 +169,13 @@ def versions(history, session, params):
                   for change in history.objects(row['number'], cache=False))]
         if candidates() != observed:
             raise PreviewError('The selected version history changed during the object scan', 'history_changed')
-    return page('versions', result, params)
+    answer = page('versions', result, params)
+    if params.get('include_user_names') and answer['versions']:
+        from crs_tools.repository.repository_user_rpc import author_names
+        if not names:
+            names = author_names(session, required={row['user'].lower() for row in answer['versions']})
+        answer['versions'] = [dict(row, user_name=names.get(row['user'].lower())) for row in answer['versions']]
+    return answer
 
 
 def labels(history, params):
