@@ -20,7 +20,7 @@ from crs_tools.repository import cf_versions
 from crs_tools.storage import workspace_index
 from crs_tools.storage.frozen_inputs import frozen_bytes
 from crs_tools.workspace import complete_registrations, historical_xml
-from crs_tools.workspace.timing import stage as timed
+from crs_tools.workspace.timing import entering, stage as timed
 
 
 DUMP = 'ConfigDumpInfo.xml'
@@ -608,7 +608,7 @@ def project(files, previous, old, state, cf, config, permitted, *, selection=Non
         info, xml = work/'info', work/'xml'
         info.mkdir()
         xml.mkdir()
-        with platform_export.loaded(cf, work, exporter(config), timeout) as session:
+        with entering('platform.load', platform_export.loaded(cf, work, exporter(config), timeout)) as session:
             with timed('xml.inventory'):
                 root_xml = None
                 if additions:

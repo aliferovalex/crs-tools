@@ -15,7 +15,7 @@ from crs_tools.repository import cf_versions
 from crs_tools.storage import workspace_index
 from crs_tools.workspace import baseline_publication, complete_delta, git_baseline
 from crs_tools.workspace import environment_snapshot as snapshot
-from crs_tools.workspace.timing import stage as timed
+from crs_tools.workspace.timing import entering, stage as timed
 
 
 DUMP = complete_delta.DUMP
@@ -190,7 +190,7 @@ def _candidate(cache, basis, state, source, store, config):
         tool = complete_delta.exporter(config)
         with timed('native.context'):
             image = store.restore_context(state, work/'input.cf')
-        with platform_export.loaded(image, work, tool, config.get('compiler_timeout_seconds') or 1200) as session:
+        with entering('platform.load', platform_export.loaded(image, work, tool, config.get('compiler_timeout_seconds') or 1200)) as session:
             _supplement(session, work, state, records, files, forms, support, feature)
     with timed('xml.verify'):
         with store.reader(state) as read:

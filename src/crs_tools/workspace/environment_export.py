@@ -14,7 +14,7 @@ from crs_tools.exports.platform_extension import extension_identity as _extensio
 from crs_tools.build import extension_refresh
 from crs_tools.exports.platform_extension import verify_properties
 from crs_tools.exports import partial_baseline
-from crs_tools.workspace.timing import stage as timed
+from crs_tools.workspace.timing import entering, stage as timed
 
 
 def check_extensions(main, extensions, executable, timeout):
@@ -25,7 +25,7 @@ def check_extensions(main, extensions, executable, timeout):
             raise ValueError('Duplicate extension name')
         images[name.casefold()] = (source, image, name)
     with TemporaryDirectory(prefix='verify-', dir=main.parent) as temp, \
-            platform_export.loaded(main, Path(temp), executable, timeout) as session:
+            entering('platform.load', platform_export.loaded(main, Path(temp), executable, timeout)) as session:
         session.check_extensions(images.values())
         for i, (source, image, name) in enumerate(images.values()):
             saved = Path(temp) / (str(i) + '.cfe')
@@ -40,7 +40,7 @@ def export_extension(source, xml, platform, executable, timeout, basis):
         work = Path(temp)
         saved = work / 'result.cfe'
 
-        with platform_export.loaded(source, work, executable, timeout, extension=name) as session:
+        with entering('platform.load', platform_export.loaded(source, work, executable, timeout, extension=name)) as session:
             return _project_extension(session, source, xml, image, name, basis, work, saved)
 
 

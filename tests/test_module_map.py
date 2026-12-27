@@ -1538,6 +1538,16 @@ assert not {'crs_tools.agent.cli','workspace_timing','agent_module_merge','works
         subprocess.run([sys.executable, '-I', '-B', '-c', code, str(ROOT / 'src')],
                        cwd=ROOT.parent, check=True)
 
+    def test_monitoring_does_not_load_sync_or_cli(self):
+        code = """
+import sys
+sys.path.insert(0,sys.argv[1])
+from crs_tools.workspace import sync_progress
+assert not {'crs_tools.agent.cli', 'crs_tools.workspace.sync', 'crs_tools.workspace.repository_baseline',
+            'crs_tools.workspace.rlm_workspace'} & sys.modules.keys()
+"""
+        subprocess.run([sys.executable, '-I', '-B', '-c', code, str(ROOT / 'src')], cwd=ROOT.parent, check=True)
+
     def test_adapter_and_cli_share_the_package_timer(self):
         code = """
 import sys

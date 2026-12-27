@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from crs_tools.workspace.timing import stage as timed
 
 from crs_tools.workspace import environment_snapshot as snapshot
-from crs_tools.workspace import environment_resume, revision_history, sync_report
+from crs_tools.workspace import environment_resume, revision_history, sync_report, timing
 from crs_tools.workspace.git_repository import Git
 from crs_tools.workspace.history_git import HistoryGit
 from crs_tools.repository.repository_objects import RepositoryAdvanced
@@ -81,7 +81,8 @@ def preview(config, probe, error_type):
             row['reason'] = 'unresolved_source' if path in components else 'unregistered_component'
             continue
         try:
-            row.update(probe(profile, old))
+            with timed('heads.read', row):
+                row.update(probe(profile, old))
         except error_type as error:
             row['reason'] = error.code
             continue
@@ -173,6 +174,7 @@ def _publish(config, plan, probe, export, error_type, prepare_main):
             revisions = revision_history.ordered(plan)
     except ValueError as exc:
         raise error_type('workspace_conflict', str(exc)) from exc
+    timing.plan(plan['components'], plan['commit_mode'])
     if prepare_main:
         if (config.get('complete_requested') and plan['components'][0].get('previous_coverage') == 'partial'
                 and any(r['action'] != 'reuse' for r in plan['components'])):
@@ -246,9 +248,12 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
             saved = exports.restore(row)
         if saved is not None:
             resumed.append(path + ('#' + str(row['number']) if row.get('historical') else ''))
+            timing.prepared(row, restored=True)
             return saved
         with timed('component', row):
-            return _export_component(config, exports, row, old.get(path), export, error_type)
+            result = _export_component(config, exports, row, old.get(path), export, error_type)
+        timing.prepared(row, restored=False)
+        return result
 
     targets = {row['path']: row for row in plan['components']}
     previous = dict(old)
