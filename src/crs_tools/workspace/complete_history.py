@@ -1,9 +1,9 @@
 """Replay complete CF receipts. Only the selected owners may contribute XML."""
-from hashlib import sha256
+from hashlib import sha1, sha256
 from xml.etree import ElementTree as ET
 
-from crs_tools.cache import shared_native
-from crs_tools.exports import object_rows
+from crs_tools.cache import repository_cache, shared_native
+from crs_tools.exports import object_rows, partial_vendor_support as vendor
 from crs_tools.formats import cf_records, native_metadata as native
 from crs_tools.metadata import native_asset_owners
 from crs_tools.repository import cf_versions, repository_metadata
@@ -57,15 +57,21 @@ def _read(repository, row, folder, records, state, rows):
         for key, token in streams.items():
             if token != ref['externals'][key]:
                 selected.setdefault(oid,{})[key] = repository_metadata.wire_version(token)
+    pending = set(selected)
     for oid, docs, body, streams in records(repository, {k:rows[k] for k in selected},
                                            row['head_version'], folder, selected):
-        if (streams.keys() != selected[oid].keys()
+        if (oid not in pending or streams.keys() != selected[oid].keys()
                 or repository_metadata.cached_stream_versions(docs[0]) != objects[oid]['externals']
                 or native.inflated_fingerprint(body)[1] != (
                     native.inflated_fingerprint(values[oid])[1] if oid in values else state['entries'][oid])):
             raise ValueError('Inconsistent complete historical snapshot')
+        pending.remove(oid)
+        for key, raw in streams.items():
+            token = objects[oid]['externals'][key]
+            if repository_metadata.PACKED_VERSION.fullmatch(token):
+                repository_cache.check_packed_stream(key, token, sha1(raw).hexdigest())
         values.update(streams)
-    if objects.keys() != rows.keys():
+    if pending or objects.keys() != rows.keys():
         raise ValueError('Incomplete selected historical owners')
     return objects, values
 
@@ -149,6 +155,78 @@ def _direct(result, files, declarations, allowed, streams, state, cf, other, rou
     return direct, changes
 
 
+def _root_history(data, state, prior, cf=None):
+    """Check compact source evidence even after native generation cleanup."""
+    pin = data['pin']
+    link = pin['git_xml']
+    proof = link.get('history_source')
+    if (not proof or not link.get('origin_commit') or not proof.get('generation')
+            or any(proof[k] != prior[k] for k in ('tree', 'index_sha256', 'repository_version', 'root_id'))):
+        raise ValueError('Missing source generation for historical root streams')
+    published = snapshot.read_snapshot(git_baseline.Git(link['directory']), link['origin_commit'], link['environment'])
+    if snapshot.projection_identity(published['src/cf']) != snapshot.projection_identity(prior):
+        raise ValueError('Historical root source differs from the original Git commit')
+    keys = data['permitted'] | set(data['bindings'].values())
+    current = delta.root_records(state, keys)
+    origin = proof['records']
+    if (origin.keys() != current.keys() or any(origin[k] != current[k] for k in data['permitted'])
+            or any(keys.intersection(obj['externals']) for oid,obj in state['objects'].items()
+                   if oid != state['root_id'])):
+        raise ValueError('Historical root stream ownership or checksum mismatch')
+    feature = pin.get('root_feature')
+    if feature:
+        key = feature['key']
+        if (not key.endswith('.d') or any(feature[k] != state[k] for k in ('root_id','generation','repository_version'))
+                or any(feature[k] != current[key][k] for k in ('version','sha256'))):
+            raise ValueError('Unverified historical root .d')
+        if 'native' in data:
+            packed, raw = data['native'](key)
+        else:
+            with cf_records.open_cf_records(cf, expected_names=state['entries'], file_backed=True) as read:
+                packed, raw = read(key)
+        if (cf_versions.digest(raw) != feature['sha256']
+                or dict(bytes=len(packed), sha256=cf_versions.digest(packed)) != current[key]['packed']):
+            raise ValueError('Historical root .d checksum mismatch')
+        native.require_root_companion(raw)
+    return origin
+
+
+def _root_changes(data, state, objects, values, previous, files, before, read):
+    """Versioned .4 has a Git output. Verified inventory gaps never have one."""
+    root = state.get('root_id')
+    if root not in objects or not (data['permitted'] or data.get('bindings')):
+        return {}
+    origin = data['origin']
+    streams = objects[root]['externals']
+    final = state['objects'][root]['externals']
+    for k in data['permitted']:
+        if (not streams.get(k) or streams[k] != final[k] or k in values or k in previous[4]
+                or k in data['dump'][4]):
+            raise ValueError('Changed or ambiguous historical root attachment: '+k)
+    bindings = data['bindings']
+    if not bindings:
+        return {}
+    path = vendor.LIST_PATH
+    key = bindings[path]
+    token = streams[key]
+    if (token != final[key]) != (key in values):
+        raise ValueError('Unverified historical support list version')
+    end = read(path)
+    if sha256(end).hexdigest() != state['entries'][key]:
+        raise ValueError('Final vendor support differs from native data')
+    raw = native.inflate(values[key]) if key in values else end
+    wire = cf_versions.expected_versions(dict(objects={root:objects[root]}))[key]
+    old = frozen_bytes(before, path, files[path])
+    first = repository_metadata.wire_version(repository_metadata.compiler_uuid(origin[key]['version']))
+    if (key not in previous[4] or previous[4][key] == first and sha256(old).hexdigest() != origin[key]['sha256']
+            or token == origin[key]['version'] and sha256(raw).hexdigest() != origin[key]['sha256']
+            or previous[4].get(key) == wire and old != raw):
+        raise ValueError('Historical vendor support differs under the same version')
+    node = vendor.metadata_xml(frozen_bytes(before, 'Configuration.xml', files['Configuration.xml']), root)
+    vendor.verified_list(node, bindings, old, raw, streams)
+    return {path:raw} if old != raw else {}
+
+
 def _project(source, files, state, cf, previous, objects, values, config, folder, data,
              *, before=None, bodies=None, recover=None):
     versions = cf_versions.expected_versions(dict(objects=objects))
@@ -157,12 +235,18 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
     names = target[3]
     owners = set(objects)
     added = owners - prior.keys()
-    streams = {k for k in versions.keys() - owners if prior.get(k) != versions[k]}
-    if any(k not in names and prior.get(k) != token for k, token in versions.items()):
-        raise ValueError('Historical change outside the platform inventory')
-    versions = {k:v for k,v in versions.items() if k in names}
     def read(name):
         return frozen_bytes(source, name, data['files'][name])
+    root = state.get('root_id')
+    omitted = versions.keys() - names.keys()
+    if omitted and (root not in owners or not omitted <= data['permitted']
+                    or not omitted <= objects[root]['externals'].keys()):
+        raise ValueError('Historical change outside the platform inventory')
+    support = _root_changes(data, state, objects, values, previous, files, before, read)
+    versions = {k:v for k,v in versions.items() if k in names}
+    streams = {k for k in versions.keys() - owners if prior.get(k) != versions[k]}
+    if root in owners:
+        streams.difference_update(data.get('bindings', {}).values())
     paths = [delta.declaration(names[oid])[0] for oid in owners]
     result = {path: read(path) for path in paths}
     declarations, allowed = delta._declarations(result, files, names, owners, state, added)
@@ -219,12 +303,21 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
                 cf_records.replace_records(cf, temp, {'versions':table}, packed_updates=values,
                                            expected_source=state['packed_entries'], file_backed=True)
         proof = data['permitted']
+        settings = None
+        if root in pending and support:
+            path = vendor.LIST_PATH
+            settings = (data['bindings'][path], support.pop(path))
         exported = delta.project(files, None, None, context, temp, config, proof,
-                                 selection=(pending, missing, added & pending))
+                                 selection=(pending, missing, added & pending), support=settings)
         target = blocks(exported.pop(delta.DUMP))
         delta.combine(changes, exported)
         if any(target[4].get(k) != v for k,v in versions.items()):
             raise ValueError('Platform changed historical version identities')
+    if root in owners and data.get('bindings'):
+        node = vendor.metadata_xml(changes.get('Configuration.xml', result['Configuration.xml']), root)
+        if vendor.root_identity(node) != (root, data['bindings'][vendor.LIST_PATH]):
+            raise ValueError('Historical vendor feature changed')
+    delta.combine(changes, support)
     retained = other.keys() & direct.keys()
     if retained:
         # The end generation may already have removed inline children.
@@ -256,7 +349,7 @@ def project(repository, history, row, config, folder, args, records, source, dat
     before = stream.view(previous['tree'])
     if 'dump' not in data:
         raw = frozen_bytes(source, delta.DUMP, data['files'][delta.DUMP])
-        data['permitted'] = delta.permitted_gaps(source, data['files'], data['pin'])[0]
+        data['permitted'], data['bindings'] = delta.permitted_gaps(source, data['files'], data['pin'])
         target = blocks(raw)
         delta.check_inventory(target[4], state, data['permitted'])
         data['dump'] = target
@@ -277,6 +370,8 @@ def project(repository, history, row, config, folder, args, records, source, dat
                 or (item['own_version']==1) != (oid not in prior[4])):
             raise ValueError('Unsupported historical membership change')
         rows[oid] = item
+    if (state['root_id'] in rows and 'origin' not in data and (data['permitted'] or data['bindings'])):
+        data['origin'] = _root_history(data, state, row['prior'], cf)
     objects, values = _read(repository, row, folder, records, state, rows)
     # Render a whole supported declaration before requesting a missing predecessor.
     needed = {k:v for k,v in objects.items() if not (

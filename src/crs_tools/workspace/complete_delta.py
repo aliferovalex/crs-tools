@@ -335,7 +335,7 @@ def remaining(owners, streams, objects, direct):
     return selected, pending
 
 
-def _direct(source, files, raw, previous, old, old_cf, state, store, projector, permitted, *, config=None, type_owners=None, links=None):
+def _direct(source, files, raw, previous, old, old_cf, state, store, projector, permitted, *, config=None, type_owners=None, links=None, support=None):
     fmt, names, prior = previous
     wanted = cf_versions.expected_versions(state)
     changed = {k for k in prior if k in wanted and wanted[k] != prior[k]}
@@ -402,7 +402,11 @@ def _direct(source, files, raw, previous, old, old_cf, state, store, projector, 
             keys = groups[oid] - {oid}
             if old['entries'][oid] != state['entries'][oid]:
                 keys.add(oid)
-            if not keys:
+            settings = {}
+            if support and support[0] in keys:
+                keys.remove(support[0])
+                settings[vendor.LIST_PATH] = support[1]
+            if not keys and not settings:
                 continue
             replacement = None
 
@@ -421,6 +425,7 @@ def _direct(source, files, raw, previous, old, old_cf, state, store, projector, 
 
             edits = project_owner(records[oid], obj, keys, routes, inputs, projector, render=render)
             if edits is not None:
+                combine(edits, settings)
                 direct[oid] = edits
                 if replacement and stable:
                     sections[1][oid] = replacement
@@ -555,7 +560,7 @@ def prior_state(basis, old_cf):
     return old
 
 
-def replacements(source, files, basis, old_cf, state, cf, config, *, store=None, module_projector=None, type_owners=None, previous_state=None):
+def replacements(source, files, basis, old_cf, state, cf, config, *, store=None, module_projector=None, type_owners=None, previous_state=None, evidence=None):
     if DUMP not in files:
         raise ValueError('Complete Git delta requires a versioned hierarchical dump')
     old = previous_state if previous_state is not None else prior_state(basis, old_cf)
@@ -568,21 +573,73 @@ def replacements(source, files, basis, old_cf, state, cf, config, *, store=None,
                 any(prior[k] != current_feature[k] for k in ('root_id','key','version','sha256'))):
             raise ValueError('Changed native root .d requires a verified full export')
         permitted.add(prior['key'])
-    if any(old['entries'].get(k) != state['entries'].get(k) for k in bindings.values()):
-        raise ValueError('Changed vendor support is outside the selective export')
     raw = frozen_bytes(source, DUMP, files[DUMP])
     previous = _inventory(raw, old, permitted)
-    if old['entries'] == state['entries'] and old['objects'] == state['objects']:
-        return {}, current_feature
     links = _dependencies(old, state)
+    root = state['root_id']
+    protected = set(bindings.values()) | permitted
+    key = bindings.get(vendor.LIST_PATH)
+    origin, current = {}, {}
+    if protected:
+        if any(links.before.get(k) != root or links.after.get(k) != root for k in protected):
+            raise ValueError('Unverified root stream owner')
+        origin = root_records(old, protected)
+        current = root_records(state, protected)
+        if any(origin[k] != current[k] for k in permitted):
+            raise ValueError('Changed vendor attachment or root feature')
+        if evidence is not None:
+            evidence.update(generation=old['generation'], repository_version=old['repository_version'],
+                            root_id=root, tree=basis['git_xml']['tree'], index_sha256=basis['git_xml']['index_sha256'],
+                            records=origin)
+    support = None
+    if key and origin[key] != current[key]:
+        if origin[key]['version'] == current[key]['version']:
+            raise ValueError('Changed support list under the same version')
+        before = frozen_bytes(source, vendor.LIST_PATH, files[vendor.LIST_PATH])
+        if cf_versions.digest(before) != old['entries'][key]:
+            raise ValueError('Frozen vendor support list differs from its native record')
+        if store and not cf.exists():
+            with store.reader(state) as read:
+                support = read(key)[1]
+        else:
+            support = cf_records.read_records(cf, (key,), expected_names=state['entries'])[key]
+        if cf_versions.digest(support) != state['entries'][key]:
+            raise ValueError('Vendor support checksum mismatch')
+        node = vendor.metadata_xml(frozen_bytes(source, 'Configuration.xml', files['Configuration.xml']), root)
+        vendor.verified_list(node, bindings, before, support, state['objects'][root]['externals'])
+        support = (key, support)
+    changes = _project_changes(source, files, raw, previous, old, old_cf, state, cf, config, permitted,
+                               store, module_projector, type_owners, links, support)
+    if support is not None and changes.get(vendor.LIST_PATH) != support[1]:
+        raise ValueError('Missing verified vendor list projection')
+    if key and 'Configuration.xml' in changes:
+        node = vendor.metadata_xml(changes['Configuration.xml'], root)
+        if vendor.root_identity(node) != (root, key):
+            raise ValueError('Configuration feature changed')
+    return changes, current_feature
+
+
+def root_records(state, keys):
+    """Small, manifest-bound proof for streams not recoverable from the XML inventory."""
+    streams = state['objects'][state['root_id']]['externals']
+    if any(not streams.get(k) or not state['entries'].get(k) or not state['packed_entries'].get(k) for k in keys):
+        raise ValueError('Missing native root stream proof')
+    return {k:dict(version=streams[k], sha256=state['entries'][k], packed=state['packed_entries'][k])
+            for k in keys}
+
+
+def _project_changes(source, files, raw, previous, old, old_cf, state, cf, config, permitted,
+                     store, module_projector, type_owners, links, support):
+    if old['entries'] == state['entries'] and old['objects'] == state['objects']:
+        return {}
     if store and not cf.exists():
         direct = {}
         additions = None
         if module_projector:
             direct, additions = _direct(source, files, raw, previous, old, old_cf, state, store,
-                                        module_projector, permitted, config=config, type_owners=type_owners, links=links)
+                                        module_projector, permitted, config=config, type_owners=type_owners, links=links, support=support)
             if isinstance(additions, dict):
-                return additions, current_feature
+                return additions
         projection = (_templates(raw, previous, old, state)
                       if platform_export.tool_name(exporter(config)) == 'designer' else None)
         while True:
@@ -592,16 +649,16 @@ def replacements(source, files, basis, old_cf, state, cf, config, *, store=None,
                     store.restore_context(state, path, omit=set(projection[1].values()) if projection else set())
                 try:
                     return project(files, previous, old, state, path, config, permitted,
-                                   projection=projection, direct=direct, additions=additions, links=links), current_feature
+                                   projection=projection, direct=direct, additions=additions, links=links, support=support)
                 except platform_export.PlatformExportError:
                     # Only a platform refusal may retry once. Never bypass an integrity failure.
                     if not projection:
                         raise
                     projection = None
-    return project(files, previous, old, state, cf, config, permitted, links=links), current_feature
+    return project(files, previous, old, state, cf, config, permitted, links=links, support=support)
 
 
-def project(files, previous, old, state, cf, config, permitted, *, selection=None, projection=None, direct=None, additions=None, links=None):
+def project(files, previous, old, state, cf, config, permitted, *, selection=None, projection=None, direct=None, additions=None, links=None, support=None):
     timeout = config.get('compiler_timeout_seconds') or 240
     with TemporaryDirectory(prefix='delta-', dir=cf.parent) as temp:
         work = Path(temp)
@@ -633,6 +690,9 @@ def project(files, previous, old, state, cf, config, permitted, *, selection=Non
                         added = added - direct.keys()
                     if not added <= owners:
                         raise ValueError('Missing platform registration')
+                # A changed .4 was already verified independently of the platform.
+                if support:
+                    streams = streams - {support[0]}
                 requested = owners | streams
                 if root_xml is not None:
                     requested.discard(state['root_id'])
@@ -650,7 +710,14 @@ def project(files, previous, old, state, cf, config, permitted, *, selection=Non
                 if projection:
                     omit = set(projection[1].values())
                     image = dict(state, entries={k:v for k,v in state['entries'].items() if k not in omit})
-                changes = _outputs(output, files, current[1], owners, streams, image, cf, added)
+                before = files
+                if support and vendor.LIST_PATH in output:
+                    if output[vendor.LIST_PATH] != support[1]:
+                        raise ValueError('Platform vendor support differs from the native list')
+                    before = {**files, vendor.LIST_PATH:dict(sha256=cf_versions.digest(support[1]))}
+                changes = _outputs(output, before, current[1], owners, streams, image, cf, added)
+                if support and state['root_id'] in owners:
+                    changes[vendor.LIST_PATH] = support[1]
                 if additions:
                     for oid in owners:
                         name = current[1][oid]

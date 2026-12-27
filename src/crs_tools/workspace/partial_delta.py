@@ -88,16 +88,11 @@ def _support_list(data, source, state, key, before, after, project):
     if frozen_bytes(source, name, files[name]) != before:
         raise ValueError('Frozen vendor support list differs from its native record: ' + name)
     root = partial.metadata_xml(frozen_bytes(source, 'Configuration.xml', files['Configuration.xml']), oid)
-    identity = vendor.support_identity(before, files, require_known=True)
-    if (vendor.support_bindings(*vendor.root_identity(root), identity) != bindings
-            or vendor.support_identity(after, bindings, require_known=True) != identity):
-        raise UnsupportedDelta('Changed vendor support binding: ' + name)
     streams = state['objects'][oid]['externals']
-    if not streams.get(key):
-        raise UnsupportedDelta('Missing vendor support list version: ' + key)
-    supplier, attachment = identity
-    if supplier and not attachment and oid + '.' + supplier in streams:
-        raise UnsupportedDelta('Unexpected nested vendor CF: ' + supplier)
+    try:
+        vendor.verified_list(root, bindings, before, after, streams)
+    except ValueError as exc:
+        raise UnsupportedDelta(str(exc)) from exc
     # A changed attachment digest is a candidate even if its version was reused.
     # Any unequal native bytes are now in project, including for unindexed CFs.
     for member in bindings.values():
@@ -354,9 +349,11 @@ def advance(repository, cache, basis, binding, config, check):
                 data.pop('type_scope', None)
             with timed('native.compare'):
                 if complete:
+                    evidence = {}
                     changes, feature = complete_delta.replacements(
                         source, old_files, basis, old_cf, state, cf, config, store=store,
-                        module_projector=project_module, type_owners=prior_data['type_owners'], previous_state=previous_state)
+                        module_projector=project_module, type_owners=prior_data['type_owners'], previous_state=previous_state,
+                        evidence=evidence)
                     if indexed:
                         unchanged = not cf.exists() and not cf.is_symlink() and cache.load_index() == state
                         with store.reader(state):
@@ -444,6 +441,13 @@ def advance(repository, cache, basis, binding, config, check):
                                     cache_index_sha256=data['cache_index_sha256'],
                                     xml_fingerprint=export.fingerprint(index), cache_generation=state['generation'],
                                     cf_sha256=state['cf_sha256'], repository_version=state['repository_version'])
+                    if evidence and staged.get('origin_commit'):
+                        prior_pin = basis['git_xml']
+                        if prior_pin.get('origin_commit') == staged['origin_commit']:
+                            # The native head advanced again before the Git publication.
+                            evidence = prior_pin.get('history_source')
+                        if evidence:
+                            staged['history_source'] = evidence
                     if feature:
                         manifest['root_feature'] = feature
                     from crs_tools.exports import complete_types

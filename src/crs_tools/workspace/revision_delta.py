@@ -88,12 +88,30 @@ def extension(repository, history, row, config, folder, binding):
     series = row['series']
     previous = row['preceding']
     cache = ExtensionCache(config, binding)
+    if 'step' not in series and cache.missing():
+        head = dict(cache.binding, repository_version=row['head_version'])
+        number = row['head_number']
+        if (repository_cache.repository_binding(repository) != head
+                or any(head[k] != row['prior'][k] for k in ('platform','repository_id'))
+                or binding['platform'] != config['platform'] or not row['number'] < number):
+            raise ValueError('Extension head differs from the verified plan')
+        history.check_version_identities({number: head['repository_version']}, first=number, last=number)
+        repository.check_version(head['repository_version'])
+        head['root_id'] = root
+        current = extension_refresh.refresh(repository, None, None, expected=head, config=config, work=folder)
+        if any(current[k] != v for k,v in head.items()):
+            raise ValueError('Unexpected native extension head')
+        repository.check_version(head['repository_version'])
     with cache.historical(series, root, previous['repository_version']) as (state, records):
         old = records.index()
         if 'step' in series:
             base = dict(previous, repository_number=previous['number'])
         else:
             base = dict(state)
+            if base['repository_version'] == row['head_version']:
+                if base.get('repository_number', row['head_number']) != row['head_number']:
+                    raise ValueError('Cached CFE head differs from history')
+                base['repository_number'] = row['head_number']
             if base['repository_version'] == row['repository_version']:
                 if base.get('repository_number', row['number']) != row['number']:
                     raise ValueError('Cached CFE revision differs from history')

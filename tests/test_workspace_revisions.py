@@ -266,6 +266,65 @@ class RevisionTests(unittest.TestCase):
         self.repo.download_version.assert_not_called()
         self.repo.version_storage.assert_not_called()
 
+    def test_missing_extension_seeds_only_selected_scope_and_replays_from_head(self):
+        from crs_tools.workspace import revision_delta
+        from crs_tools.cache.shared_extension import ExtensionCache
+        from crs_tools.cache import shared_native
+        original, archive = self.cfe_fixture()
+        row, config = self.historical('cfe', original.manifest.root_id)
+        config['extension_scope'] = ('release', 'example')
+        other = ExtensionCache(dict(config, extension_scope=('dev','example')), row)
+        from crs_tools.changes.extension_repository_base import inspect_archive
+        other.publish(inspect_archive(archive), number=7)
+        with shared_native.database(other.path) as db:
+            prior = shared_native._head(db, other.env)
+        history = Mock()
+        history.objects.return_value = []
+        history.descriptions_at.return_value = {}
+        self.repo.cache_snapshots.return_value = {}
+        self.repo.version_storage.return_value = archive
+        cache = ExtensionCache(config, row)
+        self.assertTrue(cache.missing())
+        for _ in range(2):
+            row['series'] = dict(work=self.work)
+            with revision_delta.extension(self.repo, history, row, config, self.work, row) as (old, new, info):
+                self.assertEqual(old.entries, new.entries)
+                self.assertEqual((info['base_number'], info['target_number']), (8,7))
+        self.repo.version_storage.assert_called_once_with(self.version)
+        self.assertFalse(cache.missing())
+        with shared_native.database(cache.path, write=True) as db:
+            self.assertEqual(shared_native._head(db, other.env), prior)
+            db.execute("UPDATE snapshots SET proof=X'' WHERE env=?", (cache.env,))
+        row['series'] = dict(work=self.work)
+        with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+            with revision_delta.extension(self.repo, history, row, config, self.work, row):
+                self.fail('accepted corrupt extension')
+        self.repo.version_storage.assert_called_once_with(self.version)
+
+    def test_missing_extension_rejects_bad_head_identity_or_root(self):
+        from crs_tools.workspace import revision_delta
+        from crs_tools.cache.shared_extension import ExtensionCache
+        original, archive = self.cfe_fixture()
+        row, config = self.historical('cfe', original.manifest.root_id)
+        self.repo.version_storage.return_value = archive
+        for reason in ('repository_id','platform','head_version','number','advanced','root'):
+            current = dict(row)
+            history = Mock()
+            if reason == 'number':
+                history.check_version_identities.side_effect = ValueError('bad number')
+            elif reason == 'root':
+                current['prior'] = dict(row['prior'], root_id=str(uuid4()))
+            elif reason == 'advanced':
+                self.repo.check_version.side_effect = [None, ValueError('advanced')]
+            else:
+                current[reason] = str(uuid4())
+            with self.subTest(reason=reason), self.assertRaises(ValueError):
+                with revision_delta.extension(self.repo, history, current, config, self.work, current):
+                    self.fail('accepted mismatched extension')
+            self.repo.check_version.side_effect = None
+            self.assertTrue(ExtensionCache(config, row).missing())
+        self.assertEqual(self.repo.version_storage.call_count, 2)
+
     def test_extension_step_rejects_modified_private_data(self):
         from crs_tools.workspace import revision_delta
         from crs_tools.cache.shared_extension import ExtensionCache
