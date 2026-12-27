@@ -813,11 +813,13 @@ class EnvironmentTests(unittest.TestCase):
                                           number=n, directory=tree, files=files, coverage='complete'), {}
 
         def run():
-            return agent_sync.synchronize(config, dict(dry_run=False),
-                                          lambda profile, prior: heads[profile], export, cli.CLIError)
+            return agent_sync.sync_report.track(agent_sync.synchronize, config, dict(dry_run=False),
+                                                 lambda profile, prior: heads[profile], export, cli.CLIError)
 
         with self.assertRaisesRegex(cli.CLIError, 'interrupted'):
             run()
+        failed, = self.environment_status(config, last_sync_only=True)['sync_history']
+        self.assertEqual((failed['prepared_versions'], failed['total_versions'], failed['number']), (1, 4, 11))
         self.assertIs(sessions[0], sessions[1])
         self.assertEqual(closed, [sessions[0]])
         self.assertIsNotNone(sessions[0].proc.poll())
@@ -831,6 +833,10 @@ class EnvironmentTests(unittest.TestCase):
         result = run()
         self.assertNotIn(10, exports)
         self.assertEqual(result['resumed_components'], ['src/cf#10'])
+        done = self.environment_status(config, last_sync_only=True)['sync_history'][0]
+        self.assertEqual((done['prepared_versions'],done['total_versions'],done['restored_versions']), (4,4,1))
+        self.assertEqual(done['targets']['src/cf']['prepared_versions'],3)
+        self.assertEqual(done['targets']['src/cfe/Расширение']['prepared_versions'],1)
         self.assertEqual(len(result['commits']), 4)
         self.assertEqual(self.checkpoints(), {})
         self.assertNotEqual(sessions[-1], sessions[0])
@@ -1039,7 +1045,12 @@ class EnvironmentTests(unittest.TestCase):
             self.assertEqual(self.environment_status(config, last_sync_only=True)['last_sync'], report)
             self.assertEqual(before, self.checkpoints())
             result = apply(dry_run=False)
-            completed = self.environment_status(config, last_sync_only=True)['last_sync']
+            status = self.environment_status(config, last_sync_only=True)
+            completed = status['last_sync']
+            latest, failed = status['sync_history']
+            self.assertEqual(status['sync_progress'], [])
+            self.assertEqual((failed['status'], failed['stage'], failed['prepared_versions']), ('failed','export',2))
+            self.assertEqual((latest['total_versions'], latest['prepared_versions'], latest['restored_versions']), (3,3,2))
             self.assertEqual(result['diagnostic'], completed)
             self.assertEqual(completed['status'], 'ready')
             self.assertNotIn('reason', completed)
@@ -2041,6 +2052,18 @@ with agent_worktree.guard(dict(git_directory=sys.argv[2]), 'workspace.prepare', 
             self.assertEqual(apply(new)[0], 0)
         self.assertTrue(os.path.samestat(fixed, (dest/'Configuration.xml').stat()))
         self.assertEqual(module.read_bytes(), b'// 3\r\n')
+
+    def test_status_waits_for_active_sync(self):
+        self.publish(self.main, expected=None)
+        config = self.registry(self.main)
+        def run(*args):
+            with agent_sync.timed('git.publish'):
+                status = self.environment_status(config)
+                self.assertEqual(status['next_action'],'wait_for_sync')
+                self.assertEqual(status['sync_progress'][0]['stage'],'git.publish')
+            return dict(ready=True)
+        agent_sync.sync_report.track(run,config,dict(dry_run=False))
+        self.assertFalse(self.environment_status(config)['sync_progress'])
 
     def test_status_task_no_sync_or_merge(self):
         self.task_checkout()

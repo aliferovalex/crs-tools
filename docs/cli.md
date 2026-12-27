@@ -2824,7 +2824,7 @@ MCP `crs_workspace_refresh` · Локально · [Указатель](#ука�
 
 ## workspace.status
 
-Проверяет локальную готовность. Для сверки с 1С передайте check_remote=true. После сбоя передайте last_sync_only=true для чтения последнего результата без обхода среды.
+Проверяет локальную готовность. Для сверки с 1С передайте check_remote=true. Передайте last_sync_only=true для чтения прогресса sync_progress, последних замеров sync_history и результата last_sync без обхода среды.
 
 MCP `crs_workspace_status` · Чтение · [Указатель](#указатель)
 

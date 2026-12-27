@@ -1,25 +1,61 @@
 """Exclusive wall time of synchronous initialization stages, scoped to one request."""
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack, nullcontext
 from contextvars import ContextVar
 from time import perf_counter_ns
 
 
 _active = ContextVar('workspace_timings', default=None)
+_observer = ContextVar('workspace_observer', default=None)
+
+
+def component_numbers(row):
+    return dict(number=row.get('number'),
+                previous_number=(row.get('preceding') or {}).get('number', row.get('previous_number')))
+
+
+def plan(rows, mode):
+    observer = _observer.get()
+    if observer:
+        observer.plan(rows, mode)
+
+
+def prepared(row, restored):
+    observer = _observer.get()
+    if observer:
+        observer.prepared(row, restored)
+
+
+@contextmanager
+def observe(observer):
+    token = _observer.set(observer)
+    try:
+        yield
+    finally:
+        _observer.reset(token)
 
 
 @contextmanager
 def stage(name, component=None):
     try:
-        with _measure(name):
+        observer = _observer.get()
+        with _measure(name), (observer.stage(name, component) if observer else nullcontext()):
             yield
     except Exception as exc:
         if not hasattr(exc, 'sync_stage'):
             exc.sync_stage = name
         if component and not hasattr(exc, 'sync_component'):
-            exc.sync_component = {key: component.get(key) for key in ('path', 'profile', 'number', 'previous_number', 'reason')}
-            if component.get('preceding'):
-                exc.sync_component['previous_number'] = component['preceding']['number']
+            exc.sync_component = dict(component_numbers(component), path=component.get('path'),
+                                      profile=component.get('profile'), reason=component.get('reason'))
         raise
+
+
+@contextmanager
+def entering(name, manager):
+    """Time creation of a resource independently from operations using it."""
+    with ExitStack() as stack:
+        with stage(name):
+            resource = stack.enter_context(manager)
+        yield resource
 
 
 @contextmanager

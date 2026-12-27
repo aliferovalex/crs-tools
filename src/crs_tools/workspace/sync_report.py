@@ -7,6 +7,7 @@ import re
 from uuid import uuid4
 
 from crs_tools.changes.preparation_journal import atomic
+from crs_tools.workspace import sync_progress
 
 
 # Only fixed explanations may cross the process boundary. In particular, paths,
@@ -99,12 +100,24 @@ def last(config):
         return dict(status='unavailable')
 
 
+def status(config):
+    report = last(config)
+    return dict(last_sync=report, **sync_progress.read(
+        _path(config).with_suffix('.sqlite3'), config['components'], report))
+
+
 def track(operation, config, params, *args, **kwargs):
     if params.get('dry_run', True) is not False:
         return operation(config, params, *args, **kwargs)
     report = dict(environment=config['environment'], operation_id=uuid4().hex,
                   action='workspace.init' if kwargs.get('init_request') else 'workspace.sync',
                   status='failed')
+    monitor = sync_progress.Monitor(_path(config).with_suffix('.sqlite3'), report, config['components'])
+    with monitor.track():
+        return _apply(report, operation, config, params, *args, **kwargs)
+
+
+def _apply(report, operation, config, params, *args, **kwargs):
     try:
         result = operation(config, params, *args, **kwargs)
         sync = result.get('sync', result)
