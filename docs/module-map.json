@@ -8447,6 +8447,10 @@
       "callee": "python:crs_tools.repository.repository_objects"
     },
     {
+      "caller": "python:crs_tools.agent.queries",
+      "callee": "python:crs_tools.repository.repository_user_rpc"
+    },
+    {
       "caller": "python:crs_tools.agent.reports",
       "callee": "python:crs_tools.agent.actions"
     },
@@ -22668,6 +22672,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.sync",
+      "callee": "python:crs_tools.repository.repository_user_rpc"
+    },
+    {
+      "caller": "python:crs_tools.workspace.sync",
       "callee": "python:crs_tools.runtime.resource_limits"
     },
     {
@@ -25062,6 +25070,13 @@
       "callee": "python:crs_tools.repository.repository_objects",
       "functions": [
         "RepositoryObjects"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.agent.queries",
+      "callee": "python:crs_tools.repository.repository_user_rpc",
+      "functions": [
+        "author_names"
       ]
     },
     {
@@ -52196,7 +52211,7 @@
       "caller": "python:crs_tools.workspace.revision_history",
       "callee": "python:crs_tools.repository.repository_user_rpc",
       "functions": [
-        "read_users"
+        "author_names"
       ]
     },
     {
@@ -52320,6 +52335,13 @@
       "callee": "python:crs_tools.repository.repository_objects",
       "functions": [
         "RepositoryAdvanced"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.sync",
+      "callee": "python:crs_tools.repository.repository_user_rpc",
+      "functions": [
+        "scoped_authors"
       ]
     },
     {

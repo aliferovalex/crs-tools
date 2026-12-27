@@ -129,6 +129,57 @@ class OneScriptUsersTests(unittest.TestCase):
         self.assertEqual(new, dict(name='Новый', rights='0', deleted=False, password=password_digest('')))
 
 
+class HistoryAuthorTests(unittest.TestCase):
+    def test_scoped_fallback_errors_and_unfiltered_administration(self):
+        from crs_tools.repository.repository_user_rpc import author_names, read_users
+        from test_agent_mcp import crs_reply
+        root = '22222222-2222-4222-8222-222222222222'
+        depot = '33333333-3333-4333-8333-333333333333'
+        session = mock.Mock(platform='8.3.27.1936', depot_info_ids=dict(depotID=depot, rootID=root))
+        requests = []
+        empty = crs_reply('<crs:users/>')
+        complete = crs_reply(f'<crs:users><crs:value><crs:first value="{ACCOUNT}"/><crs:second>'
+                             f'<crs:removed value="true"/><crs:info><crs:id value="{ACCOUNT}"/>'
+                             f'<crs:name value="Old"/><crs:rights value="1"/><crs:password value="{OLD_DIGEST}"/>'
+                             '</crs:info></crs:second></crs:value></crs:users>')
+        scoped = empty
+
+        def receive(method, write, build):
+            self.assertEqual(method, users.STATISTICS)
+            node = ET.Element('params')
+            build(node)
+            self.assertEqual([x.tag for x in node], ['crs:objRefs', 'crs:removed'])
+            self.assertEqual(node[1].get('value'), 'true')
+            requests.append([x.get('value') for x in node[0]])
+            write(scoped if len(node[0]) else complete)
+
+        session.receive.side_effect = receive
+        for kwargs in (dict(required={ACCOUNT}), dict(login='old')):
+            self.assertEqual(author_names(session, **kwargs), {ACCOUNT:'Old'})
+            self.assertEqual(requests, [[root], []])
+            requests.clear()
+        self.assertEqual(read_users(session)[ACCOUNT][1], OLD_DIGEST)
+        self.assertEqual(requests, [[]])
+        requests.clear()
+        with self.assertRaisesRegex(ValueError, 'identity changed'):
+            author_names(session, component=(ACCOUNT, root))
+        with self.assertRaisesRegex(ValueError, 'identity changed'):
+            author_names(session, component=(depot, ACCOUNT))
+        self.assertEqual(requests, [])
+        scoped = crs_reply('<crs:users/><crs:users/>')
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            author_names(session, required={ACCOUNT})
+        self.assertEqual(requests, [[root]])
+        session.depot_info_ids = dict(depotID=depot)
+        self.assertEqual(author_names(session, required={ACCOUNT}), {ACCOUNT:'Old'})
+        self.assertEqual(requests.pop(), [])
+        session.receive.side_effect = TimeoutError()
+        session.receive.reset_mock()
+        with self.assertRaises(TimeoutError):
+            author_names(session, component=(depot, root))
+        session.receive.assert_called_once()
+
+
 class ActorTests(unittest.TestCase):
     def session(self, xml):
         class Session:

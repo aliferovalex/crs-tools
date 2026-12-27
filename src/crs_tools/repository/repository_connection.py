@@ -64,6 +64,8 @@ def _request(method, alias, platform, username, password_hash, bind_id, build_pa
 def _reply(session, method):
     parser = expat.ParserCreate(namespace_separator='|')
     depth = 0
+    path = []
+    identifiers = {}
     version = None
     exception_depth = None
     rejected = False
@@ -72,6 +74,7 @@ def _reply(session, method):
         nonlocal depth, version, rejected, exception_depth
         namespace, _, name = tag.rpartition('|')
         depth += 1
+        path.append(name if namespace == NS else None)
         if depth > 64:
             raise ValueError('Excessive repository XML nesting')
         if depth == 1:
@@ -83,6 +86,9 @@ def _reply(session, method):
                 exception_depth = depth
             if depth == 2 and method == DEPOT_INFO and name == 'ok':
                 rejected |= attrs.get('value') in ('false', '0')
+            if (method == DEPOT_INFO and name in ('depotID', 'rootID')
+                    and path[:-1] == ['call_return', 'info', 'info']):
+                identifiers[name] = attrs.get('value') if name not in identifiers else None
             if method == LATEST_VERSION and name == 'verID':
                 if version is not None:
                     raise ValueError('Duplicate repository version')
@@ -90,6 +96,7 @@ def _reply(session, method):
 
     def end(_tag):
         nonlocal depth, exception_depth
+        path.pop()
         if depth == exception_depth:
             exception_depth = None
         depth -= 1
@@ -121,6 +128,8 @@ def _reply(session, method):
         raise ValueError('Repository returned an exception')
     if method == LATEST_VERSION and version is None:
         raise ValueError('Missing repository version')
+    if method == DEPOT_INFO:
+        return identifiers
     return version
 
 
@@ -171,7 +180,8 @@ class RepositorySession:
         self.check_deadline()
 
     def authenticate(self):
-        _reply(self, DEPOT_INFO)
+        self.depot_info_ids = {}
+        self.depot_info_ids = _reply(self, DEPOT_INFO)
 
     def version(self):
         return _reply(self, LATEST_VERSION)

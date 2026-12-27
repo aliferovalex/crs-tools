@@ -465,7 +465,8 @@ def python_repository_backend(request, config, *, source_scope=None):
                         fail(str(exc), 'workspace_export_failed')
                 from crs_tools.workspace import sync as agent_sync
                 return agent_sync.read_head(session, folder, params.get('prior'),
-                                            include_revisions=params.get('include_revisions', False))
+                                            include_revisions=params.get('include_revisions', False),
+                                            include_authors=params.get('include_authors', True))
             if action in agent_labels.ACTIONS:
                 return agent_labels.run(session, folder, action, request['profile'], params, fail=fail)
             if action in agent_queries.QUERY_ACTIONS:

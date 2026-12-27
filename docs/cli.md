@@ -1214,6 +1214,7 @@ MCP `crs_history_versions` · Чтение · [Указатель](#указат
 | `offset` | integer | нет | — |
 | `limit` | integer | нет | — |
 | `user` | string | нет | — |
+| `include_user_names` | boolean | нет | `false` |
 | `date_from` | date | нет | — |
 | `date_to` | date | нет | — |
 | `label` | string | нет | — |
@@ -1249,6 +1250,10 @@ MCP `crs_history_versions` · Чтение · [Указатель](#указат
     "user": {
       "type": "string",
       "minLength": 1
+    },
+    "include_user_names": {
+      "type": "boolean",
+      "default": false
     },
     "date_from": {
       "type": "string",
