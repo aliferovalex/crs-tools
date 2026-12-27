@@ -88,6 +88,25 @@ class Tree:
             else:
                 entries.append((name, oid))
 
+        return self._read_inventory(files, entries, hashes, target, observe)
+
+    def inventory_after(self, before, previous):
+        """Apply Git's changes to the verified inventory of the exact preceding tree."""
+        changed = self.changed(before)
+        if not changed:
+            return dict(previous)
+        entries = self.git.entries(self.tree, changed)
+        removed = changed - entries.keys()
+        if not entries.keys() <= changed or not removed <= previous.keys():
+            raise ValueError('Unexpected saved XML delta')
+        files = dict(previous)
+        for name in changed:
+            files.pop(name, None)
+        if len({name.casefold() for name in files.keys() | entries.keys()}) != len(files) + len(entries):
+            raise ValueError('Ambiguous saved XML paths')
+        return self._read_inventory(files, list(entries.items()), _verified_blobs.get())
+
+    def _read_inventory(self, files, entries, hashes, target=None, observe=None):
         def record(name, pipe, size):
             remaining = size
             digest = sha256()
@@ -122,7 +141,7 @@ class Tree:
         return files
 
     def changed(self, before):
-        paths = self.git.execute('diff-tree', '-r', '--no-renames', '--name-only', '-z',
+        paths = self.git.execute('diff-tree', '-r', '--no-renames', '--ignore-submodules=none', '--name-only', '-z',
                                  _oid(before), self.tree, '--').stdout.decode()
         return {snapshot.checked_path(p) for p in paths.split('\0') if p}
 
@@ -149,7 +168,7 @@ class Source(Tree):
                 raise ValueError('Git component differs from the frozen baseline')
 
 
-def component(*, profile, endpoint, binding, number, directory, files, coverage, extension=None):
+def component(*, profile, endpoint, binding, number, directory, files, coverage, extension=None, index_blocks=None):
     """Describe a verified export. Only an explicit subset of its binding goes to Git."""
     if coverage not in ('partial', 'complete') or type(number) is not int or number < 1:
         raise ValueError('Invalid coverage or repository version number')
@@ -167,7 +186,7 @@ def component(*, profile, endpoint, binding, number, directory, files, coverage,
     row = dict(kind=kind, path=path, profile=snapshot.snapshot_name(profile), endpoint=snapshot.snapshot_endpoint(endpoint),
                repository_id=snapshot.snapshot_id(binding['repository_id']), root_id=binding['root_id'],
                platform=binding['platform'], repository_version=snapshot.snapshot_id(binding['repository_version']),
-               number=number, coverage=coverage, files=len(files), index_sha256=snapshot.index_hash(files))
+               number=number, coverage=coverage, files=len(files), index_sha256=snapshot.index_hash(files, blocks=index_blocks))
     return row, folder, files
 
 

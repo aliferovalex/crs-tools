@@ -1,5 +1,6 @@
 """Read pinned blobs and build resumable complete CF trees in one fast-import process."""
 from contextlib import contextmanager
+from hashlib import sha1
 import re
 import subprocess
 from threading import Timer
@@ -17,6 +18,16 @@ class _View(Tree):
 
     def blob(self, name):
         return self.stream.blob(self.tree, name)
+
+    def verify_blob(self, name, raw):
+        """Check the Git entry for already available bytes without requesting cat-blob."""
+        if self.stream.pending is not None:
+            raise ValueError('Unconfirmed historical CF tree')
+        digest = sha1(b'blob %d\0' % len(raw))
+        digest.update(raw)
+        with self.stream._blob_entry(self.tree, name) as oid:
+            if oid != digest.hexdigest():
+                raise ValueError('Historical bytes differ from Git blob: ' + name)
 
 
 class HistoryGit:
@@ -72,7 +83,9 @@ class HistoryGit:
         if self.interrupted:
             raise ValueError('Git history stream interrupted')
         if self.proc is None:
-            cmd, env = self.git.command('fast-import', '--quiet', '--done')
+            # Keep checkpoints packed and use fast compression only for this history stream.
+            cmd, env = self.git.command('-c', 'fastimport.unpackLimit=0', '-c', 'pack.compression=1',
+                                        'fast-import', '--quiet', '--done')
             self.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.DEVNULL)
         # Limit only Git I/O. Fetching a revision or converting XML can take much longer.
@@ -98,10 +111,15 @@ class HistoryGit:
             raise ValueError('Unexpected Git history entry')
         return snapshot._object_id(head[len(expected):].decode('ascii'))
 
-    def blob(self, tree, name):
+    @contextmanager
+    def _blob_entry(self, tree, name):
         path = snapshot.checked_path(name).encode()
         with self._exchange():
-            oid = self._lookup(snapshot._object_id(tree).encode() + b' ', path, b'100644 blob ').encode()
+            yield self._lookup(snapshot._object_id(tree).encode() + b' ', path, b'100644 blob ')
+
+    def blob(self, tree, name):
+        with self._blob_entry(tree, name) as entry:
+            oid = entry.encode()
             self.proc.stdin.write(b'cat-blob ' + oid + b'\n')
             self.proc.stdin.flush()
             pipe = self.proc.stdout

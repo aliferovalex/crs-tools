@@ -18,6 +18,92 @@ def dump(*items):
     return (first + ''.join(rows) + '\t</ConfigVersions>\r\n</ConfigDumpInfo>').encode('utf-8-sig')
 
 
+class IndexBlocksTests(TestCase):
+    def test_hash_matches_full_json_at_boundaries_and_after_membership_changes(self):
+        blocks = history.snapshot.IndexBlocks()
+        files = {}
+
+        def check():
+            self.assertEqual(history.snapshot.index_hash(files, blocks=blocks),
+                             history.snapshot.index_hash(files))
+
+        check()
+        for i in range(513):
+            files[f'Имя "{i}"\n.xml'] = dict(bytes=i, sha256=f'{i:064x}')
+            if i in (0, 510, 511, 512):
+                check()
+        files['A.xml'] = files.pop(next(iter(files)))
+        check()
+        del files['A.xml']
+        check()
+        files.clear()
+        check()
+
+    def test_only_changed_blocks_are_encoded_even_with_mutable_rows(self):
+        snapshot = history.snapshot
+        blocks = snapshot.IndexBlocks()
+        files = {str(i): dict(bytes=i, sha256='a'*64) for i in range(1025)}
+        for count, change in [(3, {}), (0, {}), (1, dict(bytes=7)), (1, dict(sha256='b'*64))]:
+            files = dict(reversed(list(files.items())))
+            files['1'].update(change)
+            expected = snapshot.index_hash(files)
+            with patch.object(snapshot, '_encoded', wraps=snapshot._encoded) as encode:
+                self.assertEqual(snapshot.index_hash(files, blocks=blocks), expected)
+                self.assertEqual(encode.call_count, count)
+        for size in (True, 1.0):
+            files['1']['bytes'] = size
+            with self.assertRaisesRegex(ValueError, 'inventory entry'):
+                snapshot.index_hash(files, blocks=blocks)
+
+    def test_predecessor_gap_discards_blocks_and_verifies_inventory_from_git(self):
+        stream = Mock()
+        source = Mock(git=stream.git)
+        stream.view.return_value.inventory.return_value = {}
+        series = dict(git_history=stream, index_blocks=Mock())
+        previous = dict(tree='new', files=0, index_sha256='wrong')
+        row = dict(series=series, preceding=previous)
+        with self.assertRaisesRegex(ValueError, 'inventory differs from Git'):
+            history.project(None, None, row, {}, None, {}, None, source, dict(tree='old', dump=()), {}, None)
+        self.assertNotIn('index_blocks', series)
+
+    def test_continuation_consumes_only_matching_restored_inventory_and_checks_digest(self):
+        for tree in ('same', 'other'):
+            stream = Mock()
+            source = Mock(git=stream.git)
+            before = stream.view.return_value
+            before.tree = 'same'
+            before.inventory.return_value = {}
+            series = dict(git_history=stream, restored_inventory=(tree, {}))
+            row = dict(series=series, preceding=dict(tree='same', files=0, index_sha256='wrong'))
+            with self.assertRaisesRegex(ValueError, 'inventory differs from Git'):
+                history.project(None, None, row, {}, None, {}, None, source, dict(tree='old', dump=()), {}, None)
+            self.assertEqual(before.inventory.call_count, int(tree != 'same'))
+            self.assertNotIn('restored_inventory', series)
+
+    def test_save_rechecks_values_and_restore_discards_cached_blocks(self):
+        from crs_tools.workspace.environment_resume import Exports
+        git = Mock()
+        git.execute.return_value.stdout = b''
+        exports = Exports(git, dict(environment='test'), None)
+        files = {'A.xml': dict(bytes=1, sha256='a'*64)}
+        blocks = history.snapshot.IndexBlocks()
+        meta = dict(files=1, index_sha256=history.snapshot.index_hash(files, blocks=blocks))
+        stream = Mock()
+        row = dict(kind='cf', path='src/cf', historical=True, repository_version='v',
+                   series=dict(git_history=stream, index_blocks=blocks, prior_dump=object()))
+        files['A.xml']['sha256'] = 'b'*64
+        with patch.object(exports, '_matches', return_value=True):
+            with self.assertRaisesRegex(ValueError, 'differs from its file inventory'):
+                exports.save(row, (meta, None, files), {}, None, None)
+        stream.checkpoint.assert_not_called()
+        ref = exports._ref(row)
+        exports._remember(ref, 'oid')
+        with patch.object(exports, '_restore', return_value=(meta, {})):
+            self.assertIsNotNone(exports.restore(row))
+        self.assertNotIn('index_blocks', row['series'])
+        self.assertNotIn('prior_dump', row['series'])
+
+
 class Receipts(TestCase):
     def test_receipt_keeps_original_fields_and_omits_later_addition(self):
         old = history.blocks(dump(('A','1'),('B','2')))
@@ -42,30 +128,115 @@ class Receipts(TestCase):
         self.assertIs(result[1]['A'], prior[1]['A'])
         self.assertIs(result[1]['B'], target[1]['B'])
 
+    def test_receipt_parses_only_selected_sections_in_target_order(self):
+        old = dump(('A','1'),('B','2'))
+        end = dump(('C','4'),('B','3'),('A','5'),('D','6'))
+        with patch.object(history.ET, 'fromstring', wraps=history.ET.fromstring) as parse:
+            prior, target = history.blocks(old, history=True), history.blocks(end)
+            first, step = history.merge_blocks(prior, target, {'B':'3'*40})
+            second, result = history.merge_blocks(step, target, {'A':'5'*40, 'C':'4'*40})
+            self.assertEqual([call.args[0] for call in parse.call_args_list],
+                             [old, end, dump(('B','3')), dump(('C','4'),('A','5'))])
+        self.assertEqual(first, dump(('B','3'),('A','1')))
+        self.assertEqual(second, dump(('C','4'),('B','3'),('A','5')))
+        self.assertEqual(step, history.blocks(first))
+        self.assertEqual(result, history.blocks(second))
+        for checked in (prior, step, result):
+            for index in (1, 3, 4):
+                with self.assertRaises(TypeError):
+                    checked[index]['A'] = 'other'
+
+    def test_nested_edit_with_same_version_and_future_fields(self):
+        old = dump(('A','1'),('B','2'))
+        target = dump(('A','1'),('B','3')).replace(b'Attribute.F1', b'Attribute.Renamed')
+        previous, current = history.blocks(old, history=True), history.blocks(target)
+        with patch.object(history.ET, 'fromstring', wraps=history.ET.fromstring) as parse:
+            raw, merged = history.merge_blocks(previous, current, {'A':'1'*40})
+            parse.assert_called_once_with(dump(('A','1')).replace(b'Attribute.F1', b'Attribute.Renamed'))
+        self.assertEqual(raw, old.replace(b'Attribute.F1', b'Attribute.Renamed'))
+        self.assertEqual(merged, history.blocks(raw))
+        self.assertEqual(history.merge_blocks(merged, current, {})[0], raw)
+
+    def test_uncertain_boundaries_use_full_validation(self):
+        old = dump(('A','1'),('B','2'))
+        new = dump(('A','3'),('B','4'))
+        def unusual(raw):
+            return raw.replace(b'</Metadata>', b'</Metadata><!--extra-->', 1)
+        for before, after in ((unusual(old), new), (old, unusual(new))):
+            previous, current = history.blocks(before, history=True), history.blocks(after)
+            with patch.object(history.ET, 'fromstring', wraps=history.ET.fromstring) as parse:
+                raw, merged = history.merge_blocks(previous, current, {'A':'3'*40})
+                parse.assert_called_once_with(raw)
+            self.assertEqual(merged, history.blocks(raw))
+            self.assertEqual(raw, history.delta.merge_dump(history.blocks(before),current,{'A':'3'*40}))
+
+    def test_history_refuses_missing_section_and_invalid_selected_version(self):
+        previous = history.blocks(dump(('A','1'),('B','2')), history=True)
+        target = history.blocks(dump(('A','3'),('B','4')))
+        with self.assertRaisesRegex(ValueError, 'versions'):
+            history.merge_blocks(previous, target, {'A':'g'*40})
+        del target[1]['B']
+        with self.assertRaisesRegex(ValueError, 'versions'):
+            history.merge_blocks(previous, target, {'A':'3'*40})
+
+    def test_history_self_closing_stream_and_ambiguous_nested_registration(self):
+        old = dump(('A','1'),('B','2'))
+        previous = history.blocks(old, history=True)
+        target = history.blocks(dump(('A','3'),('B','4')))
+        left, right = target[1]['A']
+        target[1]['A'] = left, b'"/>\r\n'
+        with patch.object(history.ET, 'fromstring', wraps=history.ET.fromstring) as parse:
+            raw, merged = history.merge_blocks(previous, target, {'A':'3'*40})
+            self.assertNotIn(b'Document.B', parse.call_args.args[0])
+        self.assertEqual(merged, history.blocks(raw))
+        self.assertIn(b'Document.B.Attribute.F2', raw)
+        target[1]['A'] = left, right.replace(b'id="fieldA"', b'id="B" configVersion="'+b'1'*40+b'"')
+        with self.assertRaises(ValueError):
+            history.merge_blocks(merged, target, {'A':'3'*40})
+
     def test_prior_sections_bound_to_tree_digest_and_verified_git_bytes(self):
         from hashlib import sha256
         original, changed = dump(('A','1')), dump(('A','2'))
         before = Mock(tree='old')
         before.blob.return_value = original
         file = dict(bytes=len(original), sha256=sha256(original).hexdigest())
-        sections = history.blocks(original)
-        data = dict(tree='old', prior_dump=(file['sha256'], sections))
+        sections = history.blocks(original, history=True)
+        cached = ('old', original, sections)
+        series = dict(prior_dump=cached)
         with patch.object(history, 'blocks', wraps=history.blocks) as split:
-            self.assertIs(history._prior_dump(before, file, data), sections)
+            self.assertIs(history._prior_dump(before, file, series), sections)
+            before.verify_blob.assert_called_once_with(history.delta.DUMP, original)
+            before.blob.assert_not_called()
             split.assert_not_called()
+            self.assertNotIn('prior_dump', series)
             before.tree = 'restored'
-            self.assertEqual(history._prior_dump(before, file, data), sections)
-            split.assert_called_once_with(original)
+            series['prior_dump'] = cached
+            self.assertEqual(history._prior_dump(before, file, series), sections)
+            split.assert_called_once_with(original, history=True)
+            before.blob.assert_called_once_with(history.delta.DUMP)
             before.tree = 'old'
             before.blob.return_value = changed
             with self.assertRaisesRegex(ValueError, 'modified'):
-                history._prior_dump(before, file, data)
+                history._prior_dump(before, file, series)
             file['sha256'] = sha256(changed).hexdigest()
-            self.assertEqual(history._prior_dump(before, file, data), history.delta.blocks(changed))
+            self.assertEqual(history._prior_dump(before, file, series), history.delta.blocks(changed))
             self.assertEqual(split.call_count, 2)
 
+    def test_bad_cached_dump_fails_without_reading_another_copy(self):
+        from hashlib import sha256
+        raw = dump(('A','1'))
+        before = Mock(tree='same')
+        file = dict(bytes=len(raw), sha256=sha256(raw).hexdigest())
+        for wrong in (raw[:-1], dump(('A','2'))):
+            series = dict(prior_dump=('same', wrong, history.blocks(raw, history=True)))
+            with self.assertRaisesRegex(ValueError, 'modified'):
+                history._prior_dump(before, file, series)
+            self.assertNotIn('prior_dump', series)
+        before.verify_blob.assert_not_called()
+        before.blob.assert_not_called()
+
     def test_merged_inventory_checks_real_xml_even_if_versions_match(self):
-        base = history.blocks(dump(('A','1')))
+        base = history.blocks(dump(('A','1')), history=True)
         target = history.blocks(dump(('A','2')))
         left, right = target[1]['A']
         target[1]['A'] = left.replace(b'Document.A', b'Document.Z'), right

@@ -3,6 +3,8 @@ from contextlib import ExitStack
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+from types import MappingProxyType
+from typing import NamedTuple
 from xml.etree import ElementTree as ET
 
 from crs_tools.changes import partial_delta_inventory
@@ -56,8 +58,35 @@ def _designer_inventory(root, versions):
     return root.get('version'), names, versions
 
 
-def blocks(raw, inventory=None):
+class _VerifiedBlocks(NamedTuple):
+    """Only independent, immutable Designer sections can cross a history step."""
+    start: bytes
+    sections: MappingProxyType
+    end: bytes
+    names: MappingProxyType
+    versions: MappingProxyType
+
+
+# Restrict the shortcut to self-contained Designer rows. XML validation is
+# still done by parse_inventory, including for every replacement.
+_CHILDREN = re.compile(rb'">\r\n(?:\t\t\t<Metadata name="[^"<>&\r\n]+" id="[^"<>&\r\n]+"/>\r\n)+\t\t</Metadata>\r\n')
+
+
+def _independent(section, key, name):
+    left, right = section
+    return (left == f'\t\t<Metadata name="{name}" id="{key}" configVersion="'.encode()
+            and (right == b'"/>\r\n' or _CHILDREN.fullmatch(right) is not None))
+
+
+def _verified(start, sections, end, names, versions):
+    return _VerifiedBlocks(start, MappingProxyType(sections), end,
+                           MappingProxyType(names), MappingProxyType(versions))
+
+
+def blocks(raw, inventory=None, *, history=False):
     """Keep Designer's exact encoding, whitespace, nested fields and sort order."""
+    if history and inventory is not None:
+        raise ValueError('Historical sections require a fresh XML inventory')
     if inventory is None:
         root, versions = export_snapshot.parse_inventory(raw)
         inventory = _designer_inventory(root, versions)
@@ -79,7 +108,14 @@ def blocks(raw, inventory=None):
             raise ValueError('Ambiguous platform version block')
         stop = spans[i+1].start() if i+1 < len(spans) else end
         sections[key] = (raw[match.start():match.start(2)], raw[match.end(2):stop])
-    return raw[:spans[0].start()], sections, raw[end:], names, versions
+    start, tail = raw[:spans[0].start()], raw[end:]
+    if (history and start.endswith(b'<ConfigVersions>\r\n')
+            and b'<!' not in start and b'<?' not in start.partition(b'<ConfigDumpInfo')[2]
+            and tail.rstrip() == b'\t</ConfigVersions>\r\n</ConfigDumpInfo>'
+            and all(_independent(pair, key, names[key]) and match[2] == versions[key].encode()
+                    for (key, pair), match in zip(sections.items(), spans))):
+        return _verified(start, sections, tail, names, versions)
+    return start, sections, tail, names, versions
 
 
 def merge_dump(previous, target, versions):
@@ -95,8 +131,30 @@ def merge_blocks(previous, target, versions):
         raise ValueError('Historical metadata path or platform format changed')
     expected = {**prior, **versions}
     selected = {k:current[k] if k in versions else old[k] for k in current if k in expected}
-    raw = start + b''.join(left + expected[k].encode() + right
-                           for k,(left,right) in selected.items()) + end
+    if len(selected) != len(expected):
+        raise ValueError('Historical XML versions differ from selected records')
+    names = {k:labels[k] for k in selected}
+    incremental = isinstance(previous, _VerifiedBlocks)
+    changed = {}
+    parts = []
+    for key, (left, right) in selected.items():
+        part = left + expected[key].encode() + right
+        parts.append(part)
+        if incremental and key in versions:
+            changed[key] = part
+    raw = start + b''.join(parts) + end
+    del parts
+    if incremental and all(_independent(selected[k], k, names[k]) for k in changed):
+        # Parse exactly the bytes used in the output, in target order, even
+        # when only nested registrations changed and the token stayed equal.
+        fragment = start + b''.join(changed.values()) + end
+        _check_merged(fragment, versions, changed, names)
+        return raw, _verified(start, selected, end, names, expected)
+    _check_merged(raw, expected, selected, names)
+    return raw, (start, selected, end, names, expected)
+
+
+def _check_merged(raw, expected, selected, labels):
     root, actual = export_snapshot.parse_inventory(raw)
     if actual != expected:
         raise ValueError('Historical XML versions differ from selected records')
@@ -106,7 +164,6 @@ def merge_blocks(previous, target, versions):
                    or node.get('id') != k or node.get('name') != labels[k]
                    for k,node in zip(selected, group))):
         raise ValueError('Historical XML registrations differ from selected records')
-    return raw, (start, selected, end, {k:labels[k] for k in selected}, actual)
 
 
 def _dependencies(old, state):

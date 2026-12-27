@@ -76,13 +76,16 @@ class Exports:
         meta, _, files = source
         if not self._matches(row, meta):
             raise ValueError('Export differs from preview')
-        if len(files) != meta['files'] or snapshot.index_hash(files) != meta['index_sha256']:
+        series = row.get('series', {})
+        stream = series.get('git_history')
+        streaming = stream is not None and stream.pending is not None
+        blocks = series.get('index_blocks') if streaming else None
+        if len(files) != meta['files'] or snapshot.index_hash(files, blocks=blocks) != meta['index_sha256']:
             raise ValueError('Export differs from its file inventory')
         tree = snapshot.stage_component(self.git, source, old, stage)
         saved = dict(self._context(row), component=meta, verification=_verification(proof), tree=tree)
         ref = self._ref(row)
-        stream = row.get('series', {}).get('git_history')
-        if stream is not None and stream.pending is not None:
+        if streaming:
             if not row.get('historical') or row['kind'] != 'cf' or meta['coverage'] != 'complete':
                 raise ValueError('Unexpected component in Git history stream')
             ref, oid = stream.checkpoint(ref, saved)
@@ -97,6 +100,9 @@ class Exports:
         for ref in self.attempts.get(self._ref(row), ()):
             result = self._restore(row, self.refs[ref])
             if result is not None:
+                series = row.get('series', {})
+                series.pop('index_blocks', None)
+                series.pop('prior_dump', None)
                 return result
         return None
 
@@ -112,12 +118,22 @@ class Exports:
             if tree != saved['tree']:
                 return None
             source = Tree(self.git, tree)
-            files = source.inventory()
+            series = row.get('series', {})
+            history = (row.get('historical') and row['kind'] == 'cf' and meta['coverage'] == 'complete'
+                       and 'git_history' in series)
+            prior = series.get('restored_inventory') if history else None
+            if prior and prior[0] == row['preceding']['tree']:
+                files = source.inventory_after(*prior)
+            else:
+                files = source.inventory()
             if len(files) != meta['files'] or snapshot.index_hash(files) != meta['index_sha256']:
                 return None
             raw = source.blob('Configuration.xml')
             snapshot.check_root(raw, files, meta['root_id'])
-            return (meta, snapshot.StagedTree(tree), files), _verification(saved['verification'])
+            proof = _verification(saved['verification'])
+            if history:
+                series['restored_inventory'] = tree, files
+            return (meta, snapshot.StagedTree(tree), files), proof
         except (ValueError, KeyError, TypeError, AttributeError, ET.ParseError):
             return None
 

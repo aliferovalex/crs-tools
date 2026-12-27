@@ -7,7 +7,7 @@ from crs_tools.exports import object_rows
 from crs_tools.formats import cf_records, native_metadata as native
 from crs_tools.metadata import native_asset_owners
 from crs_tools.repository import cf_versions, repository_metadata
-from crs_tools.storage.frozen_inputs import frozen_bytes
+from crs_tools.storage.frozen_inputs import checked_bytes, frozen_bytes
 from crs_tools.workspace import complete_delta as delta, environment_snapshot as snapshot
 from crs_tools.workspace import git_baseline, partial_delta
 from crs_tools.workspace.complete_delta import blocks, merge_blocks
@@ -235,18 +235,21 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
     return changes, merged
 
 
-def _prior_dump(before, file, data):
-    # Recheck the pinned bytes even when we can reuse the previous parse.
-    raw = frozen_bytes(before, delta.DUMP, file)
-    cached = data.get('prior_dump')
-    if cached and data.get('tree') == before.tree and cached[0] == file['sha256']:
-        return cached[1]
-    return blocks(raw)
+def _prior_dump(before, file, series):
+    cached = series.pop('prior_dump', None)
+    if cached is not None:
+        tree, raw, sections = cached
+        if tree == before.tree:
+            checked_bytes(delta.DUMP, file, raw)
+            before.verify_blob(delta.DUMP, raw)
+            return sections
+    return blocks(frozen_bytes(before, delta.DUMP, file), history=True)
 
 
 def project(repository, history, row, config, folder, args, records, source, data, state, cf):
     previous = row['preceding']
-    stream = row['series']['git_history']
+    series = row['series']
+    stream = series['git_history']
     if source.git.directory != stream.git.directory:
         raise ValueError('Historical CF belongs to another Git repository')
     source = stream.view(source.tree)
@@ -257,14 +260,16 @@ def project(repository, history, row, config, folder, args, records, source, dat
         target = blocks(raw)
         delta.check_inventory(target[4], state, data['permitted'])
         data['dump'] = target
-    if data.get('tree') != before.tree:
+    restored = series.pop('restored_inventory', None)
+    if restored is not None or data.get('tree') != before.tree:
+        series.pop('index_blocks', None)
         data['bodies'] = {}
-        files = before.inventory()
+        files = restored[1] if restored and restored[0] == before.tree else before.inventory()
         if len(files) != previous['files'] or snapshot.index_hash(files) != previous['index_sha256']:
             raise ValueError('Historical CF inventory differs from Git')
         data['previous'] = files
     files = data['previous']
-    prior = _prior_dump(before, files[delta.DUMP], data)
+    prior = _prior_dump(before, files[delta.DUMP], series)
     rows = {}
     for item in history.objects(row['number']):
         oid = item['id']
@@ -296,8 +301,11 @@ def project(repository, history, row, config, folder, args, records, source, dat
             saved[k] = versions[k], values[k]
         else:
             saved.pop(k, None)
+    if 'index_blocks' not in series:
+        series['index_blocks'] = snapshot.IndexBlocks()
     result = git_baseline.component(**args, binding=dict(previous, repository_version=row['repository_version']),
-                                    directory=projected, files=dict(files), coverage='complete')
+                                    directory=projected, files=dict(files), coverage='complete',
+                                    index_blocks=series['index_blocks'])
     data['tree'] = projected.tree
-    data['prior_dump'] = entries[delta.DUMP]['sha256'], merged
+    series['prior_dump'] = projected.tree, changes[delta.DUMP], merged
     return result, {}
