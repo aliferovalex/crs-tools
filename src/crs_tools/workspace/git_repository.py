@@ -182,7 +182,8 @@ class Git:
         """Stream selected blobs in order. Only the list of IDs goes to disk."""
         if not entries:
             return
-        command, env = self.command('cat-file', '--batch')
+        # The complete request is on disk before Git starts. No interactive flush is needed.
+        command, env = self.command('cat-file', '--batch', '--buffer')
         with tempfile.TemporaryFile() as batch:
             for _, oid in entries:
                 if not re.fullmatch(rb'[0-9a-f]{40}', oid):
