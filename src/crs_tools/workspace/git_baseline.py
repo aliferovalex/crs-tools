@@ -88,6 +88,25 @@ class Tree:
             else:
                 entries.append((name, oid))
 
+        return self._read_inventory(files, entries, hashes, target, observe)
+
+    def inventory_after(self, before, previous):
+        """Apply Git's changes to the verified inventory of the exact preceding tree."""
+        changed = self.changed(before)
+        if not changed:
+            return dict(previous)
+        entries = self.git.entries(self.tree, changed)
+        removed = changed - entries.keys()
+        if not entries.keys() <= changed or not removed <= previous.keys():
+            raise ValueError('Unexpected saved XML delta')
+        files = dict(previous)
+        for name in changed:
+            files.pop(name, None)
+        if len({name.casefold() for name in files.keys() | entries.keys()}) != len(files) + len(entries):
+            raise ValueError('Ambiguous saved XML paths')
+        return self._read_inventory(files, list(entries.items()), _verified_blobs.get())
+
+    def _read_inventory(self, files, entries, hashes, target=None, observe=None):
         def record(name, pipe, size):
             remaining = size
             digest = sha256()
@@ -122,7 +141,7 @@ class Tree:
         return files
 
     def changed(self, before):
-        paths = self.git.execute('diff-tree', '-r', '--no-renames', '--name-only', '-z',
+        paths = self.git.execute('diff-tree', '-r', '--no-renames', '--ignore-submodules=none', '--name-only', '-z',
                                  _oid(before), self.tree, '--').stdout.decode()
         return {snapshot.checked_path(p) for p in paths.split('\0') if p}
 

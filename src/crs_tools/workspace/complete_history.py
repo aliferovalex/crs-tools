@@ -260,10 +260,11 @@ def project(repository, history, row, config, folder, args, records, source, dat
         target = blocks(raw)
         delta.check_inventory(target[4], state, data['permitted'])
         data['dump'] = target
-    if data.get('tree') != before.tree:
+    restored = series.pop('restored_inventory', None)
+    if restored is not None or data.get('tree') != before.tree:
         series.pop('index_blocks', None)
         data['bodies'] = {}
-        files = before.inventory()
+        files = restored[1] if restored and restored[0] == before.tree else before.inventory()
         if len(files) != previous['files'] or snapshot.index_hash(files) != previous['index_sha256']:
             raise ValueError('Historical CF inventory differs from Git')
         data['previous'] = files

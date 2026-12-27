@@ -22,6 +22,63 @@ class HistoryGitTests(unittest.TestCase):
         self.base = self.git.tree({self.name:b'old', 'Configuration.xml':b'root'})
         self.ref = 'refs/crs-sync/'+'a'*64+'/'+'b'*64
 
+    def test_inventory_after_matches_full_tree_and_reads_only_changed_paths(self):
+        tree = environment_resume.Tree(self.git, self.base)
+        original = tree.inventory()
+        renamed = 'CommonModules/Новое имя/Ext/Module.bsl'
+        oid = self.git.tree({renamed:b'old', 'Added.xml':b'new'}, base=self.base, removed=[self.name])
+        after = environment_resume.Tree(self.git, oid)
+        with patch.object(self.git, 'read_blobs', wraps=self.git.read_blobs) as read:
+            self.assertEqual(tree.inventory_after(self.base, original), original)
+            read.assert_not_called()
+            updated = after.inventory_after(self.base, original)
+            self.assertEqual({name for name, _ in read.call_args.args[0]}, {renamed, 'Added.xml'})
+        self.assertIn(self.name, original)
+        self.assertEqual(updated, after.inventory())
+        final = environment_resume.Tree(self.git, self.git.tree({renamed:b'edit'}, base=oid))
+        self.assertEqual(final.inventory_after(oid, updated), final.inventory())
+
+    def test_inventory_after_rejects_case_collision_and_nonregular_file(self):
+        snapshot = history_git.snapshot
+        before = environment_resume.Tree(self.git, self.base).inventory()
+        blob = self.git.execute('rev-parse', self.base+':Configuration.xml').stdout.decode().strip()
+        for name, mode in [('configuration.xml', '100644'), ('link', '120000'), ('exec', '100755')]:
+            oid = snapshot._tree(self.git, {'Configuration.xml': ('100644', 'blob', blob),
+                                            name: (mode, 'blob', blob)})
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                environment_resume.Tree(self.git, oid).inventory_after(self.base, before)
+
+    def test_resume_rejects_changed_blob_and_uses_only_exact_verified_predecessor(self):
+        snapshot = history_git.snapshot
+        uid = '12345678-0000-4000-8000-000000000001'
+        root = f'<Metadata><Configuration uuid="{uid}"/></Metadata>'.encode()
+        first = self.git.tree({'Configuration.xml':root}, base=self.base)
+        second = self.git.tree({self.name:b'new'}, base=first)
+        damaged = self.git.tree({self.name:b'bad'}, base=first)
+        exports = environment_resume.Exports(self.git, dict(environment='test'), None)
+        series = dict(git_history=self.stream)
+        row = dict(historical=True, kind='cf', path='src/cf', repository_version=uid,
+                   preceding=dict(tree=self.base), series=series)
+
+        def checkpoint(tree, expected):
+            files = environment_resume.Tree(self.git, expected).inventory()
+            meta = dict(coverage='complete', root_id=uid, files=len(files), index_sha256=snapshot.index_hash(files))
+            saved = dict(exports._context(row), component=meta, tree=tree, verification={})
+            oid = snapshot._oid(self.git, 'hash-object', '-w', '--stdin', input=snapshot._encoded(saved))
+            return snapshot._tree(self.git, {'metadata': ('100644', 'blob', oid), 'xml': ('040000', 'tree', tree)})
+
+        one, two, bad = checkpoint(first, first), checkpoint(second, second), checkpoint(damaged, second)
+        with patch.object(exports, '_matches', return_value=True):
+            self.assertIsNotNone(exports._restore(row, one))
+            row['preceding']['tree'] = first
+            with patch.object(environment_resume.Tree, 'inventory', side_effect=AssertionError):
+                self.assertIsNone(exports._restore(row, bad))
+                self.assertEqual(series['restored_inventory'][0], first)
+                self.assertIsNotNone(exports._restore(row, two))
+            self.assertEqual(series['restored_inventory'][0], second)
+            with patch.object(environment_resume.Tree, 'inventory_after', side_effect=AssertionError):
+                self.assertIsNotNone(exports._restore(row, one))
+
     def test_one_process_exact_payloads_and_explicit_predecessor_after_gap(self):
         changes = {self.name:b'new\0\nreset refs/heads/test\n', 'New.xml':b''}
         expected = self.git.tree(changes, base=self.base)

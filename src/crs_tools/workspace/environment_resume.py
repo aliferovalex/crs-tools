@@ -118,12 +118,22 @@ class Exports:
             if tree != saved['tree']:
                 return None
             source = Tree(self.git, tree)
-            files = source.inventory()
+            series = row.get('series', {})
+            history = (row.get('historical') and row['kind'] == 'cf' and meta['coverage'] == 'complete'
+                       and 'git_history' in series)
+            prior = series.get('restored_inventory') if history else None
+            if prior and prior[0] == row['preceding']['tree']:
+                files = source.inventory_after(*prior)
+            else:
+                files = source.inventory()
             if len(files) != meta['files'] or snapshot.index_hash(files) != meta['index_sha256']:
                 return None
             raw = source.blob('Configuration.xml')
             snapshot.check_root(raw, files, meta['root_id'])
-            return (meta, snapshot.StagedTree(tree), files), _verification(saved['verification'])
+            proof = _verification(saved['verification'])
+            if history:
+                series['restored_inventory'] = tree, files
+            return (meta, snapshot.StagedTree(tree), files), proof
         except (ValueError, KeyError, TypeError, AttributeError, ET.ParseError):
             return None
 

@@ -66,6 +66,20 @@ class IndexBlocksTests(TestCase):
             history.project(None, None, row, {}, None, {}, None, source, dict(tree='old', dump=()), {}, None)
         self.assertNotIn('index_blocks', series)
 
+    def test_continuation_consumes_only_matching_restored_inventory_and_checks_digest(self):
+        for tree in ('same', 'other'):
+            stream = Mock()
+            source = Mock(git=stream.git)
+            before = stream.view.return_value
+            before.tree = 'same'
+            before.inventory.return_value = {}
+            series = dict(git_history=stream, restored_inventory=(tree, {}))
+            row = dict(series=series, preceding=dict(tree='same', files=0, index_sha256='wrong'))
+            with self.assertRaisesRegex(ValueError, 'inventory differs from Git'):
+                history.project(None, None, row, {}, None, {}, None, source, dict(tree='old', dump=()), {}, None)
+            self.assertEqual(before.inventory.call_count, int(tree != 'same'))
+            self.assertNotIn('restored_inventory', series)
+
     def test_save_rechecks_values_and_restore_discards_cached_blocks(self):
         from crs_tools.workspace.environment_resume import Exports
         git = Mock()
