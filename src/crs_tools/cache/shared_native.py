@@ -503,6 +503,21 @@ class SharedCache(cache.Cache):
             _restore_context(db, self.env, state, service, target, omit=omit, historical=historical, packed=packed)
         return target
 
+    def decoded_chunks(self, index, name):
+        """Read a large vendor record without joining its nested containers in RAM."""
+        with database(self.path) as db:
+            if _head(db, self.env) != index['shared_generation']:
+                raise ValueError('Shared snapshot changed while reading a large stream')
+            row = self._record(db, self.env, index, name)
+            if row is None:
+                raise ValueError('Shared stream content changed: '+name)
+            digest = hashlib.sha256()
+            for part in native.inflate_chunks(_parts(db, *row), limits.get('record_bytes', file_backed=True)):
+                digest.update(part)
+                yield part
+            if digest.hexdigest() != index['entries'][name]:
+                raise ValueError('Shared stream content changed: '+name)
+
     def selected(self, state, names):
         """Only reuse bytes proven by the caller's independent, pinned native index."""
         expected = state.get('packed_entries')
@@ -512,18 +527,25 @@ class SharedCache(cache.Cache):
             return self._selected(db, self.env, state, sorted(names))
 
     @staticmethod
+    def _record(db, env, state, name):
+        row = db.execute('SELECT r.blob,b.sha,b.size,r.decoded FROM records r '
+                         'JOIN blobs b ON r.blob=b.id WHERE r.env=? AND r.name=?',
+                         (env, name)).fetchone()
+        if row is not None:
+            blob, sha, size, decoded = row
+            if (state['packed_entries'][name] == dict(bytes=size, sha256=sha.hex())
+                    and decoded.hex() == state['entries'][name]):
+                return blob, sha, size
+        return None
+
+    @staticmethod
     def _selected(db, env, state, names):
         found = {}
         for name in names:
-            row = db.execute('SELECT r.blob,b.sha,b.size,r.decoded FROM records r '
-                             'JOIN blobs b ON r.blob=b.id WHERE r.env=? AND r.name=?',
-                             (env, name)).fetchone()
+            row = SharedCache._record(db, env, state, name)
             if row is None:
                 continue
-            blob, sha, size, decoded = row
-            if (state['packed_entries'][name] != dict(bytes=size, sha256=sha.hex())
-                    or decoded.hex() != state['entries'][name]):
-                continue
+            blob, sha, size = row
             if size > limits.get('record_bytes'):
                 raise ValueError('Oversized selected native record')
             found[name] = b''.join(_parts(db, blob, sha, size))

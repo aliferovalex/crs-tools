@@ -1124,6 +1124,46 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(calls, ['extra'])
         self.assertEqual(self.git.head(), head)
 
+    def test_completion_requires_staged_parent_and_preserves_extension_on_retry(self):
+        partial = self.make('primary', 9, coverage='partial')
+        first = self.publish(partial, self.extra, expected=None)
+        old = snapshot.read_snapshot(self.git, first, 'test')
+        cf = old['src/cf']
+        info = b'checked hierarchy'
+        files = dict(partial[2], **{'ConfigDumpInfo.xml':dict(bytes=len(info), sha256=sha256(info).hexdigest())})
+        identity = 'e'*32
+        basis = dict(git_xml=dict(commit=first, tree=cf['tree'], directory=str(self.git.directory),
+                                  environment='test', index_sha256=cf['index_sha256']))
+        link = git_baseline.stage(git_baseline.Tree(self.git, cf['tree']), basis, partial[2],
+                                  {'ConfigDumpInfo.xml':info}, files, identity, cf['repository_version'])
+        pin = dict(partial[0], kind='complete', git_xml=link, workspace_layout='git',
+                   file_count=len(files), baseline_id=identity)
+        config = self.registry(partial, self.extra)
+        heads = self.heads(partial, self.extra)
+
+        def sync(candidate):
+            return agent_sync.synchronize(config, dict(dry_run=False), lambda name, old: heads[name],
+                Mock(side_effect=AssertionError('unexpected export')), cli.CLIError, prepare_main=lambda target:candidate)
+
+        with self.assertRaisesRegex(cli.CLIError, 'partial parent'):
+            sync(dict(pin, git_xml=dict(link, origin_commit='0'*40)))
+        with self.assertRaisesRegex(ValueError, 'Staged complete'):
+            sync(dict(pin, file_count=0))
+        with self.assertRaisesRegex(ValueError, 'same revision'):
+            self.publish(self.main, self.extra, expected=first)
+        with patch.object(snapshot, '_chain', side_effect=ValueError('interrupted')):
+            with self.assertRaisesRegex(ValueError, 'interrupted'):
+                sync(pin)
+        self.assertEqual(self.git.head(), first)
+        head = sync(pin)['commit']
+        after = snapshot.read_snapshot(self.git, head, 'test')
+        self.assertEqual(after[self.extra[0]['path']], old[self.extra[0]['path']])
+        self.assertEqual(after['src/cf'], dict(cf, files=len(files), index_sha256=link['index_sha256'],
+                                               coverage='complete', tree=link['tree']))
+        self.assertEqual(sync(pin)['commit'], head)
+        updated = self.make('primary', 10)
+        self.assertNotEqual(self.publish(updated, self.extra, expected=head), head)
+
     def test_resume_rechecks_managed_baseline_even_on_same_repository_revision(self):
         partial = self.make('primary', 10, coverage='partial')
         config = self.registry(partial, self.extra)

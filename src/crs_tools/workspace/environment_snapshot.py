@@ -268,7 +268,7 @@ def read_snapshot(git, expected, environment):
     return prior
 
 
-def _prior(git, expected, environment, rows):
+def _prior(git, expected, environment, rows, *, completion=None):
     if not expected:
         return {}, set()
     prior = read_snapshot(git, expected, environment)
@@ -291,7 +291,14 @@ def _prior(git, expected, environment, rows):
         if row['number'] < old['number']:
             raise ValueError('Component revision went backwards')
         if row['repository_version'] == old['repository_version'] or row['number'] == old['number']:
-            if dict(row, tree=old['tree']) != old:
+            if completion and row['path'] == 'src/cf':
+                if (old['coverage'] != 'partial' or row['coverage'] != 'complete'
+                        or completion['origin_commit'] != expected or completion['environment'] != environment
+                        or row['index_sha256'] != completion['index_sha256'] or row['files'] < old['files']
+                        or dict(row, tree=old['tree'], coverage='partial', files=old['files'],
+                                index_sha256=old['index_sha256']) != old):
+                    raise ValueError('Invalid same-version completion')
+            elif dict(row, tree=old['tree']) != old:
                 raise ValueError('Inconsistent snapshot for the same revision')
     return prior, set()
 
@@ -459,7 +466,7 @@ def _author(name, email, date):
 
 
 def publish(git, environment, sources, *, expected, removal_sha256=None, stage=import_tree, recheck=None,
-            steps=(), commits=None):
+            steps=(), commits=None, completion=None):
     """Publish a complete component set, with one compare-and-swap on the source ref."""
     if git.source_branch != 'storage/' + snapshot_name(environment):
         raise ValueError('Wrong environment branch')
@@ -474,12 +481,19 @@ def publish(git, environment, sources, *, expected, removal_sha256=None, stage=i
     for key in ('path', 'profile', 'endpoint', 'repository_id'):
         if len({r[key].casefold() for r in rows}) != len(rows):
             raise ValueError('Duplicate component ' + key)
-    prior, legacy = _prior(git, expected, environment, rows)
+    prior, legacy = _prior(git, expected, environment, rows, completion=completion)
+    if completion:
+        _, target, files = sources[0]
+        if (steps or not isinstance(target, StagedTree) or target.oid != completion['tree']
+                or 'ConfigDumpInfo.xml' not in files or index_hash(files) != completion['index_sha256']
+                or not _paths(git, prior['src/cf']['tree']) <= files.keys()
+                or any(dict(r, tree=prior[r['path']]['tree']) != prior[r['path']] for r in rows[1:])):
+            raise ValueError('Unverified Git coverage transition')
     staged = None
     for row, (_, folder, files) in zip(rows, sources):
         path = row['path']
         old = prior.get(path)
-        if old and row['repository_version'] == old['repository_version']:
+        if old and row['repository_version'] == old['repository_version'] and not (completion and path == 'src/cf'):
             row['tree'] = old['tree']
             continue
         if path == 'src/cf' and old and isinstance(folder, StagedTree) and row['coverage'] == 'partial':

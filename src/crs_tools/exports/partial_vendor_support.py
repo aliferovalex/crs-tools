@@ -386,8 +386,12 @@ def embedded_bindings(files,records=None):
     return support_bindings(*root_identity(roots[0]),identity)
 
 
-def verify_image(image,bindings,files):
+def verify_image(image,bindings,files,*,chunks=None):
     for name,key in bindings.items():
+        if chunks and name.startswith(CF_PREFIX):
+            size, sha = files.identity(name)
+            verify_payload(key, chunks(key), dict(bytes=size, sha256=sha))
+            continue
         raw=image.get(key)
         if raw is None:
             raise ValueError('Missing native vendor support record: '+key)

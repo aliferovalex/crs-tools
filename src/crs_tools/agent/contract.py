@@ -150,7 +150,7 @@ def operations(allow_user_writes=False,allow_configuration_writes=False):
         ('workspace.refresh', 'Refresh the local native cache. For CF, plan_only previews a delta. With shared_native_directory, materialize_cf=true also builds a full local CF. Otherwise source_cache can supply streams. For CFE, supply base_cfe and a new output_file, optionally source_archive. Does not publish to Git or write to 1C.',
          dict(source_cache=text_schema(), plan_only=dict(type='boolean'), materialize_cf=dict(type='boolean'), base_cfe=text_schema(),
               output_file=text_schema(), source_archive=text_schema()), (), False),
-        ('workspace.init', 'Initialize or refresh a Git environment via sync_environment. Edit files in task worktrees. allow_partial accepts partial XML coverage. Defaults to per_revision unless configured. Set commit_mode=combined for a single Git snapshot.',
+        ('workspace.init', 'Initialize or refresh a Git environment via sync_environment. Edit files in task worktrees. Omit allow_partial to inherit coverage. Explicit false completes a synchronized partial Git baseline using local platform inventory and shared SQLite. Defaults to per_revision unless configured. Set commit_mode=combined for a single Git snapshot.',
          dict(allow_partial=dict(type='boolean'), commit_mode=dict(type='string', enum=['per_revision','combined'])), (), False),
         ('changes.prepare',
          'Compile whole XML/BSL files into a local packet and review. With object_id and expected_version, '
