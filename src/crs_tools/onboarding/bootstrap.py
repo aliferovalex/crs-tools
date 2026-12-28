@@ -100,14 +100,6 @@ def prepare(env, allow_partial):
         if current['local_ready'] and current['server']['status'] == 'current':
             report['operation'] = 'reuse'
         else:
-            from crs_tools.workspace import sync as agent_sync
-            for component in report['components']:
-                root = component['path']
-                if root.startswith('src/cfe/') and component['action'] != 'reuse':
-                    report['stage'] = 'platform_tool'
-                    settings = agent_config.platform_settings(env['document'], env['config_path'], env['components'][root])
-                    if not agent_sync.extension_tool_available(settings):
-                        raise ValueError('Missing CFE platform tool')
             if not current['commit']:
                 report['stage'] = 'workspace.init'
                 sync = invoke(env, 'workspace.init', allow_partial=allow_partial)['sync']

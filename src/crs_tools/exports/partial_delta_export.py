@@ -439,7 +439,7 @@ def compact_collections(root, previous, current):
 
 
 def project(data, state, previous, old, new, keys, config, source, added, removed, parents, *,
-            compiler_factory, prior=None, links=None, structure=None):
+            compiler_factory, prior=None, links=None, structure=None, historical=False):
     root = data['root_id']
     current = state['objects']
     if not parents <= keys:
@@ -626,6 +626,9 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
     if added or removed:
         inventory.verify_subtrees(previous,removed,old,data['objects'],before,state['platform'])
         inventory.verify_subtrees(current,added,new,definitions,after,state['platform'])
+        if historical:
+            # revision_blocks owns the historical inventory. Keep the prior bindings immutable.
+            return changed
         dump = 'ConfigDumpInfo.xml'
         if dump in data['files']:
             original = frozen_bytes(source,dump,data['files'][dump])

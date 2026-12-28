@@ -337,6 +337,17 @@ class Receipts(TestCase):
             after.inventory()
             self.assertTrue(git.read_blobs.call_args.args[0])
 
+    def test_preflight_checks_pin_without_requiring_platform(self):
+        prior = dict(tree='1'*40, platform='8.3.27.1936', root_id='root', repository_id='repo')
+        pin = dict(prior, kind='complete', git_xml={})
+        with patch.object(history.git_baseline.Tree, 'blob', return_value=dump(('A','1'))), \
+                patch('crs_tools.cache.baseline_state.header', return_value=pin), \
+                patch.object(history.delta, 'exporter', side_effect=AssertionError):
+            self.assertIsNone(history.preflight('git', prior, dict(cache_directory='cache')))
+            pin['repository_id'] = 'another'
+            self.assertEqual(history.preflight('git', prior, dict(cache_directory='cache')),
+                             'incompatible_historical_baseline')
+
     def test_preflight_missing_dump_blocks_before_baseline(self):
         git = Mock()
         git.head.return_value='parent'

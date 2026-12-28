@@ -129,6 +129,13 @@ class RevisionTests(unittest.TestCase):
                     self.assertEqual(objects.call_count, 2)
                     objects.return_value = [dict(id=root, deleted=True)]
                     self.assertIn('history_block', probe(False))
+                    objects.side_effect = [[dict(id=root, deleted=True)], []]
+                    self.assertTrue(probe(False)['revisions'][0]['cf_membership'])
+                    item = dict(id=root, class_id='doc', parent_id='owner', deleted=False, own_version=2)
+                    for change in (dict(name='B'), dict(parent_id='other'), dict(class_id='other')):
+                        objects.side_effect = [[dict(item, name='A')], [dict(item, **change)]]
+                        self.assertEqual('history_block' in probe(False), 'name' not in change)
+                    objects.side_effect = None
                     objects.return_value = []
                 with patch.object(History, 'versions', return_value=versions[1:]):
                     with self.assertRaises(HistoryStateError):
@@ -286,7 +293,8 @@ class RevisionTests(unittest.TestCase):
         files = source.inventory()
         files[name]['owner_ids'] = [CHILD]
         coverage = dict(files=files, objects={CHILD:dict(class_id=mi.class_id('CommonModule'))},
-                        entries={CHILD:dict(outputs=[]), key:dict(owner_id=CHILD, status='supported', outputs=[name])})
+                        entries={CHILD:dict(owner_id=CHILD, outputs=[]),
+                                 key:dict(owner_id=CHILD, status='supported', outputs=[name])})
         token = str(uuid4())
         desc = dict(class_id=mi.class_id('CommonModule'), parent_id=root, externals={key:token})
         state = dict(objects={CHILD:desc}, entries={CHILD:sha256(b'body').hexdigest()})
@@ -514,8 +522,10 @@ class RevisionTests(unittest.TestCase):
             (xml/'Configuration.xml').write_text(f'<MD><Configuration uuid="{root}"/></MD>', encoding='utf-8')
             return {}, None
 
+        tool = self.work/'1cv8.exe'
+        tool.touch()
         with patch.object(environment_export, 'export_extension', designer):
-            meta, _, _ = self.export('cfe', root, payload)
+            meta, _, _ = self.export('cfe', root, payload, designer=str(tool))
         self.assertEqual(meta['path'], 'src/cfe/Example')
         self.assertEqual(meta['number'], 7)
 

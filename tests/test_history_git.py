@@ -4,9 +4,11 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
-from unittest.mock import patch
+from hashlib import sha256
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
-from crs_tools.workspace import environment_resume, history_git
+from crs_tools.workspace import environment_resume, git_baseline, history_git
 from crs_tools.workspace.git_repository import Git
 
 
@@ -21,6 +23,48 @@ class HistoryGitTests(unittest.TestCase):
         self.name = 'CommonModules/Пример модуля/Ext/Module.bsl'
         self.base = self.git.tree({self.name:b'old', 'Configuration.xml':b'root'})
         self.ref = 'refs/crs-sync/'+'a'*64+'/'+'b'*64
+
+    def test_cf_history_shares_checked_blocks_and_rejects_unproven_membership(self):
+        snapshot = history_git.snapshot
+        root = '12345678-0000-4000-8000-000000000001'
+        xml = f'<Metadata><Configuration uuid="{root}"/></Metadata>'.encode()
+        first = self.git.tree({'Configuration.xml':xml}, base=self.base)
+        source = git_baseline.Tree(self.git, self.git.tree({self.name:b'new'}, base=first))
+        target = source.inventory()
+        older = git_baseline.Tree(self.git, first).inventory()
+        prior = dict(tree=first, files=len(older), index_sha256=snapshot.index_hash(older),
+                     platform='8.3.27.1936', root_id=root, repository_id=root)
+        args = dict(profile='test', endpoint='tcp://localhost/sample', number=2)
+        with self.stream as stream:
+            for mode in ('partial', 'complete'):
+                stable = mode == 'partial'
+                series = dict(git_history=stream)
+                data = dict(files=target)
+                row = dict(series=series, preceding=prior, repository_version=root)
+                with patch.object(self.git, 'read_blobs', wraps=self.git.read_blobs) as read:
+                    _, files = git_baseline.history_inventory(row, source, data, stable=stable)
+                    read.assert_called_once()
+                self.assertEqual(files, older)
+                blocks = series['index_blocks']
+                files[self.name] = target[self.name]
+                meta, _, _ = git_baseline.history_component(row, args, source, files, mode)
+                self.assertEqual(meta['index_sha256'], snapshot.index_hash(target))
+                row['preceding'] = dict(meta, tree=source.tree)
+                with patch.object(git_baseline.Tree, 'inventory_after', side_effect=AssertionError):
+                    self.assertIs(git_baseline.history_inventory(row, source, data, stable=stable)[1], files)
+                self.assertIs(series['index_blocks'], blocks)
+                series['restored_inventory'] = source.tree, older
+                with self.assertRaisesRegex(ValueError, 'inventory differs'):
+                    git_baseline.history_inventory(row, source, data, stable=stable)
+                self.assertNotIn('index_blocks', series)
+            renamed = self.git.tree({'Configuration.xml':xml, 'Other.bsl':b'old'})
+            renamed_files = git_baseline.Tree(self.git, renamed).inventory()
+            row['preceding'] = dict(prior, tree=renamed, index_sha256=snapshot.index_hash(renamed_files))
+            for restore in (False, True):
+                if restore:
+                    series['restored_inventory'] = renamed, renamed_files
+                with self.assertRaisesRegex(ValueError, 'membership changed'):
+                    git_baseline.history_inventory(row, source, data, stable=True)
 
     def test_inventory_after_matches_full_tree_and_reads_only_changed_paths(self):
         tree = environment_resume.Tree(self.git, self.base)
@@ -187,6 +231,75 @@ class HistoryGitTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Occupied'), self.stream as stream:
             stream.project(self.base, {}, moves=[(self.name,'Configuration.xml')], files=files)
         self.assertIsNone(self.git.head())
+
+    def test_projection_rejects_external_digests_and_forged_move_source(self):
+        files = git_baseline.Tree(self.git, self.base).inventory()
+        with self.stream as stream:
+            for value in (bytearray(b'bad'), (b'bad', files[self.name]), files[self.name]):
+                with self.assertRaisesRegex(ValueError, 'immutable bytes'):
+                    stream.project(self.base, {self.name:value}, files=files)
+            self.assertIsNone(stream.proc)
+        files[self.name]['sha256'] = sha256(b'bad').hexdigest()
+        with self.assertRaisesRegex(ValueError, 'differs from Git'), history_git.HistoryGit(self.git) as stream:
+            stream.project(self.base, {'Other.bsl':b'bad'}, moves=[(self.name,'Other.bsl')], files=files)
+        self.assertIsNone(self.git.head())
+
+    def test_finish_uses_one_digest_and_preserves_checkpoint_checks(self):
+        from crs_tools.workspace import structural_history as history
+        snap = history_git.snapshot
+        uid = '12345678-0000-4000-8000-000000000001'
+        root = f'<Metadata><Configuration uuid="{uid}"/></Metadata>'.encode()
+        args = dict(number=2,profile='test',endpoint='tcp://localhost/sample')
+        dest = 'CommonModules/Новый модуль/Ext/Module.bsl'
+        for mode in ('partial','complete'):
+            initial = {'Configuration.xml':root,self.name:b'old'}
+            if mode == 'complete':
+                initial['ConfigDumpInfo.xml'] = b'checked by converter'
+            base = self.git.tree(initial)
+            prior = git_baseline.Tree(self.git,base).inventory()
+            previous = dict(tree=base,coverage=mode,files=len(prior),index_sha256=snap.index_hash(prior),
+                            repository_id=uid,root_id=uid,platform='8.3.27.1936',repository_version=uid,number=1)
+            for move, value in ((False,b'edit'),(True,b'old'),(True,b'edit')):
+                name = dest if move else self.name
+                expected = dict(initial)
+                del expected[self.name]
+                expected[name] = value
+                target = git_baseline.Tree(self.git,self.git.tree(expected))
+                oracle = target.inventory()
+                plan = SimpleNamespace(verify=Mock(),paths={self.name:dest},target=dict(files=oracle),
+                                       added={},discarded=set()) if move else None
+                with self.subTest(mode=mode,move=move,value=value), history_git.HistoryGit(self.git) as stream:
+                    blocks = snap.IndexBlocks()
+                    row = dict(series=dict(index_blocks=blocks,git_history=stream),
+                               preceding=previous,repository_version=uid)
+                    with patch.object(history_git,'sha256',wraps=sha256) as digest, \
+                            patch.object(history,'sha256',side_effect=AssertionError,create=True), \
+                            patch.object(snap,'index_hash',wraps=snap.index_hash) as checks:
+                        result, proof = history.finish(row,args,dict(prior),{name:value},structure=plan)
+                        meta, tree, files = result
+                        self.assertTrue(snap.matches_inventory(files,meta,blocks=blocks))
+                        self.assertEqual(checks.call_count,3 if move else 2)
+                        digest.assert_called_once_with(value)
+                    self.assertEqual(tree.oid,target.tree)
+                    self.assertEqual(files,oracle)
+                    self.assertEqual(meta['index_sha256'],snap.index_hash(oracle))
+                    stream.checkpoint(self.ref,dict(tree=tree.oid,component=meta,verification=proof))
+                    if not move:
+                        self.assertEqual(proof,{})
+                        with self.assertRaisesRegex(ValueError,'addition'):
+                            history.finish(row,args,dict(prior),{dest:value})
+                        continue
+                    after = dict(meta,tree=tree.oid)
+                    self.assertEqual(proof['membership_sha256'],snap.membership_digest(
+                        previous,after,{dest},{self.name}))
+                    row['verify_final'] = True
+                    with patch.object(stream,'project',side_effect=AssertionError('reimport')):
+                        final, receipt = history.finish(row,args,dict(prior),{name:value},structure=plan,
+                                                        final=target,final_files=oracle)
+                        self.assertEqual((final[0],final[1].oid,final[2],receipt),(meta,target.tree,oracle,proof))
+                        with self.assertRaisesRegex(ValueError,'differs from final XML'):
+                            history.finish(row,args,dict(prior),{name:b'bad'},structure=plan,
+                                           final=target,final_files=oracle)
 
     def test_structural_conflicts_are_rejected_before_import(self):
         for moves, deleted, edits in (

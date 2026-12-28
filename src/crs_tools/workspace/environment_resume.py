@@ -14,7 +14,8 @@ def _verification(proof):
     counters = ('changed_files', 'delta_metadata_bytes', 'records', 'recompressed', 'exported_files',
                 'removed_files', 'designer_forms', 'ibcmd_forms', 'direct_files')
     result = {k: proof[k] for k in counters if type(proof.get(k)) is int}
-    if proof.get('mode') in ('module_delta', 'xml_delta', 'sqlite_xml_delta', 'sqlite_xml_forms', 'full_fallback'):
+    if proof.get('mode') in ('module_delta', 'xml_delta', 'sqlite_xml_delta', 'sqlite_xml_forms', 'full_fallback',
+                             'cf_rename', 'cf_structure'):
         result['mode'] = proof['mode']
     if result.get('mode') == 'full_fallback' and proof.get('fallback_stage') in ('inventory','designer','ibcmd','verification'):
         result['fallback_stage'] = proof['fallback_stage']
@@ -86,7 +87,7 @@ class Exports:
         stream = series.get('git_history')
         streaming = stream is not None and stream.pending is not None
         blocks = series.get('index_blocks') if streaming else None
-        if len(files) != meta['files'] or snapshot.index_hash(files, blocks=blocks) != meta['index_sha256']:
+        if not snapshot.matches_inventory(files, meta, blocks=blocks):
             raise ValueError('Export differs from its file inventory')
         tree = snapshot.stage_component(self.git, source, old, stage)
         saved = dict(self._context(row), component=meta, verification=_verification(proof), tree=tree)
@@ -119,6 +120,7 @@ class Exports:
             if result is not None:
                 series = row.get('series', {})
                 series.pop('index_blocks', None)
+                series.pop('cf_inventory', None)
                 series.pop('prior_dump', None)
                 return result
         return None
@@ -142,7 +144,7 @@ class Exports:
                 files = source.inventory_after(*prior)
             else:
                 files = source.inventory()
-            if len(files) != meta['files'] or snapshot.index_hash(files) != meta['index_sha256']:
+            if not snapshot.matches_inventory(files, meta):
                 return None
             raw = source.blob('Configuration.xml')
             snapshot.check_root(raw, files, meta['root_id'])

@@ -1,5 +1,4 @@
 """Addressed reads for Git revisions. The RPC client version always names the live head."""
-from hashlib import sha256
 from contextlib import contextmanager
 
 from crs_tools.build import extension_refresh
@@ -9,20 +8,22 @@ from crs_tools.changes.native_history import History
 from crs_tools.exports import partial_baseline
 from crs_tools.formats import native_metadata as native
 from crs_tools.repository import repository_metadata
-from crs_tools.storage.frozen_inputs import frozen_bytes
 from crs_tools.workspace import native_revision
 from crs_tools.workspace.native_revision import changes
-from crs_tools.workspace import environment_snapshot as snapshot, git_baseline, partial_delta, repository_baseline
+from crs_tools.workspace import environment_snapshot as snapshot, git_baseline, repository_baseline
 
 
 def check(repository, row, config):
     old = row['prior']
     previous = row['preceding']
+    closing = (row.get('verify_final') and row['kind'] == 'cf' and row['series'].get('structural')
+               and row['number'] == row['head_number'] and row['repository_version'] == row['head_version'])
     if (repository.repository_id() != row['repository_id'] or old['platform'] != config['platform']
             or old['endpoint'] != snapshot.snapshot_endpoint(config['url'])
             or any(previous[k] != old[k] for k in snapshot.BINDING)
             or any(row[k] != old[k] for k in ('kind', 'path', 'profile', 'repository_id'))
-            or not old['number'] <= previous['number'] < row['number'] < row['head_number']
+            or not old['number'] <= previous['number'] < row['number']
+            or (row['number'] >= row['head_number'] and not closing)
             or row['number'] != previous['number'] + 1):
         raise ValueError('Historical component differs from the verified plan')
     expected = row['series'].get('identities')
@@ -139,22 +140,7 @@ def _configuration_basis(row, config):
         raise ValueError('Cannot prove the historical CF inventory')
     store = (shared_native.SharedCache(cache.directory, config['shared_native_directory'])
              if config.get('shared_native_directory') else cache)
-    return source, data, state, store
-
-
-def _inventory(source, files, previous):
-    """Rebuild the predecessor index from its Git diff, without rereading the entire CF."""
-    before = git_baseline.Tree(source.git, previous['tree'])
-    changed = source.changed(before.tree)
-    if len(files) != previous['files'] or not changed <= files.keys():
-        raise ValueError('Historical CF membership changed')
-    result = dict(files)
-    for name in changed:
-        raw = before.blob(name)
-        result[name] = dict(bytes=len(raw), sha256=sha256(raw).hexdigest())
-    if snapshot.index_hash(result) != previous['index_sha256']:
-        raise ValueError('Historical CF inventory differs from Git')
-    return result
+    return source, dict(data, pin=pin), state, store
 
 
 def configuration(repository, history, row, config, folder, args):
@@ -163,60 +149,14 @@ def configuration(repository, history, row, config, folder, args):
         series['basis'] = _configuration_basis(row, config)
     source, data, state, store = series['basis']
     previous = row['preceding']
-    if 'pin' in data:
-        if 'export_attempt' in row:
-            pin = data['pin']
-            row['export_attempt'].bind(config['cache_directory'], state, [
-                pin['git_xml'], pin['kind'], pin['baseline_id'], config.get('shared_native_directory'),
-                row['prior'], previous, row['number'], row['repository_version'], series['identities']])
-        from crs_tools.workspace import complete_history
-        if isinstance(store, shared_native.SharedCache) and 'native' not in data:
-            data['native'] = series['resources'].enter_context(
-                store.history_reader(state, checkpoints='identities' in series))
-        return complete_history.project(repository, history, row, config, folder, args, records,
-                                        source, data, state, store)
-    stream = series['git_history']
-    if source.git.directory != stream.git.directory:
-        raise ValueError('Historical CF belongs to another Git repository')
-    restored = series.pop('restored_inventory', None)
-    if restored and restored[0] == previous['tree']:
-        series['files'] = restored[1]
-        if (len(series['files']) != previous['files']
-                or snapshot.index_hash(series['files']) != previous['index_sha256']):
-            raise ValueError('Historical CF inventory differs from Git')
-    elif series.get('tree') != previous['tree']:
-        series['files'] = _inventory(source, data['files'], previous)
-    files = series['files']
-    rows = changes(history, row['number'], row['number'])
-    if any(r['deleted'] or r['own_version'] == 1 or oid not in state['objects'] for oid,r in rows.items()):
-        raise ValueError('Historical CF delta requires stable object membership')
-    step = native_revision.read(repository, row, folder, records, state, rows)
-    updates = {}
-    if step.packed.keys() & step.objects.keys():
-        raise ValueError('Unverified historical CF body or registration')
-    for oid, obj in step.objects.items():
-        for key in (oid, *obj['externals']):
-            if key in step.packed:
-                continue
-            for name in data['entries'][key]['outputs']:
-                info = data['files'][name]
-                if info['owner_ids'] != [oid]:
-                    raise ValueError('Ambiguous historical XML ownership: ' + name)
-                if info['sha256'] != files[name]['sha256']:
-                    updates[name] = frozen_bytes(source, name, info)
-    if step.packed:
-        packed = store.selected(state, step.packed)
-        if packed.keys() != step.packed.keys():
-            raise ValueError('Missing verified module source')
-        for key,value in step.packed.items():
-            name,raw = partial_delta.module_file(data, key, native.inflate(packed[key]), native.inflate(value), source)
-            if name in updates:
-                raise ValueError('Overlapping historical XML outputs')
-            updates[name] = raw
-    if not updates.keys() <= files.keys():
-        raise ValueError('Historical CF membership changed')
-    projected = stream.project(previous['tree'], updates, files=files)
-    series['tree'] = projected.tree
-    files.update({p:dict(bytes=len(b),sha256=sha256(b).hexdigest()) for p,b in updates.items()})
-    return git_baseline.component(**args, binding=dict(previous, repository_version=row['repository_version']),
-                                  directory=projected, files=dict(files), coverage='partial'), {}
+    pin = data.get('pin')
+    if pin and 'export_attempt' in row:
+        row['export_attempt'].bind(config['cache_directory'], state, [
+            pin['git_xml'], pin['kind'], pin['baseline_id'], config.get('shared_native_directory'),
+            row['prior'], previous, row['number'], row['repository_version'], series['identities']])
+    from crs_tools.workspace import complete_history
+    if isinstance(store, shared_native.SharedCache) and 'native' not in data:
+        data['native'] = series['resources'].enter_context(
+            store.history_reader(state, checkpoints='identities' in series))
+    return complete_history.project(repository, history, row, config, folder, args, records,
+                                    source, data, state, store)

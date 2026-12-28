@@ -178,6 +178,46 @@ class Source(Tree):
                 raise ValueError('Git component differs from the frozen baseline')
 
 
+def history_inventory(row, source, data, *, stable):
+    """Consume only the inventory bound to the immediate CF predecessor."""
+    series, previous = row['series'], row['preceding']
+    stream = series['git_history']
+    if source.git.directory != stream.git.directory:
+        raise ValueError('Historical CF belongs to another Git repository')
+    before = stream.view(previous['tree'])
+    restored = series.pop('restored_inventory', None)
+    cached = series.pop('cf_inventory', None)
+    if restored is None and cached and cached[:2] == (before.tree, previous['index_sha256']):
+        if len(cached[2]) != previous['files']:
+            raise ValueError('Historical CF inventory differs from Git')
+        return before, cached[2]
+
+    series.pop('index_blocks', None)
+    data.pop('bodies', None)
+    if restored and restored[0] == before.tree:
+        files = restored[1]
+    elif 'files' in data:
+        files = before.inventory_after(source.tree, data['files'])
+    else:
+        files = before.inventory()
+    if stable and files.keys() != data['files'].keys():
+        raise ValueError('Historical CF membership changed')
+    blocks = snapshot.IndexBlocks()
+    if not snapshot.matches_inventory(files, previous, blocks=blocks):
+        raise ValueError('Historical CF inventory differs from Git')
+    series['index_blocks'] = blocks
+    return before, files
+
+
+def history_component(row, args, projected, files, coverage):
+    series = row['series']
+    binding = dict(row['preceding'], repository_version=row['repository_version'])
+    result = component(**args, binding=binding, directory=projected, files=dict(files),
+                       coverage=coverage, index_blocks=series['index_blocks'])
+    series['cf_inventory'] = projected.tree, result[0]['index_sha256'], files
+    return result
+
+
 def component(*, profile, endpoint, binding, number, directory, files, coverage, extension=None, index_blocks=None):
     """Describe a verified export. Only an explicit subset of its binding goes to Git."""
     if coverage not in ('partial', 'complete') or type(number) is not int or number < 1:

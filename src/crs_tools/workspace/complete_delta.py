@@ -304,7 +304,7 @@ def try_declaration(before, after, original, record):
         return None
 
 
-def project_owner(record, obj, keys, routes, inputs, module_projector, *, render=None):
+def project_owner(record, obj, keys, routes, inputs, module_projector, *, render=None, form_outputs=()):
     """Project an owner atomically. Fetch/verify inputs outside the codec fallback."""
     oid = record['id']
     edits = {}
@@ -342,7 +342,20 @@ def project_owner(record, obj, keys, routes, inputs, module_projector, *, render
             try:
                 value = historical_xml.form(before, after, original)
             except (ValueError, ET.ParseError, IndexError, TypeError):
-                return None
+                # A module-only change must leave every other form slot intact.
+                module = path.removesuffix('.xml')+'/Module.bsl'
+                if module not in form_outputs or module in edits:
+                    return None
+                pair = inputs(key, module)
+                if pair is None:
+                    return None
+                try:
+                    value = module_projector(oid, obj['class_id'], key, module, *pair)
+                except ValueError:
+                    return None
+                if not value or not value.decode('utf-8-sig'):
+                    return None
+                path = module
         edits[path] = value
     return edits
 
@@ -592,7 +605,8 @@ def prior_state(basis, old_cf):
     return old
 
 
-def replacements(source, files, basis, old_cf, state, cf, config, *, store=None, module_projector=None, type_owners=None, previous_state=None, evidence=None, structure=None):
+def replacements(source, files, basis, old_cf, state, cf, config, *, store=None, module_projector=None,
+                 type_owners=None, previous_state=None, evidence=None, structure=None, links=None):
     if DUMP not in files:
         raise ValueError('Complete Git delta requires a versioned hierarchical dump')
     old = previous_state if previous_state is not None else prior_state(basis, old_cf)
@@ -607,7 +621,8 @@ def replacements(source, files, basis, old_cf, state, cf, config, *, store=None,
         permitted.add(prior['key'])
     raw = frozen_bytes(source, DUMP, files[DUMP])
     previous = _inventory(raw, old, permitted)
-    links = structure.links if structure else _dependencies(old, state)
+    if links is None:
+        links = structure.links if structure else _dependencies(old, state)
     root = state['root_id']
     protected = set(bindings.values()) | permitted
     key = bindings.get(vendor.LIST_PATH)

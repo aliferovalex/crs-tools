@@ -54,15 +54,21 @@ def read_head(session, folder, prior, *, include_revisions=False, include_author
                                                   include_authors=include_authors, component=component)
     unsupported = None
     if len(revisions) > 1 and prior.get('kind') == 'cf':
-        seen = {}
+        seen, erased = {}, set()
         for step in revisions:
-            if prior['coverage'] == 'partial' and step['number'] == number:
-                continue
             for item in history.objects(step['number']):
                 oid = item['id']
-                identity = (item.get('class_id'), item.get('parent_id'), item.get('name'))
-                if (item['deleted'] or seen.setdefault(oid, identity) != identity
-                        or (prior['coverage'] == 'partial' and item['own_version'] == 1)):
+                if item['deleted'] or item['own_version'] == 1:
+                    step['cf_membership'] = True
+                # Tombstones need not carry the former class and parent.
+                if item['deleted']:
+                    if oid == prior.get('root_id') or oid in erased:
+                        unsupported = 'unsupported_historical_registration'
+                        break
+                    erased.add(oid)
+                    continue
+                identity = (item.get('class_id'), item.get('parent_id'))
+                if oid in erased or seen.setdefault(oid, identity) != identity:
                     unsupported = 'unsupported_historical_registration'
                     break
             if unsupported:
@@ -360,12 +366,18 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
     for path, entry in revisions:
         context = series.setdefault(path, dict(identities={}))
         context['identities'][entry['number']] = entry['repository_version']
+        if entry.get('cf_membership'):
+            context['membership'] = True
     steps = []
+    closing_cf = None
     with TemporaryDirectory(prefix='crs-revisions-') as directory, HistoryGit(git) as stream, ExitStack() as resources:
         for path, entry in revisions:
             head = targets[path]
             component = None
-            if entry['number'] != head['number']:
+            # A staged final basis proves the net change, not the last receipt.
+            closing = (head['kind'] == 'cf' and entry['number'] == head['number']
+                       and (series[path].get('structural') or entry.get('cf_membership')))
+            if entry['number'] != head['number'] or closing:
                 context = series[path]
                 context.update(work=Path(directory))
                 if head['kind'] == 'cf':
@@ -374,12 +386,24 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
                                   repository_version=entry['repository_version'],
                                   head_version=head['repository_version'], head_number=head['number'],
                                   preceding=previous[path], series=context)
-                (meta, tree, files), proof = staged(historical)
-                component = dict(meta, tree=tree.oid)
-                if head['kind'] == 'cf' and proof and 'membership_sha256' in proof:
-                    entry = dict(entry, membership_sha256=proof['membership_sha256'])
-                previous[path] = component
-                del files
+                if closing:
+                    historical['verify_final'] = True
+                    context['structural'] = True
+                result, proof = staged(historical)
+                meta, tree, files = result
+                if entry.get('cf_membership') and not (proof or {}).get('membership_sha256'):
+                    raise error_type('workspace_conflict', 'Missing CF membership proof at revision '
+                                     + str(entry['number']))
+                if closing:
+                    closing_cf = result, proof
+                else:
+                    component = dict(meta, tree=tree.oid)
+                    previous[path] = component
+                    if head['kind'] == 'cf' and proof and 'membership_sha256' in proof:
+                        entry = dict(entry, membership_sha256=proof['membership_sha256'])
+                        if proof.get('mode') in ('cf_rename', 'cf_structure'):
+                            context['structural'] = True
+                del result, files
             steps.append((path, entry, component))
 
     series.clear()
@@ -402,7 +426,12 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
             target = row
             if row['kind'] == 'cfe' and previous.get(path) != old.get(path):
                 target = dict(row, preceding=previous[path])
-            source, proof = staged(target)
+            source, proof = closing_cf if path == 'src/cf' and closing_cf else staged(target)
+            if (path == 'src/cf' and pin and not closing_cf and pin.get('git_xml', {}).get('removal_sha256')
+                    and any(key == path for key, _, _ in steps)
+                    and not any('membership_sha256' in item for key, item, _ in steps if key == path)):
+                proof = dict(proof or {}, membership_sha256=snapshot.staged_membership(
+                    git, old[path], previous[path], source, pin['git_xml']['removal_sha256']))
             if proof:
                 if row['kind'] == 'cf' and 'membership_sha256' in proof:
                     steps = [(key, dict(item, membership_sha256=proof['membership_sha256'])
@@ -486,12 +515,6 @@ def _sync_baseline(main, target, initialize):
     return initialize(options)
 
 
-def extension_tool_available(settings):
-    from crs_tools.compiler import platform_export
-    tool = platform_export.extension_tool(settings)
-    return bool(tool) and Path(tool).is_file()
-
-
 def run(config, params, resolve, dispatch, error_type, *, main=None, init_request=None):
     """One checked plan, from component heads through projection and retention."""
     from crs_tools.changes.native_history import version_scope
@@ -510,8 +533,6 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
         else:
             settings = resolve(name, 'connect')
             if target:
-                if not extension_tool_available(settings):
-                    raise error_type('configuration_error', 'CFE sync requires a configured platform_tool or runtime.designer')
                 settings = dict(settings, git_directory=config['git_directory'])
                 from crs_tools.cache.shared_extension import settings as extension_settings
                 extension_settings(config, name, settings)
