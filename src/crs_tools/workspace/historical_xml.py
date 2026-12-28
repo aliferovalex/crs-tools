@@ -181,6 +181,45 @@ def group_titles(before, after, xml):
     return _replace(xml, root, changes)
 
 
+def form_properties(before, after, xml):
+    """Derive scalar layout changes, requiring an exact native round trip."""
+    old, new = layout.native_properties(before), layout.native_properties(after)
+    if old != new:
+        if layout.explicit_properties(xml) != old:
+            return None
+        edits = {k:new.get(k) for k in old.keys() | new.keys() if old.get(k) != new.get(k)}
+        if layout.apply_xml(before, edits) == after:
+            return layout.edit_properties(xml, edits)
+        return None
+
+    # Measured 4/59 layout and the canonical 2.21 spelling of AutoTitle.
+    bundle = rules.forms.bundle(before)
+    visual = bundle[1]
+    if native.val(bundle[0]) != '4' or len(visual) != 60 or native.val(visual[0]) != '59':
+        return None
+    slot = visual[9]
+    value = native.render(slot)
+    if value not in ('0','1'):
+        return None
+    replacement = '0' if value == '1' else '1'
+    if native.splice(before, before.decode('utf-8-sig'), [(slot.start, slot.end, replacement)]) != after:
+        return None
+    root = ET.fromstring(xml)
+    q = rules.forms.Q
+    if root.tag != q+'Form' or root.get('version') != '2.21' or len(root.findall(q+'AutoCommandBar')) != 1:
+        return None
+    marker = b'\r\n\t<AutoCommandBar '
+    explicit = b'\r\n\t<AutoTitle>false</AutoTitle>'+marker
+    if xml.count(marker) != 1:
+        return None
+    fields = root.findall(q+'AutoTitle')
+    if value == '1' and not fields:
+        return xml.replace(marker, explicit)
+    if value == '0' and len(fields) == 1 and fields[0].text == 'false' and explicit in xml:
+        return xml.replace(explicit, marker)
+    return None
+
+
 def _settings(raw):
     body = rules.forms.bundle(raw)
     entries = rules.forms.attribute_entries(body)

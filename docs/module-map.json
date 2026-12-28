@@ -1398,6 +1398,12 @@
       "path": "src/crs_tools/exports/root_prefix_projection.py",
       "purpose": "Проверяет временные значения NamePrefix, DynamicListsUserSettingsStorage и режима интерфейса при выгрузке корня. Восстанавливает XML и привязывает индекс к исходному CF."
     },
+    "python:crs_tools.exports.row_contents": {
+      "name": "crs_tools.exports.row_contents",
+      "language": "Python",
+      "path": "src/crs_tools/exports/row_contents.py",
+      "purpose": "Сверяет значения адресной выгрузки с нативными потоками и подтверждёнными файлами предшественника."
+    },
     "python:crs_tools.exports.scoped_cf_export": {
       "name": "crs_tools.exports.scoped_cf_export",
       "language": "Python",
@@ -19942,6 +19948,10 @@
     },
     {
       "caller": "python:crs_tools.exports.partial_rows",
+      "callee": "python:crs_tools.exports.row_contents"
+    },
+    {
+      "caller": "python:crs_tools.exports.partial_rows",
       "callee": "python:crs_tools.formats.native_metadata"
     },
     {
@@ -20335,6 +20345,46 @@
     {
       "caller": "python:crs_tools.exports.root_prefix_projection",
       "callee": "python:crs_tools.runtime.resource_limits"
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.changes.partial_form_files"
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.changes.xml_compare"
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.exports.export_coverage"
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.formats.module_stream"
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.formats.native_metadata"
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.metadata.forms.native_form_reader"
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.metadata.native_asset_owners"
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.metadata.native_streams"
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.storage.frozen_inputs"
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.workspace.historical_xml"
     },
     {
       "caller": "python:crs_tools.exports.scoped_cf_export",
@@ -22154,6 +22204,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.exports.row_contents"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
       "callee": "python:crs_tools.ibcmd"
     },
     {
@@ -22171,10 +22225,6 @@
     {
       "caller": "python:crs_tools.workspace.historical_rows",
       "callee": "python:crs_tools.storage.frozen_inputs"
-    },
-    {
-      "caller": "python:crs_tools.workspace.historical_rows",
-      "callee": "python:crs_tools.workspace.historical_xml"
     },
     {
       "caller": "python:crs_tools.workspace.historical_rows",
@@ -47635,6 +47685,14 @@
     },
     {
       "caller": "python:crs_tools.exports.partial_rows",
+      "callee": "python:crs_tools.exports.row_contents",
+      "functions": [
+        "check_membership",
+        "verify"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.partial_rows",
       "callee": "python:crs_tools.formats.native_metadata",
       "functions": [
         "compress"
@@ -48352,6 +48410,77 @@
       "functions": [
         "file_digest",
         "get"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.changes.partial_form_files",
+      "functions": [
+        "verify_layout_change",
+        "verify_module_only"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.changes.xml_compare",
+      "functions": [
+        "file_equal"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.exports.export_coverage",
+      "functions": [
+        "_form_module",
+        "_group",
+        "_module",
+        "help_payload",
+        "require_complete_export",
+        "verify_compound_outputs"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.formats.module_stream",
+      "functions": [
+        "verify_companions"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.formats.native_metadata",
+      "functions": [
+        "splice",
+        "val"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.metadata.forms.native_form_reader",
+      "functions": [
+        "bundle"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.metadata.native_asset_owners",
+      "functions": [
+        "matches",
+        "routes"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.metadata.native_streams",
+      "functions": [
+        "routes"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.storage.frozen_inputs",
+      "functions": [
+        "frozen_bytes"
       ]
     },
     {
@@ -51740,6 +51869,13 @@
     },
     {
       "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.exports.row_contents",
+      "functions": [
+        "form_layout"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
       "callee": "python:crs_tools.ibcmd",
       "functions": [
         "Driver"
@@ -51768,13 +51904,6 @@
     },
     {
       "caller": "python:crs_tools.workspace.historical_rows",
-      "callee": "python:crs_tools.workspace.historical_xml",
-      "functions": [
-        "group_titles"
-      ]
-    },
-    {
-      "caller": "python:crs_tools.workspace.historical_rows",
       "callee": "python:crs_tools.workspace.timing",
       "functions": [
         "stage"
@@ -51795,8 +51924,12 @@
       "caller": "python:crs_tools.workspace.historical_xml",
       "callee": "python:crs_tools.changes.form_layout_properties",
       "functions": [
+        "apply_xml",
         "control_identity",
-        "control_rows"
+        "control_rows",
+        "edit_properties",
+        "explicit_properties",
+        "native_properties"
       ]
     },
     {

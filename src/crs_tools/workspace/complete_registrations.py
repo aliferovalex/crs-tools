@@ -28,7 +28,7 @@ def _prefix(name, key):
     return f'\t\t<Metadata name="{name}" id="{key}" configVersion="'.encode()
 
 
-def _stream_name(objects, names, key, *, producer=None, inline=None):
+def _stream_name(objects, names, key, *, producer=None, inline=None, retained=None):
     owner, suffix = key.split('.')
     oid = producer or owner
     if native_identity.identifier(owner) != owner or oid not in objects or key not in objects[oid]['externals']:
@@ -38,6 +38,10 @@ def _stream_name(objects, names, key, *, producer=None, inline=None):
         raise ValueError('Invalid inline stream owner')
     kind = name.split('.')[-2]
     rule = native_streams.routes(kind).get('.'+suffix)
+    if rule and retained and rule['codec'] in ('Picture', 'Help', 'RawBinary'):
+        expected = name+'.'+rule['role']
+        if retained.get(key) == expected:
+            return expected
     if not rule or rule['codec'] not in ('Module', 'ManagedForm', 'Template', 'Rights'):
         raise ValueError('Unsupported native stream')
     return name+'.'+rule['role']
@@ -51,7 +55,7 @@ def _features(body, kind, name, platform):
     return {}
 
 
-def _branch(view, owners):
+def _branch(view, owners, retained=None):
     """Rebuild the same owner scope on either side, including unchanged child streams."""
     state = view.state
     records, root, platform = state['objects'], state['root_id'], state['platform']
@@ -91,13 +95,16 @@ def _branch(view, owners):
         name = ('' if parent == root else names[parent]+'.') + kind+'.'+label
         if kind in ('Document', 'Catalog'):
             inventory.registered(oid, kind, raw, records, platform)
-        inline = _features(body, kind, name, platform)
+        if kind in ('CommonTemplate', 'CommonPicture', 'XDTOPackage') and retained and retained.get(oid) == name:
+            inline = {}
+        else:
+            inline = _features(body, kind, name, platform)
         if not children.isdisjoint(inline) or any(uid in records for uid in inline):
             raise ValueError('Duplicate historical feature UUID')
         children.update(inline)
         register(oid, name, object_rows._suffix(inline))
         for key in record['externals']:
-            register(key, _stream_name(records, names, key, producer=oid, inline=inline))
+            register(key, _stream_name(records, names, key, producer=oid, inline=inline, retained=retained))
     return names, sections
 
 
@@ -120,8 +127,13 @@ def revision(previous, old, new, links, wanted):
     parents = owners - {root}
     for view in (old, new):
         owners.update(k for k,r in view.state['objects'].items() if r['parent_id'] in parents)
-    before, original = _branch(old, owners)
-    after, rendered = _branch(new, owners)
+    # Additional resource routes can only retain a previously verified registration.
+    retained = {k:previous[3][k] for oid in owners & old.state['objects'].keys() & new.state['objects'].keys()
+                if oid != root and old.state['entries'][oid] == new.state['entries'][oid]
+                and old.state['objects'][oid]['externals'].keys() == new.state['objects'][oid]['externals'].keys()
+                for k in (oid, *old.state['objects'][oid]['externals']) if k in previous[3]}
+    before, original = _branch(old, owners, retained)
+    after, rendered = _branch(new, owners, retained)
     if before[root] != after[root]:
         raise ValueError('Unsupported configuration rename')
     for key, name in before.items():

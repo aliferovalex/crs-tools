@@ -270,7 +270,9 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
             reason = 'unproven_form_projection'
         with timing.reserve(view.number, pending, missing or pending, reason):
             if (previous_at and config.get('ibcmd') and pending == owners and not added
-                    and all(previous[3][oid].split('.')[0] in ('Document','Catalog','CommonForm') for oid in pending)
+                    and all(previous[3][oid].split('.')[0] in (
+                        'Document','Catalog','CommonForm','CommonModule','CommonPicture','CommonTemplate','XDTOPackage')
+                            for oid in pending)
                     and historical_rows.eligible(pending, missing, declarations, routes)):
                 left = previous_at(view)
                 outputs = historical_rows.project(config, left, view, declarations, routes, missing, before, files)
@@ -468,10 +470,13 @@ def _partial(repository, history, row, config, folder, records, source, data, st
         edits = delta.project_owner(record, obj, keys, routes, inputs, partial_delta.project_module,
                                     render=render, form_outputs=covered)
         if edits is None:
-            forms = historical_rows.eligible({oid}, keys, declarations, routes)
-            reason = 'unproven_form_projection' if forms else 'unsupported_owner'
+            eligible = historical_rows.eligible({oid}, keys, declarations, routes)
+            reason = 'unsupported_owner'
+            if eligible:
+                reason = ('unproven_form_projection' if all(routes[k]['codec'] == 'ManagedForm' for k in keys)
+                          else 'unsupported_stream')
             with timing.reserve(right.number, {oid}, keys, reason):
-                if forms and config.get('ibcmd'):
+                if eligible and config.get('ibcmd'):
                     edits = historical_rows.project(config, left, right, declarations, routes, keys,
                                                      before, files, index=index)
                 if edits is None:
