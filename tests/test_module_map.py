@@ -45,6 +45,11 @@ class ModuleMapTests(unittest.TestCase):
         self.assertIn(('python:crs_tools.cache.repository_cache', 'python:crs_tools.formats.cf_records'), edges)
         imports = {(row['caller'], row['callee']) for row in data['imports']}
         self.assertIn(('python:crs_tools.workspace.repository_baseline', 'python:crs_tools.workspace.initial_export'), imports)
+        for client, provider in [('sync', 'publication_recovery'), ('rlm_workspace', 'rlm_recovery'),
+                                 ('layers', 'rlm_recovery')]:
+            prefix = 'python:crs_tools.workspace.'
+            self.assertIn((prefix + client, prefix + provider), imports)
+            self.assertNotIn((prefix + provider, prefix + client), imports)
         seal = 'python:crs_tools.exports.export_seal'
         exports = 'python:crs_tools.exports.export_checkpoint'
         self.assertIn(('python:crs_tools.workspace.initial_export', seal), imports)

@@ -65,7 +65,7 @@ def _check_inventory(cache, current, cf):
     return inventory, branches
 
 
-def _extension(git, root, row):
+def _extension(git, root, row, *, verify=False):
     name = snapshot.snapshot_name(row['path'].split('/')[-1])
     target = root / 'cfe' / name
     side = root / ('.cfe-' + name + '.crs.json')
@@ -75,9 +75,12 @@ def _extension(git, root, row):
     state = dict(schema=1, repository_id=row['repository_id'], root_id=row['root_id'],
                  repository_version=row['repository_version'], tree=row['tree'], status='ready')
     if old is not None:
-        if not target.is_dir() or any(old[k] != state[k] for k in ('schema','repository_id','root_id')):
+        if any(old[k] != state[k] for k in ('schema','repository_id','root_id')):
             raise ValueError('Extension directory belongs to another source or is missing')
-        if all(old.get(k) == v for k, v in state.items()) and view._existing(target, 'Configuration.xml'):
+        view.resume_stage(target, old, row['tree'])
+        if not target.is_dir():
+            raise ValueError('Extension directory belongs to another source or is missing')
+        if not verify and all(old.get(k) == v for k, v in state.items()) and view._existing(target, 'Configuration.xml'):
             return 0, dict(added=0, modified=0, removed=0)
     source = git_baseline.Tree(git, row['tree'])
     reuse = None
@@ -90,7 +93,12 @@ def _extension(git, root, row):
             or snapshot.index_hash(files) != row['index_sha256']):
         raise ValueError('Extension tree differs from the snapshot index')
     state['files'] = {k: v['sha256'] for k, v in files.items()}
+    if verify and old == state:
+        view.verify_projection(target, state['files'])
+        return 0, dict(added=0, modified=0, removed=0)
     changed, _, paths = view.project(source, target, files, {}, side, state, old)
+    if verify:
+        view.verify_projection(target, state['files'])
     view._save(side, state)
     return changed, paths
 
@@ -99,6 +107,8 @@ def _checkout(git, directory, environment, previous, commit):
     """Validate a managed detached checkout, including the two retry boundaries."""
     link = directory/'.git'
     if not link.exists() and not link.is_symlink():
+        if previous and previous.get('worktree_base'):
+            raise ValueError('Environment worktree disappeared during refresh')
         return None
     if link.resolve() != link or not link.is_file() or not previous or previous['environment'] != environment:
         raise ValueError('Unexpected environment worktree')
@@ -181,12 +191,13 @@ def refresh(config, main, result):
                      components={k: v['tree'] for k, v in rows.items()})
         ready = dict(state, status='ready')
         previous = json.loads(marker.read_bytes()) if marker.is_file() else None
-        pending = dict(state, status='pending')
+        retry = bool(result.get('local_recovery') or previous and previous['status'] == 'pending')
+        pending = dict(state, status='pending', projection='started')
         checkout = _checkout(git, root.parent, config['environment'], previous, commit)
         if checkout:
             pending['worktree_base'] = checkout
         view._save(marker, pending)
-        inventory = _check_inventory(cache, current, cf) if previous != ready else None
+        inventory = _check_inventory(cache, current, cf) if previous != ready or retry else None
         cfe = root / 'cfe'
         if cfe.resolve() != cfe:
             raise ValueError('Unsafe extension root')
@@ -195,11 +206,11 @@ def refresh(config, main, result):
         for path, row in rows.items():
             if path != 'src/cf':
                 with timed('sources.cfe', row):
-                    changed[path] = _extension(git, root, row)
+                    changed[path] = _extension(git, root, row, verify=retry)
         extensions = extension_trees(root, rows)
         binding = dict(commit=commit, tree=cf['tree'], index_sha256=cf['index_sha256'])
         with timed('rlm'):
-            rlm = view.refresh(main, dict(current, analysis_inventory=inventory,
+            rlm = view.refresh(main, dict(current, analysis_inventory=inventory, verify_sources=retry,
                                           analysis_extensions=extensions, analysis_binding=binding, source_directory=root))
         if main.get('rlm'):
             result['rlm'] = rlm
@@ -207,9 +218,19 @@ def refresh(config, main, result):
             raise ValueError('Source refresh failed: ' + rlm['error'])
         if git.head() != commit or repository_baseline.header(cache)['baseline_id'] != identifier:
             raise ValueError('Source revision changed during refresh')
-        if checkout and checkout != commit:
+        if checkout:
             _advance_checkout(git, root.parent, pending, commit)
-        baseline_publication.pin_git(cache, current, git, config['environment'], commit, cf)
+        link = dict(directory=str(git.directory), environment=config['environment'], **binding)
+        if not (retry and current.get('git_xml') == link):
+            baseline_publication.pin_git(cache, current, git, config['environment'], commit, cf)
+        bound = repository_baseline.header(cache)
+        if (git.head() != commit or bound['baseline_id'] != identifier
+                or current.get('git_xml') and bound.get('git_xml') != link):
+            raise ValueError('Environment binding changed during publication')
+        if result.get('local_recovery'):
+            checksum = repository_cache.Cache(cache).index_checksum(bound['cache_generation'])
+            if not checksum or checksum != config['recovery_checksum']:
+                raise ValueError('Native generation changed during publication')
         view._save(marker, ready)
         path_counts = {path: counts for path, (_, counts) in changed.items()}
         if 'path_counts' in rlm:

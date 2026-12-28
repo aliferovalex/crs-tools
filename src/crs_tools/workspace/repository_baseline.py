@@ -425,6 +425,13 @@ def initialize_workspace(repository, params, config):
             repository.check_version(binding['repository_version'])
         with timed('xml.initialize'):
             result = dict(initialize(options), reused=False)
+    if 'git_xml' in result and shared:
+        shared_native.SharedCache(cache.directory, shared).release_previous(result['repository_version'])
+    return workspace_result(cache, result, config, shared, executable)
+
+
+def workspace_result(cache, result, config, shared, executable):
+    """Keep local recovery and a live initialization on the same public contract."""
     if 'git_xml' in result:
         for key in ('baseline_directory', 'coverage_file', 'manifest_file', 'coverage_ref', 'type_index_ref', 'inventory_schema'):
             result.pop(key, None)
@@ -432,8 +439,6 @@ def initialize_workspace(repository, params, config):
         if shared and not cf.is_file():
             result.pop('base_cf', None)
             result['cf_storage'] = 'shared'
-        if shared:
-            shared_native.SharedCache(cache.directory, shared).release_previous(result['repository_version'])
     result['compiler_settings'] = dict(backend='ibcmd', executable=executable,
                                        cache_directory=config['cache_directory'], use_git=False)
     return result

@@ -396,6 +396,18 @@ def _refresh_overrides(bsl, conn, plan, report):
         raise ValueError('Unexpected RLM override count')
 
 
+def receipt(conn, token):
+    """Bind the exact overrides and actual counts to this worker transaction."""
+    digest = sha256()
+    count = 0
+    for row in conn.execute('SELECT * FROM extension_overrides ORDER BY rowid'):
+        digest.update(json.dumps(tuple(row), separators=(',', ':')).encode())
+        count += 1
+    modules = conn.execute('SELECT count(*) FROM modules').fetchone()[0]
+    methods = conn.execute('SELECT count(*) FROM methods').fetchone()[0]
+    return json.dumps([token, modules, methods, count, digest.hexdigest()])
+
+
 def update(bsl, plan):
     if not supports_delta(bsl) or bsl.get_index_db_path(plan['root']).resolve() != Path(plan['database']):
         return False
@@ -472,6 +484,12 @@ def update(bsl, plan):
             if (counts != plan['counts'] or result.get('git_head_commit') != plan['commit']
                     or result.get('git_dirty_unreliable') != '0' or json.loads(result['git_dirty_paths']) != []):
                 raise ValueError('Unexpected RLM delta result')
+            if plan.get('receipt') and conn.in_transaction and conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='extension_overrides'").fetchone():
+                proof = receipt(conn, plan['receipt'])
+                conn.execute("INSERT OR REPLACE INTO index_meta(key,value) VALUES ('crs_publication',?)",
+                             (proof,))
+                report['confirmed'] = True
             with _measure(details, 'commit'):
                 conn.commit()
             if not only_extensions:

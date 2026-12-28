@@ -559,6 +559,87 @@ class RlmWorkspaceTests(unittest.TestCase):
         self.assertEqual(report['mode'], 'cli')
         self.assertEqual(self.actions, ['build', 'update'])
 
+    def test_resume_from_verified_previous_index_and_reject_dirty_or_foreign_binding(self):
+        source = self.git_projection()
+        side = self.root.parent/'.cf.crs.json'
+        old = json.loads(side.read_bytes())
+        recovery = rlm.rlm_recovery
+        data = {k:dict(bytes=3 if k == self.module else len(self.files[k]), sha256=v)
+                for k,v in old['files'].items()}
+        old['index_sha256'] = recovery.snapshot.index_hash(data)
+        rlm._save(side, old)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executemany('INSERT INTO index_meta VALUES(?, ?)', dict(
+                base_path=str(self.root), git_dirty_unreliable='0', builder_version='19', version='19',
+                has_calls='0', has_metadata='0', has_fts='0', has_synonyms='0').items())
+            db.commit()
+        failed, _ = self.sync_git(source, code=1)
+        self.assertEqual(failed['status'], 'failed')
+        state = json.loads(side.read_bytes())
+        saved = state['previous_index']
+        def restore(evidence):
+            return recovery.previous(evidence, source, state, self.inventory[0], self.root, rlm._delta_plan)
+        with mock.patch.object(rlm.git_baseline.Tree, 'inventory_after', return_value=data):
+            self.assertIsNone(restore(dict(saved, checksum='foreign')))
+            self.assertEqual(restore(saved)[1], {self.module})
+            with closing(sqlite3.connect(self.db)) as db:
+                db.execute("UPDATE index_meta SET value='1' WHERE key='git_dirty_unreliable'")
+                db.commit()
+                self.assertIsNone(restore(saved))
+                db.execute("UPDATE index_meta SET value='0' WHERE key='git_dirty_unreliable'")
+                db.commit()
+            report, worker = self.sync_git(source)
+            worker.assert_called_once()
+            self.assertEqual(report['mode'], 'git_delta')
+            self.assertEqual(report['changed_files'], 0)
+            self.assertEqual(self.actions, ['build'])
+
+    def test_recover_committed_extension_receipt_without_worker(self):
+        source = self.git_projection()
+        extensions = {'ext': '9'*40}
+        report, _ = self.sync_git(source, code=1, extensions=extensions)
+        self.assertEqual(report['status'], 'failed')
+        side = self.root.parent/'.cf.crs.json'
+        pending = json.loads(side.read_bytes())
+        self.assertEqual(pending['source_status'], 'ready')
+        self.assertNotIn('files', pending['previous_index']['binding'])
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE index_meta SET value=? WHERE key='git_head_commit'", (self.binding['commit'],))
+            db.executemany('INSERT INTO index_meta VALUES(?, ?)', dict(
+                base_path=str(self.root), git_dirty_unreliable='0', builder_version='19', version='19',
+                has_calls='0', has_metadata='0', has_fts='0', has_synonyms='0').items())
+            db.execute('CREATE TABLE extension_overrides(name)')
+            db.execute("INSERT INTO extension_overrides VALUES('hook')")
+            proof = rlm.rlm_delta.receipt(db, rlm.rlm_recovery.token(pending))
+            db.execute("INSERT INTO index_meta VALUES('crs_publication', ?)", (proof,))
+            db.commit()
+        self.assertFalse(rlm.rlm_recovery.confirmed(self.db, self.root, dict(pending, extension_trees={})))
+        report, worker = self.sync_git(source, extensions=extensions)
+        self.assertEqual(report['mode'], 'recovered')
+        worker.assert_not_called()
+        self.assertEqual(self.actions, ['build'])
+        self.assertEqual(source.read_files.call_count, 1)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE extension_overrides SET name='wrong'")
+            db.commit()
+        self.assertFalse(rlm.rlm_recovery.confirmed(self.db, self.root, pending))
+        report, _ = self.sync_git(source, extensions=extensions)
+        self.assertEqual(report['operation'], 'build')
+
+    def test_recover_initial_stage_only_by_identity_and_contents(self):
+        folder = self.base/'ab'
+        folder.mkdir()
+        (folder/'Configuration.xml').write_bytes(b'xml')
+        info = folder.stat()
+        journal = dict(status='pending', tree='target', stage=['ab', info.st_dev, info.st_ino],
+                       files={'Configuration.xml':repository_cache.digest(b'xml')})
+        with self.assertRaises(ValueError):
+            rlm.resume_stage(self.root, dict(journal, stage=['ab', info.st_dev, -1]), 'target')
+        with self.assertRaises(ValueError):
+            rlm.resume_stage(self.root, dict(journal, files={}), 'target')
+        rlm.resume_stage(self.root, journal, 'target')
+        self.assertEqual((self.root/'Configuration.xml').read_bytes(), b'xml')
+
     def test_failed_delta_stays_pending_until_rebuild(self):
         source = self.git_projection()
         report, run = self.sync_git(source, 1)
