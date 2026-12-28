@@ -164,6 +164,11 @@ def configuration(repository, history, row, config, folder, args):
     source, data, state, store = series['basis']
     previous = row['preceding']
     if 'pin' in data:
+        if 'export_attempt' in row:
+            pin = data['pin']
+            row['export_attempt'].bind(config['cache_directory'], state, [
+                pin['git_xml'], pin['kind'], pin['baseline_id'], config.get('shared_native_directory'),
+                row['prior'], previous, row['number'], row['repository_version'], series['identities']])
         from crs_tools.workspace import complete_history
         if isinstance(store, shared_native.SharedCache) and 'native' not in data:
             data['native'] = series['resources'].enter_context(

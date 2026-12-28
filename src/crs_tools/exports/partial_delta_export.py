@@ -114,7 +114,7 @@ def _companion_delta(data, transitions, old, new, before, after):
     return incoming, outgoing
 
 
-def export_fragment(driver, folder, data, state, read, versions, bodies, keys, *, result=None, transitions=None):
+def export_fragment(driver, folder, data, state, read, versions, bodies, keys, *, result=None, transitions=None, side=None):
     """No full CF is passed to the compiler, including when a local export fails."""
     fragment = folder / 'selection.cf'
     target = folder / 'xml'
@@ -124,12 +124,13 @@ def export_fragment(driver, folder, data, state, read, versions, bodies, keys, *
     image, objects = fragment_image(read, versions, bodies, selected, budget=budget)
     cf_records.write_cf(fragment, image, file_backed=True)
     del image
-    from crs_tools.exports import platform_fallback
+    from crs_tools.exports import export_checkpoint
     fragment_state = dict(state, objects=objects, cf_sha256=limits.file_digest(fragment))
     missing_root = False
     try:
-        report = platform_fallback.configuration(driver, fragment, target, fragment_state, partial=True,
-                                                 fragment=state['root_id'] not in keys)
+        report, target, index = export_checkpoint.configuration(
+            driver, fragment, target, fragment_state, [side, sorted(keys), sorted(bodies), sorted(selected)],
+            fragment=state['root_id'] not in keys)
     except CompilationRejected as error:
         # Only a context root may be opaque. The caller verifies any separately
         # projected root registration and compares the source files before publication.
@@ -138,8 +139,10 @@ def export_fragment(driver, folder, data, state, read, versions, bodies, keys, *
                 or not keys.isdisjoint(versions[root]['externals'])):
             raise
         report = error.report
+        target = getattr(error, 'checkpoint_output', target)
+        index = None
         missing_root = True
-    view = partial.coverage(fragment_state, fragment, target, report, missing_root=missing_root)
+    view = partial.coverage(fragment_state, fragment, target, report, missing_root=missing_root, verified_index=index)
     for key in keys:
         row = view['entries'][key]
         if key not in data['entries']:
@@ -420,7 +423,7 @@ def _dependent_outputs(keys, data, state, previous, old, new, source, structure,
                     (previous, old, left, data), (state['objects'], new, right, structure.target)):
                 with TemporaryDirectory(dir=driver.work) as work:
                     files = export_fragment(driver, Path(work), coverage, state, reader,
-                                            records, bodies, group)
+                                            records, bodies, group, side='before' if reader is old else 'after')
                 if reader is old:
                     for path, raw in files.items():
                         if digest(raw) != data['files'][path]['sha256']:
@@ -521,7 +524,7 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
                     try:
                         coverage = structure.target if structure and side == 'after' else data
                         files = export_fragment(driver, Path(work), coverage, state, read, records,
-                                                left if side == 'before' else right, selection, result=result,
+                                                left if side == 'before' else right, selection, result=result, side=side,
                                                 transitions=transitions if side == 'after' and not structure else None)
                     except limits.ContextCapacityExceeded:
                         raise

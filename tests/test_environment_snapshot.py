@@ -1448,8 +1448,18 @@ class EnvironmentTests(unittest.TestCase):
                     produce(row, self.work)
                 full.assert_called_once()
 
-    def test_resume_module_delta_and_recheck_after_last_export(self):
+    def test_history_cannot_downgrade_coverage_on_module_change(self):
         head = self.publish(self.main, expected=None)
+        prior = snapshot.read_snapshot(self.git, head, 'test')
+        meta, folder, files = self.make('primary', 10, coverage='partial')
+        tree = self.git.tree({name:(folder/name).read_bytes() for name in files})
+        with self.assertRaisesRegex(ValueError, 'Unverified intermediate partial'):
+            snapshot._cf_history(self.git, prior, {'src/cf':dict(meta, tree=tree)},
+                                 [('src/cf', {}, None)], files, None)
+        self.assertEqual(self.git.head(), head)
+
+    def test_resume_module_delta_and_recheck_after_last_export(self):
+        head = self.publish(self.make('primary', 9, coverage='partial'), expected=None)
         prior = snapshot.read_snapshot(self.git, head, 'test')['src/cf']
         meta, _, files = self.make('primary', 10, coverage='partial')
         name = 'CommonModules/Имя модуля/Ext/Module.bsl'

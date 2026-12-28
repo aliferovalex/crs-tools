@@ -1212,6 +1212,12 @@
       "path": "src/crs_tools/exports/configuration_inventory.py",
       "purpose": "Индексирует исходные файлы CF и CFE, проверяет целостность, иерархию XML и привязывает сопутствующие файлы к ближайшей декларации."
     },
+    "python:crs_tools.exports.export_checkpoint": {
+      "name": "crs_tools.exports.export_checkpoint",
+      "language": "Python",
+      "path": "src/crs_tools/exports/export_checkpoint.py",
+      "purpose": "Хранит файлы и отчёт завершённого преобразования до подтверждения дерева Git. Изолирует попытки и повторно проверяет целостность."
+    },
     "python:crs_tools.exports.export_coverage": {
       "name": "crs_tools.exports.export_coverage",
       "language": "Python",
@@ -1223,6 +1229,12 @@
       "language": "Python",
       "path": "src/crs_tools/exports/export_files.py",
       "purpose": "Обходит файлы выгрузки с исключениями, проверяет границы каталога, компоненты относительного пути и размер файла перед чтением."
+    },
+    "python:crs_tools.exports.export_seal": {
+      "name": "crs_tools.exports.export_seal",
+      "language": "Python",
+      "path": "src/crs_tools/exports/export_seal.py",
+      "purpose": "Связывает результат выгрузки с проверенной основой и атомарно фиксирует готовность к повторной проверке."
     },
     "python:crs_tools.exports.export_snapshot": {
       "name": "crs_tools.exports.export_snapshot",
@@ -18761,6 +18773,34 @@
       "callee": "python:crs_tools.runtime.resource_limits"
     },
     {
+      "caller": "python:crs_tools.exports.export_checkpoint",
+      "callee": "python:crs_tools.changes.preparation_journal"
+    },
+    {
+      "caller": "python:crs_tools.exports.export_checkpoint",
+      "callee": "python:crs_tools.compiler.platform_export"
+    },
+    {
+      "caller": "python:crs_tools.exports.export_checkpoint",
+      "callee": "python:crs_tools.exports.export_seal"
+    },
+    {
+      "caller": "python:crs_tools.exports.export_checkpoint",
+      "callee": "python:crs_tools.exports.partial_baseline"
+    },
+    {
+      "caller": "python:crs_tools.exports.export_checkpoint",
+      "callee": "python:crs_tools.exports.platform_fallback"
+    },
+    {
+      "caller": "python:crs_tools.exports.export_checkpoint",
+      "callee": "python:crs_tools.exports.xml_inventory"
+    },
+    {
+      "caller": "python:crs_tools.exports.export_checkpoint",
+      "callee": "python:crs_tools.runtime.resource_limits"
+    },
+    {
       "caller": "python:crs_tools.exports.export_coverage",
       "callee": "python:crs_tools.changes.native_picture"
     },
@@ -18803,6 +18843,10 @@
     {
       "caller": "python:crs_tools.exports.export_files",
       "callee": "python:crs_tools.runtime.resource_limits"
+    },
+    {
+      "caller": "python:crs_tools.exports.export_seal",
+      "callee": "python:crs_tools.changes.preparation_journal"
     },
     {
       "caller": "python:crs_tools.exports.export_snapshot",
@@ -19786,6 +19830,10 @@
     },
     {
       "caller": "python:crs_tools.exports.partial_delta_export",
+      "callee": "python:crs_tools.exports.export_checkpoint"
+    },
+    {
+      "caller": "python:crs_tools.exports.partial_delta_export",
       "callee": "python:crs_tools.exports.export_coverage"
     },
     {
@@ -19795,10 +19843,6 @@
     {
       "caller": "python:crs_tools.exports.partial_delta_export",
       "callee": "python:crs_tools.exports.partial_rows"
-    },
-    {
-      "caller": "python:crs_tools.exports.partial_delta_export",
-      "callee": "python:crs_tools.exports.platform_fallback"
     },
     {
       "caller": "python:crs_tools.exports.partial_delta_export",
@@ -19859,6 +19903,10 @@
     {
       "caller": "python:crs_tools.exports.partial_rows",
       "callee": "python:crs_tools.compiler.export_xml"
+    },
+    {
+      "caller": "python:crs_tools.exports.partial_rows",
+      "callee": "python:crs_tools.exports.export_checkpoint"
     },
     {
       "caller": "python:crs_tools.exports.partial_rows",
@@ -22122,6 +22170,14 @@
     },
     {
       "caller": "python:crs_tools.workspace.initial_export",
+      "callee": "python:crs_tools.exports.export_checkpoint"
+    },
+    {
+      "caller": "python:crs_tools.workspace.initial_export",
+      "callee": "python:crs_tools.exports.export_seal"
+    },
+    {
+      "caller": "python:crs_tools.workspace.initial_export",
       "callee": "python:crs_tools.workspace.timing"
     },
     {
@@ -22299,6 +22355,10 @@
     {
       "caller": "python:crs_tools.workspace.partial_delta",
       "callee": "python:crs_tools.exports.configuration_export"
+    },
+    {
+      "caller": "python:crs_tools.workspace.partial_delta",
+      "callee": "python:crs_tools.exports.export_checkpoint"
     },
     {
       "caller": "python:crs_tools.workspace.partial_delta",
@@ -22562,6 +22622,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.partial_workspace",
+      "callee": "python:crs_tools.exports.export_checkpoint"
+    },
+    {
+      "caller": "python:crs_tools.workspace.partial_workspace",
       "callee": "python:crs_tools.exports.partial_baseline"
     },
     {
@@ -22651,6 +22715,10 @@
     {
       "caller": "python:crs_tools.workspace.repository_baseline",
       "callee": "python:crs_tools.exports.configuration_export"
+    },
+    {
+      "caller": "python:crs_tools.workspace.repository_baseline",
+      "callee": "python:crs_tools.exports.export_checkpoint"
     },
     {
       "caller": "python:crs_tools.workspace.repository_baseline",
@@ -22923,6 +22991,10 @@
     {
       "caller": "python:crs_tools.workspace.sync",
       "callee": "python:crs_tools.compiler.platform_export"
+    },
+    {
+      "caller": "python:crs_tools.workspace.sync",
+      "callee": "python:crs_tools.exports.export_checkpoint"
     },
     {
       "caller": "python:crs_tools.workspace.sync",
@@ -45346,6 +45418,57 @@
       ]
     },
     {
+      "caller": "python:crs_tools.exports.export_checkpoint",
+      "callee": "python:crs_tools.changes.preparation_journal",
+      "functions": [
+        "atomic",
+        "file_lock"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.export_checkpoint",
+      "callee": "python:crs_tools.compiler.platform_export",
+      "functions": [
+        "fallback_tool"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.export_checkpoint",
+      "callee": "python:crs_tools.exports.export_seal",
+      "functions": [
+        "digest",
+        "private"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.export_checkpoint",
+      "callee": "python:crs_tools.exports.partial_baseline",
+      "functions": [
+        "scan"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.export_checkpoint",
+      "callee": "python:crs_tools.exports.platform_fallback",
+      "functions": [
+        "configuration"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.export_checkpoint",
+      "callee": "python:crs_tools.exports.xml_inventory",
+      "functions": [
+        "identities"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.export_checkpoint",
+      "callee": "python:crs_tools.runtime.resource_limits",
+      "functions": [
+        "file_digest"
+      ]
+    },
+    {
       "caller": "python:crs_tools.exports.export_coverage",
       "callee": "python:crs_tools.changes.native_picture",
       "functions": [
@@ -45430,6 +45553,13 @@
       "callee": "python:crs_tools.runtime.resource_limits",
       "functions": [
         "get"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.export_seal",
+      "callee": "python:crs_tools.changes.preparation_journal",
+      "functions": [
+        "atomic"
       ]
     },
     {
@@ -46416,8 +46546,7 @@
       "caller": "python:crs_tools.exports.object_rows",
       "callee": "python:crs_tools.exports.partial_rows",
       "functions": [
-        "_convert",
-        "_verify"
+        "verified_conversion"
       ]
     },
     {
@@ -47196,6 +47325,13 @@
     },
     {
       "caller": "python:crs_tools.exports.partial_delta_export",
+      "callee": "python:crs_tools.exports.export_checkpoint",
+      "functions": [
+        "configuration"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.partial_delta_export",
       "callee": "python:crs_tools.exports.export_coverage",
       "functions": [
         "verify_compound_outputs"
@@ -47219,13 +47355,6 @@
       "callee": "python:crs_tools.exports.partial_rows",
       "functions": [
         "project"
-      ]
-    },
-    {
-      "caller": "python:crs_tools.exports.partial_delta_export",
-      "callee": "python:crs_tools.exports.platform_fallback",
-      "functions": [
-        "configuration"
       ]
     },
     {
@@ -47329,6 +47458,13 @@
       "callee": "python:crs_tools.compiler.export_xml",
       "functions": [
         "declaration"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.partial_rows",
+      "callee": "python:crs_tools.exports.export_checkpoint",
+      "functions": [
+        "active"
       ]
     },
     {
@@ -51509,6 +51645,22 @@
     },
     {
       "caller": "python:crs_tools.workspace.initial_export",
+      "callee": "python:crs_tools.exports.export_checkpoint",
+      "functions": [
+        "pending_partial"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.initial_export",
+      "callee": "python:crs_tools.exports.export_seal",
+      "functions": [
+        "InitialExportError",
+        "digest",
+        "private"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.initial_export",
       "callee": "python:crs_tools.workspace.timing",
       "functions": [
         "stage"
@@ -51810,6 +51962,13 @@
       "functions": [
         "ExportFiles",
         "fingerprint"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.partial_delta",
+      "callee": "python:crs_tools.exports.export_checkpoint",
+      "functions": [
+        "attempt"
       ]
     },
     {
@@ -52299,6 +52458,14 @@
     },
     {
       "caller": "python:crs_tools.workspace.partial_workspace",
+      "callee": "python:crs_tools.exports.export_checkpoint",
+      "functions": [
+        "attempt",
+        "configuration"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.partial_workspace",
       "callee": "python:crs_tools.exports.partial_baseline",
       "functions": [
         "copy_files",
@@ -52306,13 +52473,6 @@
         "json_file",
         "verify",
         "verify_working_directory"
-      ]
-    },
-    {
-      "caller": "python:crs_tools.workspace.partial_workspace",
-      "callee": "python:crs_tools.exports.platform_fallback",
-      "functions": [
-        "configuration"
       ]
     },
     {
@@ -52484,6 +52644,13 @@
         "index_files",
         "inventory",
         "without_obsolete_files"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.repository_baseline",
+      "callee": "python:crs_tools.exports.export_checkpoint",
+      "functions": [
+        "pending_partial"
       ]
     },
     {
@@ -52999,6 +53166,13 @@
       "callee": "python:crs_tools.compiler.platform_export",
       "functions": [
         "extension_tool"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.sync",
+      "callee": "python:crs_tools.exports.export_checkpoint",
+      "functions": [
+        "attempt"
       ]
     },
     {

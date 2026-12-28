@@ -277,8 +277,11 @@ def checked_plan(config, params, probe, error_type):
 def _export_component(config, exports, row, old, export, error_type):
     path = row['path']
     target = dict(row, prior=old) if old else row
+    from crs_tools.exports import export_checkpoint
     try:
-        with TemporaryDirectory(prefix='crs-sync-') as temp:
+        with TemporaryDirectory(prefix='crs-sync-') as temp, export_checkpoint.attempt() as batch:
+            if row.get('historical') and row['kind'] == 'cf':
+                target['export_attempt'] = batch
             with timed('export.' + path):
                 source, proof = export(target, Path(temp))
             stage = snapshot.import_tree
@@ -290,7 +293,9 @@ def _export_component(config, exports, row, old, export, error_type):
                 if row.get('historical') and isinstance(source[1], snapshot.TreeDelta):
                     if source[1].base == row['preceding']['tree']:
                         base = row['preceding']
-                return exports.save(row, source, proof, base, stage), proof
+                result = exports.save(row, source, proof, base, stage)
+                batch.finish()
+                return result, proof
     except error_type as exc:
         raise error_type(exc.code, path + ': ' + str(exc)) from exc
     except ValueError as exc:
