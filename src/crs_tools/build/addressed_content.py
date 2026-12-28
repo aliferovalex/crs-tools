@@ -91,10 +91,19 @@ def addressed_child_group_proof(metadata,body):
 
 def finalize(request,contents,objects,after,original,target,review,*,context=None,packed_bodies=None):
     """One final graph and packet for proven existing-object contents."""
-    platform=request['platform'];supplied=request['sources'];changed=sorted(contents)
-    if not changed:raise ValueError('Cannot finalize an empty addressed packet')
+    supplied=request['sources']
     descriptors=dict(request.get('_source_descriptors',{}))
     descriptors[request['object_id']]=dict(descriptors.get(request['object_id'],{}),**supplied['description'])
+    root = None if context is None else (context.root, after.get(context.root,context.image[context.root]))
+    packet = assemble_verified(request, contents, objects, root, descriptors, packed_bodies)
+    return dict(packet,review=review,source_files=original,target_files=target)
+
+
+def assemble_verified(request, contents, objects, root, descriptors, packed_bodies=None):
+    """Keep compilation dependencies out of an existing-content request."""
+    supplied = request.get('sources', request)
+    platform=request['platform'];changed=sorted(contents)
+    if not changed:raise ValueError('Cannot finalize an empty addressed packet')
     sources=[];verification=[];externals=[]
     for oid in changed:
         entry=contents[oid];m=objects[oid][0];descriptor=descriptors.get(oid,{})
@@ -118,16 +127,16 @@ def finalize(request,contents,objects,after,original,target,review,*,context=Non
     updated={oid:contents[oid].docs for oid in changed}
     descriptions,requested=packets.project_request(updated,changed)
     version_code='';version_resolved=False
-    if context is not None:
+    if root is not None:
         from crs_tools.metadata import native_configuration_reader
-        root_body=after.get(context.root,context.image[context.root])
-        version_code=native_configuration_reader.configuration_version(native.Parser(root_body.decode('utf-8-sig')).documents(),context.root,platform)
+        root_id,root_body=root
+        version_code=native_configuration_reader.configuration_version(native.Parser(root_body.decode('utf-8-sig')).documents(),root_id,platform)
         version_resolved=True
     packed_bodies=packed_bodies or {}
     records=(contents[oid].packet_record(packed_body=packed_bodies.get(oid)) for oid in changed)
     fields,_=packets.preparation_payload(packets.final_graph(selected,updated,changed,set()),records,request.get('packet_output'))
     fields.update(repository_metadata.source_revision_fields(objects[oid][0] for oid in changed))
-    return dict(has_changes=True,review=review,source_files=original,target_files=target,source_descriptions=sources,
+    return dict(has_changes=True,source_descriptions=sources,
         **fields,descriptions=descriptions,requested=requested,changed_ids=changed,new_ids=[],removed_ids=[],
         verification=verification,externals=externals,
         version_code=version_code,version_code_resolved=version_resolved,repository=supplied['repository'],platform=platform,repository_version=supplied['repository_version'])
