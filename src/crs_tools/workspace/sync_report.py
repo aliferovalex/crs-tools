@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from crs_tools.changes.preparation_journal import atomic
 from crs_tools.exports.xml_inventory import BindingMismatch
-from crs_tools.workspace import sync_progress
+from crs_tools.workspace import sync_progress, timing
 from crs_tools.workspace.initial_export import InitialExportError
 from crs_tools.runtime import operation_lock
 
@@ -16,6 +16,9 @@ from crs_tools.runtime import operation_lock
 # Only fixed explanations may cross the process boundary. In particular, paths,
 # compiler output, payloads and server messages can all contain credentials.
 _REASONS = (
+    'Historical rows differ from verified form edits', 'Historical selection differs from native registration',
+    'Foreign historical rows context', 'Foreign historical CF header', 'Unverified historical form stream',
+    'Historical form differs from covered files', 'Unverified historical CF body or stream',
     'Repository changed during object read', 'Active XML baseline changed', 'Missing requested Git baseline',
     'Missing verified shared inventory', 'Missing frozen native index checksum',
     'Native cache does not match the selected repository revision',
@@ -162,8 +165,17 @@ def _track(operation, config, params, *args, **kwargs):
                   action='workspace.init' if kwargs.get('init_request') else 'workspace.sync',
                   status='failed')
     monitor = sync_progress.Monitor(_path(config).with_suffix('.sqlite3'), report, config['components'])
-    with monitor.track():
-        return _apply(report, operation, config, params, *args, **kwargs)
+    with monitor.track(), timing.history_routes() as routes:
+        try:
+            result = _apply(report, operation, config, params, *args, **kwargs)
+        except Exception as exc:
+            if routes:
+                # The persistent last-sync record has a fixed scalar schema.
+                exc.diagnostic = dict(report, history_projection=routes)
+            raise
+        if routes:
+            result.get('sync', result)['history_projection'] = routes
+        return result
 
 
 def _apply(report, operation, config, params, *args, **kwargs):

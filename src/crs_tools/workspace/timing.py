@@ -6,6 +6,52 @@ from time import perf_counter_ns
 
 _active = ContextVar('workspace_timings', default=None)
 _observer = ContextVar('workspace_observer', default=None)
+_routes = ContextVar('history_routes', default=None)
+_selection = ContextVar('history_selection', default=None)
+
+
+@contextmanager
+def history_routes():
+    current = _routes.get()
+    if current is not None:
+        yield current
+        return
+    data = {}
+    token = _routes.set(data)
+    try:
+        yield data
+    finally:
+        _routes.reset(token)
+
+
+@contextmanager
+def reserve(number, owners, keys, reason):
+    """Keep only version and native identifiers, never paths, arguments or exception text."""
+    data = _routes.get()
+    if data is None:
+        yield
+        return
+    event = dict(number=number, owners=sorted(owners)[:12], keys=sorted(keys)[:12], reason=reason,
+                 calls={})
+    data['groups'] = data.get('groups', 0) + 1
+    recent = data.setdefault('recent', [])
+    recent.append(event)
+    del recent[:-16]
+    token = _selection.set(event)
+    try:
+        yield
+    except Exception:
+        event['failed'] = True
+        raise
+    finally:
+        _selection.reset(token)
+
+
+def history_call(name):
+    event = _selection.get()
+    if event is not None:
+        for calls in (event['calls'], _routes.get().setdefault('calls', {})):
+            calls[name] = calls.get(name, 0) + 1
 
 
 def component_numbers(row):
@@ -81,7 +127,10 @@ def profile(operation, *args, **kwargs):
     token = _active.set((totals, 'other'))
     started = perf_counter_ns()
     try:
-        result = operation(*args, **kwargs)
+        with history_routes() as routes:
+            result = operation(*args, **kwargs)
+            if routes:
+                result = dict(result, history_projection=routes)
     finally:
         _active.reset(token)
     elapsed = perf_counter_ns() - started

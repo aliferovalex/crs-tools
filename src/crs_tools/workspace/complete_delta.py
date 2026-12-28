@@ -20,7 +20,7 @@ from crs_tools.repository import cf_versions
 from crs_tools.storage import workspace_index
 from crs_tools.storage.frozen_inputs import frozen_bytes
 from crs_tools.workspace import complete_registrations, historical_xml
-from crs_tools.workspace.timing import entering, stage as timed
+from crs_tools.workspace.timing import entering, history_call, stage as timed
 
 
 DUMP = 'ConfigDumpInfo.xml'
@@ -733,12 +733,15 @@ def project(files, previous, old, state, cf, config, permitted, *, selection=Non
         info, xml = work/'info', work/'xml'
         info.mkdir()
         xml.mkdir()
-        with entering('platform.load', platform_export.loaded(cf, work, exporter(config), timeout)) as session:
+        tool = exporter(config)
+        history_call('platform_load')
+        with entering('platform.load', platform_export.loaded(cf, work, tool, timeout)) as session:
             with timed('xml.inventory'):
                 root_xml = None
                 if additions:
                     target, current, root_xml, sections = additions
                 else:
+                    history_call('platform_inventory')
                     session.inventory(info)
                     rows = index_files(info)
                     if set(rows) != {DUMP}:
@@ -766,6 +769,7 @@ def project(files, previous, old, state, cf, config, permitted, *, selection=Non
                     requested.discard(state['root_id'])
                 selection = sorted({current[1][k] for k in requested})
             with timed('xml.project'):
+                history_call('platform_selection')
                 session.objects(xml, selection)
                 output = index_files(xml)
                 if root_xml is not None:

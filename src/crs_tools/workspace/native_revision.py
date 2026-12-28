@@ -177,6 +177,13 @@ class View:
         return raw, native.inflate(raw)
 
 
+def adjacent(repository, history, row, folder, records, selected, cached):
+    previous = row['preceding']
+    if cached and cached.number == previous['number'] and cached.version == previous['repository_version']:
+        return cached
+    return predecessor(repository, history, row, folder, records, selected)
+
+
 def predecessor(repository, history, row, folder, records, selected):
     """Reverse only the selected receipt when the prior native view was not retained."""
     previous = row['preceding']

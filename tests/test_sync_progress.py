@@ -33,6 +33,24 @@ class ProgressTests(unittest.TestCase):
         with patch.object(workspace_status.agent_environment,'local_snapshot',side_effect=AssertionError):
             return workspace_status.status(config or self.config, dict(last_sync_only=True), None)
 
+    def test_history_selection_and_call_counts_on_success_and_failure(self):
+        def run(config, params, **kwargs):
+            with timing.reserve(8, {'owner'}, {'owner.0'}, 'unproven_form_projection'):
+                timing.history_call('rows_dir')
+                if params.get('interrupt'):
+                    raise ValueError('Historical rows differ from verified form edits')
+            return dict(sync=dict(ready=True))
+
+        result = sync_report.track(run, self.config, self.params, init_request={})
+        routes = result['sync']['history_projection']
+        self.assertEqual(routes['recent'][0]['number'], 8)
+        self.assertEqual(routes['calls'], {'rows_dir':1})
+        self.assertNotIn('history_projection', sync_report.last(self.config))
+        with self.assertRaises(ValueError) as err:
+            sync_report.track(run, self.config, dict(self.params, interrupt=True))
+        self.assertTrue(err.exception.diagnostic['history_projection']['recent'][0]['failed'])
+        self.assertEqual(sync_report.last(self.config)['reason'], 'Historical rows differ from verified form edits')
+
     def test_another_cli_process_observes_init_without_git_or_credentials(self):
         config = self.root/'config.json'
         config.write_text(json.dumps(dict(schema=1, environments=dict(test=dict(git_directory='offline.git',
