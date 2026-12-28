@@ -83,9 +83,10 @@ class HistoryGitTests(unittest.TestCase):
         changes = {self.name:b'new\0\nreset refs/heads/test\n', 'New.xml':b''}
         expected = self.git.tree(changes, base=self.base)
         other = self.git.tree({self.name:b'other'}, base=self.base)
+        files = environment_resume.Tree(self.git, self.base).inventory()
         with patch.object(self.git, 'command', wraps=self.git.command) as start, self.stream as stream:
             self.assertEqual(stream.view(self.base).blob(self.name), b'old')
-            view = stream.project(self.base, changes)
+            view = stream.project(self.base, changes, files=files)
             self.assertEqual(view.tree, expected)
             for path,raw in changes.items():
                 self.assertEqual(view.blob(path), raw)
@@ -148,6 +149,49 @@ class HistoryGitTests(unittest.TestCase):
         self.assertEqual(environment_resume.Exports(self.git, config, None).refs, second.refs)
         second.finish()
         self.assertFalse(self.git.execute('for-each-ref').stdout)
+
+    def test_move_then_edit_reuses_blobs_and_recovers_exact_predecessor(self):
+        new = self.name.replace('Пример модуля','Новый модуль')
+        extra = 'Other.xml'
+        expected = self.git.tree({new:b'old', extra:b'root', 'Configuration.xml':b'after'})
+        files = environment_resume.Tree(self.git, self.base).inventory()
+        with self.stream as stream:
+            self.assertEqual(stream.view(self.base).blob(self.name), b'old')
+            pipe = stream.proc.stdin
+            with patch.object(pipe, 'write', wraps=pipe.write) as write:
+                view = stream.project(self.base,{new:b'old',extra:b'root','Configuration.xml':b'after'},
+                                      moves=[(self.name,new)], files=files)
+            self.assertEqual(view.tree, expected)
+            sent = [call.args[0] for call in write.call_args_list]
+            self.assertEqual([x for x in sent if x in (b'old',b'root',b'after')],[b'after'])
+            self.assertEqual(sum(x.startswith(b'M 100644 inline ') for x in sent),1)
+            self.assertIn(f'M 100644 {history_git._blob_id(b"root")} xml/Other.xml\n'.encode(),sent)
+            stream.checkpoint(self.ref,dict(tree=view.tree))
+        with history_git.HistoryGit(self.git) as retry:
+            edited = retry.project(expected, {self.name:b'edit'}, moves=[(new,self.name)], removed=[extra])
+            self.assertEqual(edited.tree,self.git.tree({self.name:b'edit','Configuration.xml':b'after'}))
+            retry.checkpoint(self.ref[:-1]+'1',dict(tree=edited.tree))
+        self.assertIsNone(self.git.head())
+
+    def test_missing_inventory_entry_cannot_hide_occupied_destination(self):
+        files = environment_resume.Tree(self.git, self.base).inventory()
+        del files['Configuration.xml']
+        with self.assertRaisesRegex(ValueError, 'Occupied'), self.stream as stream:
+            stream.project(self.base, {}, moves=[(self.name,'Configuration.xml')], files=files)
+        self.assertIsNone(self.git.head())
+
+    def test_structural_conflicts_are_rejected_before_import(self):
+        for moves, deleted, edits in (
+                ([('missing','other')],[],{}), ([(self.name,'Configuration.xml')],[],{}),
+                ([(self.name,'configuration.XML')],[],{}), ([(self.name,self.name.lower())],[],{}),
+                ([(self.name,'other')],[self.name],{}), ([],['CommonModules'],{}),
+                ([(self.name,'Other'),('Configuration.xml','Other')],[],{}),
+                ([(self.name,'Other')],[],{'Other/child':b'x'}),
+                ([(self.name,'Other')],[],{self.name:b'x'}), ([],['missing'],{}),
+                ([(self.name,'CommonModules')],[],{}), ([(self.name,'Other')],[],{'other':b'x'})):
+            with self.subTest(moves=moves), self.assertRaises(ValueError):
+                self.stream.project(self.base, edits, moves=moves, removed=deleted)
+        self.assertIsNone(self.stream.proc)
 
     def test_bad_paths_and_bad_oid_do_not_start_git(self):
         with self.stream as stream:

@@ -43,6 +43,7 @@ class Transition:
     added: dict
     renamed: dict
     changed: set
+    discarded: frozenset
     dependents: rename_dependencies.Dependents = None
 
     @property
@@ -276,7 +277,8 @@ def plan(data, previous, state, old, new, links, candidates, source, *, compact_
         parents[oid] = {classes[cls]:inventory.names(definitions, classes[cls], children)
                         for cls, children in groups.items() if children}
     transition = Transition(target, removed, moving, moves, parents, labels, registrations, links,
-                            incoming, renamed, candidates & links.before.keys() & links.after.keys())
+                            incoming, renamed, candidates & links.before.keys() & links.after.keys(),
+                            frozenset(p for p, key in paths.items() if key in removed))
     if not affected:
         return transition
     # A dependency outside the selected declarations needs a separate projection proof.

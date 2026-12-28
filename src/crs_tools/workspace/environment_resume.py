@@ -17,6 +17,9 @@ def _verification(proof):
         result['mode'] = proof['mode']
     if result.get('mode') == 'full_fallback' and proof.get('fallback_stage') in ('inventory','designer','ibcmd','verification'):
         result['fallback_stage'] = proof['fallback_stage']
+    digest = proof.get('membership_sha256')
+    if isinstance(digest, str) and re.fullmatch('[a-f0-9]{64}', digest):
+        result['membership_sha256'] = digest
     return result
 
 
@@ -86,7 +89,7 @@ class Exports:
         saved = dict(self._context(row), component=meta, verification=_verification(proof), tree=tree)
         ref = self._ref(row)
         if streaming:
-            if not row.get('historical') or row['kind'] != 'cf' or meta['coverage'] != 'complete':
+            if not row.get('historical') or row['kind'] != 'cf' or meta['coverage'] not in ('partial', 'complete'):
                 raise ValueError('Unexpected component in Git history stream')
             ref, oid = stream.checkpoint(ref, saved)
         else:
@@ -119,8 +122,7 @@ class Exports:
                 return None
             source = Tree(self.git, tree)
             series = row.get('series', {})
-            history = (row.get('historical') and row['kind'] == 'cf' and meta['coverage'] == 'complete'
-                       and 'git_history' in series)
+            history = (row.get('historical') and row['kind'] == 'cf' and 'git_history' in series)
             prior = series.get('restored_inventory') if history else None
             if prior and prior[0] == row['preceding']['tree']:
                 files = source.inventory_after(*prior)

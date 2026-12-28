@@ -19,7 +19,7 @@ from crs_tools.exports import rename_dependencies, structural_delta
 from crs_tools.formats.xml_qnames import DUMP_INFO as D
 from crs_tools.metadata import native_collections
 from crs_tools.workspace import git_baseline, partial_delta, repository_baseline as baseline, rlm_workspace
-from crs_tools.workspace import complete_delta, environment_snapshot, native_revision, structural_history
+from crs_tools.workspace import complete_delta, environment_snapshot, history_git, native_revision, structural_history
 from crs_tools.repository import repository_metadata
 from crs_tools.exports import xml_inventory
 from crs_tools.formats import native_metadata
@@ -460,6 +460,12 @@ class FinalTreeTests(unittest.TestCase):
                 self.assertEqual(series['structure_inventory'][1]['files'],prior['files'])
                 self.assertEqual(updates, {p:b for p,b in expected.items() if files.get(p)!=b})
                 self.assertEqual(files.keys()-expected.keys(),step.paths.keys())
+                with history_git.HistoryGit(git) as writer:
+                    view, added, removed = structural_history.write_tree(writer,meta,prior['files'],step,updates)
+                    self.assertEqual(view.tree, samples[i+1][0].tree)
+                    self.assertEqual(added, expected.keys()-files.keys())
+                    self.assertEqual(removed, files.keys()-expected.keys())
+                    writer.checkpoint('refs/crs-sync/'+'a'*64+'/'+str(i)*64,dict(tree=view.tree))
                 self.assertIn(('cfg:DocumentRef.'+names[i+1]).encode(),updates[t.form])
                 self.assertEqual(b'EditedValue' in updates[t.form],i>=1)
                 catalog = updates['Catalogs/CRSAPI_TestCatalog.xml']
@@ -559,6 +565,8 @@ class FinalTreeTests(unittest.TestCase):
             head,_,seed,_ = samples[-1]
             series = {}
             elapsed = 0
+            writer = self.enterContext(history_git.HistoryGit(git))
+            chain = []
             for i, (left,right) in enumerate(zip(states,states[1:])):
                 source, meta, oracle, _ = samples[i]
                 row = dict(number=right.number,repository_version=right.version,series=series,preceding=meta)
@@ -585,6 +593,22 @@ class FinalTreeTests(unittest.TestCase):
                     self.assertIsNone(projected)
                 for proof in (step,final):
                     proof.verify(samples[i+1][3])
+                target, after, _, raw = samples[i+1]
+                updates = {p:b for p,b in raw.items() if samples[i][3].get(p)!=b}
+                view, added, removed = structural_history.write_tree(writer,meta,oracle['files'],step,updates)
+                self.assertEqual(view.tree, target.tree)
+                digest = environment_snapshot.membership_digest(meta, after, added, removed)
+                chain.append(('src/cf',dict(membership_sha256=digest),after))
+                writer.checkpoint('refs/crs-sync/'+'b'*64+'/'+str(i)*64,dict(tree=view.tree))
+                self.assertEqual(git.files(view.tree), raw)
+                if i == 3:
+                    start, end = {'src/cf':samples[0][1]}, {'src/cf':after}
+                    environment_snapshot._cf_history(git,start,end,chain,None,None)
+                    for n in range(len(chain)):
+                        bad = list(chain)
+                        bad[n] = ('src/cf',{},bad[n][2])
+                        with self.assertRaisesRegex(ValueError,'Unverified intermediate'):
+                            environment_snapshot._cf_history(git,start,end,bad,None,None)
                 if i == 0:
                     self.assertEqual(step.added[owner]['path'],'Catalogs/ObjA.xml')
                     other = next(k for k,r in oracle['objects'].items()

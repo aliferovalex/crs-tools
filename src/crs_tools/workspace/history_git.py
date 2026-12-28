@@ -1,6 +1,6 @@
-"""Read pinned blobs and build resumable complete CF trees in one fast-import process."""
+"""Read pinned blobs and build resumable CF trees in one fast-import process."""
 from contextlib import contextmanager
-from hashlib import sha1
+from hashlib import sha1, sha256
 import re
 import subprocess
 from threading import Timer
@@ -9,6 +9,37 @@ from uuid import uuid4
 from crs_tools.workspace import environment_snapshot as snapshot
 from crs_tools.workspace.git_baseline import Tree
 from crs_tools.workspace.git_repository import blob_header
+
+
+def _blob_id(raw):
+    digest = sha1(b'blob %d\0' % len(raw))
+    digest.update(raw)
+    return digest.hexdigest()
+
+
+def _names(paths):
+    """Reject file/directory conflicts and even differently spelled parent directories."""
+    names = {}
+    for path in paths:
+        prefix = ''
+        for part in snapshot.checked_path(path).split('/'):
+            prefix = prefix + '/' + part if prefix else part
+            value = prefix, prefix == path
+            if names.setdefault(prefix.casefold(), value) != value:
+                raise ValueError('Ambiguous historical XML paths: ' + path)
+
+
+def _layout(entries, moves, removed, updates):
+    # Only literal file moves. No implicit descendants, Git rename detection or directory overwrite.
+    source = [p for p, _ in moves] + list(removed)
+    targets = {q:p for p,q in moves}
+    if (len(set(source)) != len(source) or len(targets) != len(moves)
+            or not set(source) <= entries.keys() or set(source) & updates.keys()):
+        raise ValueError('Invalid historical XML source or repeated move')
+    if targets.keys() & entries.keys():
+        raise ValueError('Occupied historical XML destination')
+    _names(entries.keys() | targets.keys() | updates.keys())
+    return targets
 
 
 class _View(Tree):
@@ -23,10 +54,8 @@ class _View(Tree):
         """Check the Git entry for already available bytes without requesting cat-blob."""
         if self.stream.pending is not None:
             raise ValueError('Unconfirmed historical CF tree')
-        digest = sha1(b'blob %d\0' % len(raw))
-        digest.update(raw)
         with self.stream._blob_entry(self.tree, name) as oid:
-            if oid != digest.hexdigest():
+            if oid != _blob_id(raw):
                 raise ValueError('Historical bytes differ from Git blob: ' + name)
 
 
@@ -39,6 +68,7 @@ class HistoryGit:
         self.interrupted = False
         self.pending = None
         self.mark = 0
+        self.blobs = set()
         self.identity = uuid4().hex
         self.scratch = ('refs/crs-import/' + self.identity).encode()
 
@@ -115,7 +145,9 @@ class HistoryGit:
     def _blob_entry(self, tree, name):
         path = snapshot.checked_path(name).encode()
         with self._exchange():
-            yield self._lookup(snapshot._object_id(tree).encode() + b' ', path, b'100644 blob ')
+            oid = self._lookup(snapshot._object_id(tree).encode() + b' ', path, b'100644 blob ')
+            self.blobs.add(oid)
+            yield oid
 
     def blob(self, tree, name):
         with self._blob_entry(tree, name) as entry:
@@ -129,25 +161,68 @@ class HistoryGit:
                 raise ValueError('Truncated Git history blob')
             return raw
 
-    def project(self, base, updates):
+    def project(self, base, updates, *, moves=(), removed=(), files=None):
         """Start from the exact predecessor, including after a restored checkpoint."""
         if self.pending is not None:
             raise ValueError('Previous historical CF tree is still pending')
         parent = snapshot._object_id(base).encode()
-        paths = [snapshot.checked_path(p) for p in sorted(updates)]
-        if len({p.casefold() for p in paths}) != len(paths):
-            raise ValueError('Ambiguous historical XML paths')
+        moves, removed = sorted(moves), sorted(removed)
+        _names(updates)
+        for path in removed:
+            snapshot.checked_path(path)
+        for old, new in moves:
+            snapshot.checked_path(old)
+            snapshot.checked_path(new)
+        # Production callers pin the preceding inventory to Git. Standalone
+        # projections without that proof need the actual paths and blob IDs.
+        entries = self.git.entries(base) if files is None and (moves or removed or updates) else {}
+        prior = files if files is not None else entries
+        structural = moves or removed or not updates.keys() <= prior.keys()
+        origins = _layout(prior, moves, removed, updates) if structural else {}
+        known = {oid.decode('ascii') for oid in entries.values()}
+        reuse = {}
+        if files is not None and structural:
+            reuse = {info['sha256']:p for p, info in files.items()}
         with self._exchange():
+            if files is not None:
+                for _, target in moves:
+                    name = target.encode()
+                    self.proc.stdin.write(b'ls ' + parent + b' "' + name + b'"\n')
+                    self.proc.stdin.flush()
+                    if self.proc.stdout.readline(len(name)+128) != b'missing ' + name + b'\n':
+                        raise ValueError('Occupied historical XML destination: ' + target)
+                for path in [p for p,_ in moves] + removed:
+                    self.blobs.add(self._lookup(parent + b' ', path.encode(), b'100644 blob '))
             self.mark += 1
             pipe = self.proc.stdin
             pipe.write(b'commit ' + self.scratch + b'\nmark :%d\n' % self.mark
                        + b'committer CRS Tools <crs-tools@localhost> 1 +0000\ndata 3\nXML\n'
                        + b'M 040000 ' + parent + b' xml\n')
-            for path in paths:
-                raw = updates[path]
+            for old, new in moves:
+                pipe.write(f'R "xml/{old}" "xml/{new}"\n'.encode())
+            for path in removed:
+                pipe.write(f'D "xml/{path}"\n'.encode())
+            for path, raw in sorted(updates.items()):
+                oid = _blob_id(raw)
+                source = origins.get(path, path)
+                if files is not None:
+                    digest = sha256(raw).hexdigest()
+                    if source in files and files[source]['sha256'] == digest:
+                        continue
+                    if digest in reuse and oid not in self.blobs:
+                        old = self._lookup(parent + b' ', reuse[digest].encode(), b'100644 blob ')
+                        if old != oid:
+                            raise ValueError('Historical file inventory differs from Git')
+                        self.blobs.add(old)
+                elif entries.get(source) == oid.encode():
+                    continue
+                if oid in known or oid in self.blobs:
+                    pipe.write(f'M 100644 {oid} xml/{path}\n'.encode())
+                    continue
                 pipe.write(b'M 100644 inline xml/' + path.encode() + b'\ndata %d\n' % len(raw))
                 pipe.write(raw)
                 pipe.write(b'\n')
+                self.blobs.add(oid)
             self.pending = self._lookup(b'', b'xml', b'040000 tree ')
             return self.view(self.pending)
 
