@@ -57,18 +57,24 @@ def _stored(node):
     return [(v.tag, v.text) for v in node.findall(MD+'ChildObjects/*') if 'uuid' not in v.attrib]
 
 
-def _block(record, old, updated, previous, body, platform):
+def _block(record, old, updated, names, sections, body, platform, prior_body):
     oid, kind = record['id'], record['kind']
     prefix = kind+'.'+record['name']
-    left, right = previous[1][oid]
-    if previous[3][oid] != prefix or right != _suffix(_children(old, prefix)):
+    if sections is None:
+        # Partial coverage proves the old nested paths from the old native body.
+        row, = native.Parser(prior_body.decode('utf-8-sig')).documents()
+        native_identity.common_identity(row, oid, record['name'])
+        left, right = None, native_suffix(row, kind, prefix, platform)
+    else:
+        left, right = sections[oid]
+    if names[oid] != prefix or right != _suffix(_children(old, prefix)):
         raise ValueError('Unverified previous declaration inventory')
     if _stored(old) != _stored(updated):
         raise ValueError('Stored child membership changed')
     suffix = native_suffix(body, kind, prefix, platform)
     if suffix != xml_suffix(updated, prefix):
         raise ValueError('Native feature path differs from XML')
-    return left, suffix
+    return (left, suffix) if sections is not None else None
 
 
 def xml_suffix(node, prefix):
@@ -112,14 +118,14 @@ def _root_header(raw):
     return ET.tostring(root)
 
 
-def _providers(body, declarations, state, previous, oid, changed, *, indexed=None, wanted=None):
+def _providers(body, declarations, state, names, versions, oid, changed, *, indexed=None, wanted=None):
     """Prove type hints against the pinned declarations, never by name alone."""
     objects = state['objects']
     root = state['root_id']
     if wanted is None:
         wanted = metadata_type_references.type_ids(body) - set(metadata_type_sets.profile().values())
     atoms = native_identity.atoms(body)
-    if (atoms & previous[4].keys()) - objects.keys():
+    if (atoms & versions.keys()) - objects.keys():
         raise ValueError('Dependency absent from the current snapshot')
     keys = atoms & objects.keys()
     keys.update(k for k, item in objects.items() if item['parent_id'] == oid)
@@ -127,7 +133,7 @@ def _providers(body, declarations, state, previous, oid, changed, *, indexed=Non
     types = {}
     for (kind, label), raw in declarations.items():
         (actual, key, title), node = export_xml.declaration(raw.decode('utf-8-sig'))
-        if (actual, title) != (kind, label) or previous[3].get(key) != kind+'.'+label:
+        if (actual, title) != (kind, label) or names.get(key) != kind+'.'+label:
             raise ValueError('Provider declaration differs from inventory')
         partial_baseline.register_types(types, key, wanted & partial_baseline.type_ids(node))
     for value in wanted:
@@ -140,23 +146,36 @@ def _providers(body, declarations, state, previous, oid, changed, *, indexed=Non
     for key in keys - {root, oid}:
         item = objects[key]
         if (key in changed or item['parent_id'] not in (root, oid)
-                or previous[4].get(key) != repository_metadata.wire_version(item['local'])):
+                or versions.get(key) != repository_metadata.wire_version(item['local'])):
             raise ValueError('Dependency differs from the selected version')
     return keys
 
 
 def render(config, record, obj, raw, previous, source, files, state, read, changed, *, end=None, type_owners=None):
+    return _render(config, record, obj, raw, previous[3], previous[4], source, files, state, read,
+                   changed, sections=previous[1], end=end, type_owners=type_owners)
+
+
+def render_partial(config, record, obj, raw, names, versions, source, files, state, read, changed,
+                   *, prior_body, type_owners):
+    result = _render(config, record, obj, raw, names, versions, source, files, state, read, changed,
+                     prior_body=prior_body, type_owners=type_owners)
+    return result[0] if result else None
+
+
+def _render(config, record, obj, raw, names, versions, source, files, state, read, changed,
+            *, sections=None, prior_body=None, end=None, type_owners=None):
     """Return only the declaration and its validated inventory block. Never export context."""
     oid, kind, path = record['id'], record['kind'], record['path']
     root = state['root_id']
     if (kind not in _classes() or not config.get('ibcmd')
             or obj['parent_id'] != root or obj['class_id'] != _classes()[kind]
-            or oid not in previous[4] or path not in files or root in changed):
+            or oid not in versions or path not in files or root in changed):
         return None
     original = frozen_bytes(source, path, files[path])
     # A later registration is irrelevant only if the root properties are identical
     # and every referenced body is available at the selected version.
-    if end and previous[4].get(root) != end[0][4].get(root):
+    if end and versions.get(root) != end[0][4].get(root):
         name = 'Configuration.xml'
         if name not in files:
             return None
@@ -183,7 +202,7 @@ def render(config, record, obj, raw, previous, source, files, state, read, chang
             wanted = metadata_type_references.type_ids(body) - set(metadata_type_sets.profile().values())
             indexed = partial_baseline.unique_type_owners(type_owners, (v for v in wanted if v in type_owners))
             for provider in set(indexed.values()) - {oid}:
-                family, label = previous[3][provider].split('.')
+                family, label = names[provider].split('.')
                 hints.add(((family, label),))
         except (IndexError, KeyError, TypeError, ValueError):
             return None
@@ -194,7 +213,7 @@ def render(config, record, obj, raw, previous, source, files, state, read, chang
             if name in files:
                 declarations[hint[0]] = frozen_bytes(source, name, files[name])
     try:
-        keys = _providers(body, declarations, state, previous, oid, changed, indexed=indexed, wanted=wanted)
+        keys = _providers(body, declarations, state, names, versions, oid, changed, indexed=indexed, wanted=wanted)
     except (IndexError, KeyError, TypeError, ET.ParseError, ValueError):
         return None
 
@@ -211,7 +230,7 @@ def render(config, record, obj, raw, previous, source, files, state, read, chang
     def verify(ids):
         for key in ids - verified:
             version = repository_metadata.wire_version(state['objects'][key]['local'])
-            if key in changed or previous[4].get(key) != version:
+            if key in changed or versions.get(key) != version:
                 raise partial_cf.ProjectionError('Dependency differs from the selected version')
         verified.update(ids)
         budget.check_index(state, verified)
@@ -235,7 +254,7 @@ def render(config, record, obj, raw, previous, source, files, state, read, chang
         return None
     try:
         _, updated = export_xml.declaration(result[path].decode('utf-8-sig'))
-        block = _block(record, old, updated, previous, body, state['platform'])
+        block = _block(record, old, updated, names, sections, body, state['platform'], prior_body)
         return result[path], block
     except (IndexError, KeyError, TypeError, ET.ParseError, ValueError):
         return None

@@ -1,5 +1,4 @@
 """Addressed reads for Git revisions. The RPC client version always names the live head."""
-from hashlib import sha256
 from contextlib import contextmanager
 
 from crs_tools.build import extension_refresh
@@ -9,10 +8,9 @@ from crs_tools.changes.native_history import History
 from crs_tools.exports import partial_baseline
 from crs_tools.formats import native_metadata as native
 from crs_tools.repository import repository_metadata
-from crs_tools.storage.frozen_inputs import frozen_bytes
-from crs_tools.workspace import native_revision, structural_history
+from crs_tools.workspace import native_revision
 from crs_tools.workspace.native_revision import changes
-from crs_tools.workspace import environment_snapshot as snapshot, git_baseline, partial_delta, repository_baseline
+from crs_tools.workspace import environment_snapshot as snapshot, git_baseline, repository_baseline
 
 
 def check(repository, row, config):
@@ -156,46 +154,9 @@ def configuration(repository, history, row, config, folder, args):
         row['export_attempt'].bind(config['cache_directory'], state, [
             pin['git_xml'], pin['kind'], pin['baseline_id'], config.get('shared_native_directory'),
             row['prior'], previous, row['number'], row['repository_version'], series['identities']])
-    if pin and pin['kind'] == 'complete':
-        from crs_tools.workspace import complete_history
-        if isinstance(store, shared_native.SharedCache) and 'native' not in data:
-            data['native'] = series['resources'].enter_context(
-                store.history_reader(state, checkpoints='identities' in series))
-        return complete_history.project(repository, history, row, config, folder, args, records,
-                                        source, data, state, store)
-    stream = series['git_history']
-    rows = changes(history, row['number'], row['number'])
-    _, files = git_baseline.history_inventory(row, source, data, stable=False)
-    if structural_history.requires_projection(row, rows, data, state, files):
-        return structural_history.replay(repository, history, row, config, folder, args, records,
-                                         source, data, state, store, files, rows)
-    if not series.get('membership') and files.keys() != data['files'].keys():
-        raise ValueError('Historical CF membership changed')
-    step = native_revision.read(repository, row, folder, records, state, rows)
-    updates = {}
-    if step.packed.keys() & step.objects.keys():
-        raise ValueError('Unverified historical CF body or registration')
-    for oid, obj in step.objects.items():
-        for key in (oid, *obj['externals']):
-            if key in step.packed:
-                continue
-            for name in data['entries'][key]['outputs']:
-                info = data['files'][name]
-                if info['owner_ids'] != [oid]:
-                    raise ValueError('Ambiguous historical XML ownership: ' + name)
-                if info['sha256'] != files[name]['sha256']:
-                    updates[name] = frozen_bytes(source, name, info)
-    if step.packed:
-        packed = store.selected(state, step.packed)
-        if packed.keys() != step.packed.keys():
-            raise ValueError('Missing verified module source')
-        for key,value in step.packed.items():
-            name,raw = partial_delta.module_file(data, key, native.inflate(packed[key]), native.inflate(value), source)
-            if name in updates:
-                raise ValueError('Overlapping historical XML outputs')
-            updates[name] = raw
-    if not updates.keys() <= files.keys():
-        raise ValueError('Historical CF membership changed')
-    projected = stream.project(previous['tree'], updates, files=files)
-    files.update({p:dict(bytes=len(b),sha256=sha256(b).hexdigest()) for p,b in updates.items()})
-    return git_baseline.history_component(row, args, projected, files, 'partial'), {}
+    from crs_tools.workspace import complete_history
+    if isinstance(store, shared_native.SharedCache) and 'native' not in data:
+        data['native'] = series['resources'].enter_context(
+            store.history_reader(state, checkpoints='identities' in series))
+    return complete_history.project(repository, history, row, config, folder, args, records,
+                                    source, data, state, store)

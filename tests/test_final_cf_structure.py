@@ -464,7 +464,7 @@ class FinalTreeTests(unittest.TestCase):
                     retry = self.sync_series(mode, views, outputs, base, store, history, records, resume=True)
                     self.assertEqual(clean, retry)
 
-    def sync_series(self, mode, views, outputs, base, store, history, records, *, resume, membership=()):
+    def sync_series(self, mode, views, outputs, base, store, history, records, *, resume, membership=None):
         from crs_tools.agent.config import CLIError
         from crs_tools.workspace import environment_export, revision_delta, sync
         snap = environment_snapshot
@@ -480,13 +480,16 @@ class FinalTreeTests(unittest.TestCase):
         del meta['tree']
         initial = snap.publish(git, 'sample', [(meta, snap.StagedTree(start.tree), start.inventory())], expected=None)
         pin = dict(base, kind=mode, baseline_id=uuid.uuid4().hex, git_xml=dict(tree=head.tree))
-        pin['git_xml']['removal_sha256'] = snap.removal_digest(first, end, samples[0][3].keys()-samples[-1][3].keys())
+        if membership != []:
+            pin['git_xml']['removal_sha256'] = snap.removal_digest(
+                first, end, samples[0][3].keys()-samples[-1][3].keys())
         config = dict(environment='sample', git_directory=git.directory, components={'src/cf':'only'},
                       document=dict(repositories={'only':dict(url=url, platform=base['platform'])}),
                       required_baseline=pin, checkpoint_claims={})
         settings = dict(t.config, url=url, platform=base['platform'], cache_directory=t.cache.directory)
         calls = []
         last = len(samples)
+        stop = last-1 if membership == [] else last
 
         def basis(row, settings):
             data = dict(files=head.inventory(), pin=pin) if mode=='complete' else dict(seed, pin=pin)
@@ -497,8 +500,13 @@ class FinalTreeTests(unittest.TestCase):
 
         def project(row, folder):
             calls.append(row['number'])
-            if resume and row['number'] == last and calls.count(last) == 1:
+            if resume and row['number'] == stop and calls.count(stop) == 1:
                 raise ValueError('interrupted')
+            if not row.get('historical'):
+                self.assertEqual(row['number'], last)
+                meta = dict(end, endpoint=url)
+                del meta['tree']
+                return (meta, snap.StagedTree(head.tree), head.inventory()), {}
             return environment_export.export_component(t.repository, row, settings, folder)
 
         def run():
@@ -513,13 +521,17 @@ class FinalTreeTests(unittest.TestCase):
                 stack.enter_context(mock.patch(key, return_value=value))
             stack.enter_context(mock.patch.object(revision_delta, '_configuration_basis', basis))
             stack.enter_context(mock.patch.object(revision_delta, 'records', records))
+            from crs_tools.exports import object_rows
+            converted = stack.enter_context(mock.patch.object(object_rows, 'convert_rows', wraps=object_rows.convert_rows))
+            predecessor = stack.enter_context(mock.patch.object(
+                native_revision, 'predecessor', wraps=native_revision.predecessor))
             expected_calls = list(range(2,last+1))
             if resume:
                 with self.assertRaisesRegex(CLIError, 'interrupted'):
                     run()
                 self.assertEqual(git.head(), initial)
-                expected_calls.append(last)
-                if not membership and samples[0][3].keys() == samples[-1][3].keys():
+                expected_calls.insert(stop-1,stop)
+                if membership is None and samples[0][3].keys() == samples[-1][3].keys():
                     original = structural_history.project_transition
 
                     def corrupt(*args, **kwargs):
@@ -534,7 +546,10 @@ class FinalTreeTests(unittest.TestCase):
                     expected_calls.append(last)
             with mock.patch.object(snap, 'membership_digest', wraps=snap.membership_digest) as digest:
                 run()
-            pairs = [(n-1,n) for n in (membership or (2,3))]
+            if membership == [] and mode == 'partial':
+                self.assertEqual(predecessor.call_count, 1)
+                self.assertEqual(converted.call_count, 2)
+            pairs = [(n-1,n) for n in ((2,3) if membership is None else membership)]
             self.assertEqual([(c.args[0]['number'], c.args[1]['number']) for c in digest.call_args_list],
                              ([p for p in pairs if p[1] == last] if resume else pairs) + pairs)
             self.assertEqual(calls, expected_calls)
@@ -545,7 +560,7 @@ class FinalTreeTests(unittest.TestCase):
                 self.assertEqual(current['tree'],tree.tree)
                 self.assertEqual(current['repository_version'],expected['repository_version'])
                 self.assertEqual(current['index_sha256'],expected['index_sha256'])
-                if membership:
+                if membership is not None:
                     self.assertEqual(git.files(current['tree']), xml)
                 else:
                     self.assertEqual(git_baseline.Tree(git,current['tree']).blob(t.form),xml[t.form])
@@ -554,6 +569,9 @@ class FinalTreeTests(unittest.TestCase):
             self.assertEqual(git.head(),done)
             self.assertEqual(calls,expected_calls)
             return commits
+
+    def test_per_revision_stable_catalog_and_module(self):
+        self.membership_series('stable')
 
     def test_per_revision_transient_membership(self):
         for scenario in ('insert','remove','transient'):
@@ -567,7 +585,7 @@ class FinalTreeTests(unittest.TestCase):
 
         t, n = self.t, native_metadata
         root, owner, child = t.state['root_id'], self.owner, self.child
-        stages = dict(insert=[0,1,2], remove=[2,1,0], transient=[0,2,3,4,0])[scenario]
+        stages = dict(insert=[0,1,2], remove=[2,1,0], transient=[0,2,3,4,0], stable=[2,5,2,3])[scenario]
         images, states, outputs, versions, events, descriptions = [], [], [], [], {}, {}
         last = {}
         edited = t.original[self.stream].replace(b'previous', b'modified')
@@ -589,6 +607,12 @@ class FinalTreeTests(unittest.TestCase):
                     image[owner],owner,'Catalog',t.platform,objects).replace(b'NewStoredCatalog',label.encode())
             if stage >= 3:
                 image[self.stream] = edited
+            if stage == 5:
+                from crs_tools.metadata import native_identity
+                body, = n.Parser(image[owner].decode('utf-8-sig')).documents()
+                common = native_identity.common_identity(body,owner,label)
+                common[4] = n.atom('Recorded only in the intermediate version',True)
+                image[owner] = n.text_bytes([body])
             prior = states[-1]['objects'] if states else {}
             for oid in objects.keys() & prior.keys():
                 obj = objects[oid]
@@ -650,6 +674,10 @@ class FinalTreeTests(unittest.TestCase):
                 yield oid, descriptions[i,oid], n.compress(image[oid]), extra
 
         membership = [i for i in range(2,len(stages)+1) if stages[i-1]!=3]
+        if scenario == 'stable':
+            membership = []
+            self.assertIn(b'Recorded only', outputs[1]['Catalogs/ObjA.xml'])
+            self.assertEqual(outputs[0]['Catalogs/ObjA.xml'],outputs[2]['Catalogs/ObjA.xml'])
         with mock.patch.object(baseline.platform_export,'export',side_effect=AssertionError('full export')), \
                 mock.patch.object(t.driver,'export_configuration',side_effect=AssertionError('full export')), \
                 mock.patch.dict(os.environ,GIT_COMMITTER_DATE='2026-03-23T09:10:00+00:00'):

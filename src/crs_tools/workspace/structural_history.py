@@ -121,7 +121,7 @@ def inventory_at(row, view, head, seed, permitted=(), *, checked_files=None):
     return source,result
 
 
-def _inputs(row, previous, current, head, seed, receipts, permitted, checked_files):
+def inputs(row, previous, current, head, seed, receipts, permitted, checked_files):
     """The target may be a transient native view with no published Git tree."""
     if (current.number != previous.number+1 or row['number'] != current.number
             or row['repository_version'] != current.version
@@ -153,7 +153,7 @@ def _inputs(row, previous, current, head, seed, receipts, permitted, checked_fil
 
 
 def _transition(row, previous, current, head, seed, receipts, permitted, checked_files):
-    source, data, links, candidates = _inputs(
+    source, data, links, candidates = inputs(
         row, previous, current, head, seed, receipts, permitted, checked_files)
     structure = structural_delta.plan(data, previous.state['objects'], current.state,
                                       previous, current, links, candidates, source)
@@ -162,7 +162,7 @@ def _transition(row, previous, current, head, seed, receipts, permitted, checked
 
 def project_inventory(row, previous, current, head, seed, receipts, *, permitted=(), checked_files=None):
     """Inventory proof alone does not permit publication of the other files."""
-    _, data, links, _ = _inputs(row, previous, current, head, seed, receipts, permitted, checked_files)
+    _, data, links, _ = inputs(row, previous, current, head, seed, receipts, permitted, checked_files)
     if 'prior_dump' not in data:
         return None
     return complete_delta.revision_blocks(data['prior_dump'], previous, current,
@@ -242,7 +242,7 @@ def requires_projection(row, rows, data, state, files, names=None):
     return False
 
 
-def _views(repository, history, row, folder, records, state, data, store, rows):
+def views(repository, history, row, folder, records, state, data, store, rows, *, step=None):
     series = row['series']
     if 'native' not in data:
         if isinstance(store, shared_native.SharedCache):
@@ -252,7 +252,8 @@ def _views(repository, history, row, folder, records, state, data, store, rows):
             context = cf_records.open_cf_records(path, expected_names=state['entries'], file_backed=True)
         data['native'] = series['resources'].enter_context(context)
     reader = data['native']
-    native_revision.resume(row, state, reader)
+    if 'native_point' in series:
+        data['bodies'] = native_revision.resume(row, state, reader)
     previous = row['preceding']
     left = series.get('native_view')
     if row.get('verify_final'):
@@ -263,7 +264,8 @@ def _views(repository, history, row, folder, records, state, data, store, rows):
                                      row['number'], row['repository_version'])
     else:
         live = {k:v for k,v in rows.items() if not v['deleted']}
-        step = native_revision.read(repository, row, folder, records, state, live, stable=False)
+        if step is None:
+            step = native_revision.read(repository, row, folder, records, state, live, stable=False)
         right = native_revision.context(repository, history, row, folder, records, state, reader, step,
                                         removed=rows.keys()-live.keys())
     if not left or left.number != previous['number'] or left.version != previous['repository_version']:
@@ -278,7 +280,7 @@ def replay(repository, history, row, config, folder, args, records, head, data, 
     permitted = data.get('permitted', ())
     if state['root_id'] in rows and (permitted or data.get('bindings')):
         raise ValueError('Historical transition cannot change protected root streams')
-    left, right = _views(repository, history, row, folder, records, state, data, store, rows)
+    left, right = views(repository, history, row, folder, records, state, data, store, rows)
     seed = None
     if 'structure_inventory' not in series:
         if mode == 'complete':

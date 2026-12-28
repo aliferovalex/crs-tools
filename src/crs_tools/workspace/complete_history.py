@@ -1,9 +1,9 @@
-"""Replay complete CF receipts. Only the selected owners may contribute XML."""
+"""Replay adjacent CF receipts for both XML coverage modes. Only the selected owners may contribute XML."""
 from hashlib import sha256
 from xml.etree import ElementTree as ET
 
 from crs_tools.cache import shared_native
-from crs_tools.exports import object_rows, partial_vendor_support as vendor
+from crs_tools.exports import object_rows, partial_delta_export, partial_vendor_support as vendor
 from crs_tools.formats import cf_records, native_metadata as native
 from crs_tools.metadata import native_asset_owners
 from crs_tools.repository import cf_versions, repository_metadata
@@ -36,13 +36,22 @@ def preflight(directory, prior, settings):
     return None
 
 
-def _previous_bodies(repository, history, row, folder, records, objects, values, previous, data):
+def _previous_bodies(repository, history, row, folder, records, objects, values, previous, data, *, view=None):
     """Reuse the last verified body per owner. Bound recovery reads to two receipts."""
-    prior = previous[4]
-    needed = values.keys() & objects.keys() & prior.keys()
+    prior = previous[4] if view is None else cf_versions.expected_versions(view.state)
+    needed = objects.keys() & values & prior.keys()
     saved = data.get('bodies', {})
     result = {k:saved[k][1] for k in needed if k in saved and saved[k][0]==prior[k]}
     missing = needed - result.keys()
+    if view is not None:
+        if (view.number != row['preceding']['number'] or view.version != row['preceding']['repository_version']):
+            raise ValueError('Foreign predecessor body version')
+        for k in needed:
+            if k not in result:
+                result[k] = view(k)[0]
+            if sha256(result[k]).hexdigest() != view.state['packed_entries'][k]['sha256']:
+                raise ValueError('Cached predecessor differs from native view')
+        return result
     if not missing:
         return result
     boundary = row['preceding']['number']
@@ -87,7 +96,7 @@ def _direct(result, files, declarations, allowed, streams, state, cf, other, rou
             return None
 
         edits = delta.project_owner(declarations[oid], obj, keys, routes, inputs,
-                                    partial_delta.project_module, render=convert)
+                                    partial_delta.project_module, render=convert, form_outputs=changes)
         if edits is not None:
             direct[oid] = edits
     # A new registration and its parent must be verified by the same exporter.
@@ -233,8 +242,8 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
         view = context_at()
         with timed('history.object_rows'):
             converted = object_rows.render(config, record, objects[oid], raw, previous, before,
-                                           files, view.state, view,
-                                           owners, end=(target, read))
+                                           files, view.state, view.fragment_record,
+                                           {k for k in owners if versions[k] != prior.get(k)}, end=(target, read))
         if converted is None:
             # Preserve the old bounded text projection if the row converter declined.
             if recover and (not bodies or oid not in bodies):
@@ -302,26 +311,19 @@ def _prior_dump(before, file, series):
     return blocks(frozen_bytes(before, delta.DUMP, file), history=True)
 
 
-def project(repository, history, row, config, folder, args, records, source, data, state, cf):
-    previous = row['preceding']
-    series = row['series']
-    stream = series['git_history']
-    before, files = git_baseline.history_inventory(row, source, data, stable=False)
-    source = stream.view(source.tree)
+def _inventory(before, files, series, source, data, state):
     if 'dump' not in data:
         raw = frozen_bytes(source, delta.DUMP, data['files'][delta.DUMP])
         data['permitted'], data['bindings'] = delta.permitted_gaps(source, data['files'], data['pin'])
         target = blocks(raw)
         delta.check_inventory(target[4], state, data['permitted'])
         data['dump'] = target
-    prior = _prior_dump(before, files[delta.DUMP], series)
-    rows = native_revision.changes(history, row['number'], row['number'])
-    if structural_history.requires_projection(row, rows, data, state, files, prior[3]):
-        return structural_history.replay(repository, history, row, config, folder, args, records,
-                                         source, data, state, cf, files, rows)
-    if (state['root_id'] in rows and 'origin' not in data and (data['permitted'] or data['bindings'])):
-        data['origin'] = _root_history(data, state, row['prior'], cf)
-    step = native_revision.read(repository, row, folder, records, state, rows)
+    return _prior_dump(before, files[delta.DUMP], series)
+
+
+def _complete(repository, history, row, config, folder, records, source, data, state, cf,
+              before, files, prior, step):
+    series = row['series']
     objects, values = step.objects, step.packed
     if 'native_point' in series and (objects.keys() & values.keys() or objects.keys() - prior[4].keys()):
         data['bodies'] = native_revision.resume(row, state, data.get('native'))
@@ -348,8 +350,132 @@ def project(repository, history, row, config, folder, args, records, source, dat
         return _previous_bodies(repository, history, row, folder, records, {oid:objects[oid]},
                                 values, prior, data).get(oid)
 
-    changes, merged = _project(source, files, state, cf, prior, objects, values, config, folder, data,
+    return _project(source, files, state, cf, prior, objects, values, config, folder, data,
                                before=before, bodies=bodies, recover=recover, context_at=context_at)
+
+
+def _partial_files(data, files, source, step, store, state, series):
+    """Only self-contained BSL and verified unchanged head records skip a native context."""
+    if step.packed.keys() & step.objects.keys():
+        return None
+    outputs = {}
+    for oid, obj in step.objects.items():
+        for key in (oid, *obj['externals']):
+            entry = data['entries'][key]
+            if entry['owner_id'] != oid:
+                raise ValueError('Foreign historical stream owner')
+            if key in step.packed:
+                if len(entry['outputs']) != 1 or not entry['outputs'][0].endswith('.bsl'):
+                    return None
+                continue
+            for path in entry['outputs']:
+                info = data['files'][path]
+                if info['owner_ids'] != [oid] or path not in files:
+                    raise ValueError('Ambiguous historical XML ownership: ' + path)
+                if info['sha256'] != files[path]['sha256']:
+                    # A stream or body identical to the pinned head may restore
+                    # its checked output in a stable series. A structural step
+                    # or retained view requires comparison in its own context.
+                    if not path.endswith('.bsl') and (
+                            entry['status'] != 'supported' or series.get('membership')
+                            or 'native_view' in series or 'native_point' in series):
+                        return None
+                    outputs[path] = frozen_bytes(source, path, info)
+    if step.packed:
+        packed = store.selected(state, step.packed)
+        if packed.keys() != step.packed.keys():
+            raise ValueError('Missing verified module source')
+        for key, value in step.packed.items():
+            name, raw = partial_delta.module_file(data, key, native.inflate(packed[key]), native.inflate(value), source)
+            if name in outputs:
+                raise ValueError('Overlapping historical XML outputs')
+            outputs[name] = raw
+    return outputs
+
+
+def _partial(repository, history, row, config, folder, records, source, data, state, cf,
+             files, rows, step):
+    updates = _partial_files(data, files, source, step, cf, state, row['series'])
+    if updates is not None:
+        return updates
+    if any(not data['objects'][oid].get('definition') for oid in step.objects):
+        raise ValueError('Unverified historical CF body or registration')
+    left, right = structural_history.views(repository, history, row, folder, records,
+                                           state, data, cf, rows, step=step)
+    before, index, links, candidates = structural_history.inputs(
+        row, left, right, source, data, rows, (), files)
+    if links.before != links.after:
+        raise ValueError('Changed historical owner or stream membership')
+    changed = {key for key in candidates if left.state['entries'][key] != right.state['entries'][key]}
+    covered = partial_delta_export.selected_outputs(index, changed)
+    owners = {links.after[key] for key in changed}
+    declarations = {}
+    for oid in owners:
+        definition = index['objects'][oid]['definition']
+        path = definition['path']
+        xml = frozen_bytes(before, path, files[path])
+        node = delta.declaration_node(ET.fromstring(xml), oid, definition['kind'], definition['name'])
+        declarations[oid] = dict(definition, id=oid, node=node)
+    routes = native_asset_owners.routes(declarations)
+    bodies = _previous_bodies(repository, history, row, folder, records, step.objects, changed,
+                              None, data, view=left)
+    result = {}
+
+    def inputs(key, path):
+        if covered.get(path) != key:
+            raise ValueError('Unverified partial historical output: '+path)
+        prior = native.inflate(bodies[key]) if key in bodies else left(key)[1]
+        return frozen_bytes(before, path, files[path]), prior, right(key)[1]
+
+    for oid, record in declarations.items():
+        obj = step.objects[oid]
+
+        def render(raw):
+            if not object_rows.eligible(obj, state['root_id']):
+                return None
+            names = {k:d['kind']+'.'+d['name'] for k,item in index['objects'].items()
+                     if (d:=item['definition']) and item['parent_id'] == state['root_id']}
+            with timed('history.object_rows'):
+                return object_rows.render_partial(
+                    config, record, obj, raw, names, cf_versions.expected_versions(left.state), before, files,
+                    right.state, right.fragment_record, changed & owners, prior_body=native.inflate(bodies[oid]),
+                    type_owners=index['type_owners'])
+
+        keys = changed & ({oid} | obj['externals'].keys())
+        edits = delta.project_owner(record, obj, keys, routes, inputs, partial_delta.project_module,
+                                    render=render, form_outputs=covered)
+        if edits is None:
+            raise ValueError('Unverified historical CF body or stream: '+oid)
+        delta.combine(result, edits)
+    return result
+
+
+def project(repository, history, row, config, folder, args, records, source, data, state, cf):
+    previous = row['preceding']
+    series = row['series']
+    stream = series['git_history']
+    before, files = git_baseline.history_inventory(row, source, data, stable=False)
+    mode = previous['coverage']
+    source = stream.view(source.tree)
+    prior = _inventory(before, files, series, source, data, state) if mode == 'complete' else None
+    rows = native_revision.changes(history, row['number'], row['number'])
+    if structural_history.requires_projection(row, rows, data, state, files, prior[3] if prior else None):
+        return structural_history.replay(repository, history, row, config, folder, args, records,
+                                         source, data, state, cf, files, rows)
+    if prior and state['root_id'] in rows and 'origin' not in data and (data['permitted'] or data['bindings']):
+        data['origin'] = _root_history(data, state, row['prior'], cf)
+    step = native_revision.read(repository, row, folder, records, state, rows)
+    objects, values = step.objects, step.packed
+    if prior:
+        changes, merged = _complete(repository, history, row, config, folder, records,
+                                    source, data, state, cf, before, files, prior, step)
+    else:
+        if not series.get('membership') and files.keys() != data['files'].keys():
+            raise ValueError('Historical CF membership changed')
+        changes = _partial(repository, history, row, config, folder, records,
+                           source, data, state, cf, files, rows, step)
+        if not changes.keys() <= files.keys():
+            raise ValueError('Historical CF membership changed')
     entries = {p:dict(bytes=len(raw), sha256=sha256(raw).hexdigest()) for p,raw in changes.items()}
     updates = {p:raw for p,raw in changes.items() if files.get(p,{}).get('sha256') != entries[p]['sha256']}
     # A verified new stream of an existing owner can add a file.
@@ -363,8 +489,9 @@ def project(repository, history, row, config, folder, args, records, source, dat
             saved[k] = versions[k], values[k]
         else:
             saved.pop(k, None)
-    result = git_baseline.history_component(row, args, projected, files, 'complete')
-    series['prior_dump'] = projected.tree, changes[delta.DUMP], merged
+    result = git_baseline.history_component(row, args, projected, files, mode)
+    if prior:
+        series['prior_dump'] = projected.tree, changes[delta.DUMP], merged
     proof = {}
     if added or removed:
         after = dict(result[0], tree=projected.tree)

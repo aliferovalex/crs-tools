@@ -140,9 +140,9 @@ class RowDeclarations(TestCase):
         self.assertIsNone(self.render(self.original))
         self.read.assert_not_called()
         self.previous[4][other] = repository_metadata.wire_version(self.state['objects'][other]['local'])
-        self.assertIn(other, rows._providers(self.body, {}, self.state, self.previous, self.oid, set()))
+        self.assertIn(other, rows._providers(self.body, {}, self.state, self.previous[3], self.previous[4], self.oid, set()))
         with self.assertRaisesRegex(ValueError, 'Dependency'):
-            rows._providers(self.body, {}, self.state, self.previous, self.oid, {other})
+            rows._providers(self.body, {}, self.state, self.previous[3], self.previous[4], self.oid, {other})
 
     def test_unresolved_type_or_changed_root_is_not_borrowed_from_end(self):
         with patch.object(rows.metadata_type_references, 'type_ids', return_value={uid()}):
@@ -180,10 +180,10 @@ class RowDeclarations(TestCase):
                 f'<InternalInfo><xr:GeneratedType name="CatalogRef.{label}"><xr:TypeId>{token}</xr:TypeId>'
                 '</xr:GeneratedType></InternalInfo></Catalog></MetaDataObject>').encode()
             if label == 'One':
-                self.assertEqual(rows._providers(self.body, declarations, self.state, self.previous,
+                self.assertEqual(rows._providers(self.body, declarations, self.state, self.previous[3], self.previous[4],
                                                  self.oid, set()), {self.oid, self.root, key})
         with self.assertRaisesRegex(ValueError, 'ambiguous'):
-            rows._providers(self.body, declarations, self.state, self.previous, self.oid, set())
+            rows._providers(self.body, declarations, self.state, self.previous[3], self.previous[4], self.oid, set())
 
     def test_index_adds_provider_absent_from_original_xml_and_checks_version(self):
         token, key = uid(), uid()

@@ -293,7 +293,8 @@ class RevisionTests(unittest.TestCase):
         files = source.inventory()
         files[name]['owner_ids'] = [CHILD]
         coverage = dict(files=files, objects={CHILD:dict(class_id=mi.class_id('CommonModule'))},
-                        entries={CHILD:dict(outputs=[]), key:dict(owner_id=CHILD, status='supported', outputs=[name])})
+                        entries={CHILD:dict(owner_id=CHILD, outputs=[]),
+                                 key:dict(owner_id=CHILD, status='supported', outputs=[name])})
         token = str(uuid4())
         desc = dict(class_id=mi.class_id('CommonModule'), parent_id=root, externals={key:token})
         state = dict(objects={CHILD:desc}, entries={CHILD:sha256(b'body').hexdigest()})
