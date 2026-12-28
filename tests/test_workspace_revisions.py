@@ -47,6 +47,21 @@ class RevisionTests(unittest.TestCase):
             self.repo.context_delta.assert_called_once_with(old,self.version,7)
         self.assertFalse(preview_numbers(binding))
 
+    def test_initial_recheck_requires_continuity_and_exact_observed_version(self):
+        old, middle = str(uuid4()), str(uuid4())
+        prior = dict(repository_id=self.repository, repository_version=old, number=804, verify_ancestor=True)
+        rows = [dict(number=804,id=old),dict(number=806,id=self.version)]
+        with patch.object(History,'versions',return_value=rows), \
+                patch('crs_tools.changes.native_history.RepositoryObjects',return_value=self.repo):
+            with self.assertRaisesRegex(HistoryStateError, 'Incomplete history'):
+                sync.read_head(self.repo.session, self.work, prior)
+            rows.append(dict(number=805, id=middle))
+            result = sync.read_head(self.repo.session, self.work, prior)
+            self.assertEqual(result['verified_ancestor'], old)
+            prior.update(observed_head=(805, str(uuid4())))
+            with self.assertRaisesRegex(HistoryStateError, 'Observed revision'):
+                sync.read_head(self.repo.session, self.work, prior)
+
     def test_revision_headers_read_names_labels_and_validate_every_number(self):
         old = str(uuid4())
         prior = dict(repository_id=self.repository, repository_version=old, number=6)

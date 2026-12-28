@@ -611,6 +611,7 @@ def python_repository_backend(request, config, *, source_scope=None):
 
 
 def update_environment(config, params, **kwargs):
+    from crs_tools.runtime.operation_lock import Busy
     from crs_tools.workspace import sync as agent_sync, sync_report
 
     def resolve(profile, action):
@@ -622,7 +623,12 @@ def update_environment(config, params, **kwargs):
         with platform_export.component_scope(settings):
             return python_repository_backend(request, settings)
 
-    return sync_report.track(agent_sync.run, config, params, resolve, dispatch, CLIError, **kwargs)
+    try:
+        return sync_report.track(agent_sync.run, config, params, resolve, dispatch, CLIError, **kwargs)
+    except Busy as exc:
+        error = CLIError('workspace_conflict', 'Workspace is busy')
+        error.diagnostic = exc.diagnostic
+        raise error from exc
 
 
 def _task_backend(request, config):

@@ -85,6 +85,8 @@ def _retire(root, plan, candidates, current, protected, report):
 
 
 def _check_idle(root, env):
+    if os.path.lexists(root/'initial-xml'):
+        raise ValueError('initial_export_pending')
     if (os.path.lexists(root/'write.lock') or
             os.path.lexists(Path(env['source_directory'])/'.sources.sync'/'write.lock')):
         raise ValueError('workspace_locked')
@@ -119,6 +121,8 @@ def finish(config, baseline_id, *, dry_run=False, inspected=None, expected_plan=
         if dry_run:
             _check_idle(root, env)
         with nullcontext() if dry_run else cache.locked():
+            if os.path.lexists(root/'initial-xml'):
+                raise ValueError('initial_export_pending')
             expected = cache.index_checksum(generation)
             _check_binding(cache, current, expected, git, head)
             _physical(root/workspace_index.DATABASE)

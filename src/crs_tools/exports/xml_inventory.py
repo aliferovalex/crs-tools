@@ -1,8 +1,30 @@
 """Shared file identities and object -> native record -> output links for CF snapshots."""
+import re
 from crs_tools.exports.export_coverage import covered_object
 from crs_tools.exports import configuration_inventory
 from crs_tools.metadata import native_asset_owners as assets
 from crs_tools.repository import cf_versions
+
+
+class BindingMismatch(ValueError):
+    """Keep arbitrary file names out of exception text and durable telemetry."""
+    fields = ('unbound_files', 'missing_files')
+
+    @staticmethod
+    def safe(path):
+        return (isinstance(path, str) and len(path) <= 180 and
+                re.fullmatch(r'(?:[\w-]+/)*[\w-]+\.(?:xml|bsl|bin|png|jpg|gif|svg|html|mxl)', path, re.I))
+
+    def __init__(self, actual, expected):
+        super().__init__('Incomplete native file bindings')
+        self.details = {field: dict(count=len(paths), paths=sorted(p for p in paths if self.safe(p))[:3])
+                        for field, paths in zip(self.fields, (actual - expected, expected - actual))}
+
+    @classmethod
+    def valid(cls, item):
+        return (isinstance(item, dict) and item.keys() == {'count', 'paths'}
+                and type(item['count']) is int and isinstance(item['paths'], list)
+                and len(item['paths']) <= min(3, item['count']) and all(map(cls.safe, item['paths'])))
 
 
 def identities(files):
@@ -54,9 +76,10 @@ def complete(state, files, definitions, bindings):
         if key not in outputs or key in objects:
             raise ValueError('Unknown native stream: '+key)
         outputs[key].append(path)
-    unmatched = (claimed | bindings.keys()) ^ (files.keys() - {'ConfigDumpInfo.xml'})
-    if unmatched:
-        raise ValueError(f'Incomplete native file bindings ({len(unmatched)}): '+min(unmatched))
+    expected = claimed | bindings.keys()
+    actual = files.keys() - {'ConfigDumpInfo.xml'}
+    if expected != actual:
+        raise BindingMismatch(actual, expected)
     entries = {key:dict(owner_id=owner, version=versions[key], outputs=outputs[key],
                         status='supported' if outputs[key] else 'opaque', reason='')
                for key,owner in keys.items()}

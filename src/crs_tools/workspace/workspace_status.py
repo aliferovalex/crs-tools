@@ -98,14 +98,16 @@ def status(config, params, preview):
     if git.head() != head:
         raise ValueError('Environment changed during inspection')
     action = None
-    if any(item['status'] == 'running' for item in reports['sync_progress']):
+    if (any(item['status'] == 'running' for item in reports['sync_progress'])
+            or config.get('source_directory') and sync_report.writer_path(config).exists()):
         action = 'wait_for_sync'
     elif any(v['status'] == 'locked' for v in layers.values()):
         action = 'check_lock'
     elif layers['xml']['status'] == 'migration_required':
         action = 'workspace.init'
     elif not local or server['status'] in ('blocked', 'needs_sync'):
-        action = 'workspace.sync'
+        advice = (reports.get('last_sync') or {}).get('next_action')
+        action = advice if advice and advice != 'wait_for_sync' else 'workspace.sync'
     elif task and task['status'] != 'ready':
         action = 'workspace.update' if task['status'] == 'behind' else 'inspect_task'
     return dict(environment=config['environment'], branch=git.source_branch, commit=head, **reports,

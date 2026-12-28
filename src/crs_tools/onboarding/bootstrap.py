@@ -91,7 +91,9 @@ def prepare(env, allow_partial):
         report['stage'] = 'preview'
         current = invoke(env, 'workspace.status', check_remote=True)
         report['components'] = current['server']['components']
-        if not current['server']['checked'] or current['next_action'] == 'check_lock':
+        if current['next_action'] in ('check_lock', 'wait_for_sync'):
+            return dict(report, error='workspace_busy', next_action=current['next_action'])
+        if not current['server']['checked']:
             raise ValueError('Blocked components or busy workspace')
         if current['next_action'] == 'workspace.init':
             return dict(report, stage='migration', error='workspace_conflict', next_action='workspace.init')
@@ -114,6 +116,7 @@ def prepare(env, allow_partial):
                 sync = invoke(env, 'workspace.sync', dry_run=False, expected_commit=current['commit'])
             if not sync['ready']:
                 report['stage'] = sync.get('failed_stage', report['stage'])
+                report['diagnostic'] = sync.get('diagnostic', {})
                 raise ValueError('Incomplete publication')
             report['operation'] = report['stage']
             current = invoke(env, 'workspace.status')
@@ -136,8 +139,13 @@ def prepare(env, allow_partial):
             raise ValueError('Concurrent publication')
         report.update(ready=True, stage='ready')
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, ElementTree.ParseError) as error:
+        diagnostic = getattr(error, 'diagnostic', None) or report.get('diagnostic', {})
+        if diagnostic:
+            report['diagnostic'] = diagnostic
+        action = {'task':'inspect_task', 'preview':'check_history', 'workspace.init':'inspect_initial_export',
+                  'workspace.sync':'inspect_sync'}.get(report['stage'], 'doctor_and_retry')
         report.update(error=getattr(error, 'code', 'bootstrap_failed'),
-                      next_action='inspect_task' if report['stage'] == 'task' else 'doctor_and_retry')
+                      next_action=diagnostic.get('next_action', action))
     return report
 
 

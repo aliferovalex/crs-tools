@@ -721,6 +721,97 @@ class WorkspaceDeltaTests(unittest.TestCase):
         self.assertFalse((target/'baselines').exists())
         self.assertFalse(list(target.rglob('*.cf')))
 
+    def test_resume_complete_export_after_validation_and_publication_errors(self):
+        from crs_tools.exports import xml_inventory
+        from crs_tools.workspace import initial_export, sync_report
+        from crs_tools.workspace.maintenance import usage
+        c = self.case
+        with mock.patch.object(xml_inventory, 'complete', side_effect=xml_inventory.BindingMismatch(
+                {'Extra.xml'}, {'Missing.xml'})), self.assertRaises(xml_inventory.BindingMismatch) as caught:
+            self.complete_git(feature=True)
+        self.assertEqual(sync_report.failure(caught.exception, 'sync')['stage'], 'xml.bindings')
+        checkpoint = c.cache/'initial-xml'
+        size = usage.measure([('checkpoint', checkpoint)])
+        self.assertGreater(size['logical_bytes'], 0)
+        self.assertGreaterEqual(size['allocated_bytes'], 0)
+        options = dict(cache_directory=c.cache, generation=self.cache.load_index()['generation'],
+                       workspace_layout='git', cf_exporter='1cv8.exe', executable='',
+                       git_export=dict(git_directory=c.work/'snapshot.git', environment='sample'),
+                       shared_native_directory=self.config['shared_native_directory'])
+        with mock.patch.object(baseline.platform_export,'export',side_effect=AssertionError('second export')):
+            with self.assertRaisesRegex(ValueError, 'selected repository revision'):
+                baseline.initialize(dict(options, expected_binding=dict(self.cache.load_index(),
+                                                                        repository_version=str(uuid.uuid4()))))
+            with self.assertRaises(initial_export.InitialExportError):
+                baseline.initialize(dict(options, cf_exporter='changed'))
+            with self.assertRaises(initial_export.InitialExportError):
+                baseline.initialize(dict(options, git_export=dict(options['git_export'], environment='other')))
+            path = checkpoint/'xml'/'Configuration.xml'
+            raw = path.read_bytes()
+            path.write_bytes(raw + b' ')
+            with self.assertRaises(initial_export.InitialExportError):
+                baseline.initialize(options)
+            path.write_bytes(raw)
+            with mock.patch.object(baseline_publication, 'publish_initial_git', side_effect=OSError), self.assertRaises(OSError):
+                baseline.initialize(options)
+            self.assertFalse((c.cache/'baseline.json').exists())
+            import subprocess
+            import sys
+            script = """
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0,sys.argv[1])
+from crs_tools.workspace import repository_baseline as baseline
+with patch.object(baseline.platform_export,'export',side_effect=AssertionError('second export')):
+    opts = json.loads(sys.argv[2])
+    opts['git_export']['git_directory'] = Path(opts['git_export']['git_directory'])
+    result = baseline.initialize(opts)
+    print(json.dumps(dict(xml_fingerprint=result['xml_fingerprint'])))
+"""
+            # Preserve empty Git configuration values after other tests patch os.environ on Windows.
+            result = json.loads(subprocess.check_output([sys.executable,'-I','-B','-c',script,
+                str(Path(__file__).resolve().parents[1]/'src'), json.dumps(options,default=str)],
+                env=dict(os.environ), timeout=120))
+        self.assertFalse(checkpoint.exists())
+        self.assertEqual(result['xml_fingerprint'], export.fingerprint(export.index_files(c.xml)))
+
+    def test_staged_git_tree_recovers_interrupted_disposal_without_reading_newer_head(self):
+        from crs_tools.workspace import environment_export, initial_export
+        c = self.case
+        with mock.patch.object(initial_export.Checkpoint, 'finish', side_effect=OSError), self.assertRaises(OSError):
+            self.complete_git(feature=True)
+        current = baseline.header(c.cache)
+        row = dict(action='initialize', profile='main', number=804, repository_id=current['repository_id'],
+                   repository_version=current['repository_version'])
+        self.config.update(environment_sync=dict(environment='sample', git_directory=c.work/'snapshot.git',
+                                                 source_directory=c.work/'src'),
+                           expected_workspace_head=row, cf_exporter='1cv8.exe', ibcmd='',
+                           platform=current['platform'], url='tcp://localhost:1542/Test')
+        self.assertNotEqual(row['repository_version'], self.repository.session.version())
+        with mock.patch.object(baseline.shared_native, 'refresh_workspace', side_effect=AssertionError), \
+                mock.patch.object(baseline.platform_export,'export',side_effect=AssertionError):
+            result = baseline.initialize_workspace(self.repository, {}, self.config)
+        self.assertTrue(result['reused'])
+        self.assertFalse(initial_export.pending(c.cache))
+        (meta, tree, files), _ = environment_export.frozen_component(self.config, row, result)
+        self.assertEqual(meta['repository_version'], row['repository_version'])
+        self.assertEqual(tree.oid, current['git_xml']['tree'])
+        self.assertEqual(files, baseline._file_rows(export.index_files(c.xml)))
+
+    def test_incomplete_platform_export_has_no_seal(self):
+        from crs_tools.workspace import initial_export
+        original = initial_export.Checkpoint.obtain
+        def fail(path):
+            path.mkdir()
+            (path/'Configuration.xml').write_bytes(b'incomplete')
+            raise OSError('incomplete')
+        with mock.patch.object(initial_export.Checkpoint, 'obtain', autospec=True,
+                               side_effect=lambda checkpoint, _: original(checkpoint, fail)), self.assertRaises(OSError):
+            self.complete_git(feature=True)
+        self.assertFalse(initial_export.pending(self.case.cache))
+        self.assertFalse((self.case.cache/'baseline.json').exists())
+
     def test_initial_git_export_is_temporary(self):
         from crs_tools.workspace import git_baseline
         from crs_tools.workspace import environment_snapshot as snapshot
