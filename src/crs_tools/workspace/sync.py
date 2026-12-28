@@ -9,6 +9,7 @@ from crs_tools.workspace import environment_snapshot as snapshot
 from crs_tools.workspace import environment_resume, initial_export, publication_recovery, revision_history, sync_report, timing
 from crs_tools.workspace.git_repository import Git
 from crs_tools.workspace.history_git import HistoryGit
+from crs_tools.workspace.maintenance import checkpoint_retention
 from crs_tools.repository.repository_objects import RepositoryAdvanced
 from crs_tools.workspace import environment as agent_environment
 
@@ -168,7 +169,9 @@ def _initial(config, plan, probe, export, error_type, prepare_main):
                     source = _export_component(config, exports, row, None, export, error_type)
                 config['staged_extensions'][row['path']] = source, restored
                 timing.prepared(row, restored=restored)
+    config['initial_claims'] = exports.claims
     first = _publish(config, plan, probe, export, error_type, prepare_main)
+    config.pop('initial_claims')
     marker.unlink()
     if not first.get('behind'):
         return first
@@ -410,17 +413,22 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
         row.update(files=meta['files'], coverage=meta['coverage'])
         sources.append(source)
     evidence = (pin or {}).get('git_xml', {}).get('removal_sha256')
+    claims = {**config.get('initial_claims', {}), **exports.claims}
     commits = []
     options = dict(completion=completion) if completion else {}
     if config.get('initial_cache') and pin and pin.get('git_xml'):
         def checkpoint(commit):
             if not behind:
-                publication_recovery.record(config, pin, expected, commit, plan['commit_mode'])
+                intent = dict(config, checkpoint_claims={**config.get('checkpoint_claims', {}), **claims})
+                publication_recovery.record(intent, pin, expected, commit, plan['commit_mode'])
         options['before_update'] = checkpoint
     commit = snapshot.publish(git, plan['environment'], sources, expected=expected, recheck=recheck,
                               removal_sha256=evidence, steps=steps, commits=commits,
                               **options)
-    exports.finish()
+    if 'checkpoint_claims' in config:
+        config['checkpoint_claims'].update(claims)
+    elif not behind and claims:
+        plan['checkpoint_cleanup'] = checkpoint_retention.git_only(git, commit, plan['environment'], claims)
     if behind:
         plan.update(ready=False, status='behind', behind=behind, failed_stage='heads.recheck',
                     diagnostic=dict(stage='heads.recheck', reason='Repository advanced during initialization',
@@ -558,7 +566,7 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
                 environment_sources.validate(config, main)
         linked = managed and main.get('environment_sync', {}).get('environment') == config['environment']
         if managed and main.get('cache_directory'):
-            config = dict(config, initial_cache=main['cache_directory'])
+            config = dict(config, initial_cache=main['cache_directory'], checkpoint_claims={})
         from crs_tools.workspace.git_baseline import inventory_scope
         with version_scope(), inventory_scope():
             if init_request and init_request['params'].get('allow_partial') is False:
@@ -593,8 +601,9 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
             pinned = dict(config, required_baseline=baseline) if baseline else config
             with timed('sources', result['components'][0]):
                 result['sources'] = environment_sources.refresh(pinned, main, result)
-                if tracked:
-                    publication_recovery.finish(config, result['commit'])
+                if 'checkpoint_claims' in config:
+                    result['checkpoint_cleanup'] = checkpoint_retention.complete(
+                        config, main, result, baseline, publication_recovery.finish)
             result['status'] = 'ready'
         except (ValueError, KeyError, TypeError, OSError) as exc:
             failed = 'rlm' if result.get('rlm', {}).get('status') == 'failed' else 'sources'
@@ -606,6 +615,8 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
                 for key in ('component', 'profile', 'number', 'previous_number'):
                     result['diagnostic'].pop(key, None)
 
+    if managed and not result['ready']:
+        result['checkpoint_cleanup'] = dict(status='deferred', reason='workspace_not_ready')
     if config.get('diagnostics') and result.get('changed') is not None and not result.get('dry_run'):
         from crs_tools.workspace import diagnostic_history
         with timed('diagnostics'):

@@ -461,6 +461,10 @@ class EnvironmentTests(unittest.TestCase):
 
             def before_update(target):
                 self.assertEqual(self.git.head(), start)
+                from crs_tools.workspace.environment_resume import Exports
+                checkpoints = Exports(self.git, config, start)
+                checkpoints.save(docs[0], docs, {}, None, snapshot.import_tree)
+                config['checkpoint_claims'] = checkpoints.claims
                 cf = snapshot.read_snapshot(self.git, target, 'test')['src/cf']
                 pin.update(git_xml=dict(directory=str(self.git.directory), environment='test',
                                          commit=target, tree=cf['tree'], index_sha256=cf['index_sha256']))
@@ -484,6 +488,7 @@ class EnvironmentTests(unittest.TestCase):
                 self.git.execute('update-ref', git_baseline._stage_ref(pin['baseline_id']), pin['git_xml']['tree'])
                 bind.side_effect = ValueError('interrupted after src')
                 self.assertFalse(run()['ready'])
+                self.assertEqual(len(self.checkpoints()), 1)
                 rows = snapshot.read_snapshot(self.git, head, 'test')
                 layer = layers._sources(config, head, rows, pin)
                 self.assertEqual((layer['status'], layer['publication']), ('ready','pending'))
@@ -498,12 +503,15 @@ class EnvironmentTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), b'local edit')
                 path.write_bytes(raw)
                 with patch.object(view, 'project', side_effect=AssertionError('repeated projection')):
-                    result = run(dict(params={}))['sync'] if not start else run()
+                    with patch('crs_tools.cache.baseline_state.header', return_value=pin):
+                        result = run(dict(params={}))['sync'] if not start else run()
                     self.assertTrue(result['ready'], result)
                     self.assertEqual(bind.call_count, 1)
                     self.assertEqual(result['sources']['extension_files_changed'], 0)
                 self.assertEqual(result['server']['status'], 'not_checked')
                 self.assertTrue(result['local_recovery'])
+                self.assertEqual(result['checkpoint_cleanup']['status'], 'removed')
+                self.assertFalse(self.checkpoints())
                 self.assertEqual(result['commit'], head)
                 self.assertFalse((cache/'local-publication.json').exists())
                 dispatch.assert_not_called()
@@ -559,6 +567,8 @@ class EnvironmentTests(unittest.TestCase):
             self.assertEqual(calls, ['probe:primary', 'probe:extra', 'baseline', 'export:extra',
                                      'probe:primary', 'probe:extra'])
             self.assertEqual(failed['failed_stage'], 'rlm')
+            self.assertEqual(failed['checkpoint_cleanup']['status'], 'deferred')
+            self.assertTrue(self.checkpoints())
             self.assertFalse(failed['ready'])
             self.assertEqual(failed['cf_cleanup']['status'], 'deferred')
             self.assertEqual(failed['generation_cleanup']['status'], 'deferred')
@@ -932,17 +942,21 @@ class EnvironmentTests(unittest.TestCase):
 
     def test_batch_cleanup_preserves_a_replaced_checkpoint(self):
         from crs_tools.workspace.environment_resume import Exports
+        from crs_tools.workspace.maintenance import checkpoint_retention as retention
         first = self.publish(self.main, expected=None)
         second = self.publish(self.make('primary', 10), expected=first)
         config = dict(environment='test')
         prefix = Exports(self.git, config, first).prefix
-        a, b = prefix + 'a'*64, prefix + 'b'*64
+        a, b = (prefix + key*64 + '-' + key*32 for key in ('a','b'))
         for ref in (a, b):
             self.git.execute('update-ref', ref, first)
         exports = Exports(self.git, config, first)
         self.git.execute('update-ref', b, second, first)
-        exports.finish()
-        self.assertEqual(self.checkpoints(), {b:second})
+        self.assertEqual(exports.claims, {})
+        exports._claim(b, first, {})
+        result = retention.git_only(self.git, second, 'test', exports.claims)
+        self.assertEqual(result['status'], 'deferred')
+        self.assertEqual(self.checkpoints(), {a:first, b:second})
         self.assertEqual(self.git.head(), second)
 
     def test_streamed_history_survives_interruption_and_resumes_from_verified_tree(self):
@@ -1006,7 +1020,7 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(done['targets']['src/cf']['prepared_versions'],3)
         self.assertEqual(done['targets']['src/cfe/Расширение']['prepared_versions'],1)
         self.assertEqual(len(result['commits']), 4)
-        self.assertEqual(self.checkpoints(), {})
+        self.assertEqual(self.checkpoints(), {legacy:start})
         self.assertNotEqual(sessions[-1], sessions[0])
         self.assertEqual(closed, [sessions[0], sessions[-1]])
         self.assertEqual(sessions[-1].proc.returncode, 0)
@@ -1325,7 +1339,7 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(calls, ['primary', 'extra'])
         self.assertFalse(result['resumed_components'])
         self.assertEqual(self.git.execute('show', result['commit']+':src/cf/'+name).stdout, b'// 9\r\n')
-        self.assertEqual(self.checkpoints(), {other: oid})
+        self.assertEqual(self.checkpoints(), {other: oid, ref: damaged})
 
     def test_resume_refuses_changed_branch_tip(self):
         _, _, calls, apply = self.interrupted_sync(self.main, self.extra)

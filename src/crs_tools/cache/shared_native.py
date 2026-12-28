@@ -174,6 +174,53 @@ def _collect(db):
                       '(SELECT 1 FROM records WHERE records.blob=blobs.id)' + protected).rowcount
 
 
+def release_history(db, env, generation, points, *, apply=False, replay=False):
+    """Inspect only the selected manifests and their reverse blob references."""
+    if (_head(db, env) != generation or not _has_history(db)
+            or db.execute('PRAGMA foreign_keys').fetchone() != (1,) or not db.in_transaction):
+        raise ValueError('history_basis_changed')
+    candidates = {}
+    found = set()
+    for ref, link in points.items():
+        point = link['id']
+        row = db.execute('SELECT manifest FROM history_points WHERE id=?', (point,)).fetchone()
+        if not row and replay:
+            continue
+        if not row or hashlib.sha256(row[0]).hexdigest() != link['sha256']:
+            raise ValueError('history_manifest_changed')
+        doc = json.loads(row[0])
+        if (doc['env'] != env or doc['generation'] != generation or doc['id'] != point
+                or doc['binding']['ref'] != ref or doc['binding']['environment'] != link['environment']
+                or doc['binding']['baseline'] != link['baseline'] or point in found):
+            raise ValueError('history_binding_changed')
+        found.add(point)
+        hashes = {}
+        for key, blob, sha, size in db.execute(
+                'SELECT name,blob,sha,size FROM history_parts JOIN blobs ON blobs.id=history_parts.blob '
+                'WHERE point=?', (point,)):
+            candidates[blob] = size
+            hashes[key] = sha.hex()
+        if hashes != doc['hashes']:
+            raise ValueError('history_parts_changed')
+    if found and len(found) != len(points):
+        raise ValueError('incomplete_history_receipt')
+    free = {}
+    for blob, size in candidates.items():
+        if db.execute('SELECT 1 FROM records INDEXED BY record_users WHERE blob=? LIMIT 1', (blob,)).fetchone():
+            continue
+        users = db.execute('SELECT point FROM history_parts INDEXED BY history_users WHERE blob=?', (blob,))
+        if all(point in found for point, in users):
+            free[blob] = size
+    if apply:
+        db.executemany('DELETE FROM history_points WHERE id=?', ((key,) for key in found))
+        removed = db.executemany('DELETE FROM blobs WHERE id=? AND NOT EXISTS '
+            '(SELECT 1 FROM records WHERE blob=blobs.id) AND NOT EXISTS '
+            '(SELECT 1 FROM history_parts WHERE blob=blobs.id)', ((key,) for key in free))
+        if removed.rowcount != len(free):
+            raise ValueError('history_users_changed')
+    return dict(points=len(found), blobs=len(free), logical_bytes=sum(free.values()))
+
+
 def _retain(db, env, generation, protected):
     """Keep one frozen native inventory. Only bindings are copied, never blob data."""
     pinned = env + ':xml'

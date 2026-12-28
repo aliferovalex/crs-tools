@@ -28,7 +28,8 @@ def _binding(config, pin):
 
 def record(config, pin, previous, commit, mode):
     """Write before ref CAS. An unmatched target is never a successful publication."""
-    state = dict(schema=1, previous=previous, commit=commit, mode=mode, binding=_binding(config, pin))
+    state = dict(schema=1, previous=previous, commit=commit, mode=mode, binding=_binding(config, pin),
+                 checkpoints=config.get('checkpoint_claims', {}))
     journal.atomic(_path(config), dict(state=state, sha256=journal.digest(journal.encoded(state))))
 
 
@@ -78,6 +79,7 @@ def recover(config, params, main, error_type):
         platform=cf['platform'], allow_partial=cf['coverage'] == 'partial', shared=main.get('shared_native_directory'))
     if not baseline or _binding(config, baseline) != state['binding'] or git.head() != head:
         raise error_type('workspace_conflict', 'Cannot verify published local generation')
+    config['checkpoint_claims'] = state.get('checkpoints', {})
     result = dict(environment=config['environment'], branch=git.source_branch, commit=head, previous_commit=head,
                   ready=True, dry_run=False, changed=False, components=components, counts=dict(reuse=len(rows)),
                   local_recovery=True, server=dict(status='not_checked', checked=False, checked_at=None),

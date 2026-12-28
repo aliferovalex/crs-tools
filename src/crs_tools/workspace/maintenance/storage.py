@@ -6,6 +6,7 @@ import subprocess
 
 from crs_tools.workspace.layers import read_marker
 from crs_tools.workspace.maintenance import usage
+from crs_tools.workspace.maintenance import checkpoint_retention
 from crs_tools.workspace.settings import rlm_settings
 from crs_tools.workspace import environment as agent_environment
 from crs_tools.workspace import workspace_status as agent_workspace_status
@@ -55,8 +56,13 @@ def storage(config, scope):
     databases = {}
     unresolved = []
     checkpoints = []
+    history = []
     for env in _environments(config, scope):
         name = env['environment']
+        try:
+            history.append(checkpoint_retention.inspect(git, name))
+        except LOCAL_ERRORS:
+            unresolved.append(name+'/checkpoints')
         primary = _primary(env)
         if primary.get('cache_directory'):
             cache = base/primary['cache_directory']
@@ -100,7 +106,7 @@ def storage(config, scope):
     if unresolved or any(r['status']=='unavailable' for r in details):
         result['status'] = 'partial'
     return dict(result, environment=config['environment'], scope=scope, databases=details,
-                unresolved=unresolved, initial_exports=checkpoints)
+                unresolved=unresolved, initial_exports=checkpoints, sync_checkpoints=history)
 
 
 def run(config, action, params):

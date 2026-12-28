@@ -2022,6 +2022,12 @@
       "path": "src/crs_tools/workspace/maintenance/__init__.py",
       "purpose": "Локальное обслуживание рабочей среды."
     },
+    "python:crs_tools.workspace.maintenance.checkpoint_retention": {
+      "name": "crs_tools.workspace.maintenance.checkpoint_retention",
+      "language": "Python",
+      "path": "src/crs_tools/workspace/maintenance/checkpoint_retention.py",
+      "purpose": "Снимает проверенные ссылки завершённой операции и передаёт подтверждение Git адресной очистке нативных точек SQLite."
+    },
     "python:crs_tools.workspace.maintenance.generation_retention": {
       "name": "crs_tools.workspace.maintenance.generation_retention",
       "language": "Python",
@@ -22213,6 +22219,22 @@
       "callee": "python:crs_tools.workspace.settings"
     },
     {
+      "caller": "python:crs_tools.workspace.maintenance.checkpoint_retention",
+      "callee": "python:crs_tools.cache.baseline_state"
+    },
+    {
+      "caller": "python:crs_tools.workspace.maintenance.checkpoint_retention",
+      "callee": "python:crs_tools.cache.repository_cache"
+    },
+    {
+      "caller": "python:crs_tools.workspace.maintenance.checkpoint_retention",
+      "callee": "python:crs_tools.cache.shared_native"
+    },
+    {
+      "caller": "python:crs_tools.workspace.maintenance.checkpoint_retention",
+      "callee": "python:crs_tools.workspace.git_repository"
+    },
+    {
       "caller": "python:crs_tools.workspace.maintenance.generation_retention",
       "callee": "python:crs_tools.cache.baseline_state"
     },
@@ -22237,6 +22259,10 @@
       "callee": "python:crs_tools.workspace.layers"
     },
     {
+      "caller": "python:crs_tools.workspace.maintenance.generation_retention",
+      "callee": "python:crs_tools.workspace.maintenance.checkpoint_retention"
+    },
+    {
       "caller": "python:crs_tools.workspace.maintenance.storage",
       "callee": "python:crs_tools.cache.repository_cache"
     },
@@ -22255,6 +22281,10 @@
     {
       "caller": "python:crs_tools.workspace.maintenance.storage",
       "callee": "python:crs_tools.workspace.layers"
+    },
+    {
+      "caller": "python:crs_tools.workspace.maintenance.storage",
+      "callee": "python:crs_tools.workspace.maintenance.checkpoint_retention"
     },
     {
       "caller": "python:crs_tools.workspace.maintenance.storage",
@@ -23107,6 +23137,10 @@
     {
       "caller": "python:crs_tools.workspace.sync",
       "callee": "python:crs_tools.workspace.initial_export"
+    },
+    {
+      "caller": "python:crs_tools.workspace.sync",
+      "callee": "python:crs_tools.workspace.maintenance.checkpoint_retention"
     },
     {
       "caller": "python:crs_tools.workspace.sync",
@@ -51760,6 +51794,36 @@
       ]
     },
     {
+      "caller": "python:crs_tools.workspace.maintenance.checkpoint_retention",
+      "callee": "python:crs_tools.cache.baseline_state",
+      "functions": [
+        "header"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.maintenance.checkpoint_retention",
+      "callee": "python:crs_tools.cache.repository_cache",
+      "functions": [
+        "Cache"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.maintenance.checkpoint_retention",
+      "callee": "python:crs_tools.cache.shared_native",
+      "functions": [
+        "SharedCache",
+        "database",
+        "release_history"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.maintenance.checkpoint_retention",
+      "callee": "python:crs_tools.workspace.git_repository",
+      "functions": [
+        "Git"
+      ]
+    },
+    {
       "caller": "python:crs_tools.workspace.maintenance.generation_retention",
       "callee": "python:crs_tools.cache.baseline_state",
       "functions": [
@@ -51809,6 +51873,14 @@
       ]
     },
     {
+      "caller": "python:crs_tools.workspace.maintenance.generation_retention",
+      "callee": "python:crs_tools.workspace.maintenance.checkpoint_retention",
+      "functions": [
+        "collect",
+        "pending"
+      ]
+    },
+    {
       "caller": "python:crs_tools.workspace.maintenance.storage",
       "callee": "python:crs_tools.cache.repository_cache",
       "functions": [
@@ -51828,6 +51900,13 @@
       "callee": "python:crs_tools.workspace.layers",
       "functions": [
         "read_marker"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.maintenance.storage",
+      "callee": "python:crs_tools.workspace.maintenance.checkpoint_retention",
+      "functions": [
+        "inspect"
       ]
     },
     {
@@ -53428,6 +53507,14 @@
     },
     {
       "caller": "python:crs_tools.workspace.sync",
+      "callee": "python:crs_tools.workspace.maintenance.checkpoint_retention",
+      "functions": [
+        "complete",
+        "git_only"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.sync",
       "callee": "python:crs_tools.workspace.maintenance.generation_retention",
       "functions": [
         "finish"
@@ -53437,7 +53524,6 @@
       "caller": "python:crs_tools.workspace.sync",
       "callee": "python:crs_tools.workspace.publication_recovery",
       "functions": [
-        "finish",
         "record",
         "recover"
       ]

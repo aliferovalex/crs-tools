@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 import re
+from uuid import uuid4
 from xml.etree import ElementTree as ET
 
 from crs_tools.workspace.git_baseline import Tree
@@ -36,6 +37,8 @@ class Exports:
         self.expected = expected
         self.prefix = 'refs/crs-sync/' + _key(config['environment']) + '/'
         refs = git.execute('for-each-ref', '--format=%(refname) %(objectname)', self.prefix).stdout
+        self.identity = uuid4().hex
+        self.claims = {}
         self.refs = {}
         self.attempts = {}
         for line in refs.decode().splitlines():
@@ -96,9 +99,19 @@ class Exports:
         else:
             blob = snapshot._oid(self.git, 'hash-object', '-w', '--stdin', input=snapshot._encoded(saved))
             oid = snapshot._tree(self.git, {'metadata': ('100644', 'blob', blob), 'xml': ('040000', 'tree', tree)})
-            self.git.execute('update-ref', '--no-deref', ref, oid, self.refs.get(ref, '0' * 40))
+            ref += '-' + self.identity
+            self.git.execute('update-ref', '--no-deref', ref, oid, '0' * 40)
+        self._claim(ref, oid, saved)
         self._remember(ref, oid)
         return meta, snapshot.StagedTree(tree), files
+
+    def _claim(self, ref, oid, saved):
+        # Unscoped legacy refs remain readable but have no attempt identity.
+        if ref and re.fullmatch(self.prefix + '[0-9a-f]{64}-[0-9a-f]{32}', ref):
+            claim = dict(oid=oid)
+            if 'native' in saved:
+                claim['native'] = saved['native']
+            self.claims[ref] = claim
 
     def restore(self, row):
         for ref in self.attempts.get(self._ref(row), ()):
@@ -137,19 +150,8 @@ class Exports:
             if history:
                 native_checkpoint.remember(row, saved, ref)
                 series['restored_inventory'] = tree, files
+            if 'native' not in saved or history and 'native_point' in series:
+                self._claim(ref, oid, saved)
             return (meta, snapshot.StagedTree(tree), files), proof
         except (ValueError, KeyError, TypeError, AttributeError, ET.ParseError):
             return None
-
-    def finish(self):
-        # A concurrent retry may have replaced a checkpoint. Only delete the IDs we saw.
-        if not self.refs:
-            return
-        deletes = ''.join(f'delete {ref} {oid}\n' for ref, oid in self.refs.items())
-        result = self.git.execute('update-ref', '--no-deref', '--stdin',
-                                  input=deletes.encode(), allowed=(0, 1, 128))
-        if result.returncode == 0:
-            return
-        # A stale ID aborts the transaction. Retire the other checkpoints individually.
-        for ref, oid in self.refs.items():
-            self.git.execute('update-ref', '--no-deref', '-d', ref, oid, allowed=(0, 1, 128))

@@ -134,21 +134,29 @@ class HistoryGitTests(unittest.TestCase):
         self.assertEqual(self.git.execute('config', 'pack.compression').stdout.strip(), b'9')
 
     def test_concurrent_attempts_keep_independent_durable_checkpoints(self):
+        from crs_tools.workspace.maintenance import checkpoint_retention
         config = dict(environment='test')
         first = environment_resume.Exports(self.git, config, None)
-        second = environment_resume.Exports(self.git, config, None)
         name = first.prefix + 'c'*64
         with self.stream, history_git.HistoryGit(self.git) as retry:
-            for stream, exports in [(self.stream, first), (retry, second)]:
+            for stream in (self.stream, retry):
+                if stream is retry:
+                    second = environment_resume.Exports(self.git, config, None)
+                    self.assertEqual(second.refs, first.refs)
+                exports = first if stream is self.stream else second
                 tree = stream.project(self.base, {self.name:b'edit'}).tree
                 ref, oid = stream.checkpoint(name, dict(tree=tree))
-                exports.refs[ref] = oid
+                exports._remember(ref,oid)
+                exports._claim(ref,oid,{})
                 self.assertEqual(self.git.execute('rev-parse', '--verify', ref).stdout.strip(), oid.encode())
-        self.assertTrue(first.refs.keys().isdisjoint(second.refs))
-        first.finish()
-        self.assertEqual(environment_resume.Exports(self.git, config, None).refs, second.refs)
-        second.finish()
-        self.assertFalse(self.git.execute('for-each-ref').stdout)
+        self.assertTrue(first.claims.keys().isdisjoint(second.claims))
+        head = self.git.execute('commit-tree', tree, '-m', 'published').stdout.decode().strip()
+        self.git.execute('update-ref', self.git.source_ref, head)
+        checkpoint_retention.git_only(self.git, head, 'test', second.claims)
+        self.assertEqual(environment_resume.Exports(self.git, config, None).refs, first.refs)
+        checkpoint_retention.git_only(self.git, head, 'test', first.claims)
+        self.assertFalse(environment_resume.Exports(self.git, config, None).refs)
+        self.assertEqual(self.git.head(), head)
 
     def test_move_then_edit_reuses_blobs_and_recovers_exact_predecessor(self):
         new = self.name.replace('Пример модуля','Новый модуль')
