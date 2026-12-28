@@ -1882,7 +1882,7 @@
       "name": "crs_tools.workspace.complete_registrations",
       "language": "Python",
       "path": "src/crs_tools/workspace/complete_registrations.py",
-      "purpose": "Проверяет добавления объектов и потоков по SQLite, восстанавливает списки корня и регистрации иерархической описи Git."
+      "purpose": "Восстанавливает списки корня и секции иерархической описи по нативным записям соседних версий, включая пути вложенных полей и потоков."
     },
     "python:crs_tools.workspace.diagnostic_analysis": {
       "name": "crs_tools.workspace.diagnostic_analysis",
@@ -2110,7 +2110,7 @@
       "name": "crs_tools.workspace.structural_history",
       "language": "Python",
       "path": "src/crs_tools/workspace/structural_history.py",
-      "purpose": "Восстанавливает опись предыдущего дерева Git, сверяет структуру соседних версий CF и получает XML переименованной ветви и зависимых объектов без публикации."
+      "purpose": "Сверяет структуру соседних версий CF с деревом Git, формирует опись и получает XML переименованной ветви и зависимых объектов без публикации."
     },
     "python:crs_tools.workspace.sync": {
       "name": "crs_tools.workspace.sync",
@@ -21561,6 +21561,10 @@
     {
       "caller": "python:crs_tools.workspace.complete_registrations",
       "callee": "python:crs_tools.metadata.native_collections"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.metadata.native_configuration_reader"
     },
     {
       "caller": "python:crs_tools.workspace.complete_registrations",
@@ -48217,7 +48221,8 @@
       "caller": "python:crs_tools.exports.structural_delta",
       "callee": "python:crs_tools.exports.object_rows",
       "functions": [
-        "_children"
+        "_children",
+        "xml_suffix"
       ]
     },
     {
@@ -50241,8 +50246,10 @@
       "caller": "python:crs_tools.workspace.complete_delta",
       "callee": "python:crs_tools.repository.cf_versions",
       "functions": [
+        "_wire_versions",
         "digest",
-        "expected_versions"
+        "expected_versions",
+        "record_versions"
       ]
     },
     {
@@ -50264,7 +50271,8 @@
       "callee": "python:crs_tools.workspace.complete_registrations",
       "functions": [
         "common_module",
-        "plan"
+        "plan",
+        "revision"
       ]
     },
     {
@@ -50441,6 +50449,7 @@
       "functions": [
         "_native_name",
         "_registered_classes",
+        "registered",
         "registrations",
         "replace_registrations"
       ]
@@ -50449,15 +50458,17 @@
       "caller": "python:crs_tools.workspace.complete_registrations",
       "callee": "python:crs_tools.exports.object_rows",
       "functions": [
+        "_suffix",
         "convert_rows",
-        "native_suffix"
+        "native_children"
       ]
     },
     {
       "caller": "python:crs_tools.workspace.complete_registrations",
       "callee": "python:crs_tools.formats.native_metadata",
       "functions": [
-        "Parser"
+        "Parser",
+        "val"
       ]
     },
     {
@@ -50465,6 +50476,13 @@
       "callee": "python:crs_tools.metadata.native_collections",
       "functions": [
         "project_root_members"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.metadata.native_configuration_reader",
+      "functions": [
+        "structural_common_properties"
       ]
     },
     {
@@ -52875,7 +52893,9 @@
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.workspace.complete_delta",
       "functions": [
-        "_inventory"
+        "blocks",
+        "check_inventory",
+        "revision_blocks"
       ]
     },
     {

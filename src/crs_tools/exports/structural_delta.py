@@ -65,6 +65,21 @@ class Transition:
             for kind, values in self.parents.get(oid, {}).items():
                 inventory.verify_registration(node, kind, values)
 
+    def verify_sections(self, sections, outputs):
+        """Check generated inventory against the declarations actually projected for this step."""
+        objects = self.target['objects']
+        for oid, row in objects.items():
+            definition = row['definition']
+            if not definition or definition['path'] not in outputs:
+                continue
+            name = _label(objects, oid)
+            if sections.names.get(oid) != name:
+                raise ValueError('Unexpected target declaration name: '+oid)
+            node = _declaration(objects, oid, outputs[definition['path']])
+            if (definition['kind'] in ('Document', 'Catalog')
+                    and object_rows.xml_suffix(node, name) != sections.sections[oid][1]):
+                raise ValueError('Historical native feature path differs from XML: '+oid)
+
     def dump(self, original, *, actual=None, outputs=None):
         """Keep even nested names bound to the same owner. Versions are checked separately."""
         tree = ET.fromstring(original)
