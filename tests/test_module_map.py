@@ -59,6 +59,8 @@ class ModuleMapTests(unittest.TestCase):
             self.assertIn((consumer, native), imports)
             self.assertNotIn((native, consumer), imports)
         self.assertNotIn((native, 'python:crs_tools.workspace.sync'), imports)
+        self.assertIn((native, 'python:crs_tools.formats.cf_records'), imports)
+        self.assertNotIn(('python:crs_tools.formats.cf_records', native), imports)
         planner = 'python:crs_tools.workspace.structural_history'
         structure = 'python:crs_tools.exports.structural_delta'
         self.assertIn(('python:crs_tools.workspace.complete_history', planner), imports)
@@ -67,6 +69,9 @@ class ModuleMapTests(unittest.TestCase):
             self.assertNotIn((structure,consumer), imports)
         self.assertNotIn((planner, 'python:crs_tools.workspace.sync'), imports)
         self.assertNotIn((planner, 'python:crs_tools.workspace.complete_history'), imports)
+        for exporter in ('python:crs_tools.exports.partial_delta_export', 'python:crs_tools.build.ibcmd_backend'):
+            self.assertIn((planner, exporter), imports)
+            self.assertNotIn((exporter, planner), imports)
         direct = 'python:crs_tools.workspace.extension_sqlite_delta'
         self.assertIn(('python:crs_tools.workspace.environment_export', direct), imports)
         self.assertIn((direct, projection), imports)

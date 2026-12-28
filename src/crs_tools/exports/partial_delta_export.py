@@ -619,11 +619,6 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
                                           structure, options, compiler_factory)
             changed.update(structure.dependents.apply(
                 structure.target, changed, state['platform'], export_pending))
-        dump = 'ConfigDumpInfo.xml'
-        if dump in data['files']:
-            changed[dump] = structure.dump(frozen_bytes(source,dump,data['files'][dump]))
-        data.update(structure.target)
-        inventory.recount(data)
         return changed
     if added or removed:
         inventory.verify_subtrees(previous,removed,old,data['objects'],before,state['platform'])

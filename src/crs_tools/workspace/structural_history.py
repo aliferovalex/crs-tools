@@ -1,6 +1,7 @@
 """One verified predecessor inventory per CF series. Never publish from a plan alone."""
+from crs_tools.build import ibcmd_backend
 from crs_tools.changes import partial_delta_inventory as inventory, native_owner_paths
-from crs_tools.exports import complete_types, partial_baseline, structural_delta, xml_inventory
+from crs_tools.exports import complete_types, partial_baseline, partial_delta_export, structural_delta, xml_inventory
 from crs_tools.repository import cf_versions, repository_metadata
 from crs_tools.storage.frozen_inputs import frozen_bytes
 from crs_tools.workspace import complete_delta, environment_snapshot as snapshot, git_baseline
@@ -70,7 +71,7 @@ def _bindings(source, previous, files, state):
         prior = previous['entries'].get(key)
         if not entry['outputs'] and (not prior or prior['outputs'] or prior['version'] != entry['version']):
             raise ValueError('Unproven missing predecessor output: '+key)
-    return dict(result,type_owners=types)
+    return dict(result, type_owners=types, root_id=state['root_id'], platform=state['platform'])
 
 
 def inventory_at(row, view, head, seed, permitted=(), *, checked_files=None):
@@ -112,7 +113,7 @@ def inventory_at(row, view, head, seed, permitted=(), *, checked_files=None):
     return source,result
 
 
-def plan(row, previous, current, head, seed, receipts, *, permitted=(), checked_files=None):
+def _transition(row, previous, current, head, seed, receipts, permitted, checked_files):
     """The target may be a transient native view with no published Git tree."""
     if (current.number != previous.number+1 or row['number'] != current.number
             or row['repository_version'] != current.version
@@ -140,4 +141,31 @@ def plan(row, previous, current, head, seed, receipts, *, permitted=(), checked_
                 or (not item['deleted'] and ((item['own_version']==1) != (oid not in left)
                     or item['local'] != repository_metadata.wire_version(record['local'])))):
             raise ValueError('Unverified structural receipt: '+oid)
-    return structural_delta.plan(data,left,new,previous,current,links,candidates,source)
+    structure = structural_delta.plan(data,left,new,previous,current,links,candidates,source)
+    return source, data, structure
+
+
+def plan(row, previous, current, head, seed, receipts, *, permitted=(), checked_files=None):
+    return _transition(row, previous, current, head, seed, receipts, permitted, checked_files)[2]
+
+
+def project_rename(row, previous, current, head, seed, receipts, config, *, permitted=(), checked_files=None):
+    """Return verified payloads only. The version inventory and Git moves are separate proofs."""
+    source, data, structure = _transition(
+        row, previous, current, head, seed, receipts, permitted, checked_files)
+    if not structure or not structure.renamed or structure.links.before != structure.links.after:
+        raise ValueError('Historical rename requires stable membership and stream ownership')
+    if (not current.source_generation or previous.source_generation != current.source_generation
+            or previous.header != current.header):
+        raise ValueError('Inconsistent historical CF source generation or header')
+    if not config.get('ibcmd'):
+        raise ValueError('Historical rename requires scoped XML export')
+    # A new version alone does not imply a new file. The exporter adds the moving
+    # subtree and its registrations even when the child streams are byte-identical.
+    keys = {k for k in structure.changed if previous.state['entries'][k] != current.state['entries'][k]}
+    state = dict(current.state, generation=current.source_generation)
+    changes = partial_delta_export.project(
+        data, state, previous.state['objects'], previous.fragment_record, current.fragment_record, keys, config,
+        source, set(), set(), structure.links.parents, links=structure.links,
+        compiler_factory=ibcmd_backend.Compiler, structure=structure)
+    return structure, changes

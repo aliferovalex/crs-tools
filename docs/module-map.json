@@ -2038,7 +2038,7 @@
       "name": "crs_tools.workspace.native_revision",
       "language": "Python",
       "path": "src/crs_tools/workspace/native_revision.py",
-      "purpose": "Отбирает исторические описания CF и CFE, проверяет дельту CF и восстанавливает контекст выбранной версии над закреплённой основой."
+      "purpose": "Отбирает исторические описания CF и CFE, проверяет дельту CF и даёт доступ к записям выбранной версии и проверенному заголовку CF для адресного экспорта."
     },
     "python:crs_tools.workspace.partial_delta": {
       "name": "crs_tools.workspace.partial_delta",
@@ -2110,7 +2110,7 @@
       "name": "crs_tools.workspace.structural_history",
       "language": "Python",
       "path": "src/crs_tools/workspace/structural_history.py",
-      "purpose": "Восстанавливает опись предыдущего дерева Git и передаёт соседние нативные версии CF общему расчёту структурных изменений."
+      "purpose": "Восстанавливает опись предыдущего дерева Git, сверяет структуру соседних версий CF и получает XML переименованной ветви и зависимых объектов без публикации."
     },
     "python:crs_tools.workspace.sync": {
       "name": "crs_tools.workspace.sync",
@@ -22224,6 +22224,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.native_revision",
+      "callee": "python:crs_tools.formats.cf_records"
+    },
+    {
+      "caller": "python:crs_tools.workspace.native_revision",
       "callee": "python:crs_tools.formats.native_metadata"
     },
     {
@@ -22820,6 +22824,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.build.ibcmd_backend"
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.changes.native_owner_paths"
     },
     {
@@ -22833,6 +22841,10 @@
     {
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.exports.partial_baseline"
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.exports.partial_delta_export"
     },
     {
       "caller": "python:crs_tools.workspace.structural_history",
@@ -47129,7 +47141,6 @@
         "equivalent_body",
         "merge",
         "names",
-        "recount",
         "registrations",
         "root_xml",
         "update_dump",
@@ -51637,6 +51648,13 @@
     },
     {
       "caller": "python:crs_tools.workspace.native_revision",
+      "callee": "python:crs_tools.formats.cf_records",
+      "functions": [
+        "require_root"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.native_revision",
       "callee": "python:crs_tools.formats.native_metadata",
       "functions": [
         "inflate",
@@ -51697,7 +51715,8 @@
         "candidates",
         "dependencies",
         "prior_index",
-        "prior_records"
+        "prior_records",
+        "recount"
       ]
     },
     {
@@ -52804,6 +52823,13 @@
       "callee": "python:crs_tools.exports.partial_baseline",
       "functions": [
         "replace_types"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.exports.partial_delta_export",
+      "functions": [
+        "project"
       ]
     },
     {

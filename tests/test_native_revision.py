@@ -125,6 +125,11 @@ class HistoryTests(unittest.TestCase):
             row = dict(number=3,repository_version=self.versions[3],head_version=self.versions[4],
                        preceding=dict(number=2,repository_version=self.versions[2]))
             prior = nr.predecessor(None,self.history,row,self.folder,self.records,current)
+            for name in ('root','version'):
+                self.assertEqual(prior.fragment_record(name)[1], self.image[name])
+            self.assertEqual(prior.fragment_record(STREAM)[1], b'original form')
+            with self.assertRaisesRegex(ValueError, 'absent'):
+                prior.fragment_record('versions')
             self.assertEqual(prior(STREAM)[1],b'original form')
             self.assertEqual(prior(OWNER)[1],self.inputs[2,OWNER][1])
             self.assertEqual(current(STREAM)[1],b'edited form')
@@ -132,6 +137,17 @@ class HistoryTests(unittest.TestCase):
             row['preceding']['number'] = 1
             with self.assertRaisesRegex(ValueError,'Non-adjacent'):
                 nr.predecessor(None,self.history,row,self.folder,self.records,current)
+
+    def test_fragment_rejects_foreign_header_and_root(self):
+        with self.store.history_reader(self.state) as read:
+            current = self.view(3,read)
+            current.reader = lambda key: (b'', b'wrong header')
+            with self.assertRaisesRegex(ValueError,'Foreign historical CF header'):
+                current.fragment_record('version')
+            current.reader = read
+            current.state['root_id'] = OWNER
+            with self.assertRaisesRegex(ValueError,'root differs'):
+                current.fragment_record('root')
 
     def test_missing_and_foreign_receipts_fail(self):
         with self.store.history_reader(self.state) as read:
