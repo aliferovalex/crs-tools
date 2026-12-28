@@ -1,11 +1,13 @@
 """Final CF subtree proofs shared by the partial and complete XML exporters."""
 from dataclasses import dataclass
+from time import perf_counter
 from xml.etree import ElementTree as ET
 
 from crs_tools.changes import native_owner_paths, partial_delta_inventory as inventory
 from crs_tools.compiler.export_xml import metadata_xml
-from crs_tools.exports import partial_delta_export as scoped, object_rows
+from crs_tools.exports import partial_delta_export as scoped, object_rows, rename_dependencies
 from crs_tools.formats.xml_qnames import DUMP_INFO as D, MD
+from crs_tools.metadata import compiled_graph
 from crs_tools.storage.frozen_inputs import frozen_bytes
 
 
@@ -38,6 +40,7 @@ class Transition:
     labels: dict
     plans: dict
     links: inventory.Dependencies
+    dependents: rename_dependencies.Dependents = None
 
     def verify(self, outputs):
         if not set(self.paths.values()) <= outputs.keys():
@@ -151,7 +154,7 @@ def plan(data, previous, state, old, new, links, candidates, source):
         original = {p:frozen_bytes(source, p, data['files'][p]) for p in paths}
     target = dict(data, objects=dict(objects), entries=dict(data['entries']), files=dict(data['files']))
     definitions = target['objects']
-    labels, moves = {}, {}
+    labels, moves, aliases = {}, {}, set()
     for oid in deleted:
         definitions.pop(oid)
     for key in removed:
@@ -172,10 +175,12 @@ def plan(data, previous, state, old, new, links, candidates, source):
         if (not chains[oid] or chains[oid][-1][1] != kind or canonical(objects, name) != path
                 or inventory._native_name(old, oid) != name or paths.get(path) != oid):
             raise ValueError('Invalid source owner, name or path: '+oid)
-        _declaration(objects, oid, original[path])
+        node = _declaration(objects, oid, original[path])
         if oid in deleted:
             continue
         label = renamed.get(oid, name)
+        if label != name:
+            aliases.update(compiled_graph.generated_type_aliases(dict(node=node)))
         dest = canonical(definitions, label)
         if label != name and label.casefold() == name.casefold():
             raise ValueError('Case-only move requires a separate Windows checkout: '+path)
@@ -221,6 +226,7 @@ def plan(data, previous, state, old, new, links, candidates, source):
     tokens = affected | {objects[i]['definition']['name'] for i in affected
                          if previous[i]['parent_id'] not in affected}
     ignored = paths.keys() | {objects[i]['definition']['path'] for i in parents} | {'ConfigDumpInfo.xml'}
+    started = perf_counter()
     if hasattr(source, 'git'):
         external = scoped._git_xml_matches(source, tokens, ignore_case=True) - ignored
     else:
@@ -231,6 +237,12 @@ def plan(data, previous, state, old, new, links, candidates, source):
                 text = frozen_bytes(source, path, data['files'][path]).decode('utf-8-sig').casefold()
                 if any(token in text for token in tokens):
                     external.add(path)
+    elapsed = perf_counter() - started
+    transition = Transition(target, removed, moving, moves, parents, labels, registrations, links)
     if external:
-        raise ValueError('Unverified external XML dependency: '+min(external))
-    return Transition(target, removed, moving, moves, parents, labels, registrations, links)
+        if deleted or not hasattr(source, 'git'):
+            raise ValueError('Unverified external XML dependency: '+min(external))
+        prefixes = {a for a,b in labels.values() if a != b}
+        transition.dependents = rename_dependencies.bind(
+            data, source, external, state, old, new, prefixes | aliases, elapsed)
+    return transition

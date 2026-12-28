@@ -241,7 +241,7 @@ def project(before, bindings, source_records, target_records, baseline_files, ta
     return comparison, updates
 
 
-def project_covered(data, target, frozen, expected, originals, read, platform):
+def project_covered(data, target, frozen, expected, originals, read, platform, *, incoming=False):
     from crs_tools.compiler.export_xml import metadata_xml
     from crs_tools.repository.cf_versions import digest
     previous, final, pairs = {}, {}, []
@@ -252,6 +252,11 @@ def project_covered(data, target, frozen, expected, originals, read, platform):
         if old is None or new is None or old['kind'] != new['kind']:
             continue
         old_path, path = old['path'], new['path']
+        # An incoming rename has no submitted copy of an unchanged consumer.
+        # Its old declaration is an input to projection, never a type provider.
+        if incoming and path in originals and path == old_path and path not in expected:
+            previous[path] = (oid, frozen_bytes(frozen, old_path, data['files'][old_path]))
+            continue
         if path not in expected or data['entries'].get(oid, {}).get('outputs') != [old_path]:
             continue
         file = data['files'].get(old_path)

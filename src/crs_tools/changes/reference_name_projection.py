@@ -53,7 +53,7 @@ def project_complete(before, bindings, source, target, baseline_files, target_fi
     return comparison | value_comparison, files | values
 
 
-def project_covered(data, target, frozen, expected, originals, read, platform):
+def project_covered(data, target, frozen, expected, originals, read, platform, *, incoming=False):
     result = subprocess_name_projection.project_covered(data, target, frozen, originals, read)
     if any(resource(path) or declaration_name_projection.accepts(path) for path in originals):
         names = role_name_projection.covered_names(data, target, frozen, expected, read, platform)
@@ -65,7 +65,7 @@ def project_covered(data, target, frozen, expected, originals, read, platform):
             result.update(standalone_exchange.project_covered_names(names, data, target, frozen, originals, read))
             result.update(partial_home_page.project_covered_names(names, data, target, frozen, originals, read))
     result.update(type_name_projection.project_covered(data, target, frozen,
-        ChainMap(result, expected), ChainMap(result, originals), read, platform))
+        ChainMap(result, expected), ChainMap(result, originals), read, platform, incoming=incoming))
     result.update(value_name_projection.project_covered(data, target, frozen,
         ChainMap(result, expected), ChainMap(result, originals), read, platform))
     return result

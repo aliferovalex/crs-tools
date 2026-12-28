@@ -181,6 +181,13 @@ Factory.build()
         self.assertIn('python:crs_tools.agent.objects', graph['python:crs_tools.agent.preparation'])
         self.assertIn('python:crs_tools.agent.history_entries', graph['python:crs_tools.agent.objects'])
         self.assertIn('python:crs_tools.build.configuration_commit', graph['python:crs_onescript'])
+        incoming = 'python:crs_tools.exports.rename_dependencies'
+        shared = 'python:crs_tools.changes.reference_name_projection'
+        self.assertIn(shared, graph[incoming])
+        self.assertNotIn(incoming, graph[shared])
+        self.assertTrue(graph[incoming].isdisjoint({
+            'python:crs_tools.workspace.complete_delta', 'python:crs_tools.workspace.partial_delta',
+            'python:crs_tools.agent.preparation'}))
         TopologicalSorter(graph).prepare()
 
     def test_history_and_packet_helpers_load_without_dispatch_or_flat_imports(self):

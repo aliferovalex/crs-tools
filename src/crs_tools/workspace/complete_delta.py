@@ -739,6 +739,19 @@ def project(files, previous, old, state, cf, config, permitted, *, selection=Non
                     if previous[0] != current[0] or not current[0]:
                         raise ValueError('Platform inventory format changed')
                     structure.verify(changes)
+                    if structure.dependents:
+                        def dependent_outputs(keys):
+                            folder = work/'dependents'
+                            folder.mkdir()
+                            owners = set(structure.links.groups(keys))
+                            if not (owners | keys) <= current[1].keys():
+                                raise ValueError('Missing platform name for dependent XML')
+                            session.objects(folder, sorted({current[1][k] for k in owners | keys}))
+                            return _outputs(index_files(folder), before, current[1], owners,
+                                            keys - owners, image, cf)
+
+                        changes.update(structure.dependents.apply(
+                            structure.target, changes, state['platform'], dependent_outputs))
                     structure.dump(original, actual=target, outputs=changes)
                 if support and state['root_id'] in owners:
                     changes[vendor.LIST_PATH] = support[1]

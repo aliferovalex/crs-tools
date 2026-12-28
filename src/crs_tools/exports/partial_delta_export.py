@@ -407,6 +407,29 @@ def _projection_groups(data, state, previous, old, new, keys, paths, source, add
     return [(keys, closed(previous, old, keys | removed, before), closed(current, new, keys | added, after))]
 
 
+def _dependent_outputs(keys, data, state, previous, old, new, source, structure, options, factory):
+    """Prove the old rendering before accepting a new interpretation of the same stream."""
+    paths = selected_outputs(data, keys)
+    with factory(options, base_free=True) as driver:
+        groups = _projection_groups(data, state, previous, old, new, keys, paths, source,
+                                    set(), set(), structure.parents, links=structure.links,
+                                    budget=limits.ContextBudget(driver.work))
+        outputs = {}
+        for group, left, right in groups:
+            for records, reader, bodies, coverage in (
+                    (previous, old, left, data), (state['objects'], new, right, structure.target)):
+                with TemporaryDirectory(dir=driver.work) as work:
+                    files = export_fragment(driver, Path(work), coverage, state, reader,
+                                            records, bodies, group)
+                if reader is old:
+                    for path, raw in files.items():
+                        if digest(raw) != data['files'][path]['sha256']:
+                            raise ProjectionError('Dependent source cannot be reproduced: '+path)
+                else:
+                    outputs.update(files)
+        return outputs
+
+
 def project(data, state, previous, old, new, keys, config, source, added, removed, parents, *,
             compiler_factory, prior=None, links=None, structure=None):
     root = data['root_id']
@@ -583,6 +606,12 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
     if structure:
         structure.verify(changed)
         inventory.verify_subtrees(current, structure.moving, new, definitions, after, state['platform'])
+        if structure.dependents:
+            def export_pending(pending):
+                return _dependent_outputs(pending, data, state, previous, old, new, source,
+                                          structure, options, compiler_factory)
+            changed.update(structure.dependents.apply(
+                structure.target, changed, state['platform'], export_pending))
         dump = 'ConfigDumpInfo.xml'
         if dump in data['files']:
             changed[dump] = structure.dump(frozen_bytes(source,dump,data['files'][dump]))

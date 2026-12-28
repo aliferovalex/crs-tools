@@ -1368,6 +1368,12 @@
       "path": "src/crs_tools/exports/projected_index_export.py",
       "purpose": "Восстанавливает и проверяет целые файлы дополнительных индексов по нативным владельцам и версиям потоков."
     },
+    "python:crs_tools.exports.rename_dependencies": {
+      "name": "crs_tools.exports.rename_dependencies",
+      "language": "Python",
+      "path": "src/crs_tools/exports/rename_dependencies.py",
+      "purpose": "Проверяет внешние XML при переносе ветви CF, использует типизированные проекции и передаёт неподтверждённые ссылки на адресную выгрузку."
+    },
     "python:crs_tools.exports.root_asset_export": {
       "name": "crs_tools.exports.root_asset_export",
       "language": "Python",
@@ -3263,7 +3269,7 @@
     {
       "module": "python:crs_tools.changes.type_name_projection",
       "function": "project_covered",
-      "signature": "project_covered(data, target, frozen, expected, originals, read, platform)",
+      "signature": "project_covered(data, target, frozen, expected, originals, read, platform, *, incoming=False)",
       "inputs": "Целый Form.xml с изменённым AutoTitle и прежним именем ссылочного типа, исходный поток формы и переименованная декларация справочника",
       "outputs": "Целый Form.xml с актуальным именем типа. Исходный TypeId проверен по ID и имени реквизита, правка AutoTitle сохранена."
     },
@@ -20093,6 +20099,26 @@
       "callee": "python:crs_tools.runtime.resource_limits"
     },
     {
+      "caller": "python:crs_tools.exports.rename_dependencies",
+      "callee": "python:crs_tools.changes.partial_cf"
+    },
+    {
+      "caller": "python:crs_tools.exports.rename_dependencies",
+      "callee": "python:crs_tools.changes.reference_name_projection"
+    },
+    {
+      "caller": "python:crs_tools.exports.rename_dependencies",
+      "callee": "python:crs_tools.changes.xml_metadata_references"
+    },
+    {
+      "caller": "python:crs_tools.exports.rename_dependencies",
+      "callee": "python:crs_tools.exports.partial_delta_export"
+    },
+    {
+      "caller": "python:crs_tools.exports.rename_dependencies",
+      "callee": "python:crs_tools.repository.cf_versions"
+    },
+    {
       "caller": "python:crs_tools.exports.root_asset_export",
       "callee": "python:crs_tools.changes.bootstrap_ancestors"
     },
@@ -20294,7 +20320,15 @@
     },
     {
       "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.exports.rename_dependencies"
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
       "callee": "python:crs_tools.formats.xml_qnames"
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.metadata.compiled_graph"
     },
     {
       "caller": "python:crs_tools.exports.structural_delta",
@@ -47590,6 +47624,42 @@
       ]
     },
     {
+      "caller": "python:crs_tools.exports.rename_dependencies",
+      "callee": "python:crs_tools.changes.partial_cf",
+      "functions": [
+        "ProjectionError"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.rename_dependencies",
+      "callee": "python:crs_tools.changes.reference_name_projection",
+      "functions": [
+        "project_covered"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.rename_dependencies",
+      "callee": "python:crs_tools.changes.xml_metadata_references",
+      "functions": [
+        "read"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.rename_dependencies",
+      "callee": "python:crs_tools.exports.partial_delta_export",
+      "functions": [
+        "selected_outputs"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.rename_dependencies",
+      "callee": "python:crs_tools.repository.cf_versions",
+      "functions": [
+        "digest",
+        "record_versions"
+      ]
+    },
+    {
       "caller": "python:crs_tools.exports.root_asset_export",
       "callee": "python:crs_tools.changes.bootstrap_ancestors",
       "functions": [
@@ -47965,6 +48035,20 @@
       "functions": [
         "_git_xml_matches",
         "selected_outputs"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.exports.rename_dependencies",
+      "functions": [
+        "bind"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.metadata.compiled_graph",
+      "functions": [
+        "generated_type_aliases"
       ]
     },
     {
