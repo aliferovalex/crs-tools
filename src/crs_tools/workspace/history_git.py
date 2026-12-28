@@ -43,9 +43,10 @@ def _layout(entries, moves, removed, updates):
 
 
 class _View(Tree):
-    def __init__(self, stream, tree):
+    def __init__(self, stream, tree, identities=None):
         super().__init__(stream.git, tree)
         self.stream = stream
+        self.identities = identities
 
     def blob(self, name):
         return self.stream.blob(self.tree, name)
@@ -161,12 +162,23 @@ class HistoryGit:
                 raise ValueError('Truncated Git history blob')
             return raw
 
+    @staticmethod
+    def fingerprints(updates):
+        # The projection supplies only bytes. Never accept a caller's digest for new content.
+        identities = {}
+        for path, raw in updates.items():
+            if type(raw) is not bytes:
+                raise ValueError('Historical XML requires immutable bytes: ' + path)
+            identities[path] = dict(bytes=len(raw), sha256=sha256(raw).hexdigest())
+        return identities
+
     def project(self, base, updates, *, moves=(), removed=(), files=None):
         """Start from the exact predecessor, including after a restored checkpoint."""
         if self.pending is not None:
             raise ValueError('Previous historical CF tree is still pending')
         parent = snapshot._object_id(base).encode()
         moves, removed = sorted(moves), sorted(removed)
+        updates = dict(updates)
         _names(updates)
         for path in removed:
             snapshot.checked_path(path)
@@ -179,7 +191,9 @@ class HistoryGit:
         prior = files if files is not None else entries
         structural = moves or removed or not updates.keys() <= prior.keys()
         origins = _layout(prior, moves, removed, updates) if structural else {}
+        identities = self.fingerprints(updates) if files is not None else None
         known = {oid.decode('ascii') for oid in entries.values()}
+        sources = {}
         reuse = {}
         if files is not None and structural:
             reuse = {info['sha256']:p for p, info in files.items()}
@@ -192,7 +206,8 @@ class HistoryGit:
                     if self.proc.stdout.readline(len(name)+128) != b'missing ' + name + b'\n':
                         raise ValueError('Occupied historical XML destination: ' + target)
                 for path in [p for p,_ in moves] + removed:
-                    self.blobs.add(self._lookup(parent + b' ', path.encode(), b'100644 blob '))
+                    sources[path] = self._lookup(parent + b' ', path.encode(), b'100644 blob ')
+                    self.blobs.add(sources[path])
             self.mark += 1
             pipe = self.proc.stdin
             pipe.write(b'commit ' + self.scratch + b'\nmark :%d\n' % self.mark
@@ -203,19 +218,25 @@ class HistoryGit:
             for path in removed:
                 pipe.write(f'D "xml/{path}"\n'.encode())
             for path, raw in sorted(updates.items()):
-                oid = _blob_id(raw)
                 source = origins.get(path, path)
                 if files is not None:
-                    digest = sha256(raw).hexdigest()
+                    digest = identities[path]['sha256']
                     if source in files and files[source]['sha256'] == digest:
-                        continue
-                    if digest in reuse and oid not in self.blobs:
-                        old = self._lookup(parent + b' ', reuse[digest].encode(), b'100644 blob ')
-                        if old != oid:
+                        if (files[source]['bytes'] != len(raw)
+                                or path in origins and sources[source] != _blob_id(raw)):
                             raise ValueError('Historical file inventory differs from Git')
-                        self.blobs.add(old)
-                elif entries.get(source) == oid.encode():
-                    continue
+                        if path not in origins:
+                            del identities[path]
+                        continue
+                oid = _blob_id(raw)
+                if files is None:
+                    if entries.get(source) == oid.encode():
+                        continue
+                elif digest in reuse and oid not in self.blobs:
+                    old = self._lookup(parent + b' ', reuse[digest].encode(), b'100644 blob ')
+                    if old != oid:
+                        raise ValueError('Historical file inventory differs from Git')
+                    self.blobs.add(old)
                 if oid in known or oid in self.blobs:
                     pipe.write(f'M 100644 {oid} xml/{path}\n'.encode())
                     continue
@@ -224,7 +245,7 @@ class HistoryGit:
                 pipe.write(b'\n')
                 self.blobs.add(oid)
             self.pending = self._lookup(b'', b'xml', b'040000 tree ')
-            return self.view(self.pending)
+            return _View(self, self.pending, identities)
 
     def checkpoint(self, ref, saved):
         if not self.pending or saved['tree'] != self.pending or not re.fullmatch(

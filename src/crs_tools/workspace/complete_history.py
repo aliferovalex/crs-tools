@@ -474,14 +474,9 @@ def project(repository, history, row, config, folder, args, records, source, dat
             raise ValueError('Historical CF membership changed')
         changes = _partial(repository, history, row, config, folder, records,
                            source, data, state, cf, files, rows, step)
-        if not changes.keys() <= files.keys():
-            raise ValueError('Historical CF membership changed')
-    entries = {p:dict(bytes=len(raw), sha256=sha256(raw).hexdigest()) for p,raw in changes.items()}
-    updates = {p:raw for p,raw in changes.items() if files.get(p,{}).get('sha256') != entries[p]['sha256']}
-    # A verified new stream of an existing owner can add a file.
-    added, removed = updates.keys() - files.keys(), set()
-    projected = stream.project(before.tree, updates, files=files)
-    files.update({p:entries[p] for p in updates})
+    # Only complete coverage can prove a new output of an existing stream via the platform inventory.
+    additions = changes.keys() - files.keys() if prior else ()
+    result, proof = structural_history.finish(row, args, files, changes, additions=additions)
     saved = data.setdefault('bodies', {})
     versions = cf_versions.expected_versions(dict(objects=objects))
     for k in objects:
@@ -489,11 +484,6 @@ def project(repository, history, row, config, folder, args, records, source, dat
             saved[k] = versions[k], values[k]
         else:
             saved.pop(k, None)
-    result = git_baseline.history_component(row, args, projected, files, mode)
     if prior:
-        series['prior_dump'] = projected.tree, changes[delta.DUMP], merged
-    proof = {}
-    if added or removed:
-        after = dict(result[0], tree=projected.tree)
-        proof['membership_sha256'] = snapshot.membership_digest(previous, after, added, removed)
+        series['prior_dump'] = result[1].oid, changes[delta.DUMP], merged
     return result, proof

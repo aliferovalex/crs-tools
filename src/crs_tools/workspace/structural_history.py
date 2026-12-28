@@ -1,5 +1,4 @@
 """One verified predecessor inventory per CF series. Never publish from a plan alone."""
-from hashlib import sha256
 from pathlib import Path
 
 from crs_tools.build import ibcmd_backend
@@ -300,30 +299,45 @@ def replay(repository, history, row, config, folder, args, records, head, data, 
         for oid, definition in structure.added.items():
             if rows[oid].get('name') != definition['name']:
                 raise ValueError('Historical registration differs from the native name')
+    result = finish(row, args, files, updates, structure=structure, final=head if final else None,
+                    final_files=data['files'] if final else None)
+    data.pop('bodies', None)
+    return result
+
+
+def finish(row, args, files, updates, *, structure=None, additions=(), final=None, final_files=None):
+    """Complete a checked projection against the immediate predecessor, without publishing a branch."""
+    previous, series = row['preceding'], row['series']
+    mode = previous['coverage']
+    if bool(final) != bool(row.get('verify_final')):
+        raise ValueError('Missing or unexpected pinned final CF tree')
     if final and not structure:
-        return git_baseline.history_component(row, args, head, data['files'], mode), {}
+        # project_transition already proved stable membership at the pinned head.
+        if updates or files.keys() != final_files.keys():
+            raise ValueError('Unverified final CF membership')
+        return git_baseline.history_component(row, args, final, final_files, mode), {}
+    stream = series['git_history']
+    updates = dict(updates)
     if final:
         added, removed = _paths(previous, files, structure, updates, series['index_blocks'])
-        projected = head
-    elif not structure:
-        if not updates.keys() <= files.keys():
-            raise ValueError('Unexpected historical file addition')
-        projected = series['git_history'].project(previous['tree'], updates, files=files)
-        added, removed = set(), set()
+        projected, entries = final, stream.fingerprints(updates)
     else:
-        projected, added, removed = write_tree(series['git_history'], previous, files, structure, updates,
-                                              index_blocks=series['index_blocks'])
+        projected, added, removed = write_tree(stream, previous, files, structure, updates,
+                                              index_blocks=series['index_blocks'], additions=additions)
+        entries = projected.identities
     for path in removed:
         del files[path]
-    files.update({p:dict(bytes=len(raw), sha256=sha256(raw).hexdigest()) for p,raw in updates.items()})
-    if row.get('verify_final') and xml_inventory.identities(files) != xml_inventory.identities(data['files']):
+    files.update(entries)
+    if final and xml_inventory.identities(files) != xml_inventory.identities(final_files):
         raise ValueError('Historical transition differs from final XML')
     result = git_baseline.history_component(row, args, projected, files, mode)
-    data.pop('bodies', None)
-    after = dict(result[0], tree=projected.tree)
-    if not structure:
-        return result, {}
-    return result, dict(mode='cf_structure', membership_sha256=snapshot.membership_digest(previous, after, added, removed))
+    proof = {}
+    if structure or added or removed:
+        after = dict(result[0], tree=projected.tree)
+        proof['membership_sha256'] = snapshot.membership_digest(previous, after, added, removed)
+        if structure:
+            proof['mode'] = 'cf_structure'
+    return result, proof
 
 
 def _paths(previous, files, structure, updates, index_blocks):
@@ -343,8 +357,14 @@ def _paths(previous, files, structure, updates, index_blocks):
     return updates.keys() - files.keys(), removed | moves.keys()
 
 
-def write_tree(stream, previous, files, structure, updates, *, index_blocks=None):
-    added, removed = _paths(previous, files, structure, updates, index_blocks)
-    projected = stream.project(previous['tree'], updates, moves=structure.paths.items(),
-                               removed=structure.discarded, files=files)
+def write_tree(stream, previous, files, structure, updates, *, index_blocks=None, additions=()):
+    if structure:
+        added, removed = _paths(previous, files, structure, updates, index_blocks)
+        moves, discarded = structure.paths.items(), structure.discarded
+    else:
+        added, removed = updates.keys() - files.keys(), set()
+        if added != set(additions) or (added and previous['coverage'] != 'complete'):
+            raise ValueError('Unexpected historical file addition')
+        moves, discarded = (), ()
+    projected = stream.project(previous['tree'], updates, moves=moves, removed=discarded, files=files)
     return projected, added, removed

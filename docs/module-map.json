@@ -1888,7 +1888,7 @@
       "name": "crs_tools.workspace.complete_history",
       "language": "Python",
       "path": "src/crs_tools/workspace/complete_history.py",
-      "purpose": "Формирует промежуточную полную XML-основу по проверенным записям конкретного помещения и описи Конфигуратора. Проверяет происхождение списка поддержки и потоков вне описи."
+      "purpose": "Выбирает обработку промежуточных версий CF для partial и complete, восстанавливает правки существующих объектов. Для полной основы проверяет опись платформы, список поддержки и исключения."
     },
     "python:crs_tools.workspace.complete_registrations": {
       "name": "crs_tools.workspace.complete_registrations",
@@ -2002,7 +2002,7 @@
       "name": "crs_tools.workspace.history_git",
       "language": "Python",
       "path": "src/crs_tools/workspace/history_git.py",
-      "purpose": "Читает закреплённые файлы и строит деревья промежуточных версий partial и complete в одном процессе Git с повторным использованием неизменённых файлов. Сохраняет подтверждённые точки возобновления до публикации среды."
+      "purpose": "Читает закреплённые файлы и строит деревья промежуточных версий partial и complete в одном процессе Git. Повторно использует неизменённые файлы, возвращает отпечатки записанных байтов и сохраняет точки возобновления до публикации среды."
     },
     "python:crs_tools.workspace.initial_export": {
       "name": "crs_tools.workspace.initial_export",
@@ -2146,7 +2146,7 @@
       "name": "crs_tools.workspace.structural_history",
       "language": "Python",
       "path": "src/crs_tools/workspace/structural_history.py",
-      "purpose": "Сверяет структуру соседних версий CF с деревом Git, формирует опись и передаёт проверенные переносы, удаления и правки зависимых XML на запись без продвижения ветки."
+      "purpose": "Сверяет структуру соседних версий CF и зависимые XML. Завершает обычные и структурные правки обеих основ, обновляет опись и подтверждает добавления и удаления без продвижения ветки."
     },
     "python:crs_tools.workspace.sync": {
       "name": "crs_tools.workspace.sync",
@@ -50634,7 +50634,6 @@
       "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.workspace.environment_snapshot",
       "functions": [
-        "membership_digest",
         "projection_identity",
         "read_snapshot"
       ]
@@ -50645,7 +50644,6 @@
       "functions": [
         "Git",
         "Tree",
-        "history_component",
         "history_inventory"
       ]
     },
@@ -50670,6 +50668,7 @@
       "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.workspace.structural_history",
       "functions": [
+        "finish",
         "inputs",
         "replay",
         "requires_projection",
