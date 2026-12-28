@@ -142,21 +142,6 @@ def _configuration_basis(row, config):
     return source, data, state, store
 
 
-def _inventory(source, files, previous):
-    """Rebuild the predecessor index from its Git diff, without rereading the entire CF."""
-    before = git_baseline.Tree(source.git, previous['tree'])
-    changed = source.changed(before.tree)
-    if len(files) != previous['files'] or not changed <= files.keys():
-        raise ValueError('Historical CF membership changed')
-    result = dict(files)
-    for name in changed:
-        raw = before.blob(name)
-        result[name] = dict(bytes=len(raw), sha256=sha256(raw).hexdigest())
-    if snapshot.index_hash(result) != previous['index_sha256']:
-        raise ValueError('Historical CF inventory differs from Git')
-    return result
-
-
 def configuration(repository, history, row, config, folder, args):
     series = row['series']
     if 'basis' not in series:
@@ -176,17 +161,7 @@ def configuration(repository, history, row, config, folder, args):
         return complete_history.project(repository, history, row, config, folder, args, records,
                                         source, data, state, store)
     stream = series['git_history']
-    if source.git.directory != stream.git.directory:
-        raise ValueError('Historical CF belongs to another Git repository')
-    restored = series.pop('restored_inventory', None)
-    if restored and restored[0] == previous['tree']:
-        series['files'] = restored[1]
-        if (len(series['files']) != previous['files']
-                or snapshot.index_hash(series['files']) != previous['index_sha256']):
-            raise ValueError('Historical CF inventory differs from Git')
-    elif series.get('tree') != previous['tree']:
-        series['files'] = _inventory(source, data['files'], previous)
-    files = series['files']
+    _, files = git_baseline.history_inventory(row, source, data, stable=True)
     rows = changes(history, row['number'], row['number'])
     if any(r['deleted'] or r['own_version'] == 1 or oid not in state['objects'] for oid,r in rows.items()):
         raise ValueError('Historical CF delta requires stable object membership')
@@ -216,7 +191,5 @@ def configuration(repository, history, row, config, folder, args):
     if not updates.keys() <= files.keys():
         raise ValueError('Historical CF membership changed')
     projected = stream.project(previous['tree'], updates, files=files)
-    series['tree'] = projected.tree
     files.update({p:dict(bytes=len(b),sha256=sha256(b).hexdigest()) for p,b in updates.items()})
-    return git_baseline.component(**args, binding=dict(previous, repository_version=row['repository_version']),
-                                  directory=projected, files=dict(files), coverage='partial'), {}
+    return git_baseline.history_component(row, args, projected, files, 'partial'), {}

@@ -96,7 +96,7 @@ def inventory_at(row, view, head, seed, permitted=(), *, checked_files=None):
         files = source.inventory_after(tree,base) if tree != source.tree else base
     else:
         files = xml_inventory.identities(checked_files)
-    if len(files) != prior['files'] or snapshot.index_hash(files) != prior['index_sha256']:
+    if not snapshot.matches_inventory(files, prior, blocks=series.get('index_blocks')):
         raise ValueError('Historical predecessor differs from pinned Git inventory')
     dump = complete_delta.DUMP
     if (dump in files) != (mode == 'complete'):
@@ -195,7 +195,7 @@ def project_rename(row, previous, current, head, seed, receipts, config, *, perm
     return structure, changes
 
 
-def write_tree(stream, previous, files, structure, updates):
+def write_tree(stream, previous, files, structure, updates, *, index_blocks=None):
     """Apply one verified projection. A missing output is never a deletion instruction."""
     structure.verify(updates)
     moves = structure.paths
@@ -205,7 +205,7 @@ def write_tree(stream, previous, files, structure, updates):
             or files.keys() - retained.keys() != removed | moves.keys()
             or retained.keys() - files.keys() != set(moves.values())):
         raise ValueError('Historical XML paths differ from the structural plan')
-    if len(files) != previous['files'] or snapshot.index_hash(files) != previous['index_sha256']:
+    if not snapshot.matches_inventory(files, previous, blocks=index_blocks):
         raise ValueError('Historical structural inventory differs from predecessor')
     if not structure.added and not updates.keys() <= retained.keys():
         raise ValueError('Unverified historical XML addition')

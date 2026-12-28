@@ -486,12 +486,6 @@ def _sync_baseline(main, target, initialize):
     return initialize(options)
 
 
-def extension_tool_available(settings):
-    from crs_tools.compiler import platform_export
-    tool = platform_export.extension_tool(settings)
-    return bool(tool) and Path(tool).is_file()
-
-
 def run(config, params, resolve, dispatch, error_type, *, main=None, init_request=None):
     """One checked plan, from component heads through projection and retention."""
     from crs_tools.changes.native_history import version_scope
@@ -510,8 +504,6 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
         else:
             settings = resolve(name, 'connect')
             if target:
-                if not extension_tool_available(settings):
-                    raise error_type('configuration_error', 'CFE sync requires a configured platform_tool or runtime.designer')
                 settings = dict(settings, git_directory=config['git_directory'])
                 from crs_tools.cache.shared_extension import settings as extension_settings
                 extension_settings(config, name, settings)

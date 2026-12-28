@@ -528,6 +528,7 @@ class WorkspaceDeltaTests(unittest.TestCase):
         from crs_tools.cache import shared_native
         from crs_tools.workspace import complete_history, git_baseline, revision_delta
         store = self._index_only_complete()
+        self.config.pop('designer')
         with mock.patch.object(shared_native, '_restore', side_effect=AssertionError('unexpected CF')), \
                 mock.patch.object(baseline.platform_export,'loaded',side_effect=AssertionError('platform')):
             result = self.run_init()
@@ -555,6 +556,14 @@ class WorkspaceDeltaTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'disagree'):
                 with store.reader(dict(state, shared_generation='stale')):
                     pass
+
+    def test_platform_required_only_for_fallback(self):
+        self._index_only_complete(hierarchical=False)
+        self.config.pop('designer')
+        original = baseline.header(self.case.cache)
+        with self.assertRaisesRegex(partial_delta.UnsupportedDelta, 'platform_tool'):
+            self.run_init()
+        self.assertEqual(original, baseline.header(self.case.cache))
 
     def test_complete_index_only_unsupported_dump_uses_temporary_input(self):
         self._index_only_complete(hierarchical=False)
@@ -597,6 +606,21 @@ class WorkspaceDeltaTests(unittest.TestCase):
             with self.assertRaisesRegex(partial_delta.UnsupportedDelta,'checksum'):
                 self.run_init()
         self.assertEqual(original, baseline.header(self.case.cache))
+
+    def test_complete_body_edit_reuses_checked_dependencies_without_structural_plan(self):
+        advance = self.advance
+        with mock.patch.object(self, 'advance', side_effect=lambda: advance(body=True)):
+            self.complete_git()
+        inventory = partial_delta.inventory
+        with mock.patch.object(inventory, 'dependencies', wraps=inventory.dependencies) as resolve, \
+                mock.patch.object(partial_delta.structural_delta, 'plan',
+                                  wraps=partial_delta.structural_delta.plan) as plan, \
+                mock.patch.object(baseline.platform_export, '_run', side_effect=self.selective_designer):
+            self.assertTrue(self.run_init()['incremental'])
+        resolve.assert_called_once()
+        plan.assert_called_once()
+        self.assertIn(self.case.selected, plan.call_args.args[6])
+        self.assertIn(self.case.selected, resolve.call_args.args[3])
 
     def test_complete_git_uses_only_selected_outputs_and_reuses_version(self):
         from crs_tools.workspace.git_baseline import Source

@@ -34,10 +34,6 @@ def preflight(directory, prior, settings):
             return 'incompatible_historical_baseline'
     except (ValueError, OSError, KeyError):
         return 'incompatible_historical_baseline'
-    try:
-        delta.exporter(settings)
-    except (ValueError, OSError):
-        return 'missing_historical_exporter'
     return None
 
 
@@ -311,30 +307,14 @@ def project(repository, history, row, config, folder, args, records, source, dat
     previous = row['preceding']
     series = row['series']
     stream = series['git_history']
-    if source.git.directory != stream.git.directory:
-        raise ValueError('Historical CF belongs to another Git repository')
+    before, files = git_baseline.history_inventory(row, source, data, stable=False)
     source = stream.view(source.tree)
-    before = stream.view(previous['tree'])
     if 'dump' not in data:
         raw = frozen_bytes(source, delta.DUMP, data['files'][delta.DUMP])
         data['permitted'], data['bindings'] = delta.permitted_gaps(source, data['files'], data['pin'])
         target = blocks(raw)
         delta.check_inventory(target[4], state, data['permitted'])
         data['dump'] = target
-    restored = series.pop('restored_inventory', None)
-    if restored is not None or data.get('tree') != before.tree:
-        series.pop('index_blocks', None)
-        data['bodies'] = {}
-        if restored and restored[0] == before.tree:
-            files = restored[1]
-        elif 'files' in data:
-            files = before.inventory_after(source.tree, data['files'])
-        else:
-            files = before.inventory()
-        if len(files) != previous['files'] or snapshot.index_hash(files) != previous['index_sha256']:
-            raise ValueError('Historical CF inventory differs from Git')
-        data['previous'] = files
-    files = data['previous']
     prior = _prior_dump(before, files[delta.DUMP], series)
     rows = native_revision.changes(history, row['number'], row['number'])
     if any(item['deleted'] or (item['own_version']==1) != (oid not in prior[4])
@@ -394,7 +374,8 @@ def project(repository, history, row, config, folder, args, records, source, dat
     entries = {p:dict(bytes=len(raw), sha256=sha256(raw).hexdigest()) for p,raw in changes.items()}
     updates = {p:raw for p,raw in changes.items() if files.get(p,{}).get('sha256') != entries[p]['sha256']}
     if structure:
-        projected, added, removed = structural_history.write_tree(stream, previous, files, structure, changes)
+        projected, added, removed = structural_history.write_tree(
+            stream, previous, files, structure, changes, index_blocks=series['index_blocks'])
         for path in removed:
             del files[path]
     else:
@@ -410,12 +391,7 @@ def project(repository, history, row, config, folder, args, records, source, dat
             saved[k] = versions[k], values[k]
         else:
             saved.pop(k, None)
-    if 'index_blocks' not in series:
-        series['index_blocks'] = snapshot.IndexBlocks()
-    result = git_baseline.component(**args, binding=dict(previous, repository_version=row['repository_version']),
-                                    directory=projected, files=dict(files), coverage='complete',
-                                    index_blocks=series['index_blocks'])
-    data['tree'] = projected.tree
+    result = git_baseline.history_component(row, args, projected, files, 'complete')
     series['prior_dump'] = projected.tree, changes[delta.DUMP], merged
     proof = {}
     if added or removed:

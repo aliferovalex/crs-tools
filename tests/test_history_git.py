@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from crs_tools.workspace import environment_resume, history_git
+from crs_tools.workspace import environment_resume, git_baseline, history_git
 from crs_tools.workspace.git_repository import Git
 
 
@@ -21,6 +21,48 @@ class HistoryGitTests(unittest.TestCase):
         self.name = 'CommonModules/Пример модуля/Ext/Module.bsl'
         self.base = self.git.tree({self.name:b'old', 'Configuration.xml':b'root'})
         self.ref = 'refs/crs-sync/'+'a'*64+'/'+'b'*64
+
+    def test_cf_history_shares_checked_blocks_and_rejects_unproven_membership(self):
+        snapshot = history_git.snapshot
+        root = '12345678-0000-4000-8000-000000000001'
+        xml = f'<Metadata><Configuration uuid="{root}"/></Metadata>'.encode()
+        first = self.git.tree({'Configuration.xml':xml}, base=self.base)
+        source = git_baseline.Tree(self.git, self.git.tree({self.name:b'new'}, base=first))
+        target = source.inventory()
+        older = git_baseline.Tree(self.git, first).inventory()
+        prior = dict(tree=first, files=len(older), index_sha256=snapshot.index_hash(older),
+                     platform='8.3.27.1936', root_id=root, repository_id=root)
+        args = dict(profile='test', endpoint='tcp://localhost/sample', number=2)
+        with self.stream as stream:
+            for mode in ('partial', 'complete'):
+                stable = mode == 'partial'
+                series = dict(git_history=stream)
+                data = dict(files=target)
+                row = dict(series=series, preceding=prior, repository_version=root)
+                with patch.object(self.git, 'read_blobs', wraps=self.git.read_blobs) as read:
+                    _, files = git_baseline.history_inventory(row, source, data, stable=stable)
+                    read.assert_called_once()
+                self.assertEqual(files, older)
+                blocks = series['index_blocks']
+                files[self.name] = target[self.name]
+                meta, _, _ = git_baseline.history_component(row, args, source, files, mode)
+                self.assertEqual(meta['index_sha256'], snapshot.index_hash(target))
+                row['preceding'] = dict(meta, tree=source.tree)
+                with patch.object(git_baseline.Tree, 'inventory_after', side_effect=AssertionError):
+                    self.assertIs(git_baseline.history_inventory(row, source, data, stable=stable)[1], files)
+                self.assertIs(series['index_blocks'], blocks)
+                series['restored_inventory'] = source.tree, older
+                with self.assertRaisesRegex(ValueError, 'inventory differs'):
+                    git_baseline.history_inventory(row, source, data, stable=stable)
+                self.assertNotIn('index_blocks', series)
+            renamed = self.git.tree({'Configuration.xml':xml, 'Other.bsl':b'old'})
+            renamed_files = git_baseline.Tree(self.git, renamed).inventory()
+            row['preceding'] = dict(prior, tree=renamed, index_sha256=snapshot.index_hash(renamed_files))
+            for restore in (False, True):
+                if restore:
+                    series['restored_inventory'] = renamed, renamed_files
+                with self.assertRaisesRegex(ValueError, 'membership changed'):
+                    git_baseline.history_inventory(row, source, data, stable=True)
 
     def test_inventory_after_matches_full_tree_and_reads_only_changed_paths(self):
         tree = environment_resume.Tree(self.git, self.base)

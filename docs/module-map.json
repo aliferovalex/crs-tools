@@ -23072,10 +23072,6 @@
     },
     {
       "caller": "python:crs_tools.workspace.sync",
-      "callee": "python:crs_tools.compiler.platform_export"
-    },
-    {
-      "caller": "python:crs_tools.workspace.sync",
       "callee": "python:crs_tools.exports.export_checkpoint"
     },
     {
@@ -50626,7 +50622,6 @@
         "check_inventory",
         "combine",
         "declaration",
-        "exporter",
         "merge_blocks",
         "permitted_gaps",
         "project",
@@ -50641,8 +50636,6 @@
       "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.workspace.environment_snapshot",
       "functions": [
-        "IndexBlocks",
-        "index_hash",
         "membership_digest",
         "projection_identity",
         "read_snapshot"
@@ -50654,7 +50647,8 @@
       "functions": [
         "Git",
         "Tree",
-        "component"
+        "history_component",
+        "history_inventory"
       ]
     },
     {
@@ -51026,6 +51020,7 @@
       "caller": "python:crs_tools.workspace.environment_export",
       "callee": "python:crs_tools.workspace.repository_baseline",
       "functions": [
+        "WorkspaceCompilerError",
         "complete_inventory",
         "header",
         "initialize_workspace"
@@ -51057,7 +51052,7 @@
         "_oid",
         "_tree",
         "check_root",
-        "index_hash",
+        "matches_inventory",
         "snapshot_endpoint",
         "stage_component"
       ]
@@ -51603,6 +51598,7 @@
       "caller": "python:crs_tools.workspace.git_baseline",
       "callee": "python:crs_tools.workspace.environment_snapshot",
       "functions": [
+        "IndexBlocks",
         "StagedTree",
         "_oid",
         "_paths",
@@ -51611,6 +51607,7 @@
         "component_path",
         "import_tree",
         "index_hash",
+        "matches_inventory",
         "projection_identity",
         "read_snapshot",
         "removal_digest",
@@ -52234,7 +52231,6 @@
       "caller": "python:crs_tools.workspace.partial_delta",
       "callee": "python:crs_tools.workspace.complete_delta",
       "functions": [
-        "exporter",
         "prior_state",
         "replacements"
       ]
@@ -53095,7 +53091,8 @@
         "Git",
         "Source",
         "Tree",
-        "component"
+        "history_component",
+        "history_inventory"
       ]
     },
     {
@@ -53327,7 +53324,7 @@
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.workspace.environment_snapshot",
       "functions": [
-        "index_hash"
+        "matches_inventory"
       ]
     },
     {
@@ -53375,13 +53372,6 @@
         "remember_versions",
         "version_identities",
         "version_scope"
-      ]
-    },
-    {
-      "caller": "python:crs_tools.workspace.sync",
-      "callee": "python:crs_tools.compiler.platform_export",
-      "functions": [
-        "extension_tool"
       ]
     },
     {

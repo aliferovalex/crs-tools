@@ -1254,7 +1254,7 @@ class EnvironmentTests(unittest.TestCase):
             return cli.run_configured(request, config)
 
         with patch.object(cli, 'python_repository_backend', backend), patch.object(cli, 'configuration',
-                return_value=dict(limits={}, designer=__file__)):
+                return_value=dict(limits={})):
             with self.assertRaisesRegex(cli.CLIError, 'interrupted') as caught:
                 apply(dry_run=False)
             report = caught.exception.diagnostic

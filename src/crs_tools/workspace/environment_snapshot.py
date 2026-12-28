@@ -124,7 +124,7 @@ class TreeDelta(NamedTuple):
 
 
 class IndexBlocks:
-    """Reuse canonical JSON fragments within one complete CF history series."""
+    """Reuse canonical JSON fragments within one CF history series."""
 
     def __init__(self):
         self._paths = {}
@@ -160,6 +160,11 @@ def index_hash(files, *, blocks=None):
     if blocks is not None:
         return blocks.digest(files)
     return sha256(_encoded({name: (row['bytes'], row['sha256']) for name, row in files.items()})).hexdigest()
+
+
+def matches_inventory(files, component, *, blocks=None):
+    return (len(files) == component['files']
+            and index_hash(files, blocks=blocks) == component['index_sha256'])
 
 
 def check_root(raw, files, root_id):
