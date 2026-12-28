@@ -307,8 +307,9 @@ class Receipts(TestCase):
                 patch.object(history.cf_records,'read_records',return_value={'root':b'r','version':b'v'}), \
                 patch.object(history.cf_records,'replace_records') as replace, \
                 patch.object(history.delta,'project',return_value={history.delta.DUMP:target}):
+            view = Mock(state=dict(objects=records,entries={oid:'a'*64}),packed=values)
             output, merged = history._project(None,{},state,Path('base.cf'),prev,records,values,{},Path('work'),
-                    dict(dump=end,files={'Documents/A.xml':{}},permitted=set()))
+                    dict(dump=end,files={'Documents/A.xml':{}},permitted=set()),context_at=lambda:view)
         self.assertEqual(merged, history.blocks(output[history.delta.DUMP]))
         self.assertEqual(replace.call_args.kwargs['expected_source'],packed)
         self.assertEqual(output[history.delta.DUMP],target)

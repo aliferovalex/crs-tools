@@ -50,6 +50,19 @@ class ModuleMapTests(unittest.TestCase):
         self.assertIn((history, 'python:crs_tools.build.extension_refresh'), imports)
         self.assertNotIn((history, 'python:crs_tools.workspace.sync'), imports)
         self.assertNotIn((history, 'python:crs_tools.build.historical_cf'), imports)
+        native = 'python:crs_tools.workspace.native_revision'
+        for consumer in (history, 'python:crs_tools.workspace.complete_history'):
+            self.assertIn((consumer, native), imports)
+            self.assertNotIn((native, consumer), imports)
+        self.assertNotIn((native, 'python:crs_tools.workspace.sync'), imports)
+        planner = 'python:crs_tools.workspace.structural_history'
+        structure = 'python:crs_tools.exports.structural_delta'
+        self.assertIn(('python:crs_tools.workspace.complete_history', planner), imports)
+        for consumer in (planner,'python:crs_tools.workspace.partial_delta'):
+            self.assertIn((consumer,structure), imports)
+            self.assertNotIn((structure,consumer), imports)
+        self.assertNotIn((planner, 'python:crs_tools.workspace.sync'), imports)
+        self.assertNotIn((planner, 'python:crs_tools.workspace.complete_history'), imports)
         direct = 'python:crs_tools.workspace.extension_sqlite_delta'
         self.assertIn(('python:crs_tools.workspace.environment_export', direct), imports)
         self.assertIn((direct, projection), imports)
@@ -85,10 +98,11 @@ class ModuleMapTests(unittest.TestCase):
         self.assertFalse(any(caller == stream and callee.endswith(('.sync', '.environment_resume',
                                                                    '.complete_history')) for caller, callee in imports))
         history = 'python:crs_tools.workspace.complete_history'
-        for supplier in ('cache.repository_cache', 'exports.partial_vendor_support'):
+        self.assertNotIn((history, 'python:crs_tools.cache.repository_cache'), imports)
+        for consumer, supplier in ((native, 'cache.repository_cache'), (history, 'exports.partial_vendor_support')):
             provider = 'python:crs_tools.' + supplier
-            self.assertIn((history, provider), imports)
-            self.assertNotIn((provider, history), imports)
+            self.assertIn((consumer, provider), imports)
+            self.assertNotIn((provider, consumer), imports)
         registrations = 'python:crs_tools.workspace.complete_registrations'
         self.assertIn(('python:crs_tools.workspace.complete_delta', registrations), imports)
         self.assertNotIn((registrations, 'python:crs_tools.workspace.complete_delta'), imports)
