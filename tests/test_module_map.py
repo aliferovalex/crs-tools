@@ -51,6 +51,11 @@ class ModuleMapTests(unittest.TestCase):
             self.assertIn((prefix + client, prefix + provider), imports)
             self.assertNotIn((prefix + provider, prefix + client), imports)
         seal = 'python:crs_tools.exports.export_seal'
+        retention = 'python:crs_tools.workspace.maintenance.checkpoint_retention'
+        self.assertIn(('python:crs_tools.workspace.sync', retention), imports)
+        self.assertIn((retention, 'python:crs_tools.cache.shared_native'), imports)
+        self.assertNotIn((retention, 'python:crs_tools.workspace.sync'), imports)
+        self.assertNotIn(('python:crs_tools.workspace.environment_resume', retention), imports)
         exports = 'python:crs_tools.exports.export_checkpoint'
         self.assertIn(('python:crs_tools.workspace.initial_export', seal), imports)
         self.assertIn((exports, seal), imports)
