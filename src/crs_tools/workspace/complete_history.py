@@ -1,6 +1,5 @@
 """Replay complete CF receipts. Only the selected owners may contribute XML."""
 from hashlib import sha256
-from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from crs_tools.cache import shared_native
@@ -11,7 +10,7 @@ from crs_tools.repository import cf_versions, repository_metadata
 from crs_tools.storage.frozen_inputs import checked_bytes, frozen_bytes
 from crs_tools.workspace import complete_delta as delta, environment_snapshot as snapshot
 from crs_tools.workspace import git_baseline, native_revision, partial_delta
-from crs_tools.workspace import baseline_reader, structural_history
+from crs_tools.workspace import structural_history
 from crs_tools.workspace.complete_delta import blocks, merge_blocks
 from crs_tools.workspace.timing import stage as timed
 
@@ -317,12 +316,9 @@ def project(repository, history, row, config, folder, args, records, source, dat
         data['dump'] = target
     prior = _prior_dump(before, files[delta.DUMP], series)
     rows = native_revision.changes(history, row['number'], row['number'])
-    if any(item['deleted'] or (item['own_version']==1) != (oid not in prior[4])
-           for oid,item in rows.items()):
-        raise ValueError('Unsupported historical membership change')
-    if row.get('verify_final') or structural_history.rename_candidate(rows, data, state, prior[3]):
-        return structural_history.replay_rename(repository, history, row, config, folder, args, records,
-                                                source, data, state, cf, files, rows)
+    if structural_history.requires_projection(row, rows, data, state, files, prior[3]):
+        return structural_history.replay(repository, history, row, config, folder, args, records,
+                                         source, data, state, cf, files, rows)
     if (state['root_id'] in rows and 'origin' not in data and (data['permitted'] or data['bindings'])):
         data['origin'] = _root_history(data, state, row['prior'], cf)
     step = native_revision.read(repository, row, folder, records, state, rows)
@@ -342,26 +338,6 @@ def project(repository, history, row, config, folder, args, records, source, dat
                 verify=lambda selected: delta.check_inventory(expected, selected, data['permitted']))
         return view
 
-    structure = None
-    if objects.keys() - prior[4].keys():
-        if 'native' not in data:
-            data['native'] = series['resources'].enter_context(
-                cf_records.open_cf_records(cf, expected_names=state['entries'], file_backed=True))
-        old = series.get('native_view')
-        selected = context_at()
-        if not old or old.number != previous['number'] or old.version != previous['repository_version']:
-            old = native_revision.predecessor(repository,history,row,folder,records,selected)
-        if 'structure_inventory' not in series:
-            pin = data['pin']
-            directory = Path(config['cache_directory'])/'baselines'/pin['baseline_id']
-            seed = baseline_reader.complete_index(directory,pin,state)
-        else:
-            seed = None
-        structure = structural_history.plan(row,old,selected,source,seed,rows,
-                                            permitted=data['permitted'],checked_files=files)
-        if not structure or structure.replacement or structure.added.keys() != objects.keys()-prior[4].keys():
-            raise ValueError('Unverified intermediate additions')
-
     # Render a whole supported declaration before requesting a missing predecessor.
     needed = {k:v for k,v in objects.items() if not (
         config.get('ibcmd') and isinstance(cf, shared_native.SharedCache)
@@ -376,16 +352,9 @@ def project(repository, history, row, config, folder, args, records, source, dat
                                before=before, bodies=bodies, recover=recover, context_at=context_at)
     entries = {p:dict(bytes=len(raw), sha256=sha256(raw).hexdigest()) for p,raw in changes.items()}
     updates = {p:raw for p,raw in changes.items() if files.get(p,{}).get('sha256') != entries[p]['sha256']}
-    if structure:
-        projected, added, removed = structural_history.write_tree(
-            stream, previous, files, structure, changes, index_blocks=series['index_blocks'])
-        for path in removed:
-            del files[path]
-    else:
-        # A verified new stream of an existing owner can add a file without
-        # adding an object to the registration tree.
-        added, removed = updates.keys() - files.keys(), set()
-        projected = stream.project(before.tree, updates, files=files)
+    # A verified new stream of an existing owner can add a file.
+    added, removed = updates.keys() - files.keys(), set()
+    projected = stream.project(before.tree, updates, files=files)
     files.update({p:entries[p] for p in updates})
     saved = data.setdefault('bodies', {})
     versions = cf_versions.expected_versions(dict(objects=objects))

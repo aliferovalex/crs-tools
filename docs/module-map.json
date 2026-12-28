@@ -4232,7 +4232,7 @@
     {
       "module": "python:crs_tools.exports.partial_delta_export",
       "function": "project",
-      "signature": "project(data, state, previous, old, new, keys, config, source, added, removed, parents, *, compiler_factory, prior=None, links=None, structure=None)",
+      "signature": "project(data, state, previous, old, new, keys, config, source, added, removed, parents, *, compiler_factory, prior=None, links=None, structure=None, historical=False)",
       "inputs": "Карта покрытия, два локальных CF и ключ потока формы с изменённым макетом",
       "outputs": "Проверенное содержимое Form.xml без неизменённого Module.bsl"
     },
@@ -21104,10 +21104,6 @@
     },
     {
       "caller": "python:crs_tools.onboarding.bootstrap",
-      "callee": "python:crs_tools.workspace.sync"
-    },
-    {
-      "caller": "python:crs_tools.onboarding.bootstrap",
       "callee": "python:crs_tools.workspace.tasks.worktree"
     },
     {
@@ -21581,10 +21577,6 @@
     {
       "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.storage.frozen_inputs"
-    },
-    {
-      "caller": "python:crs_tools.workspace.complete_history",
-      "callee": "python:crs_tools.workspace.baseline_reader"
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
@@ -49683,8 +49675,7 @@
       "callee": "python:crs_tools.agent.config",
       "functions": [
         "document",
-        "load_json",
-        "platform_settings"
+        "load_json"
       ]
     },
     {
@@ -49716,13 +49707,6 @@
         "Git",
         "require_task_git",
         "source_reference"
-      ]
-    },
-    {
-      "caller": "python:crs_tools.onboarding.bootstrap",
-      "callee": "python:crs_tools.workspace.sync",
-      "functions": [
-        "extension_tool_available"
       ]
     },
     {
@@ -50628,13 +50612,6 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
-      "callee": "python:crs_tools.workspace.baseline_reader",
-      "functions": [
-        "complete_index"
-      ]
-    },
-    {
-      "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.workspace.complete_delta",
       "functions": [
         "_declarations",
@@ -50677,7 +50654,6 @@
       "functions": [
         "changes",
         "context",
-        "predecessor",
         "read",
         "resume"
       ]
@@ -50686,10 +50662,8 @@
       "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.workspace.structural_history",
       "functions": [
-        "plan",
-        "rename_candidate",
-        "replay_rename",
-        "write_tree"
+        "replay",
+        "requires_projection"
       ]
     },
     {
@@ -53145,8 +53119,8 @@
       "caller": "python:crs_tools.workspace.revision_delta",
       "callee": "python:crs_tools.workspace.structural_history",
       "functions": [
-        "rename_candidate",
-        "replay_rename"
+        "replay",
+        "requires_projection"
       ]
     },
     {
@@ -53299,7 +53273,8 @@
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.exports.partial_delta_export",
       "functions": [
-        "project"
+        "project",
+        "selected_outputs"
       ]
     },
     {

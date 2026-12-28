@@ -157,7 +157,7 @@ def _transition(row, previous, current, head, seed, receipts, permitted, checked
         row, previous, current, head, seed, receipts, permitted, checked_files)
     structure = structural_delta.plan(data, previous.state['objects'], current.state,
                                       previous, current, links, candidates, source)
-    return source, data, structure
+    return source, data, structure, links, candidates
 
 
 def project_inventory(row, previous, current, head, seed, receipts, *, permitted=(), checked_files=None):
@@ -173,37 +173,60 @@ def plan(row, previous, current, head, seed, receipts, *, permitted=(), checked_
     return _transition(row, previous, current, head, seed, receipts, permitted, checked_files)[2]
 
 
-def project_rename(row, previous, current, head, seed, receipts, config, *, permitted=(), checked_files=None):
-    """Return verified payloads and, for complete, their inventory. Git moves are separate."""
-    source, data, structure = _transition(
+def project_transition(row, previous, current, head, seed, receipts, config, *, permitted=(),
+                       checked_files=None, final_files=None):
+    """Project adjacent states, including edits to objects absent at the pinned head."""
+    source, data, structure, links, candidates = _transition(
         row, previous, current, head, seed, receipts, permitted, checked_files)
-    if not structure or not structure.renamed or structure.links.before != structure.links.after:
-        raise ValueError('Historical rename requires stable membership and stream ownership')
     if (not current.source_generation or previous.source_generation != current.source_generation
             or previous.header != current.header):
         raise ValueError('Inconsistent historical CF source generation or header')
-    if not config.get('ibcmd'):
-        raise ValueError('Historical rename requires scoped XML export')
-    # A new version alone does not imply a new file. The exporter adds the moving
-    # subtree and its registrations even when the child streams are byte-identical.
-    keys = {k for k in structure.changed if previous.state['entries'][k] != current.state['entries'][k]}
-    state = dict(current.state, generation=current.source_generation)
-    changes = partial_delta_export.project(
-        data, state, previous.state['objects'], previous.fragment_record, current.fragment_record, keys, config,
-        source, set(), set(), structure.links.parents, links=structure.links,
-        compiler_factory=ibcmd_backend.Compiler, structure=structure)
+    added = links.after.keys() - links.before.keys()
+    removed = links.before.keys() - links.after.keys()
+    if structure:
+        structure.require_projectable()
+    if (added and (not structure or any(links.after[k] not in structure.added for k in added))
+            or removed and not structure):
+        raise ValueError('Unverified stream change on existing historical object')
+    keys = {k for k in candidates if previous.state['entries'][k] != current.state['entries'][k]}
+    if final_files is not None and not structure:
+        if data['files'].keys() != final_files.keys():
+            raise ValueError('Unverified final CF membership')
+        return None, {}
+    if final_files is not None and (added or removed):
+        # The final basis has already passed conversion. Bind its paths to this
+        # receipt instead of running the compiler again or trusting a Git diff.
+        target = _bindings(head, data, xml_inventory.identities(final_files), current.state)
+        outputs = partial_delta_export.selected_outputs(target, keys | added | structure.parents.keys())
+        changes = {p:frozen_bytes(head, p, final_files[p]) for p in outputs}
+        structure.verify(changes)
+    else:
+        if not config.get('ibcmd'):
+            raise ValueError('Historical transition requires scoped XML export')
+        state = dict(current.state, generation=current.source_generation)
+        changes = partial_delta_export.project(
+            data, state, previous.state['objects'], previous.fragment_record, current.fragment_record, keys,
+            config, source, added, removed, links.parents, links=links,
+            compiler_factory=ibcmd_backend.Compiler, structure=structure, historical=True)
     if 'prior_dump' in data:
         raw, target = complete_delta.revision_blocks(
-            data['prior_dump'], previous, current, permitted=permitted, links=structure.links)
-        structure.verify_sections(target, changes)
+            data['prior_dump'], previous, current, permitted=permitted, links=links)
+        if structure:
+            structure.verify_sections(target, changes)
         changes[complete_delta.DUMP] = raw
     return structure, changes
 
 
-def rename_candidate(rows, data, state, names=None, *, files=None):
+def requires_projection(row, rows, data, state, files, names=None):
     """Receipt names select the proof to attempt. Only native records can authorize a move."""
+    if row.get('verify_final'):
+        return True
     for oid, item in rows.items():
-        if oid == state.get('root_id') or item['own_version'] == 1:
+        if item['deleted'] or item['own_version'] == 1 or oid not in state['objects']:
+            return True
+        if names is not None and oid not in names:
+            return True
+        if oid == state.get('root_id'):
             continue
         if names is not None:
             old = names.get(oid, '').rsplit('.', 1)[-1]
@@ -219,7 +242,7 @@ def rename_candidate(rows, data, state, names=None, *, files=None):
     return False
 
 
-def _rename_views(repository, history, row, folder, records, state, data, store, rows):
+def _views(repository, history, row, folder, records, state, data, store, rows):
     series = row['series']
     if 'native' not in data:
         if isinstance(store, shared_native.SharedCache):
@@ -235,25 +258,27 @@ def _rename_views(repository, history, row, folder, records, state, data, store,
     if row.get('verify_final'):
         if (state['repository_version'] != row['repository_version'] or row['number'] != row['head_number']
                 or state.get('repository_number', row['number']) != row['number']):
-            raise ValueError('Historical rename differs from pinned head')
+            raise ValueError('Historical transition differs from pinned head')
         right = native_revision.View(state, reader, state['objects'], {}, set(xml_inventory.owners(state['objects'])),
                                      row['number'], row['repository_version'])
     else:
-        step = native_revision.read(repository, row, folder, records, state, rows)
-        right = native_revision.context(repository, history, row, folder, records, state, reader, step)
+        live = {k:v for k,v in rows.items() if not v['deleted']}
+        step = native_revision.read(repository, row, folder, records, state, live, stable=False)
+        right = native_revision.context(repository, history, row, folder, records, state, reader, step,
+                                        removed=rows.keys()-live.keys())
     if not left or left.number != previous['number'] or left.version != previous['repository_version']:
         left = native_revision.predecessor(repository, history, row, folder, records, right)
     return left, right
 
 
-def replay_rename(repository, history, row, config, folder, args, records, head, data, state, store, files, rows):
-    """Verify one adjacent move, including a return to the original paths on the last receipt."""
+def replay(repository, history, row, config, folder, args, records, head, data, state, store, files, rows):
+    """Verify the receipt against its predecessor even when the cumulative path diff is empty."""
     series, previous = row['series'], row['preceding']
     mode = previous['coverage']
     permitted = data.get('permitted', ())
     if state['root_id'] in rows and (permitted or data.get('bindings')):
-        raise ValueError('Historical rename cannot change protected root streams')
-    left, right = _rename_views(repository, history, row, folder, records, state, data, store, rows)
+        raise ValueError('Historical transition cannot change protected root streams')
+    left, right = _views(repository, history, row, folder, records, state, data, store, rows)
     seed = None
     if 'structure_inventory' not in series:
         if mode == 'complete':
@@ -263,18 +288,26 @@ def replay_rename(repository, history, row, config, folder, args, records, head,
         else:
             seed = data
     inputs = row, left, right, head, seed, rows
-    if row.get('verify_final') and files.keys() == data['files'].keys():
-        if plan(*inputs, permitted=permitted, checked_files=files):
-            raise ValueError('Unexpected final structural change after rename')
-        result = git_baseline.history_component(row, args, head, data['files'], mode)
-        return result, {}
-    structure, updates = project_rename(*inputs, config, permitted=permitted, checked_files=files)
-    for oid, name in structure.renamed.items():
-        if rows[oid].get('name') != name:
-            raise ValueError('Historical rename differs from the native name')
-    if row.get('verify_final'):
+    final = row.get('verify_final')
+    structure, updates = project_transition(*inputs, config, permitted=permitted, checked_files=files,
+                                            final_files=data['files'] if final else None)
+    if structure:
+        for oid, name in structure.renamed.items():
+            if rows[oid].get('name') != name:
+                raise ValueError('Historical rename differs from the native name')
+        for oid, definition in structure.added.items():
+            if rows[oid].get('name') != definition['name']:
+                raise ValueError('Historical registration differs from the native name')
+    if final and not structure:
+        return git_baseline.history_component(row, args, head, data['files'], mode), {}
+    if final:
         added, removed = _paths(previous, files, structure, updates, series['index_blocks'])
         projected = head
+    elif not structure:
+        if not updates.keys() <= files.keys():
+            raise ValueError('Unexpected historical file addition')
+        projected = series['git_history'].project(previous['tree'], updates, files=files)
+        added, removed = set(), set()
     else:
         projected, added, removed = write_tree(series['git_history'], previous, files, structure, updates,
                                               index_blocks=series['index_blocks'])
@@ -282,11 +315,13 @@ def replay_rename(repository, history, row, config, folder, args, records, head,
         del files[path]
     files.update({p:dict(bytes=len(raw), sha256=sha256(raw).hexdigest()) for p,raw in updates.items()})
     if row.get('verify_final') and xml_inventory.identities(files) != xml_inventory.identities(data['files']):
-        raise ValueError('Historical rename differs from final XML')
+        raise ValueError('Historical transition differs from final XML')
     result = git_baseline.history_component(row, args, projected, files, mode)
     data.pop('bodies', None)
     after = dict(result[0], tree=projected.tree)
-    return result, dict(mode='cf_rename', membership_sha256=snapshot.membership_digest(previous, after, added, removed))
+    if not structure:
+        return result, {}
+    return result, dict(mode='cf_structure', membership_sha256=snapshot.membership_digest(previous, after, added, removed))
 
 
 def _paths(previous, files, structure, updates, index_blocks):

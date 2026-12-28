@@ -18,7 +18,7 @@ from crs_tools.workspace import environment_snapshot as snapshot, git_baseline, 
 def check(repository, row, config):
     old = row['prior']
     previous = row['preceding']
-    closing = (row.get('verify_final') and row['kind'] == 'cf' and row['series'].get('renamed')
+    closing = (row.get('verify_final') and row['kind'] == 'cf' and row['series'].get('structural')
                and row['number'] == row['head_number'] and row['repository_version'] == row['head_version'])
     if (repository.repository_id() != row['repository_id'] or old['platform'] != config['platform']
             or old['endpoint'] != snapshot.snapshot_endpoint(config['url'])
@@ -165,14 +165,11 @@ def configuration(repository, history, row, config, folder, args):
                                         source, data, state, store)
     stream = series['git_history']
     rows = changes(history, row['number'], row['number'])
-    if any(r['deleted'] or r['own_version'] == 1 or oid not in state['objects'] for oid,r in rows.items()):
-        raise ValueError('Historical CF delta requires stable object membership')
-    candidate = any(data['objects'][oid].get('definition') for oid in rows)
-    _, files = git_baseline.history_inventory(row, source, data, stable=not candidate)
-    if row.get('verify_final') or structural_history.rename_candidate(rows, data, state, files=files):
-        return structural_history.replay_rename(repository, history, row, config, folder, args, records,
-                                                source, data, state, store, files, rows)
-    if candidate and files.keys() != data['files'].keys():
+    _, files = git_baseline.history_inventory(row, source, data, stable=False)
+    if structural_history.requires_projection(row, rows, data, state, files):
+        return structural_history.replay(repository, history, row, config, folder, args, records,
+                                         source, data, state, store, files, rows)
+    if not series.get('membership') and files.keys() != data['files'].keys():
         raise ValueError('Historical CF membership changed')
     step = native_revision.read(repository, row, folder, records, state, rows)
     updates = {}

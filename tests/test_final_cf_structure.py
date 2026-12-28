@@ -460,11 +460,11 @@ class FinalTreeTests(unittest.TestCase):
             for mode in ('partial','complete'):
                 with self.subTest(mode=mode, last=last), \
                         mock.patch.dict(os.environ, GIT_COMMITTER_DATE='2026-03-23T09:10:00+00:00'):
-                    clean = self.sync_renames(mode, views, outputs, base, store, history, records, resume=False)
-                    retry = self.sync_renames(mode, views, outputs, base, store, history, records, resume=True)
+                    clean = self.sync_series(mode, views, outputs, base, store, history, records, resume=False)
+                    retry = self.sync_series(mode, views, outputs, base, store, history, records, resume=True)
                     self.assertEqual(clean, retry)
 
-    def sync_renames(self, mode, views, outputs, base, store, history, records, *, resume):
+    def sync_series(self, mode, views, outputs, base, store, history, records, *, resume, membership=()):
         from crs_tools.agent.config import CLIError
         from crs_tools.workspace import environment_export, revision_delta, sync
         snap = environment_snapshot
@@ -486,6 +486,7 @@ class FinalTreeTests(unittest.TestCase):
                       required_baseline=pin, checkpoint_claims={})
         settings = dict(t.config, url=url, platform=base['platform'], cache_directory=t.cache.directory)
         calls = []
+        last = len(samples)
 
         def basis(row, settings):
             data = dict(files=head.inventory(), pin=pin) if mode=='complete' else dict(seed, pin=pin)
@@ -496,7 +497,7 @@ class FinalTreeTests(unittest.TestCase):
 
         def project(row, folder):
             calls.append(row['number'])
-            if resume and calls == [2,3]:
+            if resume and row['number'] == last and calls.count(last) == 1:
                 raise ValueError('interrupted')
             return environment_export.export_component(t.repository, row, settings, folder)
 
@@ -512,44 +513,152 @@ class FinalTreeTests(unittest.TestCase):
                 stack.enter_context(mock.patch(key, return_value=value))
             stack.enter_context(mock.patch.object(revision_delta, '_configuration_basis', basis))
             stack.enter_context(mock.patch.object(revision_delta, 'records', records))
-            expected_calls = [2,3]
+            expected_calls = list(range(2,last+1))
             if resume:
                 with self.assertRaisesRegex(CLIError, 'interrupted'):
                     run()
                 self.assertEqual(git.head(), initial)
-                expected_calls.append(3)
-                if samples[0][3].keys() == samples[-1][3].keys():
-                    original = structural_history.project_rename
+                expected_calls.append(last)
+                if not membership and samples[0][3].keys() == samples[-1][3].keys():
+                    original = structural_history.project_transition
 
                     def corrupt(*args, **kwargs):
                         transition, changes = original(*args, **kwargs)
                         changes[t.form] += b' '
                         return transition, changes
 
-                    with mock.patch.object(structural_history, 'project_rename', corrupt), \
+                    with mock.patch.object(structural_history, 'project_transition', corrupt), \
                             self.assertRaisesRegex(CLIError, 'differs from final XML'):
                         run()
                     self.assertEqual(git.head(), initial)
-                    expected_calls.append(3)
+                    expected_calls.append(last)
             with mock.patch.object(snap, 'membership_digest', wraps=snap.membership_digest) as digest:
                 run()
-            pairs = [(1,2), (2,3)]
+            pairs = [(n-1,n) for n in (membership or (2,3))]
             self.assertEqual([(c.args[0]['number'], c.args[1]['number']) for c in digest.call_args_list],
-                             (pairs[1:] if resume else pairs) + pairs)
+                             ([p for p in pairs if p[1] == last] if resume else pairs) + pairs)
             self.assertEqual(calls, expected_calls)
             commits = git.execute('rev-list','--reverse',initial+'..'+git.head()).stdout.splitlines()
-            self.assertEqual(len(commits),2)
+            self.assertEqual(len(commits),last-1)
             for commit, (tree, expected, _, xml) in zip(commits, samples[1:]):
                 current = snap.read_snapshot(git, commit.decode(), 'sample')['src/cf']
                 self.assertEqual(current['tree'],tree.tree)
                 self.assertEqual(current['repository_version'],expected['repository_version'])
                 self.assertEqual(current['index_sha256'],expected['index_sha256'])
-                self.assertEqual(git_baseline.Tree(git,current['tree']).blob(t.form),xml[t.form])
+                if membership:
+                    self.assertEqual(git.files(current['tree']), xml)
+                else:
+                    self.assertEqual(git_baseline.Tree(git,current['tree']).blob(t.form),xml[t.form])
             done = git.head()
             run()
             self.assertEqual(git.head(),done)
             self.assertEqual(calls,expected_calls)
             return commits
+
+    def test_per_revision_transient_membership(self):
+        for scenario in ('insert','remove','transient'):
+            with self.subTest(scenario=scenario):
+                self.membership_series(scenario)
+
+    def membership_series(self, scenario):
+        from crs_tools.changes.native_history import History
+        from crs_tools.repository import metadata_context
+        from test_repository_cache import docs, snapshot_descriptor
+
+        t, n = self.t, native_metadata
+        root, owner, child = t.state['root_id'], self.owner, self.child
+        stages = dict(insert=[0,1,2], remove=[2,1,0], transient=[0,2,3,4,0])[scenario]
+        images, states, outputs, versions, events, descriptions = [], [], [], [], {}, {}
+        last = {}
+        edited = t.original[self.stream].replace(b'previous', b'modified')
+        self.assertNotEqual(edited, t.original[self.stream])
+        for number, stage in enumerate(stages, 1):
+            image = t.original.copy()
+            state = copy.deepcopy(t.state)
+            objects = state['objects']
+            for oid in ([] if stage >= 2 else [child]) + ([] if stage else [owner]):
+                for key in (oid,*objects.pop(oid)['externals']):
+                    del image[key]
+            image[root] = native_collections.project_root_members(image[root],root,t.platform,objects)
+            label = 'ObjB' if stage == 4 else 'ObjA'
+            form_name = 'OwnerSpecificForm' if scenario == 'remove' else 'Main'
+            if stage >= 2:
+                image[child] = image[child].replace(b'"Main"', b'"'+form_name.encode()+b'"')
+            if stage:
+                image[owner] = native_collections.project_members(
+                    image[owner],owner,'Catalog',t.platform,objects).replace(b'NewStoredCatalog',label.encode())
+            if stage >= 3:
+                image[self.stream] = edited
+            prior = states[-1]['objects'] if states else {}
+            for oid in objects.keys() & prior.keys():
+                obj = objects[oid]
+                obj['local'] = str(uuid.uuid4()) if images[-1][oid] != image[oid] else prior[oid]['local']
+                for key in obj['externals']:
+                    obj['externals'][key] = (str(uuid.uuid4()) if images[-1][key] != image[key]
+                                             else prior[oid]['externals'][key])
+            state['repository_number'] = number
+            self.publish(image,state)
+            images.append(image)
+            states.append(state)
+            outputs.append(export.index_files(self.xml))
+            versions.append(dict(number=number, id=state['repository_version'], user=root,
+                                 date='2026-03-23T09:00:00', labels=[], comment=str(number)))
+            events[number] = {}
+            for oid in (root, owner, child):
+                if oid not in objects:
+                    if oid in prior:
+                        events[number][oid] = dict(last[oid], version=number, deleted=True)
+                    continue
+                obj = objects[oid]
+                if obj == prior.get(oid):
+                    continue
+                name = {root:'Configuration',owner:label,child:form_name}[oid]
+                fields = docs(oid, obj['parent_id'], obj['local'], obj['externals'])
+                fields[0][2] = n.atom(obj['class_id'])
+                fields[0][5:7] = [n.atom(number),n.atom(last[oid]['own_version']+1 if oid in prior else 1)]
+                fields[0][9] = n.atom(name, True)
+                features = sorted({key.partition('.')[0] for key in obj['externals']} - {oid})
+                fields[0][13] = [n.atom(len(features)), *(n.atom(k) for k in features)]
+                children = {}
+                for key, sub in objects.items():
+                    if sub['parent_id'] == oid:
+                        children.setdefault(sub['class_id'], []).append(key)
+                fields[0][12] = metadata_context.children_row(children)
+                descriptions[number,oid] = fields
+                last[oid] = events[number][oid] = dict(snapshot_descriptor(oid, fields), name=name, deleted=False)
+        store = shared_native.SharedCache(t.work/uuid.uuid4().hex, t.work/'pool')
+        store.publish(images[-1],state)
+        base = dict(store.load_metadata()[0], cf_sha256=None)
+        views = [native_revision.View(base,None,v['objects'],
+                 {k:n.compress(image[k]) for k in xml_inventory.owners(v['objects'])},
+                 set(xml_inventory.owners(v['objects'])),i,v['repository_version'])
+                 for i,(v,image) in enumerate(zip(states,images),1)]
+        history = History(t.repository.session,t.work)
+        history.repository = t.repository
+        history.versions = lambda *a, **kw: versions
+        history.objects = lambda number, **kw: list(events[number].values())
+        history.descriptions_at = lambda keys, number, *a, **kw: {
+            k:next(events[i][k] for i in range(number,0,-1) if k in events[i]) for k in keys}
+        t.repository.repository_id.return_value = base['repository_id']
+
+        def records(repository, rows, head, folder, streams=None):
+            for oid, row in rows.items():
+                self.assertFalse(row['deleted'])
+                i = row['version']
+                image = images[i-1]
+                extra = {k:n.compress(image[k]) for k in (streams or {}).get(oid,{})}
+                yield oid, descriptions[i,oid], n.compress(image[oid]), extra
+
+        membership = [i for i in range(2,len(stages)+1) if stages[i-1]!=3]
+        with mock.patch.object(baseline.platform_export,'export',side_effect=AssertionError('full export')), \
+                mock.patch.object(t.driver,'export_configuration',side_effect=AssertionError('full export')), \
+                mock.patch.dict(os.environ,GIT_COMMITTER_DATE='2026-03-23T09:10:00+00:00'):
+            for mode in ('partial','complete'):
+                with self.subTest(mode=mode):
+                    args = mode,views,outputs,base,store,history,records
+                    clean = self.sync_series(*args,resume=False,membership=membership)
+                    retry = self.sync_series(*args,resume=True,membership=membership)
+                    self.assertEqual(clean,retry)
 
     def historical_dependencies(self):
         doc, original, form = self.reference_fixture()
@@ -599,7 +708,7 @@ class FinalTreeTests(unittest.TestCase):
                 row = dict(number=right.number,repository_version=right.version,series=series,preceding=meta)
                 args = left,right,head,seed,receipts(left,right),t.config
                 started = perf_counter()
-                step, updates = structural_history.project_rename(row,*args)
+                step, updates = structural_history.project_transition(row,*args)
                 elapsed = perf_counter()-started
                 deps = step.dependents
                 print('Historical references',mode,right.number,round(elapsed,3),'s, Git',
@@ -626,10 +735,10 @@ class FinalTreeTests(unittest.TestCase):
                 if i == 0:
                     with mock.patch.object(right, 'source_generation', 'foreign'):
                         with self.assertRaisesRegex(ValueError, 'source generation'):
-                            structural_history.project_rename(row,*args)
+                            structural_history.project_transition(row,*args)
                     with mock.patch.object(rename_dependencies.reference_name_projection,
                                            'project_covered',return_value={}):
-                        fallback, repeated = structural_history.project_rename(dict(row,series={}),*args)
+                        fallback, repeated = structural_history.project_transition(dict(row,series={}),*args)
                     self.assertEqual(repeated,updates)
                     self.assertEqual(fallback.dependents.fallback,len(set(deps.keys.values())))
         self.assertEqual(store.load_metadata()[0]['generation'],base['generation'])

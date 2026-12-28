@@ -15,7 +15,7 @@ def _verification(proof):
                 'removed_files', 'designer_forms', 'ibcmd_forms', 'direct_files')
     result = {k: proof[k] for k in counters if type(proof.get(k)) is int}
     if proof.get('mode') in ('module_delta', 'xml_delta', 'sqlite_xml_delta', 'sqlite_xml_forms', 'full_fallback',
-                             'cf_rename'):
+                             'cf_rename', 'cf_structure'):
         result['mode'] = proof['mode']
     if result.get('mode') == 'full_fallback' and proof.get('fallback_stage') in ('inventory','designer','ibcmd','verification'):
         result['fallback_stage'] = proof['fallback_stage']

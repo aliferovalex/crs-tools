@@ -200,7 +200,8 @@ class EnvironmentTests(unittest.TestCase):
         for row in document['repositories'].values():
             row.update(username='test', password_env='TEST_ENV_SECRET')
         document['repositories']['primary'].update(cache_directory='test/cache', sync_environment='test')
-        document['runtime'] = dict(designer=__file__)
+        # Native CFE projection may complete without invoking a platform tool.
+        document['runtime'] = {}
         path = config['config_path']
         path.write_text(json.dumps(document))
         with self.assertRaises(ValueError):
