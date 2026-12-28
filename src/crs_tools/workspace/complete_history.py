@@ -344,6 +344,8 @@ def project(repository, history, row, config, folder, args, records, source, dat
         data['origin'] = _root_history(data, state, row['prior'], cf)
     step = native_revision.read(repository, row, folder, records, state, rows)
     objects, values = step.objects, step.packed
+    if 'native_point' in series and (objects.keys() & values.keys() or objects.keys() - prior[4].keys()):
+        data['bodies'] = native_revision.resume(row, state, data.get('native'))
     view = None
 
     def context_at():

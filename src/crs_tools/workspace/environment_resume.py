@@ -5,7 +5,7 @@ import re
 from xml.etree import ElementTree as ET
 
 from crs_tools.workspace.git_baseline import Tree
-from crs_tools.workspace import environment_snapshot as snapshot
+from crs_tools.workspace import environment_snapshot as snapshot, native_checkpoint
 
 
 def _verification(proof):
@@ -91,6 +91,7 @@ class Exports:
         if streaming:
             if not row.get('historical') or row['kind'] != 'cf' or meta['coverage'] not in ('partial', 'complete'):
                 raise ValueError('Unexpected component in Git history stream')
+            native_checkpoint.save(row, saved, ref + '-' + stream.identity)
             ref, oid = stream.checkpoint(ref, saved)
         else:
             blob = snapshot._oid(self.git, 'hash-object', '-w', '--stdin', input=snapshot._encoded(saved))
@@ -101,7 +102,7 @@ class Exports:
 
     def restore(self, row):
         for ref in self.attempts.get(self._ref(row), ()):
-            result = self._restore(row, self.refs[ref])
+            result = self._restore(row, self.refs[ref], ref)
             if result is not None:
                 series = row.get('series', {})
                 series.pop('index_blocks', None)
@@ -109,7 +110,7 @@ class Exports:
                 return result
         return None
 
-    def _restore(self, row, oid):
+    def _restore(self, row, oid, ref=None):
         try:
             saved = json.loads(self.git.execute('cat-file', 'blob', oid + ':metadata').stdout)
             if any(saved[k] != v for k, v in self._context(row).items()):
@@ -134,6 +135,7 @@ class Exports:
             snapshot.check_root(raw, files, meta['root_id'])
             proof = _verification(saved['verification'])
             if history:
+                native_checkpoint.remember(row, saved, ref)
                 series['restored_inventory'] = tree, files
             return (meta, snapshot.StagedTree(tree), files), proof
         except (ValueError, KeyError, TypeError, AttributeError, ET.ParseError):

@@ -2034,6 +2034,12 @@
       "path": "src/crs_tools/workspace/maintenance/workspace_compact.py",
       "purpose": "Проверяет схему базы CRS, доступное место и отпечаток плана. Выполняет VACUUM под исключительной блокировкой SQLite и проверяет результат."
     },
+    "python:crs_tools.workspace.native_checkpoint": {
+      "name": "crs_tools.workspace.native_checkpoint",
+      "language": "Python",
+      "path": "src/crs_tools/workspace/native_checkpoint.py",
+      "purpose": "Связывает проверенную контрольную точку Git с совокупной нативной дельтой CF и телами объектов в общей SQLite."
+    },
     "python:crs_tools.workspace.native_revision": {
       "name": "crs_tools.workspace.native_revision",
       "language": "Python",
@@ -21739,6 +21745,10 @@
       "callee": "python:crs_tools.workspace.git_baseline"
     },
     {
+      "caller": "python:crs_tools.workspace.environment_resume",
+      "callee": "python:crs_tools.workspace.native_checkpoint"
+    },
+    {
       "caller": "python:crs_tools.workspace.environment_snapshot",
       "callee": "python:crs_tools.storage.frozen_inputs"
     },
@@ -22219,6 +22229,10 @@
       "callee": "python:crs_tools.workspace.maintenance.generation_retention"
     },
     {
+      "caller": "python:crs_tools.workspace.native_checkpoint",
+      "callee": "python:crs_tools.workspace.environment_snapshot"
+    },
+    {
       "caller": "python:crs_tools.workspace.native_revision",
       "callee": "python:crs_tools.cache.repository_cache"
     },
@@ -22245,6 +22259,10 @@
     {
       "caller": "python:crs_tools.workspace.native_revision",
       "callee": "python:crs_tools.repository.repository_metadata"
+    },
+    {
+      "caller": "python:crs_tools.workspace.native_revision",
+      "callee": "python:crs_tools.workspace.native_checkpoint"
     },
     {
       "caller": "python:crs_tools.workspace.partial_delta",
@@ -50420,7 +50438,8 @@
         "changes",
         "context",
         "predecessor",
-        "read"
+        "read",
+        "resume"
       ]
     },
     {
@@ -50822,6 +50841,14 @@
       "callee": "python:crs_tools.workspace.git_baseline",
       "functions": [
         "Tree"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.environment_resume",
+      "callee": "python:crs_tools.workspace.native_checkpoint",
+      "functions": [
+        "remember",
+        "save"
       ]
     },
     {
@@ -51652,6 +51679,13 @@
       ]
     },
     {
+      "caller": "python:crs_tools.workspace.native_checkpoint",
+      "callee": "python:crs_tools.workspace.environment_snapshot",
+      "functions": [
+        "_encoded"
+      ]
+    },
+    {
       "caller": "python:crs_tools.workspace.native_revision",
       "callee": "python:crs_tools.cache.repository_cache",
       "functions": [
@@ -51697,6 +51731,13 @@
         "PACKED_VERSION.fullmatch",
         "cached_version",
         "wire_version"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.native_revision",
+      "callee": "python:crs_tools.workspace.native_checkpoint",
+      "functions": [
+        "load"
       ]
     },
     {

@@ -55,6 +55,13 @@ class ModuleMapTests(unittest.TestCase):
         self.assertNotIn((history, 'python:crs_tools.workspace.sync'), imports)
         self.assertNotIn((history, 'python:crs_tools.build.historical_cf'), imports)
         native = 'python:crs_tools.workspace.native_revision'
+        checkpoint = 'python:crs_tools.workspace.native_checkpoint'
+        for owner in ('environment_resume','native_revision'):
+            consumer = 'python:crs_tools.workspace.' + owner
+            self.assertIn((consumer, checkpoint), imports)
+            self.assertNotIn((checkpoint, consumer), imports)
+        self.assertNotIn((checkpoint, native), imports)
+        self.assertNotIn(('python:crs_tools.cache.shared_native', checkpoint), imports)
         for consumer in (history, 'python:crs_tools.workspace.complete_history'):
             self.assertIn((consumer, native), imports)
             self.assertNotIn((native, consumer), imports)

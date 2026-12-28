@@ -36,21 +36,21 @@ _ROWS = _SELECT + ' ORDER BY records.rowid'
 
 
 @contextmanager
-def database(path, *, write=False):
+def database(path, *, write=False, checkpoints=False):
     try:
-        with _transaction(path, write) as db:
+        with _transaction(path, write, checkpoints) as db:
             yield db
     except sqlite3.Error as error:
         raise ValueError('Shared native database error: '+str(error)) from error
 
 
 @contextmanager
-def _transaction(path, write):
+def _transaction(path, write, checkpoints=False):
     if path.resolve() != path.absolute() or path.is_symlink():
         raise ValueError('Unsafe shared native database path')
     if write:
         path.parent.mkdir(parents=True, exist_ok=True)
-    uri = path.as_uri() + ('?mode=rwc' if write else '?mode=ro')
+    uri = path.as_uri() + ('?mode=rwc' if write else '?mode=rw' if checkpoints else '?mode=ro')
     with closing(sqlite3.connect(uri, uri=True, timeout=30)) as db, db:
         db.execute('PRAGMA foreign_keys=ON')
         db.execute('PRAGMA trusted_schema=OFF')
@@ -163,9 +163,15 @@ def _head(db, env):
     return row and row[0]
 
 
+def _has_history(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_points'").fetchone()
+
+
 def _collect(db):
+    protected = (' AND NOT EXISTS (SELECT 1 FROM history_parts WHERE history_parts.blob=blobs.id)'
+                 if _has_history(db) else '')
     return db.execute('DELETE FROM blobs WHERE NOT EXISTS '
-                      '(SELECT 1 FROM records WHERE records.blob=blobs.id)').rowcount
+                      '(SELECT 1 FROM records WHERE records.blob=blobs.id)' + protected).rowcount
 
 
 def _retain(db, env, generation, protected):
@@ -390,7 +396,8 @@ def _restore_context(db, env, state, service, target, *, omit=(), historical=Non
 
 
 class _HistoryReader:
-    def __init__(self, db, env, state, service, check):
+    def __init__(self, db, env, state, service, check, checkpoint_path):
+        self.checkpoint_path = checkpoint_path
         self.db, self.env, self.check = db, env, check
         self.state, self.service = state, service
         self._read = _record_reader(db, env, state)
@@ -399,6 +406,56 @@ class _HistoryReader:
         with self.db:
             self.check()
             return self._read(name)
+
+    def save_point(self, binding, payload, records):
+        """One short transaction before the Git checkpoint. No snapshot pointer changes."""
+        db = self.db
+        point = uuid.uuid4().hex
+        hashes = {k:hashlib.sha256(v).hexdigest() for k,v in records.items()}
+        manifest = json.dumps(dict(id=point, env=self.env, generation=self.state['generation'],
+                                   binding=binding, payload=payload, hashes=hashes),
+                              sort_keys=True, separators=(',', ':')).encode()
+        space = limits.OutputSpace(self.checkpoint_path.parent, purpose='native history')
+        space.consume(len(manifest))
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            self.check(db)
+            db.execute('CREATE TABLE IF NOT EXISTS history_points (id TEXT PRIMARY KEY, manifest BLOB NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS history_parts (point TEXT REFERENCES history_points(id) '
+                       'ON DELETE CASCADE, name TEXT, blob INTEGER NOT NULL REFERENCES blobs, '
+                       'PRIMARY KEY(point,name)) WITHOUT ROWID')
+            db.execute('CREATE INDEX IF NOT EXISTS history_users ON history_parts(blob)')
+            db.execute('INSERT INTO history_points VALUES (?,?)', (point, manifest))
+            for key, raw in records.items():
+                blob = _put(db, space, dict(bytes=len(raw), sha256=hashes[key]), (raw,))
+                db.execute('INSERT INTO history_parts VALUES (?,?,?)', (point,key,blob))
+        # A local commit changes the file stamp but not this connection's data_version.
+        with db:
+            self.check(own_commit=True)
+        return dict(id=point, sha256=hashlib.sha256(manifest).hexdigest())
+
+    def load_point(self, link, binding):
+        with self.db as db:
+            self.check()
+            if not _has_history(db):
+                return None
+            row = db.execute('SELECT manifest FROM history_points WHERE id=?', (link['id'],)).fetchone()
+            if not row or hashlib.sha256(row[0]).hexdigest() != link['sha256']:
+                return None
+            doc = json.loads(row[0])
+            if (doc['id'] != link['id'] or doc['env'] != self.env or doc['binding'] != binding
+                    or doc['generation'] != self.state['generation']):
+                return None
+            values = {}
+            for key, blob, sha, size in db.execute(
+                    'SELECT name,blob,sha,size FROM history_parts JOIN blobs ON blobs.id=history_parts.blob '
+                    'WHERE point=?', (link['id'],)):
+                if doc['hashes'].get(key) != sha.hex():
+                    return None
+                values[key] = b''.join(_parts(db, blob, sha, size))
+            if values.keys() != doc['hashes'].keys():
+                return None
+            return doc['payload'], values
 
     def restore_context(self, target, historical, packed):
         # The platform projection mutates only its own maps, never the watched snapshot.
@@ -436,16 +493,16 @@ class SharedCache(cache.Cache):
             yield cache.DeltaSource(state, service, None, tokens, check)
 
     @contextmanager
-    def _observe(self, *, tokens=None):
+    def _observe(self, *, tokens=None, checkpoints=False):
         """Watch commits on one connection without holding a read lock across RPC."""
         path, env = self.path, self.env
         stamp = cache.cf_stamp(path)
-        with database(path) as observer:
+        with database(path, checkpoints=checkpoints) as observer:
             version = observer.execute('PRAGMA data_version').fetchone()
             state, service = _snapshot(observer, env, tokens=tokens)
             observer.commit()
 
-            def check(writer=None):
+            def check(writer=None, *, own_commit=False):
                 nonlocal version, stamp
                 # The writer already holds BEGIN IMMEDIATE. A preview needs a fresh read view.
                 if writer is None:
@@ -458,6 +515,8 @@ class SharedCache(cache.Cache):
                 # data_version is only comparable on the same connection. A different
                 # component may have committed in the meantime, so validate again.
                 observed = observer.execute('PRAGMA data_version').fetchone()
+                if own_commit and version and observed == version:
+                    stamp = current
                 if not version or current != stamp or observed != version:
                     if _snapshot(db, env) != (state, service):
                         raise ValueError('Shared native snapshot changed during delta')
@@ -467,11 +526,11 @@ class SharedCache(cache.Cache):
             yield observer, state, service, check
 
     @contextmanager
-    def history_reader(self, index):
+    def history_reader(self, index, *, checkpoints=False):
         """Validate one CF basis per replay. Keep the connection, not a read lock."""
-        with self._observe() as (db, state, service, check):
+        with self._observe(checkpoints=checkpoints) as (db, state, service, check):
             _match(index, state)
-            yield _HistoryReader(db, self.env, state, service, check)
+            yield _HistoryReader(db, self.env, state, service, check, self.path if checkpoints else None)
             with db:
                 check()
 
