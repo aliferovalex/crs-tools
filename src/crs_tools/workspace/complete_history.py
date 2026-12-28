@@ -470,12 +470,16 @@ def project(repository, history, row, config, folder, args, records, source, dat
         changes, merged = _complete(repository, history, row, config, folder, records,
                                     source, data, state, cf, before, files, prior, step)
     else:
-        if not series.get('membership') and files.keys() != data['files'].keys():
-            raise ValueError('Historical CF membership changed')
+        if not series.get('membership') and not series.get('stable_paths'):
+            if files.keys() != data['files'].keys():
+                raise ValueError('Historical CF membership changed')
+            # Only carry the proof through consecutive, immutable, path-preserving steps.
+            if type(files) is snapshot.HistoryInventory:
+                series['stable_paths'] = True
         changes = _partial(repository, history, row, config, folder, records,
                            source, data, state, cf, files, rows, step)
     # Only complete coverage can prove a new output of an existing stream via the platform inventory.
-    additions = changes.keys() - files.keys() if prior else ()
+    additions = {p for p in changes if p not in files} if prior else ()
     result, proof = structural_history.finish(row, args, files, changes, additions=additions)
     saved = data.setdefault('bodies', {})
     versions = cf_versions.expected_versions(dict(objects=objects))

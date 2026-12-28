@@ -46,13 +46,27 @@ class HistoryGitTests(unittest.TestCase):
                     read.assert_called_once()
                 self.assertEqual(files, older)
                 blocks = series['index_blocks']
-                files[self.name] = target[self.name]
+                with self.assertRaises(TypeError):
+                    files[self.name] = target[self.name]
+                with self.assertRaises(TypeError):
+                    files[self.name]['bytes'] = 1
+                files = blocks.advance(files,{self.name:target[self.name]},set())
                 meta, _, _ = git_baseline.history_component(row, args, source, files, mode)
                 self.assertEqual(meta['index_sha256'], snapshot.index_hash(target))
                 row['preceding'] = dict(meta, tree=source.tree)
                 with patch.object(git_baseline.Tree, 'inventory_after', side_effect=AssertionError):
                     self.assertIs(git_baseline.history_inventory(row, source, data, stable=stable)[1], files)
                 self.assertIs(series['index_blocks'], blocks)
+                for field, value in (('coverage','other'),('repository_version','wrong'),
+                                     ('number',3),('profile','other'),('repository_id','another')):
+                    self.assertFalse(blocks.confirmed(files,source.tree,dict(meta,**{field:value})))
+                self.assertFalse(blocks.confirmed(files,first,meta))
+                series['cf_inventory'] = files
+                row['preceding']['number'] = 3
+                with patch.object(git_baseline.Tree,'inventory_after',return_value=older) as rebuild:
+                    with self.assertRaisesRegex(ValueError,'inventory differs'):
+                        git_baseline.history_inventory(row,source,data,stable=stable)
+                    rebuild.assert_called_once()
                 series['restored_inventory'] = source.tree, older
                 with self.assertRaisesRegex(ValueError, 'inventory differs'):
                     git_baseline.history_inventory(row, source, data, stable=stable)

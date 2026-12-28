@@ -21,12 +21,16 @@ def _names(paths):
     """Reject file/directory conflicts and even differently spelled parent directories."""
     names = {}
     for path in paths:
-        prefix = ''
-        for part in snapshot.checked_path(path).split('/'):
-            prefix = prefix + '/' + part if prefix else part
+        prefix = snapshot.checked_path(path)
+        while prefix:
             value = prefix, prefix == path
-            if names.setdefault(prefix.casefold(), value) != value:
+            previous = names.setdefault(prefix.casefold(), value)
+            if previous != value:
                 raise ValueError('Ambiguous historical XML paths: ' + path)
+            if previous is not value:
+                # The same parent and all of its ancestors were already verified.
+                break
+            prefix = prefix.rpartition('/')[0]
 
 
 def _layout(entries, moves, removed, updates):
@@ -36,9 +40,9 @@ def _layout(entries, moves, removed, updates):
     if (len(set(source)) != len(source) or len(targets) != len(moves)
             or not set(source) <= entries.keys() or set(source) & updates.keys()):
         raise ValueError('Invalid historical XML source or repeated move')
-    if targets.keys() & entries.keys():
+    if any(target in entries for target in targets):
         raise ValueError('Occupied historical XML destination')
-    _names(entries.keys() | targets.keys() | updates.keys())
+    _names(path for paths in (entries, targets, updates) for path in paths)
     return targets
 
 
@@ -196,7 +200,11 @@ class HistoryGit:
         sources = {}
         reuse = {}
         if files is not None and structural:
-            reuse = {info['sha256']:p for p, info in files.items()}
+            wanted = {info['sha256'] for path, info in identities.items()
+                      if files.get(origins.get(path, path), {}).get('sha256') != info['sha256']}
+            if wanted:
+                reuse = (files.reused_paths(wanted) if type(files) is snapshot.HistoryInventory else
+                         {info['sha256']:p for p, info in files.items() if info['sha256'] in wanted})
         with self._exchange():
             if files is not None:
                 for _, target in moves:

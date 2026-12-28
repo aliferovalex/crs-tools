@@ -1,5 +1,9 @@
 """Publish verified, independently versioned XML snapshots in a bare Git repository."""
+from bisect import bisect_left
+from collections.abc import Mapping
+from dataclasses import dataclass
 from hashlib import sha256
+from types import MappingProxyType
 from typing import NamedTuple
 import stat
 import json
@@ -123,14 +127,185 @@ class TreeDelta(NamedTuple):
     replacements: dict
 
 
+def _identity(row):
+    size, checksum = row['bytes'], row['sha256']
+    # Equal Python values such as 1, True and 1.0 encode differently.
+    if type(size) is not int or type(checksum) is not str:
+        raise ValueError('Invalid file inventory entry')
+    return size, checksum
+
+
+class _Block(NamedTuple):
+    names: tuple
+    rows: tuple
+    encoded: bytes
+
+
+def _block(names, rows):
+    return _Block(names, rows, _encoded(dict(zip(names, rows)))[1:-1])
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class HistoryInventory(Mapping):
+    """Only immutable paths and value tuples survive a verified CF history step."""
+    parts: tuple
+    ends: tuple
+    count: int
+
+    def __len__(self):
+        return self.count
+
+    def __iter__(self):
+        for part in self.parts:
+            yield from part.names
+
+    def __getitem__(self, path):
+        i = bisect_left(self.ends, path)
+        if i < len(self.parts):
+            part = self.parts[i]
+            offset = bisect_left(part.names, path)
+            if part.names[offset] == path:
+                size, checksum = part.rows[offset]
+                return MappingProxyType(dict(bytes=size, sha256=checksum))
+        raise KeyError(path)
+
+    def reused_paths(self, wanted):
+        """Keep only potential blob matches, not a second index of the whole tree."""
+        known = {}
+        for part in self.parts:
+            for path, (_, checksum) in zip(part.names, part.rows):
+                if checksum in wanted:
+                    known[checksum] = path
+            if len(known) == len(wanted):
+                break
+        return known
+
+
+def _split(names, rows):
+    # Balance a large batch so the last new block is not a tiny remainder.
+    count = (len(names) + 767) // 768
+    for i in range(count):
+        start, stop = len(names)*i//count, len(names)*(i+1)//count
+        yield _block(names[start:stop], rows[start:stop])
+
+
+def _updated_parts(files, updates, removed):
+    if removed & updates.keys():
+        raise ValueError('Conflicting file inventory operations')
+    grouped = {}
+    for path in updates.keys() | removed:
+        if type(path) is not str:
+            raise ValueError('Invalid file inventory path')
+        i = min(bisect_left(files.ends, path), max(0, len(files.parts)-1))
+        grouped.setdefault(i, []).append(path)
+    parts = []
+    for i, part in enumerate(files.parts or (_Block((), (), b''),)):
+        if i not in grouped:
+            parts.append(part)
+            continue
+        rows = dict(zip(part.names, part.rows))
+        for path in grouped[i]:
+            if path in removed:
+                if path not in rows:
+                    raise ValueError('Missing removed inventory path: '+path)
+                del rows[path]
+            else:
+                rows[path] = _identity(updates[path])
+        names = tuple(sorted(rows))
+        values = tuple(rows[name] for name in names)
+        if names == part.names and values == part.rows:
+            parts.append(part)
+        elif names:
+            # Delay encoding an underfull block until its neighbour is known.
+            if len(names) < 256 and len(names) < len(part.names):
+                parts.append(_Block(names, values, b''))
+            else:
+                parts.extend(_split(names, values))
+    i = 0
+    while i < len(parts):
+        if parts[i].encoded:
+            i += 1
+            continue
+        if len(parts) == 1:
+            parts[0] = _block(parts[0].names, parts[0].rows)
+            break
+        i = max(0, i-1)
+        a, b = parts[i:i+2]
+        names, rows = a.names+b.names, a.rows+b.rows
+        if len(names) < 256 and len(parts) > 2:
+            parts[i:i+2] = [_Block(names, rows, b'')]
+        else:
+            parts[i:i+2] = _split(names, rows)
+    return tuple(parts)
+
+
 class IndexBlocks:
-    """Reuse canonical JSON fragments within one CF history series."""
+    """One trusted immutable inventory per series. Arbitrary mappings are checked each time."""
 
     def __init__(self):
         self._paths = {}
         self._blocks = []
+        self._current = None
+        self._binding = None
+        self._states = ()
+
+    def freeze(self, files):
+        names = sorted(files)
+        parts = []
+        for i in range(0, len(names), 512):
+            group = tuple(names[i:i+512])
+            if any(type(p) is not str for p in group):
+                raise ValueError('Invalid file inventory path')
+            parts.append(_block(group, tuple(_identity(files[p]) for p in group)))
+        return self._install(tuple(parts))
+
+    def _install(self, parts):
+        old = self._current
+        first = 0
+        if old is not None:
+            for left, right in zip(old.parts, parts):
+                if left is not right:
+                    break
+                first += 1
+        states = list(self._states[:first])
+        digest = states[-1].copy() if states else sha256(b'{')
+        for part in parts[first:]:
+            if states:
+                digest.update(b',')
+            digest.update(part.encoded)
+            states.append(digest.copy())
+        digest.update(b'}')
+        self._states = tuple(states)
+        self._checksum = digest.hexdigest()
+        self._binding = None
+        self._current = HistoryInventory(parts, tuple(p.names[-1] for p in parts),
+                                         sum(len(p.names) for p in parts))
+        return self._current
+
+    def advance(self, files, updates, removed):
+        if files is not self._current or type(files) is not HistoryInventory:
+            raise ValueError('Foreign history inventory')
+        if not updates and not removed:
+            return files
+        return self._install(_updated_parts(files, updates, removed))
+
+    @staticmethod
+    def _key(tree, meta):
+        return (tree, *(meta.get(k) for k in BINDING), meta.get('repository_version'),
+                meta.get('number'), meta.get('coverage'), meta['files'], meta['index_sha256'])
+
+    def bind(self, files, tree, meta):
+        if files is not self._current or len(files) != meta['files'] or self._checksum != meta['index_sha256']:
+            raise ValueError('Historical CF inventory differs from Git')
+        self._binding = self._key(tree, meta)
+
+    def confirmed(self, files, tree, meta):
+        return (type(files) is HistoryInventory and files is self._current
+                and self._binding == self._key(tree, meta))
 
     def digest(self, files):
+        if files is self._current and type(files) is HistoryInventory:
+            return self._checksum
         if self._paths.keys() != files.keys():
             paths = sorted(files)
             self._paths = dict.fromkeys(paths)
@@ -140,12 +315,7 @@ class IndexBlocks:
         for i, (names, previous, encoded) in enumerate(self._blocks):
             rows = []
             for name in names:
-                row = files[name]
-                size, checksum = row['bytes'], row['sha256']
-                # Equal Python values such as 1, True and 1.0 encode differently.
-                if type(size) is not int or type(checksum) is not str:
-                    raise ValueError('Invalid file inventory entry')
-                rows.append((size, checksum))
+                rows.append(_identity(files[name]))
             if rows != previous:
                 encoded = _encoded(dict(zip(names, rows)))[1:-1]
                 self._blocks[i] = names, rows, encoded

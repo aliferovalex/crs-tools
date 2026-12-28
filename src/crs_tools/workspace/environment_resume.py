@@ -87,6 +87,11 @@ class Exports:
         stream = series.get('git_history')
         streaming = stream is not None and stream.pending is not None
         blocks = series.get('index_blocks') if streaming else None
+        if type(files) is snapshot.HistoryInventory:
+            blocks = series.get('index_blocks')
+            if (not blocks or not isinstance(source[1], snapshot.StagedTree)
+                    or not blocks.confirmed(files, source[1].oid, meta)):
+                raise ValueError('Export differs from its file inventory')
         if not snapshot.matches_inventory(files, meta, blocks=blocks):
             raise ValueError('Export differs from its file inventory')
         tree = snapshot.stage_component(self.git, source, old, stage)
