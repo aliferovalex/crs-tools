@@ -13,10 +13,81 @@ import test_partial_structure_preparation as stored
 from crs_tools.cache import repository_cache as native
 from crs_tools.changes import partial_delta_inventory as inventory
 from crs_tools.exports import configuration_export as export, partial_baseline, complete_types
-from crs_tools.exports import structural_delta
+from crs_tools.exports import rename_dependencies, structural_delta
 from crs_tools.formats.xml_qnames import DUMP_INFO as D
 from crs_tools.metadata import native_collections
 from crs_tools.workspace import git_baseline, partial_delta, repository_baseline as baseline, rlm_workspace
+
+
+class DependencyProofTests(unittest.TestCase):
+    path = 'Catalogs/Consumer.xml'
+    prefix = 'cfg:DocumentRef.Order'
+
+    def xml(self, name):
+        return (f'<Properties xmlns:v8="http://v8.1c.ru/8.1/data/core" '
+                f'xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config">'
+                f'<Name>Order</Name><Comment>Document.Order</Comment>'
+                f'<v8:Type>cfg:CatalogRef.Order</v8:Type><v8:Type>cfg:DocumentRef.{name}</v8:Type>'
+                f'</Properties>').encode()
+
+    def plan(self):
+        raw = self.xml('Order')
+        data = dict(entries={'oid':dict(owner_id='oid',status='supported',outputs=[self.path])},
+                    objects={'oid':dict(definition={'name':'Consumer'},entries=['oid'])},
+                    files={self.path:dict(owner_ids=['oid'], sha256=native.digest(raw))})
+        return rename_dependencies.Dependents(data, None, None, {self.path:'oid'},
+            {self.path:raw},set(),{'Document.Order',self.prefix},0)
+
+    def test_incomplete_or_unproven_projection_requires_export(self):
+        deps = self.plan()
+        target = self.xml('Sale')
+        export = mock.Mock(return_value={self.path:target})
+        with mock.patch.object(rename_dependencies.reference_name_projection,'project_covered',
+                               return_value={self.path:target}):
+            self.assertEqual(deps.apply({}, {}, '', export), {self.path:target})
+        # The old qualified name survives in a comment. Only the typed slot changes.
+        export.assert_called_once_with({'oid'})
+        self.assertEqual(deps.projected,0)
+
+    def test_stale_missing_and_changed_companion_refuse_publication(self):
+        deps = self.plan()
+        with mock.patch.object(rename_dependencies.reference_name_projection,'project_covered',return_value={}):
+            with self.assertRaisesRegex(ValueError, 'Unresolved XML reference'):
+                deps.apply({}, {}, '', lambda _:deps.originals)
+            with self.assertRaisesRegex(ValueError, 'Missing or inconsistent'):
+                deps.apply({}, {}, '', lambda _:{})
+            module = 'Ext/Module.bsl'
+            deps.data['entries']['oid']['outputs'].append(module)
+            deps.data['files'][module] = dict(owner_ids=['oid'],sha256=native.digest(b'// Order'))
+            with self.assertRaisesRegex(ValueError, 'companion'):
+                deps.apply({}, {}, '', lambda _:{self.path:self.xml('Sale'),module:b'// Sale'})
+
+    def test_unknown_producer_and_missing_edit_are_not_replacements(self):
+        deps = self.plan()
+        deps.data['files'][self.path]['owner_ids'].append('other')
+        with self.assertRaisesRegex(ValueError, 'Ambiguous dependent'):
+            rename_dependencies.bind(deps.data,None,{self.path},None,None,None,set(),0)
+        deps.edited.add('oid')
+        with self.assertRaisesRegex(ValueError, 'Missing edited'):
+            deps.apply({}, {}, '', None)
+
+    def test_role_command_is_typed_but_restriction_text_is_not(self):
+        from crs_tools.changes.xml_metadata_references import ROLES
+        old = 'Document.Order.Command.Run'
+        raw = (f'<Rights xmlns="{ROLES}"><object><name>{old}</name>'
+               f'<restriction>{old}</restriction></object></Rights>').encode()
+        self.assertEqual(rename_dependencies._stale(raw, {'Document.Order'}),old)
+        renamed = raw.replace(b'Document.Order', b'Document.Sale', 1)
+        self.assertIsNone(rename_dependencies._stale(renamed, {'Document.Order'}))
+
+    def test_same_version_cannot_hide_a_changed_body(self):
+        deps = self.plan()
+        deps.data['entries']['oid']['version'] = 'v1'
+        state = dict(objects={'oid':dict(local='v1',externals={})},
+                     entries={'oid':native.digest(b'edited')})
+        with self.assertRaisesRegex(ValueError, 'without a new version'):
+            rename_dependencies.bind(deps.data, None, {self.path}, state,
+                lambda _:(None,b'old'),lambda _:(None,b'edited'),set(),0)
 
 
 @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
@@ -186,6 +257,95 @@ class FinalTreeTests(unittest.TestCase):
         deleted = self.verify(complete)
         self.assertFalse({self.owner,self.child,self.stream} & deleted['entries'].keys())
         self.assertFalse(any(self.owner in ids for ids in deleted['type_owners'].values()))
+
+    def dependencies(self, complete, *, edit=False, fallback=False):
+        from test_form_reference_types import platform_form
+
+        model = stored.PartialStoredPreparationTests()
+        model.setUp()
+        self.addCleanup(model.doCleanups)
+        catalog = model.case.materialize('Catalog')
+        _, (doc, typed), _ = model.native_reference_attribute(catalog)
+        label = model.case.coverage['objects'][doc]['definition']['name']
+        self.assertIn(b'InlineA',typed)
+        catalog.write_bytes(typed.replace(b'InlineA',label.encode()))
+        model.advance(*model.prepare())
+        layout = model.case.materialize('CommonForm').with_suffix('')/'Ext/Form.xml'
+        layout.write_bytes(platform_form(layout.read_text(encoding='utf-8-sig'),
+                                          'cfg:DocumentRef.'+label).encode())
+        model.advance(*model.prepare())
+        t = self.t
+        t.original = model.case.image.copy()
+        t.state['objects'] = copy.deepcopy(model.case.cache.load_index()['objects'])
+        root = t.state['root_id']
+        for key in t.state['objects'][root]['externals']:
+            del t.original[key]
+        t.state['objects'][root]['externals'] = {}
+        t.original['versions'] = native.service_versions(t.original,t.state['objects'])
+        self.start(complete)
+        image = t.original.copy()
+        state = copy.deepcopy(t.state)
+        if edit:
+            form = model.case.ids['CommonForm']
+            stream = form+'.0'
+            self.assertIn(b'"PlatformValue"', image[stream])
+            image[stream] = image[stream].replace(b'"PlatformValue"', b'"EditedValue"')
+            state['objects'][form]['externals'][stream] = str(uuid.uuid4())
+        image[doc] = image[doc].replace(('"'+label+'"').encode(), b'"RenamedDocument"')
+        state['objects'][doc]['local'] = str(uuid.uuid4())
+        self.publish(image, state)
+        for path in [t.form, 'Catalogs/CRSAPI_TestCatalog.xml']:
+            raw = (self.xml/path).read_bytes()
+            self.assertIn(b'cfg:DocumentRef.RenamedDocument',raw)
+        if edit:
+            self.assertIn(b'name="EditedValue"', (self.xml/t.form).read_bytes())
+        self.assertIn(('<Name>'+label+'</Name>').encode(),
+                      (self.xml/'Catalogs/CRSAPI_TestCatalog.xml').read_bytes())
+        observed = []
+        bind = rename_dependencies.bind
+        def observe(*args):
+            observed.append(bind(*args))
+            return observed[-1]
+
+        if fallback:
+            patch = mock.patch.object(rename_dependencies.reference_name_projection,
+                                      'project_covered', return_value={})
+            patch.start()
+            self.addCleanup(patch.stop)
+        with mock.patch.object(rename_dependencies,'bind',side_effect=observe):
+            data = self.verify(complete)
+        deps, = observed
+        self.assertGreaterEqual(deps.updated, 2)
+        if fallback:
+            self.assertGreaterEqual(deps.fallback, 2)
+        else:
+            self.assertGreaterEqual(deps.projected, 1 if edit else 2)
+        for key in set(deps.keys.values()) - deps.edited:
+            self.assertEqual(data['entries'][key]['version'],deps.data['entries'][key]['version'])
+
+    def test_partial_dependencies(self):
+        self.dependencies(False)
+
+    def test_partial_dependencies_edited(self):
+        self.dependencies(False,edit=True)
+
+    def test_partial_dependencies_fallback(self):
+        self.dependencies(False,fallback=True)
+
+    @unittest.skipUnless(os.environ.get('CRS_TEST_DESIGNER_851'), 'Isolated Designer not selected')
+    def test_complete_dependencies(self):
+        self.platform_tool = os.environ['CRS_TEST_DESIGNER_851']
+        self.dependencies(True)
+
+    @unittest.skipUnless(os.environ.get('CRS_TEST_DESIGNER_851'), 'Isolated Designer not selected')
+    def test_complete_dependencies_edited(self):
+        self.platform_tool = os.environ['CRS_TEST_DESIGNER_851']
+        self.dependencies(True,edit=True)
+
+    @unittest.skipUnless(os.environ.get('CRS_TEST_DESIGNER_851'), 'Isolated Designer not selected')
+    def test_complete_dependencies_fallback(self):
+        self.platform_tool = os.environ['CRS_TEST_DESIGNER_851']
+        self.dependencies(True,fallback=True)
 
     def test_partial(self):
         self.exercise(False)

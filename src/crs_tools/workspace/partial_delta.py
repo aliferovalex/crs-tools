@@ -1,5 +1,6 @@
 """Advance an XML snapshot using verified native records from SQLite or CF."""
 import errno
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import shutil
@@ -140,7 +141,9 @@ def replacements(data, source, old_cf, state, cf, config, *, store=None):
             if key == list_key or list_name in data['entries'][key]['outputs']:
                 support = (key, before, after)
                 continue
-            if (structure and key in structure.moving) or key in state['objects'] or not any(
+            if (structure and (key in structure.moving or
+                               structure.dependents and key in structure.dependents.edited)
+                    or key in state['objects']) or not any(
                     name.endswith('.bsl') for name in data['entries'][key]['outputs']):
                 project.add(key)
                 continue
@@ -287,7 +290,7 @@ def refresh(repository, cache, basis, binding, config):
         return advance(repository,cache,basis,binding,config,check)
 
 
-def _complete_structure(source, data, prior, old_cf, state, cf, store):
+def _complete_structure(source, data, prior, old_cf, state, cf, store, readers):
     previous, current = prior['objects'], state['objects']
     root = state['root_id']
     candidates = {oid for oid in previous.keys() & current.keys() - {root}
@@ -295,8 +298,8 @@ def _complete_structure(source, data, prior, old_cf, state, cf, store):
     if not candidates and previous.keys() <= current.keys():
         return None
     links = inventory.dependencies(previous, current, root, data['entries'])
-    with _records(old_cf, prior['entries'].keys(), prior, store, previous=True) as old, \
-            _records(cf, state['entries'].keys(), state, store) as new:
+    old = readers.enter_context(_records(old_cf, prior['entries'].keys(), prior, store, previous=True))
+    with _records(cf, state['entries'].keys(), state, store) as new:
         return structural_delta.plan(data, previous, state, old, new, links, candidates, source)
 
 
@@ -362,10 +365,10 @@ def advance(repository, cache, basis, binding, config, check):
             if not complete and data.get('type_scope') != partial.type_scope(data):
                 data.pop('type_owners', None)
                 data.pop('type_scope', None)
-            with timed('native.compare'):
+            with timed('native.compare'), ExitStack() as readers:
                 if complete:
                     evidence = {}
-                    structure = _complete_structure(source, prior_data, previous_state, old_cf, state, cf, store)
+                    structure = _complete_structure(source, prior_data, previous_state, old_cf, state, cf, store, readers)
                     changes, feature = complete_delta.replacements(
                         source, old_files, basis, old_cf, state, cf, config, store=store,
                         module_projector=project_module, type_owners=prior_data['type_owners'], previous_state=previous_state,
