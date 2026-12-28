@@ -325,6 +325,8 @@ def initialize_workspace(repository, params, config):
     if git_only and directory is not None and prior['repository_version'] != binding['repository_version']:
         raise WorkspaceBindingError('Preserve the previous working directory and initialize Git in a separate cache')
     expected = config.get('expected_workspace_head')
+    from crs_tools.exports.export_checkpoint import pending_partial
+    resume_partial = git_only and not prior and params.get('allow_partial') and pending_partial(cache.directory)
     resume = git_only and initial_export.pending(cache.directory)
     staged = (git_only and prior and expected and expected.get('action') == 'initialize'
               and prior.get('git_xml') and prior['repository_version'] == expected['repository_version'])
@@ -332,9 +334,9 @@ def initialize_workspace(repository, params, config):
         if any(prior[k] != binding[k] for k in ('repository_id', 'platform')):
             raise initial_export.InitialExportError()
         binding['repository_version'] = prior['repository_version']
-    if resume:
+    if resume or resume_partial:
         saved = cache.load_index()
-        if ((prior and not staged) or params.get('allow_partial') or not expected or
+        if ((prior and not staged) or (resume and params.get('allow_partial')) or not expected or
                 any(saved[k] != binding[k] for k in ('repository_id', 'platform')) or
                 saved['repository_version'] != expected['repository_version']):
             raise initial_export.InitialExportError()
@@ -403,7 +405,7 @@ def initialize_workspace(repository, params, config):
         sync = config.get('environment_sync') or {}
         git_export = git_only and sync.get('source_directory') and sync.get('git_directory')
         with timed('native.refresh'):
-            state = saved if resume else shared_native.refresh_workspace(
+            state = saved if resume or resume_partial else shared_native.refresh_workspace(
                 repository, cache.directory, binding, config, temporary_cf=bool(git_export))
         options = dict(cache_directory=config['cache_directory'], generation=state['generation'],
                        expected_binding=binding,

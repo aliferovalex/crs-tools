@@ -6,7 +6,7 @@ from xml.etree.ElementTree import ParseError
 from crs_tools.changes import native_owner_paths, predefined_rebinding
 from crs_tools.changes.partial_cf import fragment_image
 from crs_tools.compiler import export_xml
-from crs_tools.exports import export_coverage, partial_baseline
+from crs_tools.exports import export_coverage, export_checkpoint, partial_baseline
 from crs_tools.formats import native_metadata
 from crs_tools.metadata import native_predefined_reader, native_streams
 from crs_tools.repository.cf_versions import digest
@@ -51,7 +51,12 @@ def _coverage(table, roots, files, predefined, templates, retained_help=None):
 
 
 def _convert(driver, folder, image, selected, platform):
-    rows, target = folder / 'rows', folder / 'xml'
+    with TemporaryDirectory(dir=driver.work) as work:
+        return _dump(driver, Path(work), folder / 'xml', image, selected, platform)
+
+
+def _dump(driver, folder, target, image, selected, platform):
+    rows = folder / 'rows'
     rows.mkdir()
     for name, raw in image.items():
         if '/' in relative(name):
@@ -66,8 +71,26 @@ def _convert(driver, folder, image, selected, platform):
     return report, target
 
 
-def _verify(report, target, declarations, paths, image, before, previous, root_owners, *, retained_help=None):
-    index = partial_baseline.scan(target)
+def verified_conversion(driver, folder, image, selected, platform, declarations, paths, before, previous, roots):
+    batch = export_checkpoint.active()
+    index = None
+    if batch:
+        inputs = ['rows', platform, sorted(selected), paths, sorted(roots),
+                  {name:digest(raw) for name,raw in image.items()}]
+        def convert(target):
+            report, output = _convert(driver, target.parent, image, selected, platform)
+            if output != target:
+                raise ValueError('Unexpected rows export directory')
+            return report
+        report, target, index = batch.obtain(driver, inputs, convert, None)
+    else:
+        report, target = _convert(driver, folder, image, selected, platform)
+    return _verify(report, target, declarations, paths, image, before, previous, roots, index=index)
+
+
+def _verify(report, target, declarations, paths, image, before, previous, root_owners, *, retained_help=None, index=None):
+    if index is None:
+        index = partial_baseline.scan(target)
     index.pop('manifest.json', None)
     if set(index) != set(paths) | {d['path'] for d in declarations.values()}:
         return None
@@ -163,8 +186,8 @@ def project(driver, data, source, prior, state, old, new, bodies, selected, path
             return None
         roots = {oid for oid in owners if data['objects'][oid]['parent_id'] == root}
         with TemporaryDirectory(dir=driver.work) as work:
-            report, target = _convert(driver, Path(work), image, keys | owners, platform)
-            after = _verify(report, target, declarations, paths, image, before, previous, roots)
+            after = verified_conversion(driver, Path(work), image, keys | owners, platform,
+                                        declarations, paths, before, previous, roots)
     except (ValueError, KeyError, TypeError, ParseError):
         return None
     return (before, after) if after is not None else None

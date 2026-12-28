@@ -7,7 +7,7 @@ import uuid
 
 from crs_tools.build import ibcmd_backend
 from crs_tools.cache import repository_cache
-from crs_tools.exports import platform_fallback
+from crs_tools.exports import export_checkpoint, platform_fallback
 from crs_tools.storage.frozen_inputs import require_snapshot_id as key
 from crs_tools.exports.partial_baseline import (
     MARKER, copy_files, coverage, json_file, verify, verify_working_directory,
@@ -49,7 +49,10 @@ def initialize(request,*,adopt=False):
                 json_file(report_path,report)
             data=coverage(state,cf,xml,report,index_file=folder/'file-index.json')
         else:
+            batch = scratch.enter_context(export_checkpoint.attempt())
             if inline:
+                batch.bind(cache.directory, state, ['initial', 'src/cf', request['git_export'],
+                                                     cache.index_checksum(state['generation'])], initial=True)
                 xml=Path(scratch.enter_context(TemporaryDirectory(dir=cache.directory)))/'xml'
             else:
                 folder.mkdir(parents=True)
@@ -57,7 +60,7 @@ def initialize(request,*,adopt=False):
                          compiler_timeout_seconds=request.get('compiler_timeout_seconds'))
             with ibcmd_backend.Compiler(options) as compiler:
                 try:
-                    report=platform_fallback.configuration(compiler, cf, xml, state, partial=True)
+                    report, xml, index = export_checkpoint.configuration(compiler, cf, xml, state, 'initial')
                 except ibcmd_backend.CompilationRejected as error:
                     if error.report is not None:
                         with suppress(OSError):
@@ -67,8 +70,11 @@ def initialize(request,*,adopt=False):
                     summary = (dict(tool=report.tool, reason=report.reason, files=report.count)
                                if isinstance(report, platform_fallback.PlatformCoverage) else report)
                     json_file(report_path,summary)
-                data=coverage(state,cf,xml,report,index_file=None if inline else folder/'file-index.json')
+                data=coverage(state,cf,xml,report,index_file=None if inline else folder/'file-index.json',
+                              verified_index=index)
                 restore_standalone(data,state,cf,xml,compiler)
+                if inline:
+                    batch.restored_settings(xml, data['files'], report, cf)
         # This mode intentionally never decodes/rebuilds the complete CF.
         current,current_cf=cache.load_state()
         if current!=state or current_cf!=cf:raise ValueError('Cache changed during partial export')
@@ -95,7 +101,9 @@ def initialize(request,*,adopt=False):
             if xml != folder/'xml':
                 manifest['coverage_ref'] = ref.decode()
                 manifest.pop('coverage_file')
-                return baseline_publication.publish_initial_git(cache,folder,manifest,request['git_export'],xml,data['files'])
+                result = baseline_publication.publish_initial_git(cache,folder,manifest,request['git_export'],xml,data['files'])
+                batch.finish()
+                return result
         return baseline_publication.publish(cache,folder,manifest)
 
 

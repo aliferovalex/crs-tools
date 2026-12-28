@@ -209,7 +209,7 @@ def unique_type_owners(index, wanted, *, error=ValueError):
     return owners
 
 
-def coverage(state,cf,xml,report,*,index_file=None,missing_root=False):
+def coverage(state,cf,xml,report,*,index_file=None,missing_root=False,verified_index=None):
     """Bind the complete storage report, XML version map and native cache."""
     owners=xml_inventory.owners(state['objects'])
     native=native_versions(cf,state)
@@ -226,7 +226,7 @@ def coverage(state,cf,xml,report,*,index_file=None,missing_root=False):
         if MARKER in outputs:raise ValueError('Exporter output collides with workspace marker')
         entries[name]=dict(status=row['disposition'],outputs=outputs,owner_id=owners.get(name),version=native.get(name),
                            reason=row.get('message',''))
-    files=scan(xml)
+    files=scan(xml) if verified_index is None else verified_index
     if index_file is not None:
         # Preserve the expensive completed phase for crash diagnostics before
         # inspecting metadata. This candidate is never an active baseline.

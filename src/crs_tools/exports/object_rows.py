@@ -246,7 +246,7 @@ def convert_rows(config, platform, image, records, paths):
                    compiler_timeout_seconds=config.get('compiler_timeout_seconds'))
     try:
         with ibcmd.Driver(options, base_free=True) as driver:
-            report, folder = partial_rows._convert(driver, driver.work, image, set(paths.values()), platform)
-            return partial_rows._verify(report, folder, records, paths, image, {}, {}, set(records))
+            return partial_rows.verified_conversion(driver, driver.work, image, set(paths.values()), platform,
+                                                    records, paths, {}, {}, set(records))
     except (IndexError, KeyError, TypeError, ET.ParseError, ValueError):
         return None

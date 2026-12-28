@@ -16,7 +16,7 @@ from crs_tools.changes import module_commit
 from crs_tools.formats import module_stream
 from crs_tools.metadata import native_streams
 from crs_tools.exports import partial_baseline as partial
-from crs_tools.exports import partial_delta_export, structural_delta
+from crs_tools.exports import export_checkpoint, partial_delta_export, structural_delta
 from crs_tools.changes import partial_delta_inventory as inventory
 from crs_tools.changes import partial_form_files
 from crs_tools.changes import partial_refresh
@@ -339,7 +339,7 @@ def advance(repository, cache, basis, binding, config, check):
                 store.publish_index_only(info['shared_generation'], lambda: repository.check_version(binding['repository_version']))
             else:
                 shared_native.refresh_workspace(repository, cache.directory, binding, config)
-    with cache.locked():
+    with cache.locked(), export_checkpoint.attempt() as batch:
         if baseline_reader.header(cache.directory) != basis:
             raise ValueError('Active XML baseline changed')
         state = cache.load_index(keyed=True)
@@ -369,6 +369,9 @@ def advance(repository, cache, basis, binding, config, check):
         proofs = {}
         try:
             source = git_baseline.source(prior, basis)
+            if isinstance(source, git_baseline.Source):
+                batch.bind(cache.directory, state, [basis['git_xml'], basis['kind'], basis['cache_generation'],
+                                                    config.get('shared_native_directory'), 'src/cf'])
             if not complete and data.get('type_scope') != partial.type_scope(data):
                 data.pop('type_owners', None)
                 data.pop('type_scope', None)
@@ -497,6 +500,8 @@ def advance(repository, cache, basis, binding, config, check):
             raise
         # The new pointer is durable. Never release its tree in the rollback
         # handler if retiring a superseded staging ref fails.
+        if staged:
+            batch.finish()
         if staged and basis['git_xml']['commit'] is None:
             git_baseline.discard(basis['baseline_id'], basis['git_xml'])
         if proofs and 'role_projections' in config:

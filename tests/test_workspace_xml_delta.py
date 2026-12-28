@@ -883,6 +883,40 @@ with patch.object(baseline.platform_export,'export',side_effect=AssertionError('
         self.assertEqual(component[1].oid,manifest['git_xml']['tree'])
         baseline.read(c.cache,verify_all_files=True)
 
+    def test_partial_git_resumes_sealed_report_and_rechecks_coverage(self):
+        from crs_tools.workspace import baseline_publication
+        from crs_tools.exports.export_checkpoint import pending_partial
+        self.start()
+        c = self.case
+        settings = dict(git_directory=c.cache.parent/'resume.git', environment='test')
+        tool = c.cache.parent/'converter'
+        tool.write_bytes(b'local')
+        options = dict(cache_directory=c.cache, generation=c.state['generation'],
+                       workspace_layout='git', git_export=settings, executable=str(tool))
+
+        def export(cf, target, platform, allow_partial):
+            shutil.copytree(c.xml, target, ignore=shutil.ignore_patterns(partial.MARKER))
+            return dict(c.report, ok=True, input=str(cf), output_dir=str(target))
+
+        with mock.patch.object(ibcmd_backend, 'Compiler') as factory:
+            driver = factory.return_value.__enter__.return_value
+            driver.executable, driver.timeout_seconds = tool, 30
+            driver.export_configuration.side_effect = export
+            with mock.patch.object(partial_workspace, 'coverage', side_effect=RuntimeError('check')):
+                with self.assertRaisesRegex(RuntimeError, 'check'):
+                    partial_workspace.initialize(options)
+            self.assertTrue(pending_partial(c.cache))
+            with mock.patch.object(baseline_publication, 'publish_initial_git', side_effect=RuntimeError('stage')):
+                with self.assertRaisesRegex(RuntimeError, 'stage'):
+                    partial_workspace.initialize(options)
+            with mock.patch.object(partial_workspace, 'coverage', wraps=partial_workspace.coverage) as verify:
+                result = partial_workspace.initialize(options)
+                verify.assert_called_once()
+            driver.export_configuration.assert_called_once()
+        self.assertFalse(pending_partial(c.cache))
+        self.assertEqual(result['kind'], 'partial')
+        baseline.read(c.cache, verify_all_files=True)
+
     def test_git_commit_delta_and_retry_without_xml_tree(self):
         from crs_tools.workspace import git_baseline
         from crs_tools.workspace import environment_snapshot as snapshot
