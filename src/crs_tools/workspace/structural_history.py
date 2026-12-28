@@ -103,9 +103,12 @@ def inventory_at(row, view, head, seed, permitted=(), *, checked_files=None):
         raise ValueError('Unexpected predecessor coverage')
     if mode == 'complete':
         raw = frozen_bytes(source,dump,files[dump])
-        _, labels, _ = complete_delta._inventory(raw,state,permitted)
+        prior_dump = complete_delta.blocks(raw, history=True)
+        complete_delta.check_inventory(prior_dump[4], state, permitted)
+        labels = prior_dump[3]
     result = _bindings(source,data,files,state)
     if mode == 'complete':
+        result['prior_dump'] = prior_dump
         for oid in state['objects']:
             if labels.get(oid) != structural_delta._label(result['objects'],oid):
                 raise ValueError('Wrong historical inventory name: '+oid)
@@ -113,7 +116,7 @@ def inventory_at(row, view, head, seed, permitted=(), *, checked_files=None):
     return source,result
 
 
-def _transition(row, previous, current, head, seed, receipts, permitted, checked_files):
+def _inputs(row, previous, current, head, seed, receipts, permitted, checked_files):
     """The target may be a transient native view with no published Git tree."""
     if (current.number != previous.number+1 or row['number'] != current.number
             or row['repository_version'] != current.version
@@ -141,8 +144,24 @@ def _transition(row, previous, current, head, seed, receipts, permitted, checked
                 or (not item['deleted'] and ((item['own_version']==1) != (oid not in left)
                     or item['local'] != repository_metadata.wire_version(record['local'])))):
             raise ValueError('Unverified structural receipt: '+oid)
-    structure = structural_delta.plan(data,left,new,previous,current,links,candidates,source)
+    return source, data, links, candidates
+
+
+def _transition(row, previous, current, head, seed, receipts, permitted, checked_files):
+    source, data, links, candidates = _inputs(
+        row, previous, current, head, seed, receipts, permitted, checked_files)
+    structure = structural_delta.plan(data, previous.state['objects'], current.state,
+                                      previous, current, links, candidates, source)
     return source, data, structure
+
+
+def project_inventory(row, previous, current, head, seed, receipts, *, permitted=(), checked_files=None):
+    """Inventory proof alone does not permit publication of the other files."""
+    _, data, links, _ = _inputs(row, previous, current, head, seed, receipts, permitted, checked_files)
+    if 'prior_dump' not in data:
+        return None
+    return complete_delta.revision_blocks(data['prior_dump'], previous, current,
+                                          permitted=permitted, links=links)
 
 
 def plan(row, previous, current, head, seed, receipts, *, permitted=(), checked_files=None):
@@ -150,7 +169,7 @@ def plan(row, previous, current, head, seed, receipts, *, permitted=(), checked_
 
 
 def project_rename(row, previous, current, head, seed, receipts, config, *, permitted=(), checked_files=None):
-    """Return verified payloads only. The version inventory and Git moves are separate proofs."""
+    """Return verified payloads and, for complete, their inventory. Git moves are separate."""
     source, data, structure = _transition(
         row, previous, current, head, seed, receipts, permitted, checked_files)
     if not structure or not structure.renamed or structure.links.before != structure.links.after:
@@ -168,4 +187,9 @@ def project_rename(row, previous, current, head, seed, receipts, config, *, perm
         data, state, previous.state['objects'], previous.fragment_record, current.fragment_record, keys, config,
         source, set(), set(), structure.links.parents, links=structure.links,
         compiler_factory=ibcmd_backend.Compiler, structure=structure)
+    if 'prior_dump' in data:
+        raw, target = complete_delta.revision_blocks(
+            data['prior_dump'], previous, current, permitted=permitted, links=structure.links)
+        structure.verify_sections(target, changes)
+        changes[complete_delta.DUMP] = raw
     return structure, changes

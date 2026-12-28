@@ -134,6 +134,37 @@ def merge_blocks(previous, target, versions):
     if len(selected) != len(expected):
         raise ValueError('Historical XML versions differ from selected records')
     names = {k:labels[k] for k in selected}
+    return _assemble(previous, selected, names, expected, versions)
+
+
+def revision_blocks(previous, old, new, *, permitted=(), links=None):
+    """Derive affected sections from adjacent verified CF views, never from the tip XML."""
+    if (not isinstance(previous, _VerifiedBlocks) or new.number != old.number+1
+            or new.version == old.version or old.source_generation != new.source_generation
+            or old.header != new.header or any(old.state[k] != new.state[k]
+                                                for k in ('root_id','platform','repository_id'))):
+        raise ValueError('Unverified hierarchical inventory or foreign native revision')
+    links = links or _dependencies(old.state, new.state)
+    if (links.before.keys() != old.state['entries'].keys()
+            or links.after.keys() != new.state['entries'].keys()):
+        raise ValueError('Incomplete native revision')
+    before = cf_versions.record_versions(old.state['objects'])
+    after = cf_versions.record_versions(new.state['objects'])
+    export_snapshot.check_versions(previous.versions, cf_versions._wire_versions(before), permitted,
+                                   error='Historical source versions differ from native records')
+    for key in before.keys() - previous.versions.keys():
+        if (key not in old.state['objects'][old.state['root_id']]['externals']
+                or after.get(key) != before[key]):
+            raise ValueError('Unverified historical native exception')
+        del after[key]
+    wanted = {k:previous.versions[k] for k,v in after.items() if before.get(k) == v}
+    wanted.update(cf_versions._wire_versions({k:v for k,v in after.items() if k not in wanted}))
+    selected, names, changed = complete_registrations.revision(previous, old, new, links, wanted)
+    return _assemble(previous, selected, names, wanted, changed)
+
+
+def _assemble(previous, selected, names, expected, versions):
+    start, _, end, _, _ = previous
     incremental = isinstance(previous, _VerifiedBlocks)
     changed = {}
     parts = []

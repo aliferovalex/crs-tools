@@ -19,7 +19,7 @@ from crs_tools.exports import rename_dependencies, structural_delta
 from crs_tools.formats.xml_qnames import DUMP_INFO as D
 from crs_tools.metadata import native_collections
 from crs_tools.workspace import git_baseline, partial_delta, repository_baseline as baseline, rlm_workspace
-from crs_tools.workspace import environment_snapshot, native_revision, structural_history
+from crs_tools.workspace import complete_delta, environment_snapshot, native_revision, structural_history
 from crs_tools.repository import repository_metadata
 from crs_tools.exports import xml_inventory
 from crs_tools.formats import native_metadata
@@ -458,8 +458,7 @@ class FinalTreeTests(unittest.TestCase):
                 self.assertEqual(step.renamed, {doc:names[i+1]})
                 self.assertEqual(deps.edited, {stream} if i == 1 else set())
                 self.assertEqual(series['structure_inventory'][1]['files'],prior['files'])
-                self.assertEqual(updates, {p:b for p,b in expected.items()
-                                          if p!='ConfigDumpInfo.xml' and files.get(p)!=b})
+                self.assertEqual(updates, {p:b for p,b in expected.items() if files.get(p)!=b})
                 self.assertEqual(files.keys()-expected.keys(),step.paths.keys())
                 self.assertIn(('cfg:DocumentRef.'+names[i+1]).encode(),updates[t.form])
                 self.assertEqual(b'EditedValue' in updates[t.form],i>=1)
@@ -478,6 +477,42 @@ class FinalTreeTests(unittest.TestCase):
                     self.assertEqual(repeated,updates)
                     self.assertEqual(fallback.dependents.fallback,len(set(deps.keys.values())))
         self.assertEqual(store.load_metadata()[0]['generation'],base['generation'])
+
+    def check_inventory_proof(self, left, right, samples, step):
+        raw = samples[1][3]['ConfigDumpInfo.xml']
+        expected = samples[2][3]['ConfigDumpInfo.xml']
+        blocks = complete_delta.blocks(raw, history=True)
+        with mock.patch('subprocess.Popen', side_effect=AssertionError('unexpected process')), \
+                mock.patch('crs_tools.formats.cf_records.write_cf', side_effect=AssertionError('temporary CF')):
+            result, target = complete_delta.revision_blocks(blocks, left, right)
+        self.assertEqual(result, expected)
+        step.verify_sections(target, samples[2][3])
+        records = right.state['objects']
+        command = next(iter(records[self.owner]['externals']))
+        self.assertEqual(target.versions[command],blocks.versions[command])
+        self.assertNotEqual(target.names[command],blocks.names[command])
+        for token in (b'Catalog.ObjA.',command.split('.')[0].encode(),blocks.versions[self.owner].encode()):
+            bad = raw.replace(token,b'f'*len(token),1)
+            self.assertNotEqual(raw,bad)
+            with self.assertRaises(ValueError):
+                complete_delta.revision_blocks(complete_delta.blocks(bad,history=True),left,right)
+        with self.assertRaisesRegex(ValueError,'outside the version delta'):
+            with mock.patch.dict(right.state['objects'][self.owner],local=left.state['objects'][self.owner]['local']):
+                complete_delta.revision_blocks(blocks,left,right)
+        def altered(body, oid=self.owner):
+            return native_revision.View(right.state,right,records,{oid:native_metadata.compress(body)},
+                                        set(right.state['entries']),right.number,right.version)
+        body = right(self.owner)[1]
+        root = right.state['root_id']
+        missing = native_collections.project_root_members(right(root)[1],root,self.t.platform,
+                                                          records.keys()-{self.owner})
+        with mock.patch.dict(records[root],local=str(uuid.uuid4())):
+            with self.assertRaisesRegex(ValueError,'registration'):
+                complete_delta.revision_blocks(blocks,left,altered(missing,root))
+        title = next(name.split('.')[1] for key,name in blocks.names.items()
+                     if name.startswith('Catalog.') and name.count('.')==1 and key!=self.owner)
+        with self.assertRaisesRegex(ValueError,'Ambiguous'):
+            complete_delta.revision_blocks(blocks,left,altered(body.replace(b'"ObjB"',('"'+title+'"').encode())))
 
     def test_adjacent_structural_plans(self):
         from crs_tools.repository import cf_versions
@@ -542,6 +577,12 @@ class FinalTreeTests(unittest.TestCase):
                                  {k:set(v['outputs']) for k,v in oracle['entries'].items()})
                 self.assertEqual(summary(final),summary(step))
                 self.assertEqual(expected.setdefault(i,summary(step)),summary(step))
+                with mock.patch.object(baseline.platform_export,'export',side_effect=AssertionError('platform export')):
+                    projected = structural_history.project_inventory(row,left,right,head,seed,rows)
+                if mode == 'complete':
+                    self.assertEqual(projected[0],samples[i+1][3]['ConfigDumpInfo.xml'])
+                else:
+                    self.assertIsNone(projected)
                 for proof in (step,final):
                     proof.verify(samples[i+1][3])
                 if i == 0:
@@ -565,6 +606,8 @@ class FinalTreeTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError,'registration'):
                         structural_history.plan(row,left,missing,head,seed,rows)
                 elif i == 1:
+                    if mode == 'complete':
+                        self.check_inventory_proof(left,right,samples,step)
                     self.assertEqual(step.renamed,{owner:'ObjB'})
                     self.assertEqual(step.paths['Catalogs/ObjA.xml'],'Catalogs/ObjB.xml')
                     with self.assertRaises(ValueError):

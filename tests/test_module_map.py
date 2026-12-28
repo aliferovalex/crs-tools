@@ -113,6 +113,9 @@ class ModuleMapTests(unittest.TestCase):
             self.assertIn((consumer, provider), imports)
             self.assertNotIn((provider, consumer), imports)
         registrations = 'python:crs_tools.workspace.complete_registrations'
+        root_reader = 'python:crs_tools.metadata.native_configuration_reader'
+        self.assertIn((registrations, root_reader), imports)
+        self.assertNotIn((root_reader, registrations), imports)
         self.assertIn(('python:crs_tools.workspace.complete_delta', registrations), imports)
         self.assertNotIn((registrations, 'python:crs_tools.workspace.complete_delta'), imports)
         for consumer in ('complete_history', 'complete_delta', 'complete_registrations'):

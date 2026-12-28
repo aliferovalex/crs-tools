@@ -77,6 +77,11 @@ def xml_suffix(node, prefix):
 
 def native_suffix(body, kind, prefix, platform):
     """Derive the same flat registrations before XML conversion is available."""
+    return _suffix(native_children(body, kind, prefix, platform))
+
+
+def native_children(body, kind, prefix, platform):
+    """Keep the UUID paths available for streams owned by inline commands."""
     layout = native_object_profiles.layout(kind, platform)
     scopes = native_features.scopes(body, layout)
     if set(native_features.features(body, layout)) != scopes.keys():
@@ -96,7 +101,7 @@ def native_suffix(body, kind, prefix, platform):
         rows[key] = prefix+'.'+scope+'.'+labels[key]
     if len(set(v.casefold() for v in rows.values())) != len(rows):
         raise ValueError('Ambiguous native feature path')
-    return _suffix(rows)
+    return rows
 
 
 def _root_header(raw):
