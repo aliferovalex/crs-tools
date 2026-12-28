@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from hashlib import sha1, sha256
 
 from crs_tools.cache import repository_cache
+from crs_tools.workspace import native_checkpoint
 from crs_tools.changes.native_history import version_identities
 from crs_tools.formats import cf_records, native_metadata as native
 from crs_tools.repository import cf_versions, metadata_context, repository_metadata
@@ -193,6 +194,30 @@ def predecessor(repository, history, row, folder, records, selected):
     return View(state,selected,objects,step.packed,names,number,version)
 
 
+def resume(row, state, reader):
+    """Materialize an overlay only for a native consumer, never during Git verification."""
+    result = native_checkpoint.load(row, state, reader)
+    if not result:
+        return {}
+    overlay, values, bodies = result
+    if overlay:
+        prior = row['preceding']
+        try:
+            objects = dict(state['objects'])
+            for oid in overlay['removed']:
+                del objects[oid]
+            objects.update(overlay['objects'])
+            names = _validate(objects, {}, state['root_id'])
+            private = {k:values[k] for k in overlay['private']}
+            if not private.keys() <= names:
+                return {}
+            row['series']['native_view'] = View(state, reader, objects, private, names,
+                                                prior['number'], prior['repository_version'])
+        except (KeyError, TypeError, ValueError):
+            return {}
+    return bodies
+
+
 def context(repository, history, row, folder, records, state, reader, step, *, removed=(), verify=None):
     """Build on demand, never for a self-contained module. Resume from head on a gap."""
     number, version = row['number'], row['repository_version']
@@ -207,6 +232,7 @@ def context(repository, history, row, folder, records, state, reader, step, *, r
                row['prior']['profile'], row['prior']['path'])
     if series.setdefault('native_binding', binding) != binding:
         raise ValueError('Historical context changed generation or environment')
+    resume(row, state, reader)
     prior = series.get('native_view')
     erased = set(removed)
     if prior and prior.number == previous['number'] and prior.version == previous['repository_version']:

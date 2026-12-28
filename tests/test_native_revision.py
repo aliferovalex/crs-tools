@@ -11,7 +11,7 @@ from crs_tools.changes.native_history import History
 from crs_tools.formats import native_metadata as n
 from crs_tools.metadata import metadata_identifiers as mi, metadata_structure
 from crs_tools.repository import cf_versions, metadata_context
-from crs_tools.workspace import complete_delta
+from crs_tools.workspace import complete_delta, complete_history, native_checkpoint as cp
 from crs_tools.workspace import native_revision as nr
 
 ROOT, OWNER, FORM = fx.ROOT, fx.CHILD, fx.OTHER
@@ -82,14 +82,168 @@ class HistoryTests(unittest.TestCase):
             docs,body,files = self.inputs[key]
             yield oid,docs,n.compress(body),{k:n.compress(files[k]) for k in (streams or {}).get(oid,{})}
 
-    def view(self, num, read, mode='complete', **options):
+    def view(self, num, read, mode='complete', *, preceding=None, **options):
         row = dict(number=num,repository_version=self.versions[num],head_number=4,
                    head_version=self.versions[4],series=self.series,prior=dict(self.base,coverage=mode),
-                   preceding=dict(number=num-1,repository_version=self.versions.get(num-1,n.ZERO)))
+                   preceding=preceding or dict(number=num-1,repository_version=self.versions.get(num-1,n.ZERO)))
         live, removed = nr.between(self.history,num-1,num,component='configuration')
         step = nr.read(None,row,self.folder,self.records,self.state,live,stable=False)
         return nr.context(None,self.history,row,self.folder,self.records,self.state,read,step,
                           removed=removed, **options)
+
+    def point(self, mode, reader, *, number=2, with_view=True):
+        self.series = dict(identities={i:self.versions[i] for i in range(2,5)})
+        if with_view:
+            self.view(number,reader,mode)
+        before = dict(self.base, kind='cf', coverage=mode, tree='a'*40, files=1, index_sha256='0'*64,
+                      number=number-1, repository_version=self.versions[number-1],
+                      endpoint='tcp://localhost/test')
+        after = dict(before, number=number, repository_version=self.versions[number])
+        del after['tree']
+        row = dict(after, head_number=4, head_version=self.versions[4], historical=True,
+                   series=self.series, preceding=before)
+        saved = dict(environment='test', component=after, tree='b'*40, commit='c'*40, baseline_id='base')
+        data = dict(native=reader, bodies={OWNER:('stamp',n.compress(self.inputs[2,OWNER][1]))})
+        self.series['basis'] = None,data,self.state,self.store
+        return row,saved
+
+    def recover(self, row, saved, reader, ref='attempt'):
+        self.series = dict(identities=row['series']['identities'])
+        cp.remember(dict(row,series=self.series),saved,ref)
+        previous = dict(saved['component'],tree=saved['tree'])
+        next_row = dict(row,series=self.series,number=previous['number']+1,preceding=previous)
+        self.restored_bodies = nr.resume(next_row,self.state,reader)
+        return self.series.get('native_view')
+
+    def test_native_checkpoint_reuses_previous_owner_and_body_in_both_modes(self):
+        for mode in ('partial','complete'):
+            with self.store.history_reader(self.state,checkpoints=True) as read:
+                row,saved = self.point(mode,read)
+                cp.save(row,saved,'attempt')
+                expected = self.view(3,read,mode)
+                expected_bytes = {k:expected(k) for k in expected.state['entries']}
+            with self.store.history_reader(self.state) as read:
+                self.assertIsNotNone(self.recover(row,saved,read))
+                self.calls.clear()
+                selected = self.view(3,read,mode)
+                self.assertEqual(self.calls,[(3,FORM)])
+                self.assertEqual(selected.state,expected.state)
+                for k in selected.state['entries']:
+                    self.assertEqual(selected(k),expected_bytes[k])
+                data = dict(bodies=self.restored_bodies)
+                prev = (None,None,None,None,{OWNER:'stamp'})
+                bodies = complete_history._previous_bodies(None,None,None,None,None,
+                                                           {OWNER:None},{OWNER:None},prev,data)
+                self.assertEqual(n.inflate(bodies[OWNER]),self.inputs[2,OWNER][1])
+                self.series = {}
+                self.calls.clear()
+                self.view(3,read,mode)
+                self.assertIn((2,OWNER),self.calls)
+        self.assertEqual(self.store.load_metadata()[0],self.state)
+
+    def test_no_context_for_module_and_independent_saved_bodies(self):
+        with self.store.history_reader(self.state,checkpoints=True) as read:
+            row,saved = self.point('complete',read,with_view=False)
+            cp.save(row,saved,'attempt')
+            self.assertIsNone(self.recover(row,saved,read))
+            self.assertEqual(self.restored_bodies[OWNER][0],'stamp')
+            row['series']['basis'][1].clear()
+            saved.pop('native')
+            cp.save(row,saved,'attempt')
+            self.assertNotIn('native',saved)
+            self.assertFalse(self.calls)
+
+    def test_native_point_rejects_spliced_attempt_context_and_corruption(self):
+        with self.store.history_reader(self.state,checkpoints=True) as read:
+            row,saved = self.point('partial',read)
+            cp.save(row,saved,'attempt')
+            link = saved['native']
+            self.assertIsNone(self.recover(row,saved,read,'other'))
+            for field in ('environment','commit','baseline_id','tree'):
+                self.assertIsNone(self.recover(row,dict(saved,**{field:'other'}),read))
+            for field in ('tree','root_id','platform','repository_id','coverage','profile','number'):
+                before = dict(row['preceding'],**{field:'other'})
+                self.assertIsNone(self.recover(dict(row,preceding=before),saved,read))
+            for ids in ({2:self.versions[2],4:self.versions[4]},dict(row['series']['identities'])):
+                if 3 in ids:
+                    ids[3] = str(uuid4())
+                self.assertIsNone(self.recover(dict(row,series=dict(identities=ids)),saved,read))
+            self.assertIsNone(self.recover(row,dict(saved,native=dict(link,sha256='0'*64)),read))
+            for stmt in ("UPDATE history_points SET manifest=x'00'",
+                         "DELETE FROM history_parts", "UPDATE chunks SET data=x'00' WHERE blob IN "
+                         "(SELECT blob FROM history_parts WHERE name=?)"):
+                clone = dict(saved)
+                cp.save(row,clone,'attempt')
+                with shared_native.database(self.store.path,write=True) as db:
+                    db.execute(stmt,(OWNER,) if '?' in stmt else ())
+                self.assertIsNone(self.recover(row,clone,read))
+                self.assertFalse(self.restored_bodies)
+
+    def test_generation_change_and_gc_do_not_rebind_or_collect_a_point(self):
+        with self.store.history_reader(self.state,checkpoints=True) as read:
+            row,saved = self.point('complete',read)
+            cp.save(row,saved,'attempt')
+            other = dict(saved)
+            cp.save(row,other,'second')
+            self.assertNotEqual(saved['native']['id'],other['native']['id'])
+            with shared_native.database(self.store.path,write=True) as db:
+                shared_native._collect(db)
+                total, unique = db.execute('SELECT count(*), count(DISTINCT blob) FROM history_parts').fetchone()
+                self.assertGreater(unique,0)
+                self.assertEqual(total,unique*2)
+            self.assertIsNotNone(self.recover(row,saved,read))
+            self.assertIsNotNone(self.recover(row,other,read,'second'))
+        new_store = shared_native.SharedCache(self.folder/'independent',self.folder/'pool')
+        new_store.publish(self.image,self.state)
+        with new_store.history_reader(new_store.load_metadata()[0]) as read:
+            self.assertIsNone(self.recover(row,saved,read))
+        generation = self.state['generation']
+        self.store.publish_delta(None,self.state,self.state['entries'],{},set(),None)
+        self.state = self.store.load_metadata()[0]
+        self.assertNotEqual(self.state['generation'],generation)
+        with self.store.history_reader(self.state) as read:
+            self.assertIsNone(self.recover(row,saved,read))
+
+    def test_crash_between_sqlite_and_git_preserves_previous_point(self):
+        from crs_tools.workspace import environment_resume, history_git, git_baseline
+        from unittest.mock import patch
+        git = git_baseline.Git(self.folder/'xml.git')
+        git.initialize()
+        raw = f'<Metadata><Configuration uuid="{ROOT}"/></Metadata>'.encode()
+        base = git.tree({'Configuration.xml':raw})
+        config = dict(environment='test',document=dict(repositories={'only':dict(
+            platform=self.base['platform'],url='tcp://localhost/test')}))
+        with self.store.history_reader(self.state,checkpoints=True) as read:
+            row,_ = self.point('complete',read)
+            row['preceding']['tree'] = base
+            for crash in (False,True):
+                exports = environment_resume.Exports(git,config,'c'*40)
+                def save():
+                    with history_git.HistoryGit(git) as stream:
+                        self.series['git_history'] = stream
+                        view = stream.project(base,{})
+                        source = git_baseline.component(profile='only',endpoint=row['endpoint'],binding=row,
+                            number=2,directory=view,files=git_baseline.Tree(git,base).inventory(),coverage='complete')
+                        if crash:
+                            with patch.object(stream,'checkpoint',side_effect=RuntimeError('stop')):
+                                exports.save(row,source,{},row['preceding'],None)
+                        else:
+                            exports.save(row,source,{},row['preceding'],None)
+                if crash:
+                    with self.assertRaisesRegex(RuntimeError,'stop'):
+                        save()
+                else:
+                    save()
+        exports = environment_resume.Exports(git,config,'c'*40)
+        self.assertEqual(len(exports.refs),1)
+        self.series = dict(identities=row['series']['identities'],git_history=object())
+        (meta,tree,_),_ = exports.restore(dict(row,series=self.series))
+        with self.store.history_reader(self.state) as read:
+            self.calls.clear()
+            self.view(3,read,preceding=dict(meta,tree=tree.oid))
+            self.assertEqual(self.calls,[(3,FORM)])
+            self.assertEqual(self.series['native_view'](OWNER)[1],self.inputs[2,OWNER][1])
+        self.assertIsNone(git.head())
 
     def test_selected_owner_form_and_type_after_restart(self):
         original = self.state['generation']
@@ -182,8 +336,10 @@ class HistoryTests(unittest.TestCase):
         self.store = shared_native.SharedCache(self.folder/'second',self.folder/'pool')
         self.store.publish(self.image,self.state)
         self.state = self.store.load_metadata()[0]
-        with self.store.history_reader(self.state) as read:
-            old = self.view(2,read)
+        with self.store.history_reader(self.state,checkpoints=True) as read:
+            row,saved = self.point('partial',read)
+            cp.save(row,saved,'attempt')
+            old = self.recover(row,saved,read)
             self.assertEqual(old(STREAM)[1],b'original form')
             self.assertEqual(old(FORM)[1],b'form body')
             current = self.view(3,read)
@@ -240,8 +396,10 @@ class HistoryTests(unittest.TestCase):
         self.rows[4].append(dict(self.rows[3][0],version=4,own_version=1))
         self.rows[3] = []
         self.inputs[2,OWNER][0][0][12] = [n.atom(0)]
-        with self.store.history_reader(self.state) as read:
-            old = self.view(3,read)
+        with self.store.history_reader(self.state,checkpoints=True) as read:
+            row,saved = self.point('complete',read,number=3)
+            cp.save(row,saved,'attempt')
+            old = self.recover(row,saved,read)
             self.assertNotIn(FORM,old.state['objects'])
             with self.assertRaisesRegex(ValueError,'absent'):
                 old(STREAM)

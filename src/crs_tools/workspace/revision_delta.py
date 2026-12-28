@@ -166,7 +166,8 @@ def configuration(repository, history, row, config, folder, args):
     if 'pin' in data:
         from crs_tools.workspace import complete_history
         if isinstance(store, shared_native.SharedCache) and 'native' not in data:
-            data['native'] = series['resources'].enter_context(store.history_reader(state))
+            data['native'] = series['resources'].enter_context(
+                store.history_reader(state, checkpoints='identities' in series))
         return complete_history.project(repository, history, row, config, folder, args, records,
                                         source, data, state, store)
     stream = series['git_history']
