@@ -514,8 +514,10 @@ class RevisionTests(unittest.TestCase):
             (xml/'Configuration.xml').write_text(f'<MD><Configuration uuid="{root}"/></MD>', encoding='utf-8')
             return {}, None
 
+        tool = self.work/'1cv8.exe'
+        tool.touch()
         with patch.object(environment_export, 'export_extension', designer):
-            meta, _, _ = self.export('cfe', root, payload)
+            meta, _, _ = self.export('cfe', root, payload, designer=str(tool))
         self.assertEqual(meta['path'], 'src/cfe/Example')
         self.assertEqual(meta['number'], 7)
 
