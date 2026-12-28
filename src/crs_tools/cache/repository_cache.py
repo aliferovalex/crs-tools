@@ -279,13 +279,9 @@ class Cache:
     @contextmanager
     def locked(self):
         self.directory.mkdir(parents=True,exist_ok=True)
-        lock=self.directory/'write.lock'
-        try:fd=os.open(str(lock),os.O_WRONLY|os.O_CREAT|os.O_EXCL)
-        except FileExistsError:raise ValueError('Cache update is already running; inspect write.lock after a crashed process') from None
-        try:
-            os.write(fd,str(os.getpid()).encode());os.close(fd)
+        from crs_tools.runtime.operation_lock import writer
+        with writer(self.directory/'write.lock', 'Cache update is already running; inspect write.lock after a crashed process'):
             yield
-        finally:lock.unlink()
 
     def index_checksum(self, generation):
         path = self.directory/'current.json'
@@ -329,9 +325,12 @@ class Cache:
                 result[name] = packed
         return result
 
-    def load_state(self, *, keyed=False):
+    def load_state(self, *, keyed=False, expected_binding=None):
         """Verify the published state and CF hash without decoding its image."""
         state=self.load_index(keyed=True) if keyed else self.load_index()
+        if expected_binding and any(state[k] != expected_binding[k] for k in
+                                    ('repository_id', 'platform', 'repository_version')):
+            raise ValueError('Native cache does not match the selected repository revision')
         path=self.directory/'generations'/state['generation']/'base.cf'
         cf_budget=limits.get('cf_bytes',file_backed=True)
         if cf_budget is not None and path.stat().st_size>cf_budget:raise ValueError('Cache CF exceeds byte limit')

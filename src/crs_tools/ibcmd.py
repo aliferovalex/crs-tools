@@ -264,14 +264,19 @@ class Driver:
                         fallback_errors += ((
                             prefix + f'platform {native_platform} is not supported: ibcmd-rs reads and writes only the XML '
                         ).encode(),)
+        from crs_tools.runtime.operation_lock import child_options
+
+        def invoke():
+            with child_options() as options:
+                return subprocess.run([str(self.executable), *map(str, args)], stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, timeout=int(timeout), **options)
+
         try:
-            result = subprocess.run([str(self.executable), *map(str, args)], stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, timeout=int(timeout))
+            result = invoke()
             if (fallback_errors and result.returncode == 2 and not result.stdout
                     and result.stderr.startswith(fallback_errors)):
                 args[position] = selector
-                result=subprocess.run([str(self.executable), *map(str,args)], stdout=subprocess.PIPE,
-                                      stderr=subprocess.PIPE, timeout=int(timeout))
+                result = invoke()
         except subprocess.TimeoutExpired:
             raise ValueError('ibcmd compilation timed out') from None
         try:

@@ -34,7 +34,7 @@ def initialize(request,*,adopt=False):
     cache=repository_cache.Cache(request['cache_directory'],
                                  auto_remove_previous_cf=request.get('auto_remove_previous_cf',False))
     with cache.locked(), ExitStack() as scratch:
-        state,cf=cache.load_state()
+        state,cf=cache.load_state(expected_binding=request.get('expected_binding'))
         if state['generation']!=request['generation']:raise ValueError('Cache changed before partial initialization')
         identity=key(request['snapshot_id']) if adopt else uuid.uuid4().hex
         folder=cache.directory/'baselines'/identity;xml=folder/'xml'

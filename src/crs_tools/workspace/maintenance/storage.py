@@ -54,11 +54,14 @@ def storage(config, scope):
     sources = set()
     databases = {}
     unresolved = []
+    checkpoints = []
     for env in _environments(config, scope):
         name = env['environment']
         primary = _primary(env)
         if primary.get('cache_directory'):
             cache = base/primary['cache_directory']
+            if (cache/'initial-xml').exists():
+                checkpoints.append(name)
             roots.setdefault(cache, name+'/cache')
             db = cache/workspace_index.DATABASE
             databases.setdefault(db, (name, 'workspace'))
@@ -97,7 +100,7 @@ def storage(config, scope):
     if unresolved or any(r['status']=='unavailable' for r in details):
         result['status'] = 'partial'
     return dict(result, environment=config['environment'], scope=scope, databases=details,
-                unresolved=unresolved)
+                unresolved=unresolved, initial_exports=checkpoints)
 
 
 def run(config, action, params):

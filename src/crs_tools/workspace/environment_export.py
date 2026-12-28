@@ -242,6 +242,28 @@ def _historical_extension(repository, row, config, folder, args, binding, old, n
     return _extension_xml(row, config, folder, args, source, result, pending, previous_index=old)
 
 
+def frozen_component(config, row, pin):
+    """Export a verified, locally staged version even when the depot has moved on."""
+    from crs_tools.workspace import repository_baseline
+    directory = Path(config['cache_directory'])
+    header = repository_baseline.header(directory)
+    if (header['baseline_id'] != pin['baseline_id'] or header['platform'] != config['platform']
+            or any(header[k] != row[k] for k in ('repository_id', 'repository_version'))
+            or header['root_id'] != pin['root_id']):
+        raise ValueError('Active XML baseline changed')
+    return _frozen(directory, header, dict(profile=row['profile'], endpoint=config['url'], number=row['number']))
+
+
+def _frozen(directory, header, args):
+    from crs_tools.workspace import repository_baseline
+    base = directory / 'baselines' / header['baseline_id']
+    if header.get('kind') == 'partial':
+        return partial_component(base, binding=header, **args), {}
+    files = repository_baseline.complete_inventory(base, header)
+    return git_baseline.component(**args, binding=header, directory=git_baseline.source(base, header),
+                                  files=files, coverage='complete'), {}
+
+
 def export_component(repository, row, config, folder):
     args = dict(profile=row['profile'], endpoint=config['url'], number=row['number'])
     if row.get('historical'):
@@ -260,12 +282,7 @@ def export_component(repository, row, config, folder):
             if header['repository_id'] != row['repository_id'] or header['platform'] != config['platform']:
                 raise ValueError('Another repository owns the configured CF cache')
             if header['repository_version'] == row['repository_version']:
-                base = cache.directory / 'baselines' / header['baseline_id']
-                if header.get('kind') == 'partial':
-                    return partial_component(base, binding=header, **args), {}
-                files = repository_baseline.complete_inventory(base, header)
-                return git_baseline.component(**args, binding=header, directory=git_baseline.source(base, header),
-                                          files=files, coverage='complete'), {}
+                return _frozen(cache.directory, header, args)
             if header.get('kind') != 'partial':
                 raise ValueError('Refresh the active full CF baseline before synchronizing')
             if header.get('workspace_layout') == 'git':

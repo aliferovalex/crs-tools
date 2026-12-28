@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from crs_tools.workspace.timing import stage as timed
 
 from crs_tools.workspace import environment_snapshot as snapshot
-from crs_tools.workspace import environment_resume, revision_history, sync_report, timing
+from crs_tools.workspace import environment_resume, initial_export, revision_history, sync_report, timing
 from crs_tools.workspace.git_repository import Git
 from crs_tools.workspace.history_git import HistoryGit
 from crs_tools.repository.repository_objects import RepositoryAdvanced
@@ -41,6 +41,13 @@ def read_head(session, folder, prior, *, include_revisions=False, include_author
         if same:
             if ids.get(prior['number']) != prior['repository_version']:
                 raise HistoryStateError('Snapshot revision missing or replaced', 'history_diverged')
+            witness = prior.get('observed_head')
+            if witness and ids.get(witness[0]) != witness[1]:
+                raise HistoryStateError('Observed revision missing or replaced', 'history_diverged')
+            if prior.get('verify_ancestor') and (
+                    sum(prior['number'] <= n <= number for n in ids) != number - prior['number'] + 1
+                    or len(set(ids.values())) != len(ids)):
+                raise HistoryStateError('Incomplete history during initialization', 'history_diverged')
             if include_revisions and number > prior['number'] and prior.get('coverage') != 'selected-objects-only':
                 revisions = revision_history.read(session, versions, ids, prior['number'], number,
                                                   include_authors=include_authors, component=component)
@@ -64,6 +71,8 @@ def read_head(session, folder, prior, *, include_revisions=False, include_author
     if ids is not None:
         remember_versions(repository, session.platform, version, ids)
     result = dict(repository_id=repository, repository_version=version, number=number)
+    if same and prior.get('verify_ancestor') and number > prior['number']:
+        result['verified_ancestor'] = prior['repository_version']
     if unsupported:
         result['history_block'] = unsupported
     if revisions:
@@ -120,6 +129,8 @@ def synchronize(config, params, probe, export, error_type, *, prepare_main=None)
             if row['action'] == 'refresh':
                 row['new_revisions'] = row['number'] - row['previous_number']
         return plan
+    if not plan['commit'] and prepare_main and config.get('initial_cache'):
+        return _initial(config, plan, probe, export, error_type, prepare_main)
     identities = {r['path']: [(i['number'], i['repository_version']) for i in r.get('revisions', ())]
                   for r in plan['components']}
     try:
@@ -135,6 +146,60 @@ def synchronize(config, params, probe, export, error_type, *, prepare_main=None)
                 raise
         result = _publish(config, retry, probe, export, error_type, prepare_main)
         result['replanned'] = True
+        return result
+
+
+def _initial(config, plan, probe, export, error_type, prepare_main):
+    """Freeze each component once and limit catch-up to one normal delta plan."""
+    marker = initial_export.version_set(config, plan, probe)
+    observed = {}
+    config = dict(config, observed_heads=observed, staged_extensions={})
+    git = Git(config['git_directory'], plan['branch'])
+    exports = environment_resume.Exports(git, config, None)
+    timing.plan(plan['components'], plan['commit_mode'])
+    with timed('initial.extensions'):
+        for row in plan['components']:
+            if row['kind'] != 'cfe':
+                continue
+            with timed('component', row):
+                source = exports.restore(row)
+                restored = source is not None
+                if not restored:
+                    source = _export_component(config, exports, row, None, export, error_type)
+                config['staged_extensions'][row['path']] = source, restored
+                timing.prepared(row, restored=restored)
+    first = _publish(config, plan, probe, export, error_type, prepare_main)
+    marker.unlink()
+    if not first.get('behind'):
+        return first
+    with timed('initial.catch_up'):
+        from crs_tools.workspace import baseline_publication, repository_baseline
+        cache = Path(config['initial_cache'])
+
+        def bind(commit):
+            if (cache/'baseline.json').is_file():
+                main = snapshot.read_snapshot(git, commit, plan['environment'])['src/cf']
+                baseline_publication.pin_git(cache, repository_baseline.header(cache), git,
+                                             plan['environment'], commit, main)
+
+        bind(first['commit'])
+
+        def verify_seen(name, prior):
+            witness = observed.get(name)
+            return probe(name, dict(prior, observed_head=witness) if witness and prior else prior)
+
+        next_plan = checked_plan(config, dict(expected_commit=first['commit'], dry_run=False), verify_seen, error_type)
+        next_plan['commit_mode'] = plan['commit_mode']
+        for row in next_plan['components']:
+            previous = first['behind'].get(row['path'])
+            if previous and (row['number'] < previous or
+                             row['number'] == previous and row['repository_version'] != observed[row['profile']][1]):
+                raise error_type('workspace_conflict', 'Observed revision missing or replaced')
+        result = _publish(config, next_plan, probe, export, error_type, prepare_main)
+        if result.get('behind'):
+            bind(result['commit'])
+        result['commits'] = first['commits'] + result['commits']
+        result.update(previous_commit=None, initial_commit=first['commit'], changed=True)
         return result
 
 
@@ -181,7 +246,8 @@ def _publish(config, plan, probe, export, error_type, prepare_main):
             revisions = revision_history.ordered(plan)
     except ValueError as exc:
         raise error_type('workspace_conflict', str(exc)) from exc
-    timing.plan(plan['components'], plan['commit_mode'])
+    if plan['commit'] or 'staged_extensions' not in config:
+        timing.plan(plan['components'], plan['commit_mode'])
     if prepare_main:
         if (config.get('complete_requested') and plan['components'][0].get('previous_coverage') == 'partial'
                 and any(r['action'] != 'reuse' for r in plan['components'])):
@@ -241,16 +307,27 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
     exports = environment_resume.Exports(git, config, expected)
     sources = []
     resumed = []
+    behind = {}
 
     def recheck():
         for row in plan['components']:
             with timed('heads.recheck', row):
-                live = probe(row['profile'], row)
+                follow = 'observed_heads' in config
+                live = probe(row['profile'], dict(row, verify_ancestor=True) if follow else row)
                 if any(row[key] != live[key] for key in ('repository_id', 'repository_version', 'number')):
+                    if follow and initial_export.successor(row, live):
+                        behind[row['path']] = live['number']
+                        config['observed_heads'][row['profile']] = live['number'], live['repository_version']
+                        continue
                     raise error_type('workspace_conflict', 'Source changed during export: ' + row['path']) from RepositoryAdvanced()
 
     def staged(row):
         path = row['path']
+        if not expected and path in config.get('staged_extensions', {}):
+            source, restored = config['staged_extensions'].pop(path)
+            if restored:
+                resumed.append(path)
+            return source
         with timed('git.restore', row):
             saved = exports.restore(row)
         if saved is not None:
@@ -327,6 +404,10 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
                               removal_sha256=evidence, steps=steps, commits=commits,
                               **({'completion': completion} if completion else {}))
     exports.finish()
+    if behind:
+        plan.update(ready=False, status='behind', behind=behind, failed_stage='heads.recheck',
+                    diagnostic=dict(stage='heads.recheck', reason='Repository advanced during initialization',
+                                    next_action='refresh_preview'))
     return dict(plan, dry_run=False, previous_commit=expected, commit=commit, changed=expected != commit,
                 resumed_components=resumed, commits=commits)
 
@@ -426,6 +507,10 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
         return result
 
     def export(row, folder):
+        if (baseline and row['kind'] == 'cf' and row['action'] == 'initialize'
+                and baseline.get('git_xml')):
+            from crs_tools.workspace import environment_export
+            return environment_export.frozen_component(main, row, baseline)
         return invoke(row['profile'], target=row, folder=folder)
 
     def prepare_main(target):
@@ -455,6 +540,8 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
                 main = dict(main or resolve(profile, 'workspace.init'), role_projections={})
                 environment_sources.validate(config, main)
         linked = managed and main.get('environment_sync', {}).get('environment') == config['environment']
+        if managed and main.get('cache_directory'):
+            config = dict(config, initial_cache=main['cache_directory'])
         from crs_tools.workspace.git_baseline import inventory_scope
         with version_scope(), inventory_scope():
             if init_request and init_request['params'].get('allow_partial') is False:

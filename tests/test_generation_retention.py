@@ -277,6 +277,14 @@ class GenerationRetentionTests(unittest.TestCase):
         self.assertNotIn('generation_cleanup',report)
         self.assertTrue(self.path(self.old).is_file())
 
+    def test_pending_initial_export_prevents_retirement(self):
+        checkpoint = self.root/'initial-xml'
+        checkpoint.mkdir()
+        self.assertEqual(self.finish()['reason'], 'initial_export_pending')
+        self.assertTrue(self.path(self.old).exists())
+        checkpoint.rmdir()
+        self.assertEqual(self.finish()['removed'], 1)
+
     def test_retire_only_old_accelerators(self):
         index.remember_sources(self.root, self.old, {'old':b'x'}, [('old', ['data'])])
         index.remember_descriptions(self.root, self.new, [('new', ['active'])])

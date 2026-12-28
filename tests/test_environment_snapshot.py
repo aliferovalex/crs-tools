@@ -661,6 +661,95 @@ class EnvironmentTests(unittest.TestCase):
                     author='Автор теста', comment=comment,
                     labels=[dict(name='Проверено', number=meta['number'], comment='Метка')])
 
+    def initial_series(self, *, mode='per_revision', continuous=False, changed_id=False, gap=False):
+        cf = {n:self.make('primary', n) for n in range(804, 809)}
+        cfe = {n:self.make('extra', n, 'Extension') for n in (31, 32)}
+        config = dict(self.registry(cf[804], cfe[31]), initial_cache=self.work/'cache')
+        live = dict(primary=804, extra=31)
+        calls = []
+
+        def probe(name, prior):
+            number = live[name]
+            sources = cf if name == 'primary' else cfe
+            row = self.heads(sources[number])[name]
+            row.pop('revisions')
+            if prior and number > prior['number']:
+                if prior.get('verify_ancestor'):
+                    row['verified_ancestor'] = 'wrong' if changed_id else sources[prior['number']][0]['repository_version']
+                if prior.get('tree') and mode == 'per_revision' and not gap:
+                    row['revisions'] = [self.revision(sources[n], n - 804 if n > 800 else 5)
+                                        for n in range(prior['number']+1, number+1)]
+            return row
+
+        def prepare(target):
+            if target['number'] == 804:
+                self.assertEqual(calls[0], ('extra', 31))
+                live.update(primary=807, extra=32)
+            elif continuous:
+                live['primary'] = 808
+            return dict(cf[target['number']][0], baseline_id='a'*32)
+
+        def export(row, directory):
+            number = row['number']
+            calls.append((row['profile'], number))
+            return (cf if row['kind'] == 'cf' else cfe)[number], {}
+
+        def run():
+            return agent_sync.synchronize(config, dict(dry_run=False, commit_mode=mode),
+                                           probe, export, cli.CLIError, prepare_main=prepare)
+        return cf, cfe, run, calls
+
+    def test_initial_follow_exact_versions_and_reuse(self):
+        cf, cfe, run, calls = self.initial_series()
+        result = run()
+        self.assertTrue(result['ready'])
+        self.assertEqual([x.get('number') for x in result['commits']], [None, 805, 806, 807, 32])
+        for item, number, extension in zip(result['commits'], (804,805,806,807,807), (31,31,31,31,32)):
+            rows = snapshot.read_snapshot(self.git, item['commit'], 'test')
+            for source in (cf[number], cfe[extension]):
+                meta, folder, files = source
+                self.assertEqual(rows[meta['path']]['repository_version'], meta['repository_version'])
+                self.assertEqual(self.git.files(item['commit']+':'+meta['path']),
+                                 {path:(folder/path).read_bytes() for path in files})
+        self.assertEqual(len(calls), 6)
+        self.assertFalse(run()['changed'])
+        self.assertEqual(len(calls), 6)
+
+    def test_initial_does_not_wait_forever(self):
+        _, _, run, _ = self.initial_series(mode='combined', continuous=True)
+        result = run()
+        self.assertFalse(result['ready'])
+        self.assertEqual(result['behind'], {'src/cf':808})
+        self.assertEqual(len(result['commits']), 2)
+        self.assertEqual(snapshot.read_snapshot(self.git, self.git.head(), 'test')['src/cf']['number'], 807)
+
+    def test_initial_rejects_replaced_ancestor(self):
+        _, _, run, _ = self.initial_series(changed_id=True)
+        with self.assertRaisesRegex(cli.CLIError, 'Source changed'):
+            run()
+        self.assertIsNone(self.git.head())
+
+    def test_restart_after_failed_publication_uses_exact_first_components(self):
+        cf, cfe, run, calls = self.initial_series()
+        with patch.object(snapshot, 'publish', side_effect=OSError('interrupted')), self.assertRaises(OSError):
+            run()
+        self.assertIsNone(self.git.head())
+        self.assertEqual(calls, [('extra',31), ('primary',804)])
+        # A local publication has been staged, but Git does not yet have a branch tip.
+        checkpoint = self.work/'cache'/'initial-xml'
+        checkpoint.mkdir(parents=True)
+        result = run()
+        self.assertEqual(len(calls), 6)
+        rows = snapshot.read_snapshot(self.git, result['initial_commit'], 'test')
+        self.assertEqual(rows['src/cf']['repository_version'], cf[804][0]['repository_version'])
+        self.assertEqual(rows['src/cfe/Extension']['repository_version'], cfe[31][0]['repository_version'])
+
+    def test_initial_gap_keeps_stable_base(self):
+        _, _, run, _ = self.initial_series(gap=True)
+        with self.assertRaisesRegex(cli.CLIError, 'Missing revision history'):
+            run()
+        self.assertEqual(snapshot.read_snapshot(self.git, self.git.head(), 'test')['src/cf']['number'], 804)
+
     def test_revision_default_preserves_each_diff_and_combined_tip(self):
         start = self.publish(self.main, self.extra, expected=None)
         a = self.make('primary', 10)

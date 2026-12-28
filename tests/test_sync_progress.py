@@ -109,6 +109,84 @@ class ProgressTests(unittest.TestCase):
         with patch('crs_tools.workspace.sync_progress.monotonic',side_effect=count()):
             sync_report.track(run,self.config,self.params)
 
+    def test_bindings_survive_secondary_enoent_and_cli_mcp(self):
+        from crs_tools.exports.xml_inventory import BindingMismatch
+        def run(*args, **kwargs):
+            with timing.stage('xml.bindings', self.row):
+                try:
+                    raise BindingMismatch({'Ext/A.bin', 'Ext/B.bin', 'Ext/C.bin', 'Ext/D.bin',
+                                           '../SECRET.xml', 'https://SECRET/file.xml',
+                                           'C:/SECRET.xml'}, {'Reports/Example.xml'})
+                finally:
+                    raise FileNotFoundError(2, 'SECRET')
+        with self.assertRaises(FileNotFoundError):
+            sync_report.track(run, self.config, self.params, init_request={'params':{}})
+        config = self.root/'config.json'
+        config.write_text(json.dumps(dict(schema=1, environments=dict(test=dict(git_directory='offline.git',
+            configuration='main',extensions={})), repositories=dict(main=dict(url='tcp://localhost:1542/Test',
+            platform='8.3.27.1936')))),encoding='utf-8')
+        response = mcp.CLIRunner(config, self.root, timeout=120)(
+            dict(schema=1,action='workspace.status',profile='test',params=dict(last_sync_only=True)))
+        report = response['result']['last_sync']
+        self.assertEqual(report['next_action'], 'inspect_xml_bindings')
+        self.assertEqual(report['unbound_files'], dict(count=7, paths=['Ext/A.bin','Ext/B.bin','Ext/C.bin']))
+        self.assertEqual(report['missing_files'], dict(count=1, paths=['Reports/Example.xml']))
+        self.assertNotIn('SECRET', json.dumps(report))
+        self.assertNotIn('errno', report)
+
+    def test_writer_and_orphan_platform_child_block_second_writer(self):
+        from crs_tools.runtime import operation_lock
+        import time
+        config = dict(self.config, source_directory=self.root/'src')
+        code = """
+import os,sys,subprocess,time
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+from crs_tools.workspace import sync_report
+from crs_tools.runtime import operation_lock
+def run(*a):
+    root = Path(sys.argv[2])
+    (root/'running').touch()
+    deadline = time.monotonic() + 30
+    while not (root/'release').exists() and time.monotonic() < deadline:
+        time.sleep(.05)
+    with operation_lock.child_options() as options:
+        subprocess.Popen([sys.executable,'-I','-c','import time;time.sleep(3)'],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options)
+    os._exit(17)
+sync_report.track(run,dict(git_directory=Path(sys.argv[2]),environment='test',source_directory='src',
+                           components={}),dict(dry_run=False))
+"""
+        def apply():
+            return sync_report.track(lambda *a: dict(ready=True), config, self.params)
+        with subprocess.Popen([sys.executable,'-I','-B','-c',code,
+                str(Path(__file__).resolve().parents[1]/'src'),str(self.git)]) as proc:
+            deadline = time.monotonic()+60
+            while not (self.git/'running').exists():
+                self.assertIsNone(proc.poll())
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.05)
+            try:
+                with patch('crs_tools.workspace.sync_progress._live', return_value='unknown'):
+                    with self.assertRaises(operation_lock.Busy) as busy:
+                        apply()
+                    self.assertEqual(busy.exception.diagnostic['next_action'], 'wait_for_sync')
+                    self.assertIsNone(self.status()['last_sync'])
+            finally:
+                (self.git/'release').touch()
+            self.assertEqual(proc.wait(timeout=60),17)
+        with self.assertRaises(operation_lock.Busy):
+            apply()
+        deadline = time.monotonic()+15
+        while True:
+            try:
+                self.assertTrue(apply()['ready'])
+                break
+            except operation_lock.Busy:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(.1)
+
     def test_exit_without_finally_is_not_running(self):
         code = """
 import os,sys

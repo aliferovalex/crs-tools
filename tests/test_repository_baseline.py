@@ -359,6 +359,7 @@ class BaselineTests(unittest.TestCase):
         from crs_tools.workspace.git_repository import Git
         git = Git(self.work/'xml.git', 'storage/test')
         settings = dict(git_directory=str(git.directory), environment='test')
+        self.state['cf_sha256'] = repository_cache.cf_digest(self.cf)
         result = self.initialize(workspace_layout='git', working_directory=None, git_export=settings)
         self.assertNotIn('manifest_file', result)
         self.assertEqual(baseline.header(self.cache), result)

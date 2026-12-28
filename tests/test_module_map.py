@@ -44,6 +44,10 @@ class ModuleMapTests(unittest.TestCase):
         self.assertIn(('python:crs_tools.agent.commit_execution', 'python:crs_tools.cache.repository_cache'), edges)
         self.assertIn(('python:crs_tools.cache.repository_cache', 'python:crs_tools.formats.cf_records'), edges)
         imports = {(row['caller'], row['callee']) for row in data['imports']}
+        self.assertIn(('python:crs_tools.workspace.repository_baseline', 'python:crs_tools.workspace.initial_export'), imports)
+        self.assertIn(('python:crs_tools.compiler.platform_export', 'python:crs_tools.runtime.operation_lock'), imports)
+        self.assertNotIn(('python:crs_tools.workspace.initial_export', 'python:crs_tools.workspace.sync'), imports)
+        self.assertNotIn(('python:crs_tools.runtime.operation_lock', 'python:crs_tools.workspace.sync_report'), imports)
         projection = 'python:crs_tools.workspace.extension_xml_delta'
         history = 'python:crs_tools.workspace.revision_delta'
         self.assertIn(('python:crs_tools.workspace.environment_export', history), imports)
