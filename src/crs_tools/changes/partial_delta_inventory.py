@@ -111,17 +111,20 @@ def _registered_classes(kind):
             if r['storage']=='stored_name' and r.get('item_class_id')}
 
 
+def registered(oid, kind, raw, objects, platform):
+    expected = {key:r['class_id'] for key,r in objects.items() if r['parent_id']==oid}
+    groups = native_collections.groups(raw, oid, kind, platform, expected.values())[1]
+    pairs = [(child, cls) for cls, children in groups.items() for child in children]
+    if len(pairs) != len(expected) or dict(pairs) != expected:
+        raise ValueError('Incomplete native registration for ' + oid)
+    return groups
+
+
 def registrations(oid, kind, before, after, previous, current, platform, *, compact_root=False, renamed=()):
     """Account for all incoming or removed children, including their order."""
     classes = _registered_classes(kind)
-    def read(raw, objects):
-        expected = {key:r['class_id'] for key,r in objects.items() if r['parent_id']==oid}
-        groups = native_collections.groups(raw, oid, kind, platform, expected.values())[1]
-        pairs = [(child, cls) for cls, children in groups.items() for child in children]
-        if len(pairs) != len(expected) or dict(pairs) != expected:
-            raise ValueError('Incomplete native registration for ' + oid)
-        return groups
-    left, right = read(before, previous), read(after, current)
+    left = registered(oid, kind, before, previous, platform)
+    right = registered(oid, kind, after, current, platform)
     result = {}
     for cls in left.keys() | right.keys():
         a,b = left.get(cls,[]),right.get(cls,[])

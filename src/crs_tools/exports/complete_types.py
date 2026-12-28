@@ -76,6 +76,12 @@ def advance(source, prior, state, changes, files):
         for path in entry['outputs']:
             if path in files:
                 bindings[path] = key
+    bind_new(source, state, files, definitions, parsed, bindings)
+    return types, xml_inventory.complete(state, files, definitions, bindings)
+
+
+def bind_new(source, state, files, definitions, parsed, bindings):
+    """Resolve unbound companions using the declaration from this exact tree."""
     added = files.keys() - bindings.keys() - {d['path'] for d in definitions.values()} - {'ConfigDumpInfo.xml'}
     if added:
         selected = xml_inventory.companions(state, definitions, added)
@@ -83,7 +89,6 @@ def advance(source, prior, state, changes, files):
         if missing:
             source.read_files({p:files[p] for p in missing}, parsed.collect)
         xml_inventory.bind_streams(state, selected, parsed.routes, bindings)
-    return types, xml_inventory.complete(state, files, definitions, bindings)
 
 
 def _binding(manifest):

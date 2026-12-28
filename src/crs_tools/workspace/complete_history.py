@@ -1,5 +1,6 @@
 """Replay complete CF receipts. Only the selected owners may contribute XML."""
 from hashlib import sha256
+from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from crs_tools.cache import shared_native
@@ -10,6 +11,7 @@ from crs_tools.repository import cf_versions, repository_metadata
 from crs_tools.storage.frozen_inputs import checked_bytes, frozen_bytes
 from crs_tools.workspace import complete_delta as delta, environment_snapshot as snapshot
 from crs_tools.workspace import git_baseline, native_revision, partial_delta
+from crs_tools.workspace import baseline_reader, structural_history
 from crs_tools.workspace.complete_delta import blocks, merge_blocks
 from crs_tools.workspace.timing import stage as timed
 
@@ -323,7 +325,12 @@ def project(repository, history, row, config, folder, args, records, source, dat
     if restored is not None or data.get('tree') != before.tree:
         series.pop('index_blocks', None)
         data['bodies'] = {}
-        files = restored[1] if restored and restored[0] == before.tree else before.inventory()
+        if restored and restored[0] == before.tree:
+            files = restored[1]
+        elif 'files' in data:
+            files = before.inventory_after(source.tree, data['files'])
+        else:
+            files = before.inventory()
         if len(files) != previous['files'] or snapshot.index_hash(files) != previous['index_sha256']:
             raise ValueError('Historical CF inventory differs from Git')
         data['previous'] = files
@@ -350,6 +357,26 @@ def project(repository, history, row, config, folder, args, records, source, dat
                 verify=lambda selected: delta.check_inventory(expected, selected, data['permitted']))
         return view
 
+    structure = None
+    if objects.keys() - prior[4].keys():
+        if 'native' not in data:
+            data['native'] = series['resources'].enter_context(
+                cf_records.open_cf_records(cf, expected_names=state['entries'], file_backed=True))
+        old = series.get('native_view')
+        selected = context_at()
+        if not old or old.number != previous['number'] or old.version != previous['repository_version']:
+            old = native_revision.predecessor(repository,history,row,folder,records,selected)
+        if 'structure_inventory' not in series:
+            pin = data['pin']
+            directory = Path(config['cache_directory'])/'baselines'/pin['baseline_id']
+            seed = baseline_reader.complete_index(directory,pin,state)
+        else:
+            seed = None
+        structure = structural_history.plan(row,old,selected,source,seed,rows,
+                                            permitted=data['permitted'],checked_files=files)
+        if not structure or structure.replacement or structure.added.keys() != objects.keys()-prior[4].keys():
+            raise ValueError('Unverified intermediate additions')
+
     # Render a whole supported declaration before requesting a missing predecessor.
     needed = {k:v for k,v in objects.items() if not (
         config.get('ibcmd') and isinstance(cf, shared_native.SharedCache)
@@ -362,6 +389,8 @@ def project(repository, history, row, config, folder, args, records, source, dat
 
     changes, merged = _project(source, files, state, cf, prior, objects, values, config, folder, data,
                                before=before, bodies=bodies, recover=recover, context_at=context_at)
+    if structure:
+        structure.verify(changes)
     entries = {p:dict(bytes=len(raw), sha256=sha256(raw).hexdigest()) for p,raw in changes.items()}
     updates = {p:raw for p,raw in changes.items() if files.get(p,{}).get('sha256') != entries[p]['sha256']}
     projected = stream.project(before.tree, updates)

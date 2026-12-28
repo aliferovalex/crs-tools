@@ -158,6 +158,23 @@ class View:
         return raw, native.inflate(raw)
 
 
+def predecessor(repository, history, row, folder, records, selected):
+    """Reverse only the selected receipt when the prior native view was not retained."""
+    previous = row['preceding']
+    number, version = previous['number'], previous['repository_version']
+    if selected.number != number+1 or selected.version != row['repository_version']:
+        raise ValueError('Non-adjacent historical predecessor')
+    history.check_version_identities({number:version}, first=number, last=number)
+    state = selected.state
+    base = state['objects']
+    rows, absent = between(history, selected.number, number, tip=base, component='configuration')
+    step = read(repository, dict(row,number=number), folder, records, state, rows, stable=False)
+    objects = {oid:obj for oid,obj in base.items() if oid not in absent}
+    objects.update(step.objects)
+    names = _validate(objects,step.children,state['root_id'])
+    return View(state,selected,objects,step.packed,names,number,version)
+
+
 def context(repository, history, row, folder, records, state, reader, step, *, removed=(), verify=None):
     """Build on demand, never for a self-contained module. Resume from head on a gap."""
     number, version = row['number'], row['repository_version']

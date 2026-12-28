@@ -119,6 +119,20 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(self.store.load_metadata()[0]['generation'],original)
         self.assertFalse(list(self.folder.rglob('*.cf')))
 
+    def test_reverse_one_receipt_uses_earlier_stream_and_keeps_selected_view(self):
+        with self.store.history_reader(self.state) as read:
+            current = self.view(3,read)
+            row = dict(number=3,repository_version=self.versions[3],head_version=self.versions[4],
+                       preceding=dict(number=2,repository_version=self.versions[2]))
+            prior = nr.predecessor(None,self.history,row,self.folder,self.records,current)
+            self.assertEqual(prior(STREAM)[1],b'original form')
+            self.assertEqual(prior(OWNER)[1],self.inputs[2,OWNER][1])
+            self.assertEqual(current(STREAM)[1],b'edited form')
+            self.assertIs(self.series['native_view'],current)
+            row['preceding']['number'] = 1
+            with self.assertRaisesRegex(ValueError,'Non-adjacent'):
+                nr.predecessor(None,self.history,row,self.folder,self.records,current)
+
     def test_missing_and_foreign_receipts_fail(self):
         with self.store.history_reader(self.state) as read:
             self.history.descriptions_at = Mock(return_value={})

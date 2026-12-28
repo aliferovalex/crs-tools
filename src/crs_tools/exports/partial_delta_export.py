@@ -430,18 +430,26 @@ def _dependent_outputs(keys, data, state, previous, old, new, source, structure,
         return outputs
 
 
+def compact_collections(root, previous, current):
+    return any(sum(r['parent_id'] == root for r in side.values()) + 1 > limits.get('read_context_bodies')
+               for side in (previous, current))
+
+
 def project(data, state, previous, old, new, keys, config, source, added, removed, parents, *,
             compiler_factory, prior=None, links=None, structure=None):
     root = data['root_id']
     current = state['objects']
     if not parents <= keys:
         raise ProjectionError('Changed object lacks its owner registration')
+    plans = structure.plans if structure else {}
+    if structure:
+        structure.require_projectable()
+        if not structure.replacement:
+            structure = None
     if structure:
         parents = structure.parents.keys()
         keys = keys | structure.moving | parents
-    compact = root in keys and any(
-        sum(r['parent_id'] == root for r in side.values()) + 1 > limits.get('read_context_bodies')
-        for side in (previous, current))
+    compact = root in keys and compact_collections(root, previous, current)
     if compact:
         def stripped(read):
             return native_collections.project_root_members(read(root)[1],root,state['platform'],set())
@@ -450,7 +458,6 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
         # A permutation changes the registration but adds or removes no children.
         parents = parents | {root}
         keys = keys - {root}
-    plans = structure.plans if structure else {}
     for oid in parents - plans.keys():
         definition = data['objects'][oid]['definition']
         if not definition:

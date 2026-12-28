@@ -55,6 +55,14 @@ class ModuleMapTests(unittest.TestCase):
             self.assertIn((consumer, native), imports)
             self.assertNotIn((native, consumer), imports)
         self.assertNotIn((native, 'python:crs_tools.workspace.sync'), imports)
+        planner = 'python:crs_tools.workspace.structural_history'
+        structure = 'python:crs_tools.exports.structural_delta'
+        self.assertIn(('python:crs_tools.workspace.complete_history', planner), imports)
+        for consumer in (planner,'python:crs_tools.workspace.partial_delta'):
+            self.assertIn((consumer,structure), imports)
+            self.assertNotIn((structure,consumer), imports)
+        self.assertNotIn((planner, 'python:crs_tools.workspace.sync'), imports)
+        self.assertNotIn((planner, 'python:crs_tools.workspace.complete_history'), imports)
         direct = 'python:crs_tools.workspace.extension_sqlite_delta'
         self.assertIn(('python:crs_tools.workspace.environment_export', direct), imports)
         self.assertIn((direct, projection), imports)
