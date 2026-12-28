@@ -309,6 +309,9 @@ def finish(row, args, files, updates, *, structure=None, additions=(), final=Non
     """Complete a checked projection against the immediate predecessor, without publishing a branch."""
     previous, series = row['preceding'], row['series']
     mode = previous['coverage']
+    if type(files) is snapshot.HistoryInventory and not series['index_blocks'].confirmed(
+            files, previous['tree'], previous):
+        raise ValueError('Foreign historical CF predecessor')
     if bool(final) != bool(row.get('verify_final')):
         raise ValueError('Missing or unexpected pinned final CF tree')
     if final and not structure:
@@ -325,9 +328,13 @@ def finish(row, args, files, updates, *, structure=None, additions=(), final=Non
         projected, added, removed = write_tree(stream, previous, files, structure, updates,
                                               index_blocks=series['index_blocks'], additions=additions)
         entries = projected.identities
-    for path in removed:
-        del files[path]
-    files.update(entries)
+    if type(files) is snapshot.HistoryInventory:
+        files = series['index_blocks'].advance(files, entries, removed)
+    else:
+        files = {path:value for path,value in files.items() if path not in removed}
+        files.update(entries)
+    if added or removed:
+        series.pop('stable_paths', None)
     if final and xml_inventory.identities(files) != xml_inventory.identities(final_files):
         raise ValueError('Historical transition differs from final XML')
     result = git_baseline.history_component(row, args, projected, files, mode)
@@ -346,15 +353,16 @@ def _paths(previous, files, structure, updates, index_blocks):
     moves = structure.paths
     retained = structure.target['files']
     removed = structure.discarded
+    original = set(files)
     if (removed & updates.keys()
-            or files.keys() - retained.keys() != removed | moves.keys()
-            or retained.keys() - files.keys() != set(moves.values())):
+            or original - retained.keys() != removed | moves.keys()
+            or retained.keys() - original != set(moves.values())):
         raise ValueError('Historical XML paths differ from the structural plan')
     if not snapshot.matches_inventory(files, previous, blocks=index_blocks):
         raise ValueError('Historical structural inventory differs from predecessor')
     if not structure.added and not updates.keys() <= retained.keys():
         raise ValueError('Unverified historical XML addition')
-    return updates.keys() - files.keys(), removed | moves.keys()
+    return {p for p in updates if p not in files}, removed | moves.keys()
 
 
 def write_tree(stream, previous, files, structure, updates, *, index_blocks=None, additions=()):
@@ -362,7 +370,7 @@ def write_tree(stream, previous, files, structure, updates, *, index_blocks=None
         added, removed = _paths(previous, files, structure, updates, index_blocks)
         moves, discarded = structure.paths.items(), structure.discarded
     else:
-        added, removed = updates.keys() - files.keys(), set()
+        added, removed = {p for p in updates if p not in files}, set()
         if added != set(additions) or (added and previous['coverage'] != 'complete'):
             raise ValueError('Unexpected historical file addition')
         moves, discarded = (), ()

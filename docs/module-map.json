@@ -1948,7 +1948,7 @@
       "name": "crs_tools.workspace.environment_snapshot",
       "language": "Python",
       "path": "src/crs_tools/workspace/environment_snapshot.py",
-      "purpose": "Проверяет состав и хеши файлов. Публикует деревья основной конфигурации и расширений вместе с манифестом одним условным обновлением локальной ветки Git."
+      "purpose": "Проверяет состав и хеши файлов. Обновляет неизменяемые блоки описи истории CF и канонический SHA-256 по дельте. Публикует деревья основной конфигурации и расширений вместе с манифестом одним условным обновлением локальной ветки Git."
     },
     "python:crs_tools.workspace.environment_sources": {
       "name": "crs_tools.workspace.environment_sources",
@@ -51612,7 +51612,6 @@
         "component_path",
         "import_tree",
         "index_hash",
-        "matches_inventory",
         "projection_identity",
         "read_snapshot",
         "removal_digest",

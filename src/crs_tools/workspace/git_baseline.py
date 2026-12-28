@@ -187,11 +187,11 @@ def history_inventory(row, source, data, *, stable):
     before = stream.view(previous['tree'])
     restored = series.pop('restored_inventory', None)
     cached = series.pop('cf_inventory', None)
-    if restored is None and cached and cached[:2] == (before.tree, previous['index_sha256']):
-        if len(cached[2]) != previous['files']:
-            raise ValueError('Historical CF inventory differs from Git')
-        return before, cached[2]
+    blocks = series.get('index_blocks')
+    if restored is None and cached is not None and blocks and blocks.confirmed(cached, before.tree, previous):
+        return before, cached
 
+    series.pop('stable_paths', None)
     series.pop('index_blocks', None)
     data.pop('bodies', None)
     if restored and restored[0] == before.tree:
@@ -203,8 +203,8 @@ def history_inventory(row, source, data, *, stable):
     if stable and files.keys() != data['files'].keys():
         raise ValueError('Historical CF membership changed')
     blocks = snapshot.IndexBlocks()
-    if not snapshot.matches_inventory(files, previous, blocks=blocks):
-        raise ValueError('Historical CF inventory differs from Git')
+    files = blocks.freeze(files)
+    blocks.bind(files, before.tree, previous)
     series['index_blocks'] = blocks
     return before, files
 
@@ -212,9 +212,13 @@ def history_inventory(row, source, data, *, stable):
 def history_component(row, args, projected, files, coverage):
     series = row['series']
     binding = dict(row['preceding'], repository_version=row['repository_version'])
-    result = component(**args, binding=binding, directory=projected, files=dict(files),
-                       coverage=coverage, index_blocks=series['index_blocks'])
-    series['cf_inventory'] = projected.tree, result[0]['index_sha256'], files
+    blocks = series['index_blocks']
+    if type(files) is not snapshot.HistoryInventory:
+        files = blocks.freeze(files)
+    result = component(**args, binding=binding, directory=projected, files=files,
+                       coverage=coverage, index_blocks=blocks)
+    blocks.bind(files, projected.tree, result[0])
+    series['cf_inventory'] = files
     return result
 
 
