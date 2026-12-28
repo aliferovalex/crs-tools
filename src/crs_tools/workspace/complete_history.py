@@ -389,11 +389,17 @@ def project(repository, history, row, config, folder, args, records, source, dat
 
     changes, merged = _project(source, files, state, cf, prior, objects, values, config, folder, data,
                                before=before, bodies=bodies, recover=recover, context_at=context_at)
-    if structure:
-        structure.verify(changes)
     entries = {p:dict(bytes=len(raw), sha256=sha256(raw).hexdigest()) for p,raw in changes.items()}
     updates = {p:raw for p,raw in changes.items() if files.get(p,{}).get('sha256') != entries[p]['sha256']}
-    projected = stream.project(before.tree, updates)
+    if structure:
+        projected, added, removed = structural_history.write_tree(stream, previous, files, structure, changes)
+        for path in removed:
+            del files[path]
+    else:
+        # A verified new stream of an existing owner can add a file without
+        # adding an object to the registration tree.
+        added, removed = updates.keys() - files.keys(), set()
+        projected = stream.project(before.tree, updates, files=files)
     files.update({p:entries[p] for p in updates})
     saved = data.setdefault('bodies', {})
     versions = cf_versions.expected_versions(dict(objects=objects))
@@ -409,4 +415,8 @@ def project(repository, history, row, config, folder, args, records, source, dat
                                     index_blocks=series['index_blocks'])
     data['tree'] = projected.tree
     series['prior_dump'] = projected.tree, changes[delta.DUMP], merged
-    return result, {}
+    proof = {}
+    if added or removed:
+        after = dict(result[0], tree=projected.tree)
+        proof['membership_sha256'] = snapshot.membership_digest(previous, after, added, removed)
+    return result, proof

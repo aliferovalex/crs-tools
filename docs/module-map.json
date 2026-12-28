@@ -1990,7 +1990,7 @@
       "name": "crs_tools.workspace.history_git",
       "language": "Python",
       "path": "src/crs_tools/workspace/history_git.py",
-      "purpose": "Читает закреплённые файлы и строит деревья промежуточных версий полной CF в одном процессе Git. Сохраняет подтверждённые точки возобновления до публикации среды."
+      "purpose": "Читает закреплённые файлы и строит деревья промежуточных версий partial и complete в одном процессе Git с повторным использованием неизменённых файлов. Сохраняет подтверждённые точки возобновления до публикации среды."
     },
     "python:crs_tools.workspace.initial_export": {
       "name": "crs_tools.workspace.initial_export",
@@ -2110,7 +2110,7 @@
       "name": "crs_tools.workspace.structural_history",
       "language": "Python",
       "path": "src/crs_tools/workspace/structural_history.py",
-      "purpose": "Сверяет структуру соседних версий CF с деревом Git, формирует опись и получает XML переименованной ветви и зависимых объектов без публикации."
+      "purpose": "Сверяет структуру соседних версий CF с деревом Git, формирует опись и передаёт проверенные переносы, удаления и правки зависимых XML на запись без продвижения ветки."
     },
     "python:crs_tools.workspace.sync": {
       "name": "crs_tools.workspace.sync",
@@ -50399,6 +50399,7 @@
       "functions": [
         "IndexBlocks",
         "index_hash",
+        "membership_digest",
         "projection_identity",
         "read_snapshot"
       ]
@@ -50426,7 +50427,8 @@
       "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.workspace.structural_history",
       "functions": [
-        "plan"
+        "plan",
+        "write_tree"
       ]
     },
     {
@@ -52691,7 +52693,6 @@
       "callee": "python:crs_tools.workspace.environment_snapshot",
       "functions": [
         "index_hash",
-        "replace_blobs",
         "snapshot_endpoint"
       ]
     },

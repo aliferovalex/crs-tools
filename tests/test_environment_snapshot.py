@@ -878,8 +878,14 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(self.git.head(), second)
 
     def test_streamed_history_survives_interruption_and_resumes_from_verified_tree(self):
-        start = self.publish(self.main, self.extra, expected=None)
-        a,b,c = (self.make('primary', n) for n in (10,11,12))
+        self._stream_retry('complete')
+
+    def test_partial_history_resumes_from_verified_tree(self):
+        self._stream_retry('partial')
+
+    def _stream_retry(self, mode):
+        start = self.publish(self.make('primary',9,coverage=mode), self.extra, expected=None)
+        a,b,c = (self.make('primary', n,coverage=mode) for n in (10,11,12))
         extension = self.make('extra', 3, 'Расширение')
         config = self.registry(c, extension)
         heads = self.heads(c, extension)
@@ -904,7 +910,7 @@ class EnvironmentTests(unittest.TestCase):
             if exports == [10, 11]:
                 raise cli.CLIError('export', 'interrupted')
             return git_baseline.component(profile='primary', endpoint=meta['endpoint'], binding=meta,
-                                          number=n, directory=tree, files=files, coverage='complete'), {}
+                                          number=n, directory=tree, files=files, coverage=mode), {}
 
         def run():
             return agent_sync.sync_report.track(agent_sync.synchronize, config, dict(dry_run=False),
@@ -965,6 +971,47 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(export.call_count, 3)
         self.assertEqual(self.checkpoints(), {})
         self.assertEqual(len(result['commits']), 2)
+
+    def test_transient_paths_require_each_proof_before_one_branch_update(self):
+        from crs_tools.workspace.history_git import HistoryGit
+        first = self.make('primary',9,coverage='partial',keep=False)
+        start = self.publish(first,expected=None)
+        before = snapshot.read_snapshot(self.git,start,'test')['src/cf']
+        files = first[2]
+        steps = []
+        a,b,form = 'A.xml','B.xml','B/Forms/F.xml'
+        with HistoryGit(self.git) as stream:
+            for n, (updates, moves, removed) in enumerate((
+                    ({a:b'A'},[],[]), ({b:b'B'},[(a,b)],[]),
+                    ({form:b'form'},[],[]), ({},[],[b,form])),10):
+                src = self.make('primary',n,coverage='partial',keep=False)
+                view = stream.project(before['tree'],updates,moves=moves,removed=removed,files=files)
+                after_files = dict(files)
+                for p in removed + [p for p,_ in moves]:
+                    del after_files[p]
+                for p,raw in updates.items():
+                    after_files[p] = dict(bytes=len(raw),sha256=sha256(raw).hexdigest())
+                after = dict(src[0],tree=view.tree,files=len(after_files),
+                             index_sha256=snapshot.index_hash(after_files))
+                proof = snapshot.membership_digest(before,after,after_files.keys()-files.keys(),
+                                                   files.keys()-after_files.keys())
+                steps.append(('src/cf',dict(self.revision(src),membership_sha256=proof),after if n<13 else None))
+                stream.checkpoint('refs/crs-sync/'+'1'*64+'/'+str(n)*32,dict(tree=view.tree))
+                before,files = after,after_files
+        final = (src[0],snapshot.StagedTree(view.tree),files)
+        self.assertEqual(view.tree,snapshot.read_snapshot(self.git,start,'test')['src/cf']['tree'])
+        invalid = list(steps)
+        invalid[-1] = ('src/cf',self.revision(src),None)
+        with self.assertRaisesRegex(ValueError,'revision 13'):
+            self.publish(final,expected=start,steps=invalid)
+        self.assertEqual(self.git.head(),start)
+        commits = []
+        tip = self.publish(final,expected=start,steps=steps,commits=commits)
+        self.assertEqual(self.git.head(),tip)
+        self.assertEqual([c['number'] for c in commits],[10,11,12,13])
+        for item, (_,_,row) in zip(commits,steps):
+            actual = snapshot.read_snapshot(self.git,item['commit'],'test')['src/cf']
+            self.assertEqual(actual,row or before)
 
     def test_revision_partial_export_cannot_drop_retained_files(self):
         start = self.publish(self.make('primary', 8, coverage='partial'), expected=None)

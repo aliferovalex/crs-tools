@@ -360,7 +360,7 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
             if entry['number'] != head['number']:
                 context = series[path]
                 context.update(work=Path(directory))
-                if head['kind'] == 'cf' and old[path]['coverage'] == 'complete':
+                if head['kind'] == 'cf':
                     context.update(git_history=stream, resources=resources)
                 historical = dict(head, historical=True, number=entry['number'],
                                   repository_version=entry['repository_version'],
@@ -368,6 +368,8 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
                                   preceding=previous[path], series=context)
                 (meta, tree, files), proof = staged(historical)
                 component = dict(meta, tree=tree.oid)
+                if head['kind'] == 'cf' and proof and 'membership_sha256' in proof:
+                    entry = dict(entry, membership_sha256=proof['membership_sha256'])
                 previous[path] = component
                 del files
             steps.append((path, entry, component))
@@ -394,6 +396,10 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
                 target = dict(row, preceding=previous[path])
             source, proof = staged(target)
             if proof:
+                if row['kind'] == 'cf' and 'membership_sha256' in proof:
+                    steps = [(key, dict(item, membership_sha256=proof['membership_sha256'])
+                              if key == path and component is None else item, component)
+                             for key, item, component in steps]
                 row['verification'] = proof
         meta = source[0]
         row.update(files=meta['files'], coverage=meta['coverage'])

@@ -169,7 +169,16 @@ def configuration(repository, history, row, config, folder, args):
             data['native'] = series['resources'].enter_context(store.history_reader(state))
         return complete_history.project(repository, history, row, config, folder, args, records,
                                         source, data, state, store)
-    if series.get('tree') != previous['tree']:
+    stream = series['git_history']
+    if source.git.directory != stream.git.directory:
+        raise ValueError('Historical CF belongs to another Git repository')
+    restored = series.pop('restored_inventory', None)
+    if restored and restored[0] == previous['tree']:
+        series['files'] = restored[1]
+        if (len(series['files']) != previous['files']
+                or snapshot.index_hash(series['files']) != previous['index_sha256']):
+            raise ValueError('Historical CF inventory differs from Git')
+    elif series.get('tree') != previous['tree']:
         series['files'] = _inventory(source, data['files'], previous)
     files = series['files']
     rows = changes(history, row['number'], row['number'])
@@ -198,8 +207,10 @@ def configuration(repository, history, row, config, folder, args):
             if name in updates:
                 raise ValueError('Overlapping historical XML outputs')
             updates[name] = raw
-    tree = snapshot.replace_blobs(source.git, previous['tree'], updates)
-    series['tree'] = tree
+    if not updates.keys() <= files.keys():
+        raise ValueError('Historical CF membership changed')
+    projected = stream.project(previous['tree'], updates, files=files)
+    series['tree'] = projected.tree
     files.update({p:dict(bytes=len(b),sha256=sha256(b).hexdigest()) for p,b in updates.items()})
     return git_baseline.component(**args, binding=dict(previous, repository_version=row['repository_version']),
-                                  directory=git_baseline.Tree(source.git, tree), files=dict(files), coverage='partial'), {}
+                                  directory=projected, files=dict(files), coverage='partial'), {}

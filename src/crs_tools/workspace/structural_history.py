@@ -193,3 +193,21 @@ def project_rename(row, previous, current, head, seed, receipts, config, *, perm
         structure.verify_sections(target, changes)
         changes[complete_delta.DUMP] = raw
     return structure, changes
+
+
+def write_tree(stream, previous, files, structure, updates):
+    """Apply one verified projection. A missing output is never a deletion instruction."""
+    structure.verify(updates)
+    moves = structure.paths
+    retained = structure.target['files']
+    removed = structure.discarded
+    if (removed & updates.keys()
+            or files.keys() - retained.keys() != removed | moves.keys()
+            or retained.keys() - files.keys() != set(moves.values())):
+        raise ValueError('Historical XML paths differ from the structural plan')
+    if len(files) != previous['files'] or snapshot.index_hash(files) != previous['index_sha256']:
+        raise ValueError('Historical structural inventory differs from predecessor')
+    if not structure.added and not updates.keys() <= retained.keys():
+        raise ValueError('Unverified historical XML addition')
+    projected = stream.project(previous['tree'], updates, moves=moves.items(), removed=removed, files=files)
+    return projected, updates.keys() - files.keys(), removed | moves.keys()

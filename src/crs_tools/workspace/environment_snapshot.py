@@ -190,33 +190,6 @@ def _tree(git, entries):
     return _oid(git, 'mktree', '-z', input=data)
 
 
-def replace_blobs(git, tree, changes):
-    """Rebuild only existing directories on the edited paths, without a full Git index."""
-    updates = {}
-    for path, data in changes.items():
-        parts = checked_path(path).split('/')
-        node = updates
-        for part in parts[:-1]:
-            node = node.setdefault(part, {})
-        node[parts[-1]] = _oid(git, 'hash-object', '-w', '--stdin', input=data)
-
-    def replace(base, edits):
-        entries = {}
-        for item in git.execute('ls-tree', '-z', base).stdout.decode().split('\0'):
-            if item:
-                header, name = item.split('\t', 1)
-                entries[name] = header.split()
-        for name, value in edits.items():
-            directory = isinstance(value, dict)
-            expected = ['040000', 'tree'] if directory else ['100644', 'blob']
-            if name not in entries or entries[name][:2] != expected:
-                raise ValueError('Missing or mismatched historical XML path: ' + name)
-            entries[name][2] = replace(entries[name][2], value) if directory else value
-        return _tree(git, entries)
-
-    return replace(tree, updates) if updates else tree
-
-
 def _paths(git, tree):
     raw = git.execute('ls-tree', '-r', '-z', '--name-only', tree).stdout
     return set(raw.decode().split('\0')[:-1])
@@ -340,10 +313,15 @@ def removal_digest(before, after, removed):
     return sha256(_encoded(transition)).hexdigest()
 
 
-def _membership_changes(git, before, trees):
-    """Compare every tree to the same base. Parse Git's echoed pairs, including empty diffs."""
-    before = _object_id(before)
-    requests = {tree: f'{before} {_object_id(tree)}\n'.encode() for tree in trees}
+def membership_digest(before, after, added, removed):
+    transition = [[*projection_identity(row), row['number'], row['coverage']] for row in (before, after)]
+    transition.extend([sorted(added), sorted(removed)])
+    return sha256(_encoded(transition)).hexdigest()
+
+
+def _membership_changes(git, pairs):
+    """Parse each unique ordered pair, including repeated or empty trees."""
+    requests = {(a,b): f'{_object_id(a)} {_object_id(b)}\n'.encode() for a,b in pairs}
     raw = git.execute('diff-tree', '--stdin', '-r', '-z', '--no-renames', '--name-status',
                       '--diff-filter=AD', input=b''.join(requests.values())).stdout
     result = {}
@@ -365,14 +343,19 @@ def _membership_changes(git, before, trees):
     return result
 
 
-def _partial_history(git, prior, final, steps, staged, removal_sha256):
+def _cf_history(git, prior, final, steps, staged, removal_sha256):
     path = 'src/cf'
-    middle = [row for key, _, row in steps if key == path and row and row['coverage'] == 'partial']
-    if staged is None and not middle:
+    chain = [(entry, row or final[path]) for key, entry, row in steps if key == path]
+    if staged is None and len(chain) < 2:
         return
     old, new = prior[path], final[path]
-    changes = _membership_changes(git, old['tree'], [new['tree'], *(r['tree'] for r in middle)])
-    allowed = changes[new['tree']]
+    pairs = [(old['tree'], new['tree'])]
+    before = old
+    for _, row in chain:
+        pairs.append((before['tree'], row['tree']))
+        before = row
+    changes = _membership_changes(git, pairs)
+    allowed = changes[pairs[0]]
     if staged is not None:
         removed = {name for name, kind in allowed.items() if kind == b'D'}
         if removed and removal_sha256 != removal_digest(old, new, removed):
@@ -381,9 +364,19 @@ def _partial_history(git, prior, final, steps, staged, removal_sha256):
         if (len(staged) != new['files'] or len(staged) != old['files'] + len(added) - len(removed)
                 or not added <= staged.keys() or not removed.isdisjoint(staged)):
             raise ValueError('Partial snapshot differs from staged paths')
-    for row in middle:
-        if not changes[row['tree']].keys() <= allowed.keys():
-            raise ValueError('Unverified intermediate partial XML removal at revision ' + str(row['number']))
+    before = old
+    for (entry, row), pair in zip(chain, pairs[1:]):
+        delta = changes[pair]
+        removed = {name for name, kind in delta.items() if kind == b'D'}
+        added = delta.keys() - removed
+        proof = entry.get('membership_sha256')
+        if (row['coverage'] != before['coverage'] or row['files'] != before['files'] + len(added) - len(removed)
+                or (proof is None and delta and row is not new)
+                or (proof is not None and proof != membership_digest(before, row, added, removed))
+                or (proof is None and any(allowed.get(p) != kind for p, kind in delta.items()))):
+            raise ValueError('Unverified intermediate ' + row['coverage'] +
+                             ' XML removal at revision ' + str(row['number']))
+        before = row
 
 
 def _snapshots(prior, final, steps):
@@ -508,7 +501,7 @@ def publish(git, environment, sources, *, expected, removal_sha256=None, stage=i
             raise ValueError('Snapshot branch changed')
         return expected
     final = {r['path']: r for r in rows}
-    _partial_history(git, prior, final, steps, staged, removal_sha256)
+    _cf_history(git, prior, final, steps, staged, removal_sha256)
     chain = _chain(git, environment, prior, final, expected, steps)
     commit = chain[-1]['commit']
     if recheck is not None:

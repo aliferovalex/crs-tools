@@ -202,7 +202,7 @@ class RevisionTests(unittest.TestCase):
             with self.subTest(response=response), self.assertRaises(ValueError):
                 git = Mock()
                 git.execute.return_value.stdout = response
-                _membership_changes(git, before, [after])
+                _membership_changes(git, [(before, after)])
 
     def test_unavailable_baseline_never_downloads_a_version(self):
         for kind in ('cf','cfe'):
@@ -293,7 +293,9 @@ class RevisionTests(unittest.TestCase):
         store, history = Mock(), Mock()
         store.selected.return_value = {key:native.compress(native_module(original))}
         row, config = self.historical('cf', root)
-        row['series']['basis'] = source, coverage, state, store
+        from crs_tools.workspace.history_git import HistoryGit
+        stream = self.enterContext(HistoryGit(git))
+        row['series'].update(basis=(source, coverage, state, store), git_history=stream)
         row['preceding'].update(tree=tree, files=len(files), index_sha256=delta.snapshot.index_hash(files))
 
         def step(number, stamp, body=b'body'):
@@ -308,6 +310,7 @@ class RevisionTests(unittest.TestCase):
             with patch.object(delta,'records',read):
                 (meta, result, _), _ = delta.configuration(self.repo, history, row, config, self.work,
                     dict(number=number, endpoint=config['url'], profile='source'))
+            stream.checkpoint('refs/crs-sync/'+'a'*64+'/'+str(number)*64, dict(tree=result.oid))
             row['preceding'] = dict(meta, tree=result.oid)
             return result.oid
         first = step(7, str(uuid4()))
@@ -318,7 +321,7 @@ class RevisionTests(unittest.TestCase):
         self.repo.version_storage.assert_not_called()
 
     def test_existing_paths_round_trip_without_whole_index(self):
-        from crs_tools.workspace.environment_snapshot import replace_blobs
+        from crs_tools.workspace.history_git import HistoryGit
         from crs_tools.workspace.git_repository import Git
         git = Git(self.work/'local.git')
         git.initialize()
@@ -326,15 +329,19 @@ class RevisionTests(unittest.TestCase):
                     'CommonModules/Пример.xml': b'xml', 'Configuration.xml': b'root'}
         tree = git.tree(original)
         name = next(iter(original))
-        edited = replace_blobs(git, tree, {name:b'second', 'Configuration.xml':b'new'})
+        stream = self.enterContext(HistoryGit(git))
+        edited = stream.project(tree, {name:b'second', 'Configuration.xml':b'new'}).tree
+        ref = 'refs/crs-sync/'+'a'*64+'/'
+        stream.checkpoint(ref+'1'*64, dict(tree=edited))
         self.assertEqual(git.files(edited), {**original, name:b'second', 'Configuration.xml':b'new'})
-        self.assertEqual(replace_blobs(git, edited, original), tree)
+        self.assertEqual(stream.project(edited, original).tree, tree)
+        stream.checkpoint(ref+'2'*64, dict(tree=tree))
         from crs_tools.workspace.environment_snapshot import _membership_changes
         moved = git.tree({'New.xml':original[name]}, base=tree, removed=[name])
-        self.assertEqual(_membership_changes(git, tree, [edited, moved, tree, edited]),
-                         {edited:{}, moved:{name:b'D', 'New.xml':b'A'}, tree:{}})
+        self.assertEqual(_membership_changes(git, [(tree, x) for x in (edited, moved, tree, edited)]),
+                         {(tree,edited):{}, (tree,moved):{name:b'D', 'New.xml':b'A'}, (tree,tree):{}})
         with self.assertRaises(ValueError):
-            replace_blobs(git, tree, {'CommonModules/Other.xml': b'unknown'})
+            stream.project(tree, {}, removed=['CommonModules/Other.xml'])
         self.assertIsNone(git.head())
 
     def test_incomplete_or_repeated_history_is_not_a_delta(self):
