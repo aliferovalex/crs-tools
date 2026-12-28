@@ -253,7 +253,6 @@ def views(repository, history, row, folder, records, state, data, store, rows, *
     reader = data['native']
     if 'native_point' in series:
         data['bodies'] = native_revision.resume(row, state, reader)
-    previous = row['preceding']
     left = series.get('native_view')
     if row.get('verify_final'):
         if (state['repository_version'] != row['repository_version'] or row['number'] != row['head_number']
@@ -267,9 +266,7 @@ def views(repository, history, row, folder, records, state, data, store, rows, *
             step = native_revision.read(repository, row, folder, records, state, live, stable=False)
         right = native_revision.context(repository, history, row, folder, records, state, reader, step,
                                         removed=rows.keys()-live.keys())
-    if not left or left.number != previous['number'] or left.version != previous['repository_version']:
-        left = native_revision.predecessor(repository, history, row, folder, records, right)
-    return left, right
+    return native_revision.adjacent(repository, history, row, folder, records, right, left), right
 
 
 def replay(repository, history, row, config, folder, args, records, head, data, state, store, files, rows):

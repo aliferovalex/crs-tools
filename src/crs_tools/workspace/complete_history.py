@@ -10,7 +10,7 @@ from crs_tools.repository import cf_versions, repository_metadata
 from crs_tools.storage.frozen_inputs import checked_bytes, frozen_bytes
 from crs_tools.workspace import complete_delta as delta, environment_snapshot as snapshot
 from crs_tools.workspace import git_baseline, native_revision, partial_delta
-from crs_tools.workspace import structural_history
+from crs_tools.workspace import historical_rows, structural_history, timing
 from crs_tools.workspace.complete_delta import blocks, merge_blocks
 from crs_tools.workspace.timing import stage as timed
 
@@ -197,7 +197,7 @@ def _root_changes(data, state, objects, values, previous, files, before, read):
 
 
 def _project(source, files, state, cf, previous, objects, values, config, folder, data,
-             *, before=None, bodies=None, recover=None, context_at=None):
+             *, before=None, bodies=None, recover=None, context_at=None, previous_at=None):
     versions = cf_versions.expected_versions(dict(objects=objects))
     prior = previous[4]
     target = data['dump']
@@ -240,7 +240,7 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
         if raw is None:
             raw = native.inflate(other[oid])
         view = context_at()
-        with timed('history.object_rows'):
+        with timing.reserve(view.number, {oid}, {oid}, 'declaration_conversion'), timed('history.object_rows'):
             converted = object_rows.render(config, record, objects[oid], raw, previous, before,
                                            files, view.state, view.fragment_record,
                                            {k for k in owners if versions[k] != prior.get(k)}, end=(target, read))
@@ -263,28 +263,47 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
         view = context_at()
         if view.state['entries'].keys() != state['entries'].keys() - cf_versions.SERVICE:
             raise ValueError('Historical platform context requires stable membership')
-        values = view.packed
-        context = dict(state, objects=view.state['objects'], entries={**state['entries'],**view.state['entries']})
-        temp = folder/'context.cf'
-        with timed('history.context'):
-            if reader is not None:
-                reader.restore_context(temp, context['objects'], values)
-            else:
-                service = cf_records.read_records(cf, ('root','version'), expected_names=state['entries'])
-                table = cf_versions.service_versions(service, context['objects'])
-                cf_records.replace_records(cf, temp, {'versions':table}, packed_updates=values,
-                                           expected_source=state['packed_entries'], file_backed=True)
-        proof = data['permitted']
-        settings = None
-        if root in pending and support:
-            path = vendor.LIST_PATH
-            settings = (data['bindings'][path], support.pop(path))
-        exported = delta.project(files, None, None, context, temp, config, proof,
-                                 selection=(pending, missing, added & pending), support=settings)
-        target = blocks(exported.pop(delta.DUMP))
-        delta.combine(changes, exported)
-        if any(target[4].get(k) != v for k,v in versions.items()):
-            raise ValueError('Platform changed historical version identities')
+        reason = 'unsupported_owner' if not missing else 'unsupported_stream'
+        if added:
+            reason = 'new_registration'
+        elif missing and all(routes[k]['codec'] == 'ManagedForm' for k in missing):
+            reason = 'unproven_form_projection'
+        with timing.reserve(view.number, pending, missing or pending, reason):
+            if (previous_at and config.get('ibcmd') and pending == owners and not added
+                    and all(previous[3][oid].split('.')[0] in ('Document','Catalog','CommonForm') for oid in pending)
+                    and historical_rows.eligible(pending, missing, declarations, routes)):
+                left = previous_at(view)
+                outputs = historical_rows.project(config, left, view, declarations, routes, missing, before, files)
+                if outputs is not None:
+                    raw, merged = delta.revision_blocks(previous, left, view, permitted=data['permitted'])
+                    if any(merged[4].get(k) != v for k,v in versions.items()):
+                        raise ValueError('Historical rows differ from selected versions')
+                    outputs[delta.DUMP] = raw
+                    return outputs, merged
+            values = view.packed
+            context = dict(state, objects=view.state['objects'], entries={**state['entries'],**view.state['entries']})
+            temp = folder/'context.cf'
+            with timed('history.context'):
+                if reader is not None:
+                    timing.history_call("restore_context")
+                    reader.restore_context(temp, context['objects'], values)
+                else:
+                    service = cf_records.read_records(cf, ('root','version'), expected_names=state['entries'])
+                    table = cf_versions.service_versions(service, context['objects'])
+                    timing.history_call("replace_records")
+                    cf_records.replace_records(cf, temp, {'versions':table}, packed_updates=values,
+                                               expected_source=state['packed_entries'], file_backed=True)
+            proof = data['permitted']
+            settings = None
+            if root in pending and support:
+                path = vendor.LIST_PATH
+                settings = (data['bindings'][path], support.pop(path))
+            exported = delta.project(files, None, None, context, temp, config, proof,
+                                     selection=(pending, missing, added & pending), support=settings)
+            target = blocks(exported.pop(delta.DUMP))
+            delta.combine(changes, exported)
+            if any(target[4].get(k) != v for k,v in versions.items()):
+                raise ValueError('Platform changed historical version identities')
     if root in owners and data.get('bindings'):
         node = vendor.metadata_xml(changes.get('Configuration.xml', result['Configuration.xml']), root)
         if vendor.root_identity(node) != (root, data['bindings'][vendor.LIST_PATH]):
@@ -328,6 +347,10 @@ def _complete(repository, history, row, config, folder, records, source, data, s
     if 'native_point' in series and (objects.keys() & values.keys() or objects.keys() - prior[4].keys()):
         data['bodies'] = native_revision.resume(row, state, data.get('native'))
     view = None
+    cached = series.get('native_view')
+
+    def previous_at(selected):
+        return native_revision.adjacent(repository, history, row, folder, records, selected, cached)
 
     def context_at():
         nonlocal view
@@ -351,7 +374,7 @@ def _complete(repository, history, row, config, folder, records, source, data, s
                                 values, prior, data).get(oid)
 
     return _project(source, files, state, cf, prior, objects, values, config, folder, data,
-                               before=before, bodies=bodies, recover=recover, context_at=context_at)
+                               before=before, bodies=bodies, recover=recover, context_at=context_at, previous_at=previous_at)
 
 
 def _partial_files(data, files, source, step, store, state, series):
@@ -435,7 +458,7 @@ def _partial(repository, history, row, config, folder, records, source, data, st
                 return None
             names = {k:d['kind']+'.'+d['name'] for k,item in index['objects'].items()
                      if (d:=item['definition']) and item['parent_id'] == state['root_id']}
-            with timed('history.object_rows'):
+            with timing.reserve(right.number, {oid}, {oid}, 'declaration_conversion'), timed('history.object_rows'):
                 return object_rows.render_partial(
                     config, record, obj, raw, names, cf_versions.expected_versions(left.state), before, files,
                     right.state, right.fragment_record, changed & owners, prior_body=native.inflate(bodies[oid]),
@@ -445,7 +468,14 @@ def _partial(repository, history, row, config, folder, records, source, data, st
         edits = delta.project_owner(record, obj, keys, routes, inputs, partial_delta.project_module,
                                     render=render, form_outputs=covered)
         if edits is None:
-            raise ValueError('Unverified historical CF body or stream: '+oid)
+            forms = historical_rows.eligible({oid}, keys, declarations, routes)
+            reason = 'unproven_form_projection' if forms else 'unsupported_owner'
+            with timing.reserve(right.number, {oid}, keys, reason):
+                if forms and config.get('ibcmd'):
+                    edits = historical_rows.project(config, left, right, declarations, routes, keys,
+                                                     before, files, index=index)
+                if edits is None:
+                    raise ValueError('Unverified historical CF body or stream: '+oid)
         delta.combine(result, edits)
     return result
 

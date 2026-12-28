@@ -1,0 +1,97 @@
+"""Confirm supported historical form groups against both native records and pinned XML."""
+from collections import ChainMap
+from xml.etree import ElementTree as ET
+
+from crs_tools import ibcmd
+from crs_tools.changes import partial_cf
+from crs_tools.exports import partial_delta_export, partial_rows
+from crs_tools.metadata import native_asset_owners
+from crs_tools.repository.cf_versions import digest
+from crs_tools.runtime import resource_limits
+from crs_tools.storage.frozen_inputs import frozen_bytes
+from crs_tools.workspace import historical_xml
+from crs_tools.workspace.timing import stage as timed
+
+
+def eligible(owners, keys, records, routes):
+    return bool(keys and len(owners) == len(keys)
+                and all(records[oid]['kind'] in ('Form', 'CommonForm') for oid in owners)
+                and all(routes.get(k, {}).get('codec') == 'ManagedForm' for k in keys)
+                and {routes[k]['owner_id'] for k in keys} == owners)
+
+
+def _forms(left, right, records, routes, keys, source, files, index):
+    old, new = left.state, right.state
+    if (left.number+1 != right.number or left.version == right.version
+            or left.header != right.header or left.source_generation != right.source_generation
+            or any(old[k] != new[k] for k in ('root_id','platform','repository_id'))
+            or old['entries'].keys() != new['entries'].keys()):
+        raise ValueError('Foreign historical rows context')
+    definitions, entries, paths, expected = {}, {}, {}, {}
+    for key in sorted(keys):
+        route = routes[key]
+        owner = route['owner_id']
+        record = records[owner]
+        obj = new['objects'][owner]
+        previous = old['objects'][owner]
+        if (any(obj[k] != previous[k] for k in ('class_id','parent_id'))
+                or key not in obj['externals'] or obj['externals'].keys() != previous['externals'].keys()):
+            raise ValueError('Historical selection differs from native registration')
+        if obj['local'] != previous['local'] or set(obj['externals']) != {key}:
+            return None
+        if old['entries'][owner] != new['entries'][owner] or obj['externals'][key] == previous['externals'][key]:
+            raise ValueError('Historical form differs under unchanged version')
+        definition = {k:record[k] for k in ('kind','name','path')}
+        definitions[owner] = dict(obj, definition=definition)
+        entries[key] = entries[owner] = dict(owner_id=owner)
+        path = route['path']
+        declaration = definition['path']
+        if path not in files or declaration not in files:
+            raise ValueError('Incomplete historical form files')
+        prefix = path.rsplit('/',1)[0]+'/'
+        group = {p:key for p in files if p.startswith(prefix) and native_asset_owners.matches(route,p)}
+        group[declaration] = owner
+        if index is not None and partial_delta_export.selected_outputs(index, {owner,key}) != group:
+            raise ValueError('Historical form differs from covered files')
+        if not paths.keys().isdisjoint(group):
+            raise ValueError('Overlapping historical form outputs')
+        paths.update(group)
+        original = frozen_bytes(source, path, files[path])
+        before, after = left(key)[1], right(key)[1]
+        if digest(before) != old['entries'][key] or digest(after) != new['entries'][key]:
+            raise ValueError('Unverified historical form stream')
+        try:
+            xml = historical_xml.group_titles(before, after, original)
+        except (ValueError, TypeError, IndexError, AttributeError, ET.ParseError):
+            return None
+        if xml is None:
+            return None
+        expected[path] = xml
+    data = dict(root_id=new['root_id'], objects=ChainMap(definitions, new['objects']),
+                entries=entries, files=files)
+    return data, paths, expected
+
+
+def project(config, left, right, records, routes, keys, source, files, *, index=None):
+    group = _forms(left, right, records, routes, keys, source, files, index)
+    if not group:
+        return None
+    data, paths, expected = group
+    state = right.state
+    try:
+        scope = partial_cf.context(data, keys, left, right)
+        bodies = partial_cf.dependency_context(state['objects'], state['root_id'], scope,
+                                               right, state['platform'])
+        if any(left.state['entries'][oid] != state['entries'][oid] for oid in bodies):
+            return None
+        options = dict(compiler=dict(backend='ibcmd', executable=config['ibcmd']),
+                       compiler_timeout_seconds=config.get('compiler_timeout_seconds'))
+        with timed('history.form_rows'), ibcmd.Driver(options, base_free=True) as driver:
+            pair = partial_rows.project(driver, data, source, left.state, state,
+                                        left.fragment_record, right.fragment_record,
+                                        bodies, keys, paths, header=right.header, expected=expected)
+    except (resource_limits.ContextCapacityExceeded, partial_cf.ContextLimit):
+        return None
+    if pair is None:
+        return None
+    return pair[1]

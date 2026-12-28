@@ -4,6 +4,7 @@ from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
 from crs_tools.changes import form_conditional_appearance as rules, xml_compare, xml_metadata_references
+from crs_tools.changes import form_layout_properties as layout
 from crs_tools.exports.export_coverage import declaration_node
 from crs_tools.formats import native_metadata as native, xml_namespaces
 from crs_tools.formats.xml_qnames import MD
@@ -131,6 +132,53 @@ def declaration(before, after, xml, record):
     if not edits or native.splice(before, before.decode('utf-8-sig'), edits) != after:
         raise ValueError('Other native declaration changes')
     return _replace(xml, root, scalar)
+
+
+def _group_titles(raw):
+    """Only explicit translations on identified revision 22 ordinary groups."""
+    titles = {}
+    for _, row in layout.control_rows(rules.forms.bundle(raw)[1], classes={layout.GROUP_CLASS}):
+        extra = int(native.render(row[4]))
+        if (native.render(row[0]) != '22' or extra not in (0, 1)
+                or native.render(row[5+extra]) != '5'):
+            continue
+        identity = layout.control_identity(row, 6+extra)
+        title = row[7+extra]
+        if not isinstance(title, list) or native.render(title[0]) != '1':
+            continue
+        if int(native.render(title[1])) != len(title)-2:
+            raise ValueError('Invalid native group translations')
+        for language, text in title[2:]:
+            key = (*identity, native.val(language))
+            if not language.quoted or not text.quoted or key in titles:
+                raise ValueError('Ambiguous native group translation')
+            titles[key] = text
+    return titles
+
+
+def group_titles(before, after, xml):
+    """Independent byte witness for rows output. Require the entire native diff to be explained."""
+    old, new = _group_titles(before), _group_titles(after)
+    if old.keys() != new.keys():
+        return None
+    edits = [(atom.start, atom.end, native.render(new[k])) for k,atom in old.items()
+             if atom.value != new[k].value]
+    if not edits or native.splice(before, before.decode('utf-8-sig'), edits) != after:
+        return None
+    root = ET.fromstring(xml)
+    q, core = rules.forms.Q, '{'+xml_namespaces.CORE+'}'
+    changes = {}
+    for key, atom in old.items():
+        if atom.value == new[key].value:
+            continue
+        number, name, lang = key
+        group, = (g for g in root.iter(q+'UsualGroup') if g.get('id') == number and g.get('name') == name)
+        item, = (i for i in group.findall(q+'Title/'+core+'item') if i.findtext(core+'lang') == lang)
+        node, = item.findall(core+'content')
+        if node.text != atom.value or not new[key].value:
+            return None
+        changes[node] = new[key].value
+    return _replace(xml, root, changes)
 
 
 def _settings(raw):

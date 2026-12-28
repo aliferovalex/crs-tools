@@ -12,6 +12,7 @@ from crs_tools.metadata import native_predefined_reader, native_streams
 from crs_tools.repository.cf_versions import digest
 from crs_tools.runtime import resource_limits as limits
 from crs_tools.storage.frozen_inputs import frozen_bytes, relative
+from crs_tools.workspace.timing import history_call
 
 
 def _coverage(table, roots, files, predefined, templates, retained_help=None):
@@ -65,13 +66,15 @@ def _dump(driver, folder, target, image, selected, platform):
     # Keep the command line bounded for batches, independently of platform limits.
     names = folder / 'selection.txt'
     names.write_bytes(('\n'.join(sorted(selected)) + '\n').encode())
+    history_call('rows_dir')
     report = driver.execute('mssql-dump-config', '--rows-dir', rows, '--output-dir', target,
                             '--file-name-list', names, '--extract-metadata-xml', '--extract-module-text',
                             '--no-binary-rows', '--platform', platform)
     return report, target
 
 
-def verified_conversion(driver, folder, image, selected, platform, declarations, paths, before, previous, roots):
+def verified_conversion(driver, folder, image, selected, platform, declarations, paths, before, previous, roots,
+                        *, expected=None):
     batch = export_checkpoint.active()
     index = None
     if batch:
@@ -85,16 +88,20 @@ def verified_conversion(driver, folder, image, selected, platform, declarations,
         report, target, index = batch.obtain(driver, inputs, convert, None)
     else:
         report, target = _convert(driver, folder, image, selected, platform)
-    return _verify(report, target, declarations, paths, image, before, previous, roots, index=index)
+    return _verify(report, target, declarations, paths, image, before, previous, roots,
+                   index=index, expected=expected)
 
 
-def _verify(report, target, declarations, paths, image, before, previous, root_owners, *, retained_help=None, index=None):
+def _verify(report, target, declarations, paths, image, before, previous, root_owners, *,
+            retained_help=None, index=None, expected=None):
     if index is None:
         index = partial_baseline.scan(target)
     index.pop('manifest.json', None)
     if set(index) != set(paths) | {d['path'] for d in declarations.values()}:
         return None
     files = {path: frozen_bytes(target, path, row) for path, row in index.items()}
+    if expected is not None and files != {**before, **expected}:
+        raise ValueError('Historical rows differ from verified form edits')
     roots, records, templates, predefined = {}, {}, set(), set()
     for oid, definition in declarations.items():
         name = definition['path']
@@ -147,7 +154,7 @@ def verify_owner(driver, data, oid, target, files, before, platform):
         raise ValueError('Direct XML readback differs from requested owner files')
 
 
-def project(driver, data, source, prior, state, old, new, bodies, selected, paths):
+def project(driver, data, source, prior, state, old, new, bodies, selected, paths, *, header=None, expected=None):
     """Return a proven pair or leave verification to the existing CF route."""
     keys = set(paths.values())
     owners = {data['entries'][k]['owner_id'] for k in keys}
@@ -171,7 +178,8 @@ def project(driver, data, source, prior, state, old, new, bodies, selected, path
 
     def checked(key):
         packed, raw = new(key)
-        if digest(raw) != state['entries'][key]:
+        fingerprints = header if header is not None and key in ('root','version') else state['entries']
+        if digest(raw) != fingerprints[key]:
             raise ValueError('Config record differs from its native index')
         return packed, raw
 
@@ -183,11 +191,15 @@ def project(driver, data, source, prior, state, old, new, bodies, selected, path
         proven = native_owner_paths.declarations(data, lambda k: (None, image[k]), platform,
                                                  chains, None, label='Config selection')
         if {oid: dict(kind=kind, name=name, path=path) for oid, kind, name, path in proven} != declarations:
+            if header is not None:
+                raise ValueError('Historical selection differs from native registration')
             return None
         roots = {oid for oid in owners if data['objects'][oid]['parent_id'] == root}
         with TemporaryDirectory(dir=driver.work) as work:
             after = verified_conversion(driver, Path(work), image, keys | owners, platform,
-                                        declarations, paths, before, previous, roots)
+                                        declarations, paths, before, previous, roots, expected=expected)
     except (ValueError, KeyError, TypeError, ParseError):
+        if header is not None:
+            raise
         return None
     return (before, after) if after is not None else None

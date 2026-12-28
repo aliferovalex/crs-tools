@@ -1992,11 +1992,17 @@
       "path": "src/crs_tools/workspace/git_repository.py",
       "purpose": "Проверяет версию Git и имена веток, читает объекты пакетно и управляет деревьями, коммитами и слиянием."
     },
+    "python:crs_tools.workspace.historical_rows": {
+      "name": "crs_tools.workspace.historical_rows",
+      "language": "Python",
+      "path": "src/crs_tools/workspace/historical_rows.py",
+      "purpose": "Проверяет адресную выгрузку форм соседних версий CF по записям, привязкам и исходным файлам владельца."
+    },
     "python:crs_tools.workspace.historical_xml": {
       "name": "crs_tools.workspace.historical_xml",
       "language": "Python",
       "path": "src/crs_tools/workspace/historical_xml.py",
-      "purpose": "Восстанавливает XML декларации и условное оформление формы по подтверждённым парам нативных записей."
+      "purpose": "Восстанавливает XML декларации, заголовки групп и условное оформление формы по подтверждённым парам нативных записей."
     },
     "python:crs_tools.workspace.history_git": {
       "name": "crs_tools.workspace.history_git",
@@ -19959,6 +19965,10 @@
       "callee": "python:crs_tools.storage.frozen_inputs"
     },
     {
+      "caller": "python:crs_tools.exports.partial_rows",
+      "callee": "python:crs_tools.workspace.timing"
+    },
+    {
       "caller": "python:crs_tools.exports.partial_vendor_support",
       "callee": "python:crs_tools.compiler.export_xml"
     },
@@ -21596,6 +21606,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
+      "callee": "python:crs_tools.workspace.historical_rows"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.workspace.native_revision"
     },
     {
@@ -22127,8 +22141,52 @@
       "callee": "python:crs_tools.exports.export_snapshot"
     },
     {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.changes.partial_cf"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.exports.partial_delta_export"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.exports.partial_rows"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.ibcmd"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.metadata.native_asset_owners"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.repository.cf_versions"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.runtime.resource_limits"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.storage.frozen_inputs"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.workspace.historical_xml"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.workspace.timing"
+    },
+    {
       "caller": "python:crs_tools.workspace.historical_xml",
       "callee": "python:crs_tools.changes.form_conditional_appearance"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.changes.form_layout_properties"
     },
     {
       "caller": "python:crs_tools.workspace.historical_xml",
@@ -23205,6 +23263,10 @@
     {
       "caller": "python:crs_tools.workspace.sync_report",
       "callee": "python:crs_tools.workspace.sync_progress"
+    },
+    {
+      "caller": "python:crs_tools.workspace.sync_report",
+      "callee": "python:crs_tools.workspace.timing"
     },
     {
       "caller": "python:crs_tools.workspace.tasks.form_tree",
@@ -47615,6 +47677,13 @@
       ]
     },
     {
+      "caller": "python:crs_tools.exports.partial_rows",
+      "callee": "python:crs_tools.workspace.timing",
+      "functions": [
+        "history_call"
+      ]
+    },
+    {
       "caller": "python:crs_tools.exports.partial_vendor_support",
       "callee": "python:crs_tools.compiler.export_xml",
       "functions": [
@@ -50524,6 +50593,7 @@
       "callee": "python:crs_tools.workspace.timing",
       "functions": [
         "entering",
+        "history_call",
         "stage"
       ]
     },
@@ -50625,6 +50695,7 @@
         "project",
         "project_owner",
         "remaining",
+        "revision_blocks",
         "root_records",
         "try_declaration",
         "verified_outputs"
@@ -50649,8 +50720,17 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
+      "callee": "python:crs_tools.workspace.historical_rows",
+      "functions": [
+        "eligible",
+        "project"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.workspace.native_revision",
       "functions": [
+        "adjacent",
         "changes",
         "context",
         "read",
@@ -50679,6 +50759,8 @@
       "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.workspace.timing",
       "functions": [
+        "history_call",
+        "reserve",
         "stage"
       ]
     },
@@ -51635,6 +51717,70 @@
       ]
     },
     {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.changes.partial_cf",
+      "functions": [
+        "context",
+        "dependency_context"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.exports.partial_delta_export",
+      "functions": [
+        "selected_outputs"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.exports.partial_rows",
+      "functions": [
+        "project"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.ibcmd",
+      "functions": [
+        "Driver"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.metadata.native_asset_owners",
+      "functions": [
+        "matches"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.repository.cf_versions",
+      "functions": [
+        "digest"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.storage.frozen_inputs",
+      "functions": [
+        "frozen_bytes"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.workspace.historical_xml",
+      "functions": [
+        "group_titles"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.workspace.timing",
+      "functions": [
+        "stage"
+      ]
+    },
+    {
       "caller": "python:crs_tools.workspace.historical_xml",
       "callee": "python:crs_tools.changes.form_conditional_appearance",
       "functions": [
@@ -51643,6 +51789,14 @@
         "forms.attribute_entries",
         "forms.bundle",
         "storage"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_xml",
+      "callee": "python:crs_tools.changes.form_layout_properties",
+      "functions": [
+        "control_identity",
+        "control_rows"
       ]
     },
     {
@@ -53341,8 +53495,8 @@
       "callee": "python:crs_tools.workspace.native_revision",
       "functions": [
         "View",
+        "adjacent",
         "context",
-        "predecessor",
         "read",
         "resume"
       ]
@@ -53630,6 +53784,13 @@
       "functions": [
         "Monitor",
         "read"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.sync_report",
+      "callee": "python:crs_tools.workspace.timing",
+      "functions": [
+        "history_routes"
       ]
     },
     {
