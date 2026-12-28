@@ -1,0 +1,236 @@
+"""Final CF subtree proofs shared by the partial and complete XML exporters."""
+from dataclasses import dataclass
+from xml.etree import ElementTree as ET
+
+from crs_tools.changes import native_owner_paths, partial_delta_inventory as inventory
+from crs_tools.compiler.export_xml import metadata_xml
+from crs_tools.exports import partial_delta_export as scoped, object_rows
+from crs_tools.formats.xml_qnames import DUMP_INFO as D, MD
+from crs_tools.storage.frozen_inputs import frozen_bytes
+
+
+def _label(objects, oid):
+    row = objects[oid]
+    definition = row['definition']
+    name = definition['kind'] + '.' + definition['name']
+    parent = row['parent_id']
+    if parent in objects and objects[parent]['definition']['kind'] != 'Configuration':
+        return _label(objects, parent) + '.' + name
+    return name
+
+
+def _declaration(objects, oid, raw):
+    definition = objects[oid]['definition']
+    node = metadata_xml(raw, oid)
+    if (node.tag != MD + definition['kind'] or
+            node.findtext(MD+'Properties/'+MD+'Name') != definition['name']):
+        raise ValueError('Unverified structural declaration: '+oid)
+    return node
+
+
+@dataclass
+class Transition:
+    target: dict
+    removed: set
+    moving: set
+    paths: dict
+    parents: dict
+    labels: dict
+    plans: dict
+    links: inventory.Dependencies
+
+    def verify(self, outputs):
+        if not set(self.paths.values()) <= outputs.keys():
+            raise ValueError('Missing projected subtree output')
+        objects = self.target['objects']
+        for oid in self.parents.keys() | (self.moving & objects.keys()):
+            path = objects[oid]['definition']['path']
+            if path not in outputs:
+                raise ValueError('Missing projected declaration: '+path)
+            node = _declaration(objects, oid, outputs[path])
+            for kind, values in self.parents.get(oid, {}).items():
+                inventory.verify_registration(node, kind, values)
+
+    def dump(self, original, *, actual=None, outputs=None):
+        """Keep even nested names bound to the same owner. Versions are checked separately."""
+        tree = ET.fromstring(original)
+        rows = tree.find(D+'ConfigVersions')
+        for row in list(rows):
+            key = row.get('id')
+            if key in self.removed:
+                rows.remove(row)
+            elif key in self.labels:
+                before, after = self.labels[key]
+                for child in row.iter(D+'Metadata'):
+                    name = child.get('name', '')
+                    if name != before and not name.startswith(before + '.'):
+                        raise ValueError('Unverified source inventory name: '+key)
+                    child.set('name', after + name[len(before):])
+        def identities(root):
+            result = {}
+            versions = root.findall(D+'ConfigVersions')
+            if len(versions) != 1 or len(root) != 1:
+                raise ValueError('Expected one platform version inventory')
+            for row in versions[0]:
+                key = row.get('id')
+                nested = {n.get('id'):n.get('name') for n in row}
+                if (row.tag != D+'Metadata' or not key or key in result or not row.get('name')
+                        or not row.get('configVersion') or len(nested) != len(row)
+                        or any(n.tag != D+'Metadata' or len(n) or not n.get('id')
+                               or not n.get('name') or n.get('configVersion') for n in row)):
+                    raise ValueError('Ambiguous platform registration')
+                result[key] = row.get('name'), nested
+            return result
+        if actual is None:
+            return ET.tostring(tree, encoding='utf-8', xml_declaration=True)
+        observed = identities(ET.fromstring(actual))
+        if identities(tree) != observed:
+            raise ValueError('Unverified platform subtree registrations')
+        for oid, row in self.target['objects'].items():
+            definition = row['definition']
+            path = definition['path']
+            if path in outputs:
+                name, nested = observed[oid]
+                if name != _label(self.target['objects'], oid):
+                    raise ValueError('Unexpected target declaration name: '+oid)
+                if definition['kind'] in ('Document', 'Catalog'):
+                    if object_rows._children(_declaration(self.target['objects'], oid, outputs[path]), name) != nested:
+                        raise ValueError('Unexpected nested platform registrations: '+oid)
+
+
+def plan(data, previous, state, old, new, links, candidates, source):
+    """Classify by identity before looking at paths or matching old and new names."""
+    current, root = state['objects'], state['root_id']
+    objects = data['objects']
+    deleted = previous.keys() - current.keys()
+    added = current.keys() - previous.keys()
+    renamed = {}
+    for oid in candidates & previous.keys() & current.keys() - {root}:
+        definition = objects[oid]['definition']
+        if not definition:
+            continue
+        try:
+            name = inventory._native_name(new, oid)
+        except ValueError:
+            # Unknown formats still have to pass the ordinary stable-identity export.
+            continue
+        if name != definition['name']:
+            renamed[oid] = name
+    if not (deleted or renamed):
+        return None
+    if added or links.after.keys() - links.before.keys():
+        raise ValueError('Cannot combine new registrations with subtree replacement')
+    removed = links.before.keys() - links.after.keys()
+    if any(links.before[k] not in deleted for k in removed):
+        raise ValueError('Unproven removal of a surviving owner stream')
+    affected = set(renamed) | deleted
+    children = {}
+    for oid, row in previous.items():
+        children.setdefault(row['parent_id'], []).append(oid)
+    pending = list(renamed)
+    while pending:
+        for child in children.get(pending.pop(), ()):
+            if child not in affected:
+                affected.add(child)
+                pending.append(child)
+    moving = {k for k, oid in links.after.items() if oid in affected}
+    owner_ids = links.parents | {previous[k]['parent_id'] for k in affected - deleted}
+    claims = scoped.selected_outputs(data, moving | removed | owner_ids)
+    paths = {p:k for p,k in claims.items() if k in moving or k in removed}
+    branches = {objects[i]['definition']['path'][:-4].casefold() for i in affected}
+    for path in data['files'].keys() - paths.keys():
+        prefix = path.casefold()
+        while '/' in prefix:
+            prefix = prefix.rsplit('/',1)[0]
+            if prefix in branches:
+                raise ValueError('Unverified file in source subtree: '+path)
+    original = {}
+    if hasattr(source, 'read_files'):
+        source.read_files({p:data['files'][p] for p in paths}, original.__setitem__)
+    else:
+        original = {p:frozen_bytes(source, p, data['files'][p]) for p in paths}
+    target = dict(data, objects=dict(objects), entries=dict(data['entries']), files=dict(data['files']))
+    definitions = target['objects']
+    labels, moves = {}, {}
+    for oid in deleted:
+        definitions.pop(oid)
+    for key in removed:
+        target['entries'].pop(key)
+    for path in paths:
+        target['files'].pop(path)
+    chains = {oid:native_owner_paths.owner_chain(dict(objects=objects, root_id=root), oid) for oid in affected}
+    for oid in sorted(affected, key=lambda i:len(chains[i])):
+        row = objects[oid]
+        parent = row['parent_id']
+        definition = row['definition']
+        name, kind, path = (definition[k] for k in ('name','kind','path'))
+        def canonical(records, label):
+            owner = records[parent]['definition']
+            if not owner:
+                raise ValueError('Missing structural parent: '+parent)
+            return native_owner_paths.stored_path(owner['kind'], owner['path'], kind, label)
+        if (not chains[oid] or chains[oid][-1][1] != kind or canonical(objects, name) != path
+                or inventory._native_name(old, oid) != name or paths.get(path) != oid):
+            raise ValueError('Invalid source owner, name or path: '+oid)
+        _declaration(objects, oid, original[path])
+        if oid in deleted:
+            continue
+        label = renamed.get(oid, name)
+        dest = canonical(definitions, label)
+        if label != name and label.casefold() == name.casefold():
+            raise ValueError('Case-only move requires a separate Windows checkout: '+path)
+        if inventory._native_name(new, oid) != label:
+            raise ValueError('Unexpected target identity: '+oid)
+        definitions[oid] = dict(row, definition=dict(definition, path=dest, name=label))
+        for key in row['entries']:
+            entry = data['entries'][key]
+            labels[key] = _label(objects, oid), _label(definitions, oid)
+            outputs = []
+            for p in entry['outputs']:
+                if p != path and not p.startswith(path[:-4]+'/'):
+                    raise ValueError('Output outside canonical owner: '+p)
+                moved = dest[:-4]+p[len(path)-4:]
+                if moved in target['files'] or moved in paths:
+                    raise ValueError('Conflicting subtree path: '+moved)
+                moves[p] = moved
+                target['files'][moved] = data['files'][p]
+                outputs.append(moved)
+            target['entries'][key] = dict(entry, outputs=outputs)
+    if len({p.casefold() for p in target['files']}) != len(target['files']):
+        raise ValueError('Case-insensitive subtree collision')
+    inventory.verify_subtrees(previous, affected, old, objects, original, state['platform'])
+    parents, registrations = {}, {}
+    for oid in owner_ids:
+        definition = objects[oid]['definition']
+        if not definition:
+            raise ValueError('Opaque structural parent: '+oid)
+        plans = inventory.registrations(oid, definition['kind'], old(oid)[1], new(oid)[1],
+                                        previous, current, state['platform'], renamed=moving)
+        registrations[oid] = plans
+        path = definition['path']
+        if claims.get(path) != oid:
+            raise ValueError('Missing structural parent output: '+oid)
+        node = _declaration(objects, oid, original.get(path) or frozen_bytes(source, path, data['files'][path]))
+        parents[oid] = {}
+        for kind, (left, right) in plans.items():
+            inventory.verify_registration(node, kind, inventory.names(objects, kind, left, parent=oid, read=old))
+            parents[oid][kind] = inventory.names(definitions, kind, right, parent=oid, read=new)
+    # A dependency outside the selected declarations needs a separate projection proof.
+    # Descendant labels are qualified by the branch. A bare form name such as
+    # Main would also match unrelated MainTable fields throughout the workspace.
+    tokens = affected | {objects[i]['definition']['name'] for i in affected
+                         if previous[i]['parent_id'] not in affected}
+    ignored = paths.keys() | {objects[i]['definition']['path'] for i in parents} | {'ConfigDumpInfo.xml'}
+    if hasattr(source, 'git'):
+        external = scoped._git_xml_matches(source, tokens, ignore_case=True) - ignored
+    else:
+        tokens = [s.casefold() for s in tokens]
+        external = set()
+        for path in data['files'].keys() - ignored:
+            if path.endswith('.xml'):
+                text = frozen_bytes(source, path, data['files'][path]).decode('utf-8-sig').casefold()
+                if any(token in text for token in tokens):
+                    external.add(path)
+    if external:
+        raise ValueError('Unverified external XML dependency: '+min(external))
+    return Transition(target, removed, moving, moves, parents, labels, registrations, links)

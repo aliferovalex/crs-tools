@@ -560,7 +560,7 @@ def prior_state(basis, old_cf):
     return old
 
 
-def replacements(source, files, basis, old_cf, state, cf, config, *, store=None, module_projector=None, type_owners=None, previous_state=None, evidence=None):
+def replacements(source, files, basis, old_cf, state, cf, config, *, store=None, module_projector=None, type_owners=None, previous_state=None, evidence=None, structure=None):
     if DUMP not in files:
         raise ValueError('Complete Git delta requires a versioned hierarchical dump')
     old = previous_state if previous_state is not None else prior_state(basis, old_cf)
@@ -575,7 +575,7 @@ def replacements(source, files, basis, old_cf, state, cf, config, *, store=None,
         permitted.add(prior['key'])
     raw = frozen_bytes(source, DUMP, files[DUMP])
     previous = _inventory(raw, old, permitted)
-    links = _dependencies(old, state)
+    links = structure.links if structure else _dependencies(old, state)
     root = state['root_id']
     protected = set(bindings.values()) | permitted
     key = bindings.get(vendor.LIST_PATH)
@@ -609,7 +609,7 @@ def replacements(source, files, basis, old_cf, state, cf, config, *, store=None,
         vendor.verified_list(node, bindings, before, support, state['objects'][root]['externals'])
         support = (key, support)
     changes = _project_changes(source, files, raw, previous, old, old_cf, state, cf, config, permitted,
-                               store, module_projector, type_owners, links, support)
+                               store, module_projector, type_owners, links, support, structure)
     if support is not None and changes.get(vendor.LIST_PATH) != support[1]:
         raise ValueError('Missing verified vendor list projection')
     if key and 'Configuration.xml' in changes:
@@ -629,9 +629,27 @@ def root_records(state, keys):
 
 
 def _project_changes(source, files, raw, previous, old, old_cf, state, cf, config, permitted,
-                     store, module_projector, type_owners, links, support):
+                     store, module_projector, type_owners, links, support, structure=None):
     if old['entries'] == state['entries'] and old['objects'] == state['objects']:
         return {}
+    if structure:
+        changed = {k for k, version in cf_versions.expected_versions(state).items()
+                   if previous[2].get(k) != version and k not in permitted}
+        if (not links.parents <= changed or
+                old['entries'].keys() - state['entries'].keys() != structure.removed or
+                any(old['entries'].get(k) != state['entries'][k]
+                    for k in state['entries'].keys() - changed - {'versions'})):
+            raise ValueError('Unverified structural version delta')
+        selected = changed | structure.moving | structure.parents.keys()
+        owners = set(links.groups(selected))
+        selection = owners, selected - owners, set()
+        with ExitStack() as stack:
+            if store and not cf.exists():
+                work = stack.enter_context(TemporaryDirectory(prefix='input-', dir=cf.parent))
+                cf = Path(work)/'selection.cf'
+                store.restore_context(state, cf, omit=set())
+            return project(structure.target['files'], previous, old, state, cf, config, permitted,
+                           selection=selection, support=support, transition=(structure, raw))
     if store and not cf.exists():
         direct = {}
         additions = None
@@ -658,7 +676,7 @@ def _project_changes(source, files, raw, previous, old, old_cf, state, cf, confi
     return project(files, previous, old, state, cf, config, permitted, links=links, support=support)
 
 
-def project(files, previous, old, state, cf, config, permitted, *, selection=None, projection=None, direct=None, additions=None, links=None, support=None):
+def project(files, previous, old, state, cf, config, permitted, *, selection=None, projection=None, direct=None, additions=None, links=None, support=None, transition=None):
     timeout = config.get('compiler_timeout_seconds') or 240
     with TemporaryDirectory(prefix='delta-', dir=cf.parent) as temp:
         work = Path(temp)
@@ -716,6 +734,12 @@ def project(files, previous, old, state, cf, config, permitted, *, selection=Non
                         raise ValueError('Platform vendor support differs from the native list')
                     before = {**files, vendor.LIST_PATH:dict(sha256=cf_versions.digest(support[1]))}
                 changes = _outputs(output, before, current[1], owners, streams, image, cf, added)
+                if transition:
+                    structure, original = transition
+                    if previous[0] != current[0] or not current[0]:
+                        raise ValueError('Platform inventory format changed')
+                    structure.verify(changes)
+                    structure.dump(original, actual=target, outputs=changes)
                 if support and state['root_id'] in owners:
                     changes[vendor.LIST_PATH] = support[1]
                 if additions:

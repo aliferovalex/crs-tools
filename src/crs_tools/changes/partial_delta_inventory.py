@@ -111,7 +111,7 @@ def _registered_classes(kind):
             if r['storage']=='stored_name' and r.get('item_class_id')}
 
 
-def registrations(oid, kind, before, after, previous, current, platform, *, compact_root=False):
+def registrations(oid, kind, before, after, previous, current, platform, *, compact_root=False, renamed=()):
     """Account for all incoming or removed children, including their order."""
     classes = _registered_classes(kind)
     def read(raw, objects):
@@ -125,7 +125,7 @@ def registrations(oid, kind, before, after, previous, current, platform, *, comp
     result = {}
     for cls in left.keys() | right.keys():
         a,b = left.get(cls,[]),right.get(cls,[])
-        if a == b:
+        if a == b and not any(child in renamed for child in a):
             continue
         # The compact root writer verifies both full lists against their XML.
         # Other routes still require stable relative order of surviving children.
@@ -330,5 +330,9 @@ def merge(data, target, added, removed, deleted_files, current):
         # The compiler fragment may omit unchanged siblings. Use the complete inventory.
         definition = (target['objects'] if oid in added else objects)[oid]['definition']
         objects[oid] = covered_object(oid, current[oid], data['entries'], definition)
+    recount(data)
+
+
+def recount(data):
     counts = Counter(row['status'] for row in data['entries'].values())
     data['counts'] = {k: counts[k] for k in data['counts']}
