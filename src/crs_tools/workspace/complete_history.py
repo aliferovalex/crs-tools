@@ -1,15 +1,17 @@
 """Replay complete CF receipts. Only the selected owners may contribute XML."""
-from hashlib import sha1, sha256
+from hashlib import sha256
+from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from crs_tools.cache import repository_cache, shared_native
+from crs_tools.cache import shared_native
 from crs_tools.exports import object_rows, partial_vendor_support as vendor
 from crs_tools.formats import cf_records, native_metadata as native
 from crs_tools.metadata import native_asset_owners
 from crs_tools.repository import cf_versions, repository_metadata
 from crs_tools.storage.frozen_inputs import checked_bytes, frozen_bytes
 from crs_tools.workspace import complete_delta as delta, environment_snapshot as snapshot
-from crs_tools.workspace import git_baseline, partial_delta
+from crs_tools.workspace import git_baseline, native_revision, partial_delta
+from crs_tools.workspace import baseline_reader, structural_history
 from crs_tools.workspace.complete_delta import blocks, merge_blocks
 from crs_tools.workspace.timing import stage as timed
 
@@ -37,43 +39,6 @@ def preflight(directory, prior, settings):
     except (ValueError, OSError):
         return 'missing_historical_exporter'
     return None
-
-
-def _read(repository, row, folder, records, state, rows):
-    """Read only streams that are not proved by the pinned end generation."""
-    selected, objects, values = {}, {}, {}
-    for oid, docs, body, _ in records(repository, rows, row['head_version'], folder):
-        ref = state['objects'].get(oid)
-        meta = docs[0]
-        streams = repository_metadata.cached_stream_versions(meta)
-        if (not ref or any(ref[k] != rows[oid][k] for k in ('class_id','parent_id'))
-                or streams.keys() != ref['externals'].keys()):
-            raise ValueError('Historical registration differs from the verified CF')
-        local = repository_metadata.cached_version(repository_metadata.version_bytes(meta,8).hex(),
-                                                    packed=repository_metadata.revision(meta)=='6')
-        objects[oid] = dict(ref, local=local, externals=streams)
-        if native.inflated_fingerprint(body)[1] != state['entries'][oid]:
-            values[oid] = body
-        for key, token in streams.items():
-            if token != ref['externals'][key]:
-                selected.setdefault(oid,{})[key] = repository_metadata.wire_version(token)
-    pending = set(selected)
-    for oid, docs, body, streams in records(repository, {k:rows[k] for k in selected},
-                                           row['head_version'], folder, selected):
-        if (oid not in pending or streams.keys() != selected[oid].keys()
-                or repository_metadata.cached_stream_versions(docs[0]) != objects[oid]['externals']
-                or native.inflated_fingerprint(body)[1] != (
-                    native.inflated_fingerprint(values[oid])[1] if oid in values else state['entries'][oid])):
-            raise ValueError('Inconsistent complete historical snapshot')
-        pending.remove(oid)
-        for key, raw in streams.items():
-            token = objects[oid]['externals'][key]
-            if repository_metadata.PACKED_VERSION.fullmatch(token):
-                repository_cache.check_packed_stream(key, token, sha1(raw).hexdigest())
-        values.update(streams)
-    if pending or objects.keys() != rows.keys():
-        raise ValueError('Incomplete selected historical owners')
-    return objects, values
 
 
 def _previous_bodies(repository, history, row, folder, records, objects, values, previous, data):
@@ -228,7 +193,7 @@ def _root_changes(data, state, objects, values, previous, files, before, read):
 
 
 def _project(source, files, state, cf, previous, objects, values, config, folder, data,
-             *, before=None, bodies=None, recover=None):
+             *, before=None, bodies=None, recover=None, context_at=None):
     versions = cf_versions.expected_versions(dict(objects=objects))
     prior = previous[4]
     target = data['dump']
@@ -270,9 +235,11 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
             return None
         if raw is None:
             raw = native.inflate(other[oid])
+        view = context_at()
         with timed('history.object_rows'):
             converted = object_rows.render(config, record, objects[oid], raw, previous, before,
-                                           files, state, reader, owners, end=(target, read))
+                                           files, view.state, view,
+                                           owners, end=(target, read))
         if converted is None:
             # Preserve the old bounded text projection if the row converter declined.
             if recover and (not bodies or oid not in bodies):
@@ -289,10 +256,11 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
                               objects, before, bodies or {}, added, render=render, reader=reader)
     if direct.keys() != owners:
         pending, missing = delta.remaining(owners, streams, objects, direct)
-        # The platform needs a registration context. Only this receipt's records
-        # and declarations are exported from it, even if later objects exist.
-        context = dict(state, objects={**state['objects'], **objects}, entries=dict(state['entries']))
-        context['entries'].update({k:native.inflated_fingerprint(v)[1] for k,v in values.items()})
+        view = context_at()
+        if view.state['entries'].keys() != state['entries'].keys() - cf_versions.SERVICE:
+            raise ValueError('Historical platform context requires stable membership')
+        values = view.packed
+        context = dict(state, objects=view.state['objects'], entries={**state['entries'],**view.state['entries']})
         temp = folder/'context.cf'
         with timed('history.context'):
             if reader is not None:
@@ -357,22 +325,58 @@ def project(repository, history, row, config, folder, args, records, source, dat
     if restored is not None or data.get('tree') != before.tree:
         series.pop('index_blocks', None)
         data['bodies'] = {}
-        files = restored[1] if restored and restored[0] == before.tree else before.inventory()
+        if restored and restored[0] == before.tree:
+            files = restored[1]
+        elif 'files' in data:
+            files = before.inventory_after(source.tree, data['files'])
+        else:
+            files = before.inventory()
         if len(files) != previous['files'] or snapshot.index_hash(files) != previous['index_sha256']:
             raise ValueError('Historical CF inventory differs from Git')
         data['previous'] = files
     files = data['previous']
     prior = _prior_dump(before, files[delta.DUMP], series)
-    rows = {}
-    for item in history.objects(row['number']):
-        oid = item['id']
-        if (item['version'] != row['number'] or item['deleted'] or oid in rows
-                or (item['own_version']==1) != (oid not in prior[4])):
-            raise ValueError('Unsupported historical membership change')
-        rows[oid] = item
+    rows = native_revision.changes(history, row['number'], row['number'])
+    if any(item['deleted'] or (item['own_version']==1) != (oid not in prior[4])
+           for oid,item in rows.items()):
+        raise ValueError('Unsupported historical membership change')
     if (state['root_id'] in rows and 'origin' not in data and (data['permitted'] or data['bindings'])):
         data['origin'] = _root_history(data, state, row['prior'], cf)
-    objects, values = _read(repository, row, folder, records, state, rows)
+    step = native_revision.read(repository, row, folder, records, state, rows)
+    objects, values = step.objects, step.packed
+    view = None
+
+    def context_at():
+        nonlocal view
+        if view is None:
+            expected = dict(prior[4])
+            expected.update({k:v for k,v in cf_versions.expected_versions(dict(objects=objects)).items()
+                             if k not in data['permitted']})
+            view = native_revision.context(
+                repository, history, row, folder, records, state, data.get('native'), step,
+                verify=lambda selected: delta.check_inventory(expected, selected, data['permitted']))
+        return view
+
+    structure = None
+    if objects.keys() - prior[4].keys():
+        if 'native' not in data:
+            data['native'] = series['resources'].enter_context(
+                cf_records.open_cf_records(cf, expected_names=state['entries'], file_backed=True))
+        old = series.get('native_view')
+        selected = context_at()
+        if not old or old.number != previous['number'] or old.version != previous['repository_version']:
+            old = native_revision.predecessor(repository,history,row,folder,records,selected)
+        if 'structure_inventory' not in series:
+            pin = data['pin']
+            directory = Path(config['cache_directory'])/'baselines'/pin['baseline_id']
+            seed = baseline_reader.complete_index(directory,pin,state)
+        else:
+            seed = None
+        structure = structural_history.plan(row,old,selected,source,seed,rows,
+                                            permitted=data['permitted'],checked_files=files)
+        if not structure or structure.replacement or structure.added.keys() != objects.keys()-prior[4].keys():
+            raise ValueError('Unverified intermediate additions')
+
     # Render a whole supported declaration before requesting a missing predecessor.
     needed = {k:v for k,v in objects.items() if not (
         config.get('ibcmd') and isinstance(cf, shared_native.SharedCache)
@@ -384,7 +388,9 @@ def project(repository, history, row, config, folder, args, records, source, dat
                                 values, prior, data).get(oid)
 
     changes, merged = _project(source, files, state, cf, prior, objects, values, config, folder, data,
-                               before=before, bodies=bodies, recover=recover)
+                               before=before, bodies=bodies, recover=recover, context_at=context_at)
+    if structure:
+        structure.verify(changes)
     entries = {p:dict(bytes=len(raw), sha256=sha256(raw).hexdigest()) for p,raw in changes.items()}
     updates = {p:raw for p,raw in changes.items() if files.get(p,{}).get('sha256') != entries[p]['sha256']}
     projected = stream.project(before.tree, updates)

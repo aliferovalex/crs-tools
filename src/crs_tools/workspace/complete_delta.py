@@ -335,7 +335,7 @@ def remaining(owners, streams, objects, direct):
     return selected, pending
 
 
-def _direct(source, files, raw, previous, old, old_cf, state, store, projector, permitted, *, config=None, type_owners=None, links=None, support=None):
+def _direct(source, files, raw, previous, old, old_cf, state, store, projector, permitted, *, config=None, type_owners=None, links=None, support=None, structure=None):
     fmt, names, prior = previous
     wanted = cf_versions.expected_versions(state)
     changed = {k for k in prior if k in wanted and wanted[k] != prior[k]}
@@ -373,7 +373,8 @@ def _direct(source, files, raw, previous, old, old_cf, state, store, projector, 
         if additions and sections:
             with timed('xml.registrations'):
                 wanted = {k:v for k,v in wanted.items() if k in prior or k not in permitted}
-                plan = complete_registrations.plan(source, files, old, state, sections, wanted, read)
+                plan = complete_registrations.plan(source, files, old, state, sections, wanted, read,
+                                                   structure=structure)
             if plan is None:
                 sections = None
             elif plan[1] is not None:
@@ -633,6 +634,8 @@ def _project_changes(source, files, raw, previous, old, old_cf, state, cf, confi
     if old['entries'] == state['entries'] and old['objects'] == state['objects']:
         return {}
     if structure:
+        structure.require_projectable()
+    if structure and structure.replacement:
         changed = {k for k, version in cf_versions.expected_versions(state).items()
                    if previous[2].get(k) != version and k not in permitted}
         if (not links.parents <= changed or
@@ -655,7 +658,8 @@ def _project_changes(source, files, raw, previous, old, old_cf, state, cf, confi
         additions = None
         if module_projector:
             direct, additions = _direct(source, files, raw, previous, old, old_cf, state, store,
-                                        module_projector, permitted, config=config, type_owners=type_owners, links=links, support=support)
+                                        module_projector, permitted, config=config, type_owners=type_owners, links=links,
+                                        support=support, structure=structure)
             if isinstance(additions, dict):
                 return additions
         projection = (_templates(raw, previous, old, state)

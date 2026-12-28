@@ -1,0 +1,243 @@
+"""Version-bound native deltas. A CF view never publishes a cache generation."""
+from dataclasses import dataclass
+from hashlib import sha1, sha256
+
+from crs_tools.cache import repository_cache
+from crs_tools.changes.native_history import version_identities
+from crs_tools.formats import native_metadata as native
+from crs_tools.repository import cf_versions, metadata_context, repository_metadata
+
+
+def changes(history, first, last, *, initial=None):
+    """Last description per touched owner, retaining first touch for reverse replay."""
+    rows = {}
+    for number in range(first, last + 1):
+        seen = set()
+        for item in history.objects(number):
+            oid = item['id']
+            if item['version'] != number or oid in seen:
+                raise ValueError('Ambiguous historical object version: ' + oid)
+            seen.add(oid)
+            if initial is not None:
+                initial.setdefault(oid, item)
+            rows[oid] = item
+    return rows
+
+
+def between(history, start, end, *, known=(), component, tip=None):
+    """Resolve the selected boundary, including objects added and then edited later."""
+    if start < end:
+        rows = changes(history, start + 1, end)
+        return {k:v for k,v in rows.items() if not v['deleted']}, {k for k,v in rows.items() if v['deleted']}
+    first = {}
+    later = changes(history, end + 1, start, initial=first)
+    if tip is not None:
+        for oid, item in later.items():
+            ref = tip.get(oid)
+            if item['deleted'] != (ref is None) or ref and (
+                    any(ref[k] != item[k] for k in ('class_id','parent_id'))
+                    or repository_metadata.cached_version(item['local'],
+                        packed=bool(repository_metadata.PACKED_VERSION.fullmatch(ref['local']))) != ref['local']):
+                raise ValueError('History does not reach the pinned head: '+oid)
+    existing = {k for k,v in first.items() if v['deleted'] or v['own_version'] != 1}
+    existing.difference_update(known)
+    rows = history.descriptions_at(existing, end, range(end, 0, -1), include_deleted=True) if existing else {}
+    if (rows.keys() != existing or any(r['id'] != k or r['version'] > end for k,r in rows.items())):
+        raise ValueError('Missing prior '+component+' descriptors')
+    live = {k:v for k,v in rows.items() if not v['deleted']}
+    removed = {k for k,v in later.items() if not v['deleted'] and k not in known and k not in live}
+    return live, removed
+
+
+@dataclass
+class Delta:
+    objects: dict
+    packed: dict
+    children: dict
+
+
+def read(repository, row, folder, records, state, rows, *, stable=True):
+    """Compare addressed CF records with the end generation. Never infer a stream from its path."""
+    selected, objects, values, children, descriptors = {}, {}, {}, {}, {}
+    for oid, docs, body, external in records(repository, rows, row['head_version'], folder):
+        ref = state['objects'].get(oid)
+        meta = docs[0]
+        if (oid in objects or oid not in rows or external or native.val(meta[1]) != oid
+                or rows[oid]['id'] != oid or rows[oid]['deleted'] or rows[oid]['version'] > row['number']):
+            raise ValueError('Invalid historical descriptor: '+oid)
+        obj = repository_cache.record_descriptor(meta)
+        streams = obj['externals']
+        if (any(obj[k] != rows[oid][k] or ref and ref[k] != obj[k] for k in ('class_id','parent_id'))
+                or stable and (not ref or streams.keys() != ref['externals'].keys())):
+            raise ValueError('Historical registration differs from the verified CF')
+        children[oid] = metadata_context.children(meta)
+        objects[oid] = obj
+        if native.inflated_fingerprint(body)[1] != state['entries'].get(oid):
+            if ref and ref.get('local') == obj['local']:
+                raise ValueError('Changed historical CF body under the same version: '+oid)
+            values[oid] = body
+        for key, token in streams.items():
+            if not ref or token != ref['externals'].get(key):
+                selected.setdefault(oid,{})[key] = repository_metadata.wire_version(token)
+        if oid in selected:
+            descriptors[oid] = (sha256(native.text_bytes(docs)).digest(), sha256(body).digest())
+    pending = set(selected)
+    for oid, docs, body, streams in records(repository, {k:rows[k] for k in selected},
+                                           row['head_version'], folder, selected):
+        if (oid not in pending or streams.keys() != selected[oid].keys()
+                or descriptors[oid] != (sha256(native.text_bytes(docs)).digest(), sha256(body).digest())):
+            raise ValueError('Inconsistent historical CF snapshot: '+oid)
+        pending.remove(oid)
+        for key, raw in streams.items():
+            token = objects[oid]['externals'][key]
+            if repository_metadata.PACKED_VERSION.fullmatch(token):
+                repository_cache.check_packed_stream(key, token, sha1(raw).hexdigest())
+            if key in values or key in objects:
+                raise ValueError('Ambiguous historical stream: '+key)
+            native.inflated_fingerprint(raw)
+            values[key] = raw
+    if pending or objects.keys() != rows.keys():
+        raise ValueError('Incomplete selected historical owners')
+    return Delta(objects, values, children)
+
+
+def _validate(objects, children, root):
+    registered = {}
+    names = set(objects)
+    if root not in objects or objects[root]['parent_id'] != native.ZERO:
+        raise ValueError('Missing historical root')
+    for oid, obj in objects.items():
+        parent = obj['parent_id']
+        if oid != root and parent not in objects:
+            raise ValueError('Missing historical parent: '+oid)
+        if parent in children:
+            registered.setdefault(parent,set()).add((oid,obj['class_id']))
+        if not names.isdisjoint(obj['externals']):
+            raise ValueError('Ambiguous historical record ownership: '+oid)
+        names.update(obj['externals'])
+    for oid, expected in children.items():
+        if set(expected) != registered.get(oid,set()):
+            raise ValueError('Historical child registrations differ: '+oid)
+        seen = set()
+        while oid != root:
+            if oid in seen:
+                raise ValueError('Cyclic historical parent')
+            seen.add(oid)
+            oid = objects[oid]['parent_id']
+    if names & cf_versions.SERVICE:
+        raise ValueError('Historical stream overlaps service data')
+    return names
+
+
+class View:
+    """A private overlay of differences from an immutable, verified head."""
+    def __init__(self, base, reader, objects, values, names, number, version):
+        self.reader = reader
+        self.packed = values
+        self.private = frozenset(values)
+        self.number, self.version = number, version
+        entries = {k:base['entries'][k] for k in names - values.keys()}
+        packed = {k:base['packed_entries'][k] for k in entries}
+        for key, raw in values.items():
+            entries[key] = native.inflated_fingerprint(raw)[1]
+            packed[key] = dict(bytes=len(raw),sha256=sha256(raw).hexdigest())
+        self.state = dict(objects=objects, entries=entries, packed_entries=packed,
+                          repository_version=version, repository_number=number,
+                          **{k:base[k] for k in ('platform','repository_id','root_id')})
+
+    def __call__(self, key):
+        if key not in self.state['entries']:
+            raise ValueError('Record absent from historical version: '+key)
+        if key not in self.private:
+            return self.reader(key)
+        if key not in self.packed:
+            raise ValueError('Missing private historical record: '+key)
+        raw = self.packed[key]
+        if sha256(raw).hexdigest() != self.state['packed_entries'][key]['sha256']:
+            raise ValueError('Damaged private historical record: '+key)
+        return raw, native.inflate(raw)
+
+
+def predecessor(repository, history, row, folder, records, selected):
+    """Reverse only the selected receipt when the prior native view was not retained."""
+    previous = row['preceding']
+    number, version = previous['number'], previous['repository_version']
+    if selected.number != number+1 or selected.version != row['repository_version']:
+        raise ValueError('Non-adjacent historical predecessor')
+    history.check_version_identities({number:version}, first=number, last=number)
+    state = selected.state
+    base = state['objects']
+    rows, absent = between(history, selected.number, number, tip=base, component='configuration')
+    step = read(repository, dict(row,number=number), folder, records, state, rows, stable=False)
+    objects = {oid:obj for oid,obj in base.items() if oid not in absent}
+    objects.update(step.objects)
+    names = _validate(objects,step.children,state['root_id'])
+    return View(state,selected,objects,step.packed,names,number,version)
+
+
+def context(repository, history, row, folder, records, state, reader, step, *, removed=(), verify=None):
+    """Build on demand, never for a self-contained module. Resume from head on a gap."""
+    number, version = row['number'], row['repository_version']
+    previous, series = row['preceding'], row['series']
+    if (number != previous['number']+1 or number >= row['head_number']
+            or state['repository_version'] != row['head_version']
+            or state.get('repository_number', row['head_number']) != row['head_number']
+            or any(state[k] != row['prior'][k] for k in ('repository_id','platform','root_id'))):
+        raise ValueError('Historical context differs from pinned CF')
+    binding = (state['generation'],state['repository_id'],state['root_id'],state['platform'],
+               row['head_number'], row['head_version'], row['prior']['endpoint'],
+               row['prior']['profile'], row['prior']['path'])
+    if series.setdefault('native_binding', binding) != binding:
+        raise ValueError('Historical context changed generation or environment')
+    prior = series.get('native_view')
+    erased = set(removed)
+    if prior and prior.number == previous['number'] and prior.version == previous['repository_version']:
+        if prior.packed.keys() != prior.private:
+            raise ValueError('Incomplete private historical records')
+        base = prior.state['objects']
+        objects = base.copy()
+        values = prior.packed.copy()
+        for key in values:
+            if sha256(values[key]).hexdigest() != prior.state['packed_entries'][key]['sha256']:
+                raise ValueError('Damaged private historical record: '+key)
+        children = {}
+    else:
+        if 'identities' in series:
+            end = row['head_number']
+            ids = version_identities(history.versions(include_file=False,since=number), first=number,last=end)
+            if (len(ids) != end-number+1 or len(set(ids.values())) != len(ids)
+                    or any(series['identities'].get(k) != v for k,v in ids.items())):
+                raise ValueError('Historical context version sequence changed')
+        else:
+            history.check_version_identities({row['head_number']:row['head_version']},
+                                             first=row['head_number'], last=row['head_number'])
+        base = state['objects']
+        rows, absent = between(history, row['head_number'], number, tip=base,
+                               known=step.objects.keys() | erased, component='configuration')
+        diff = read(repository, row, folder, records, state, rows, stable=False)
+        objects = {**state['objects'], **diff.objects}
+        values, children = diff.packed.copy(), diff.children.copy()
+        erased.update(absent)
+    if erased & step.objects.keys():
+        raise ValueError('Conflicting historical removal')
+    for oid in erased | step.objects.keys():
+        old = objects.pop(oid, None)
+        if old:
+            for name in (oid,*old['externals']):
+                values.pop(name,None)
+    objects.update(step.objects)
+    values.update(step.packed)
+    children.update(step.children)
+    # A changed membership must have a matching parent receipt, including reverse replay.
+    for oid in base.keys() ^ objects.keys():
+        parent = (base.get(oid) or objects[oid])['parent_id']
+        if parent in objects and parent not in children:
+            raise ValueError('Missing historical parent registration: '+oid)
+    names = _validate(objects,children,state['root_id'])
+    if not values.keys() <= names:
+        raise ValueError('Historical record outside selected version')
+    view = View(state,reader,objects,values,names,number,version)
+    if verify is not None:
+        verify(view.state)
+    series['native_view'] = view
+    return view

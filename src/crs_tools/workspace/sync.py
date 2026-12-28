@@ -349,13 +349,17 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
                 or completion.get('origin_commit') != expected or completion.get('commit') is not None):
             raise error_type('workspace_conflict', 'Completion requires its unchanged partial parent')
     series = {}
+    for path, entry in revisions:
+        context = series.setdefault(path, dict(identities={}))
+        context['identities'][entry['number']] = entry['repository_version']
     steps = []
     with TemporaryDirectory(prefix='crs-revisions-') as directory, HistoryGit(git) as stream, ExitStack() as resources:
         for path, entry in revisions:
             head = targets[path]
             component = None
             if entry['number'] != head['number']:
-                context = series.setdefault(path, dict(work=Path(directory)))
+                context = series[path]
+                context.update(work=Path(directory))
                 if head['kind'] == 'cf' and old[path]['coverage'] == 'complete':
                     context.update(git_history=stream, resources=resources)
                 historical = dict(head, historical=True, number=entry['number'],

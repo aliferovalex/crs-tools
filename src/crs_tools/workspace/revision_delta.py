@@ -10,6 +10,8 @@ from crs_tools.exports import partial_baseline
 from crs_tools.formats import native_metadata as native
 from crs_tools.repository import repository_metadata
 from crs_tools.storage.frozen_inputs import frozen_bytes
+from crs_tools.workspace import native_revision
+from crs_tools.workspace.native_revision import changes
 from crs_tools.workspace import environment_snapshot as snapshot, git_baseline, partial_delta, repository_baseline
 
 
@@ -23,25 +25,18 @@ def check(repository, row, config):
             or not old['number'] <= previous['number'] < row['number'] < row['head_number']
             or row['number'] != previous['number'] + 1):
         raise ValueError('Historical component differs from the verified plan')
+    expected = row['series'].get('identities')
+    if expected is not None:
+        if (expected.get(row['head_number']) != row['head_version']
+                or expected.get(row['number']) != row['repository_version']
+                or previous['repository_version'] != (old['repository_version'] if previous['number'] == old['number']
+                                                      else expected.get(previous['number']))):
+            raise ValueError('Historical version differs from the verified plan')
     repository.check_version(row['head_version'])
     history = History(repository.session, repository.work)
     history.check_version_identities({row['number']: row['repository_version']},
                                      first=row['number'], last=row['number'])
     return history
-
-
-def changes(history, first, last):
-    """Last description per touched owner, in the requested interval only."""
-    rows = {}
-    for number in range(first, last + 1):
-        seen = set()
-        for item in history.objects(number):
-            oid = item['id']
-            if item['version'] != number or oid in seen:
-                raise ValueError('Ambiguous historical object version: ' + oid)
-            seen.add(oid)
-            rows[oid] = item
-    return rows
 
 
 def records(repository, rows, head, folder, streams=None):
@@ -63,18 +58,7 @@ def extension_delta(repository, history, base, row, folder):
     """Use the old generation even on retry when SQLite has already advanced."""
     start, end = base['repository_number'], row['number']
     history.check_version_identities({start: base['repository_version']}, first=start, last=start)
-    if start < end:
-        rows = changes(history, start + 1, end)
-        removed = {oid for oid,r in rows.items() if r['deleted']}
-    else:
-        later = changes(history, end + 1, start)
-        existing = {k for k, r in later.items() if r['own_version'] != 1 or r['deleted']}
-        rows = history.descriptions_at(existing, end, range(end, 0, -1), include_deleted=True)
-        if rows.keys() != existing:
-            raise ValueError('Missing prior extension descriptors')
-        removed = {oid for oid,r in later.items() if not r['deleted']
-                   and (oid not in rows or rows[oid]['deleted'])}
-    live = {k:v for k,v in rows.items() if not v['deleted']}
+    live, removed = native_revision.between(history, start, end, component='extension')
     docs = {k:d for k,d,_,_ in records(repository, live, row['head_version'], folder)}
     return docs, removed, dict(base_number=start, target_number=end, delta_descriptors=len(docs),
                                delta_metadata_bytes=sum(len(native.text_bytes(d)) for d in docs.values()))
@@ -191,17 +175,13 @@ def configuration(repository, history, row, config, folder, args):
     rows = changes(history, row['number'], row['number'])
     if any(r['deleted'] or r['own_version'] == 1 or oid not in state['objects'] for oid,r in rows.items()):
         raise ValueError('Historical CF delta requires stable object membership')
-    updates, selected = {}, {}
-    for oid,docs,body,_ in records(repository, rows, row['head_version'], folder):
-        ref = state['objects'][oid]
-        tokens = repository_metadata.cached_stream_versions(docs[0])
-        if (ref['class_id'] != rows[oid]['class_id'] or ref['parent_id'] != rows[oid]['parent_id']
-                or tokens.keys() != ref['externals'].keys()
-                or native.inflated_fingerprint(body)[1] != state['entries'][oid]):
-            raise ValueError('Unverified historical CF body or registration: ' + oid)
-        for key in (oid, *tokens):
-            if key != oid and ref['externals'][key] != tokens[key]:
-                selected.setdefault(oid,{})[key] = repository_metadata.wire_version(tokens[key])
+    step = native_revision.read(repository, row, folder, records, state, rows)
+    updates = {}
+    if step.packed.keys() & step.objects.keys():
+        raise ValueError('Unverified historical CF body or registration')
+    for oid, obj in step.objects.items():
+        for key in (oid, *obj['externals']):
+            if key in step.packed:
                 continue
             for name in data['entries'][key]['outputs']:
                 info = data['files'][name]
@@ -209,15 +189,11 @@ def configuration(repository, history, row, config, folder, args):
                     raise ValueError('Ambiguous historical XML ownership: ' + name)
                 if info['sha256'] != files[name]['sha256']:
                     updates[name] = frozen_bytes(source, name, info)
-    for oid,docs,body,streams in records(repository, {k:rows[k] for k in selected},
-                                         row['head_version'], folder, selected):
-        if (native.inflated_fingerprint(body)[1] != state['entries'][oid]
-                or streams.keys() != selected[oid].keys()):
-            raise ValueError('Inconsistent historical module snapshot: ' + oid)
-        packed = store.selected(state, streams)
-        if packed.keys() != streams.keys():
-            raise ValueError('Missing verified module source: ' + oid)
-        for key,value in streams.items():
+    if step.packed:
+        packed = store.selected(state, step.packed)
+        if packed.keys() != step.packed.keys():
+            raise ValueError('Missing verified module source')
+        for key,value in step.packed.items():
             name,raw = partial_delta.module_file(data, key, native.inflate(packed[key]), native.inflate(value), source)
             if name in updates:
                 raise ValueError('Overlapping historical XML outputs')

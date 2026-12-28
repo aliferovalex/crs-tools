@@ -473,6 +473,56 @@ class WorkspaceDeltaTests(unittest.TestCase):
             proof = h._root_history(dict(data, pin=pin, native=reader), current, prior)
             self.assertEqual(proof[self.list_key]['sha256'], native.digest(before.blob(self.list_path)))
 
+    def test_complete_replay_module_uses_only_selected_stream_until_git(self):
+        from contextlib import ExitStack
+        from crs_tools.workspace import revision_delta, history_git, complete_history
+        from crs_tools.repository import repository_metadata
+        from crs_tools.formats import native_metadata as n
+        from test_repository_cache import docs, snapshot_descriptor
+
+        store, state, data, prior, source, before, files = self._support_history()
+        oid = self.case.selected
+        obj = state['objects'][oid]
+        token = str(uuid.uuid4())
+        head = state['repository_version']
+        hdr = docs(oid,obj['parent_id'],obj['local'],{self.stream:token})
+        hdr[0][2] = n.atom(obj['class_id'])
+        hdr[0][5:7] = [n.atom(550),n.atom(2)]
+        item = dict(snapshot_descriptor(oid,hdr),deleted=False)
+        history = mock.Mock()
+        history.objects.return_value = [item]
+        text = b'// only in the intermediate version\r\n'
+        with ExitStack() as stack:
+            stream = stack.enter_context(history_git.HistoryGit(before.git))
+            series = dict(git_history=stream,resources=stack,basis=(source,data,state,store))
+            row = dict(number=550,repository_version=str(uuid.uuid4()),head_number=551,
+                       head_version=head,preceding=prior,prior=prior,series=series)
+
+            def snapshots(repository, rows, version, folder, streams=None):
+                self.assertEqual(version,head)
+                self.assertEqual(set(rows),{oid})
+                packed = {self.stream:n.compress(b'\xef\xbb\xbf'+text)} if streams else {}
+                yield oid,hdr,n.compress(self.image[oid]),packed
+
+            stack.enter_context(mock.patch.object(revision_delta,'records',snapshots))
+            stack.enter_context(mock.patch.object(store,'restore_context',side_effect=AssertionError('CF')))
+            stack.enter_context(mock.patch.object(revision_delta.native_revision,'context',
+                                                  side_effect=AssertionError('unneeded context')))
+            args = dict(profile='test',endpoint='tcp://localhost/sample',number=550)
+            (meta,tree,inventory),_ = revision_delta.configuration(
+                self.repository,history,row,self.config,self.case.work,args)
+            view = stream.view(tree.oid)
+            self.assertEqual(view.blob(self.module),text)
+            self.assertEqual(view.blob(self.list_path),self.first_list)
+            dump = complete_history.blocks(view.blob(self.dump.name))
+            self.assertEqual(dump[4][self.stream],repository_metadata.wire_version(token))
+            self.assertEqual({p for p in inventory if inventory[p]['sha256']!=files[p]['sha256']},
+                             {self.module,self.dump.name})
+            stream.checkpoint('refs/crs-sync/'+'1'*64+'/'+'2'*64,dict(tree=tree.oid))
+        self.assertEqual(before.git.execute('cat-file','blob',tree.oid+':'+self.module).stdout,text)
+        history.objects.assert_called_once_with(550)
+        self.assertEqual(store.load_metadata()[0]['repository_version'],head)
+
     def test_complete_index_only_module_and_history(self):
         from contextlib import ExitStack
         from crs_tools.cache import shared_native

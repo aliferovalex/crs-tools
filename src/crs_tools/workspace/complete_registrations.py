@@ -28,13 +28,13 @@ def _prefix(name, key):
     return f'\t\t<Metadata name="{name}" id="{key}" configVersion="'.encode()
 
 
-def _root(original, old, state, names, raw):
+def _root(original, old, state, names, raw, structure):
     root, platform = state['root_id'], state['platform']
     restored = native_collections.project_root_members(raw, root, platform, old['objects'])
     if cf_versions.digest(restored) != old['entries'][root]:
         raise ValueError('Other root properties changed')
-    changes = inventory.registrations(root, 'Configuration', restored, raw,
-                                      old['objects'], state['objects'], platform)
+    changes = (structure.plans[root] if structure else inventory.registrations(
+        root, 'Configuration', restored, raw, old['objects'], state['objects'], platform))
     records = {root:dict(definition=dict(kind='Configuration', path='Configuration.xml'))}
     for kind, (_, members) in changes.items():
         for key in members:
@@ -45,7 +45,7 @@ def _root(original, old, state, names, raw):
     return inventory.replace_registrations(original, root, records, records, changes)
 
 
-def _expand(original, old, state, previous, wanted, bodies, added, streams):
+def _expand(original, old, state, previous, wanted, bodies, added, streams, structure=None):
     start, prior, end, labels, _ = previous
     names, sections = dict(labels), dict(prior)
     root = state['root_id']
@@ -91,12 +91,12 @@ def _expand(original, old, state, previous, wanted, bodies, added, streams):
             sections[key] = sections[key][0], suffix
         elif kind not in ('CommonModule', 'Role', 'Template', 'Form') or sections[key][1] != b'"/>\r\n':
             raise ValueError('Unsupported changed declaration')
-    xml = _root(original, old, state, names, bodies[root]) if added else None
+    xml = _root(original, old, state, names, bodies[root], structure) if added else None
     ordered = {k:sections[k] for k in sorted(names, key=names.get)}
     return (start, ordered, end, names, wanted), xml
 
 
-def plan(source, files, old, state, previous, wanted, read):
+def plan(source, files, old, state, previous, wanted, read, *, structure=None):
     """Return no plan for unproved changes. Never turn a failed cache read into fallback."""
     root = state['root_id']
     prior, current = old['objects'], state['objects']
@@ -124,6 +124,6 @@ def plan(source, files, old, state, previous, wanted, read):
             return None
         bodies[key] = raw
     try:
-        return _expand(original, old, state, previous, wanted, bodies, added, new - added)
+        return _expand(original, old, state, previous, wanted, bodies, added, new - added, structure)
     except (ValueError, KeyError, IndexError, TypeError, ET.ParseError):
         return None

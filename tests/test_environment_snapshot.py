@@ -2906,7 +2906,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[2]), 'workspace.prepare', 
             (self.directory/self.path).write_bytes(b'changed')
             (self.directory/self.other).unlink()
             result = self.task_diff()
-        self.assertEqual(commands, [('cat-file', '--batch')])
+        self.assertEqual(commands, [('cat-file', '--batch', '--buffer')])
         rows = {r['path']: r for r in result['files']}
         self.assertEqual(rows[self.path]['before_sha256'], sha256(b'// 9\r\n').hexdigest())
         self.assertEqual(rows[self.other]['before_sha256'], sha256(b'// 2\r\n').hexdigest())

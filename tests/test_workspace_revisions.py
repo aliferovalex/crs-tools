@@ -224,6 +224,22 @@ class RevisionTests(unittest.TestCase):
             environment_export.export_component(self.repo, row, config, self.work)
         self.repo.session.receive.assert_not_called()
 
+    def test_planned_versions_bind_predecessor_step_and_head_before_rpc(self):
+        from crs_tools.workspace import revision_delta
+        for kind in ('cf','cfe'):
+            for replaced in (7,8,9):
+                row,config = self.historical(kind,str(uuid4()))
+                row.update(number=8,head_number=9,preceding=dict(row['prior'],number=7,
+                           repository_version=str(uuid4())))
+                plan = {7:row['preceding']['repository_version'],8:row['repository_version'],
+                        9:row['head_version']}
+                plan[replaced] = str(uuid4())
+                row['series']['identities'] = plan
+                with self.subTest(kind=kind,number=replaced), self.assertRaisesRegex(ValueError,'verified plan'):
+                    revision_delta.check(self.repo,row,config)
+                self.repo.check_version.assert_not_called()
+        self.repo.session.receive.assert_not_called()
+
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_explicit_cf_archive_is_compiled_in_isolation(self):
         from crs_tools.build import historical_cf
@@ -285,6 +301,7 @@ class RevisionTests(unittest.TestCase):
             history.objects.return_value = [dict(id=CHILD, version=number, own_version=number,
                                                   deleted=False, **desc)]
             hdr = docs(CHILD,root,streams={key:stamp})
+            hdr[0][2] = native.atom(desc["class_id"])
             def read(repo, rows, head, folder, streams=None):
                 if rows:
                     yield CHILD,hdr,native.compress(body),({key:native.compress(native_module(edited))} if streams else {})
@@ -343,7 +360,7 @@ class RevisionTests(unittest.TestCase):
             dict(id='changed', version=9, own_version=3, deleted=False),
             dict(id='removed', version=9, own_version=2, deleted=True),
         ]
-        before = {oid: dict(id=oid, deleted=False) for oid in ('changed', 'removed')}
+        before = {oid: dict(id=oid, version=8, deleted=False) for oid in ('changed', 'removed')}
         history.descriptions_at.return_value = before
         base = dict(repository_number=9, repository_version=self.version)
         row = dict(number=8, head_version=self.version)

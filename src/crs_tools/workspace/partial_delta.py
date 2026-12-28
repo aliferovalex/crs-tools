@@ -129,7 +129,9 @@ def replacements(data, source, old_cf, state, cf, config, *, store=None):
     with _records(old_cf, left, prior, store, previous=True) as old, _records(cf, right, state, store) as new:
         for reader, names, records in ((old,left,previous),(new,right,state['objects'])):
             native.validate_inventory(names,{k:reader(k)[1] for k in ('root','versions')},data['root_id'],records)
-        structure = structural_delta.plan(data, previous, state, old, new, links, changed, source)
+        structure = structural_delta.plan(data, previous, state, old, new, links, changed, source,
+            compact_root=data['root_id'] in links.parents and partial_delta_export.compact_collections(
+                data['root_id'], previous, state['objects']))
         for key in sorted(changed):
             before, after = old(key)[1], new(key)[1]
             if native.digest(after) != state['entries'][key]:
@@ -295,7 +297,7 @@ def _complete_structure(source, data, prior, old_cf, state, cf, store, readers):
     root = state['root_id']
     candidates = {oid for oid in previous.keys() & current.keys() - {root}
                   if prior['entries'][oid] != state['entries'][oid]}
-    if not candidates and previous.keys() <= current.keys():
+    if not candidates and previous.keys() == current.keys():
         return None
     links = inventory.dependencies(previous, current, root, data['entries'])
     old = readers.enter_context(_records(old_cf, prior['entries'].keys(), prior, store, previous=True))
@@ -373,7 +375,7 @@ def advance(repository, cache, basis, binding, config, check):
                         source, old_files, basis, old_cf, state, cf, config, store=store,
                         module_projector=project_module, type_owners=prior_data['type_owners'], previous_state=previous_state,
                         evidence=evidence, structure=structure)
-                    if structure:
+                    if structure and structure.replacement:
                         prior_data = structure.target
                         data['files'] = xml_inventory.identities(prior_data['files'])
                     if indexed:

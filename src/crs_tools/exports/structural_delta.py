@@ -1,4 +1,4 @@
-"""Final CF subtree proofs shared by the partial and complete XML exporters."""
+"""Plan a CF transition from two adjacent native states and the older XML bindings."""
 from dataclasses import dataclass
 from time import perf_counter
 from xml.etree import ElementTree as ET
@@ -40,13 +40,24 @@ class Transition:
     labels: dict
     plans: dict
     links: inventory.Dependencies
+    added: dict
+    renamed: dict
+    changed: set
     dependents: rename_dependencies.Dependents = None
+
+    @property
+    def replacement(self):
+        return bool(self.removed or self.moving)
+
+    def require_projectable(self):
+        if self.replacement and self.links.after.keys() - self.links.before.keys():
+            raise ValueError('Mixed registrations and subtree replacement require target XML proof')
 
     def verify(self, outputs):
         if not set(self.paths.values()) <= outputs.keys():
             raise ValueError('Missing projected subtree output')
         objects = self.target['objects']
-        for oid in self.parents.keys() | (self.moving & objects.keys()):
+        for oid in self.parents.keys() | (self.moving & objects.keys()) | self.added.keys():
             path = objects[oid]['definition']['path']
             if path not in outputs:
                 raise ValueError('Missing projected declaration: '+path)
@@ -101,7 +112,28 @@ class Transition:
                         raise ValueError('Unexpected nested platform registrations: '+oid)
 
 
-def plan(data, previous, state, old, new, links, candidates, source):
+def _insertions(added, objects, state, read, occupied, moving):
+    """Derive declaration paths from registered class chains, never by file similarity."""
+    definitions = {}
+    chains = {oid:native_owner_paths.owner_chain(state, oid) for oid in added}
+    for oid in sorted(added, key=lambda k:len(chains[k])):
+        row = state['objects'][oid]
+        parent = row['parent_id']
+        if not chains[oid] or parent in moving or not objects[parent]['definition']:
+            raise ValueError('Unverified parent for subtree replacement: '+oid)
+        owner = objects[parent]['definition']
+        kind = chains[oid][-1][1]
+        name = inventory._native_name(read, oid)
+        path = native_owner_paths.stored_path(owner['kind'], owner['path'], kind, name)
+        if path.casefold() in occupied:
+            raise ValueError('Conflicting subtree addition: '+path)
+        occupied.add(path.casefold())
+        definitions[oid] = dict(name=name,kind=kind,path=path)
+        objects[oid] = dict(row,definition=definitions[oid])
+    return definitions
+
+
+def plan(data, previous, state, old, new, links, candidates, source, *, compact_root=False):
     """Classify by identity before looking at paths or matching old and new names."""
     current, root = state['objects'], state['root_id']
     objects = data['objects']
@@ -119,10 +151,8 @@ def plan(data, previous, state, old, new, links, candidates, source):
             continue
         if name != definition['name']:
             renamed[oid] = name
-    if not (deleted or renamed):
+    if not (deleted or renamed or added):
         return None
-    if added or links.after.keys() - links.before.keys():
-        raise ValueError('Cannot combine new registrations with subtree replacement')
     removed = links.before.keys() - links.after.keys()
     if any(links.before[k] not in deleted for k in removed):
         raise ValueError('Unproven removal of a surviving owner stream')
@@ -141,7 +171,7 @@ def plan(data, previous, state, old, new, links, candidates, source):
     claims = scoped.selected_outputs(data, moving | removed | owner_ids)
     paths = {p:k for p,k in claims.items() if k in moving or k in removed}
     branches = {objects[i]['definition']['path'][:-4].casefold() for i in affected}
-    for path in data['files'].keys() - paths.keys():
+    for path in (data['files'].keys() - paths.keys() if branches else ()):
         prefix = path.casefold()
         while '/' in prefix:
             prefix = prefix.rsplit('/',1)[0]
@@ -201,8 +231,11 @@ def plan(data, previous, state, old, new, links, candidates, source):
                 target['files'][moved] = data['files'][p]
                 outputs.append(moved)
             target['entries'][key] = dict(entry, outputs=outputs)
-    if len({p.casefold() for p in target['files']}) != len(target['files']):
+    occupied = {p.casefold() for p in target['files']}
+    if len(occupied) != len(target['files']):
         raise ValueError('Case-insensitive subtree collision')
+    occupied.update(p.casefold() for p in paths)
+    incoming = _insertions(added, definitions, state, new, occupied, moving)
     inventory.verify_subtrees(previous, affected, old, objects, original, state['platform'])
     parents, registrations = {}, {}
     for oid in owner_ids:
@@ -210,7 +243,8 @@ def plan(data, previous, state, old, new, links, candidates, source):
         if not definition:
             raise ValueError('Opaque structural parent: '+oid)
         plans = inventory.registrations(oid, definition['kind'], old(oid)[1], new(oid)[1],
-                                        previous, current, state['platform'], renamed=moving)
+                                        previous, current, state['platform'], renamed=moving,
+                                        compact_root=compact_root and not affected and oid == root)
         registrations[oid] = plans
         path = definition['path']
         if claims.get(path) != oid:
@@ -220,6 +254,16 @@ def plan(data, previous, state, old, new, links, candidates, source):
         for kind, (left, right) in plans.items():
             inventory.verify_registration(node, kind, inventory.names(objects, kind, left, parent=oid, read=old))
             parents[oid][kind] = inventory.names(definitions, kind, right, parent=oid, read=new)
+    for oid in {current[k]['parent_id'] for k in added} & added:
+        kind = incoming[oid]['kind']
+        groups = inventory.registered(oid, kind, new(oid)[1], current, state['platform'])
+        classes = inventory._registered_classes(kind)
+        parents[oid] = {classes[cls]:inventory.names(definitions, classes[cls], children)
+                        for cls, children in groups.items() if children}
+    transition = Transition(target, removed, moving, moves, parents, labels, registrations, links,
+                            incoming, renamed, candidates & links.before.keys() & links.after.keys())
+    if not affected:
+        return transition
     # A dependency outside the selected declarations needs a separate projection proof.
     # Descendant labels are qualified by the branch. A bare form name such as
     # Main would also match unrelated MainTable fields throughout the workspace.
@@ -238,7 +282,6 @@ def plan(data, previous, state, old, new, links, candidates, source):
                 if any(token in text for token in tokens):
                     external.add(path)
     elapsed = perf_counter() - started
-    transition = Transition(target, removed, moving, moves, parents, labels, registrations, links)
     if external:
         if deleted or not hasattr(source, 'git'):
             raise ValueError('Unverified external XML dependency: '+min(external))

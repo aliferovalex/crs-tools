@@ -358,6 +358,162 @@ class FinalTreeTests(unittest.TestCase):
         self.platform_tool = os.environ['CRS_TEST_DESIGNER_851']
         self.exercise(True)
 
+    def test_adjacent_structural_plans(self):
+        from crs_tools.workspace import structural_history, native_revision, environment_snapshot
+        from crs_tools.exports import xml_inventory
+        from crs_tools.formats import native_metadata
+        from crs_tools.repository import cf_versions, repository_metadata
+        from time import perf_counter
+
+        t = self.t
+        root = t.state['root_id']
+        owner, child = self.owner, self.child
+        git = git_baseline.Git(self.sync['git_directory'])
+        git.initialize()
+        states, exports = [], []
+        # The first and last trees have no A or B. Export each version independently.
+        for number, (label, form) in enumerate(((None,False),('ObjA',False),('ObjB',False),
+                                                  ('ObjB',True),(None,False)),1):
+            image = t.original.copy()
+            state = copy.deepcopy(t.state)
+            objects = state['objects']
+            for oid in ([] if form else [child]) + ([] if label else [owner]):
+                for key in (oid,*objects.pop(oid)['externals']):
+                    image.pop(key)
+            image[root] = native_collections.project_root_members(image[root],root,t.platform,objects)
+            if label:
+                image[owner] = native_collections.project_members(
+                    image[owner],owner,'Catalog',t.platform,objects).replace(b'"NewStoredCatalog"',b'"'+label.encode()+b'"')
+                objects[owner]['local'] = str(uuid.uuid4())
+            if number in (1,5):
+                objects[root]['local'] = str(uuid.uuid4())
+            state['repository_number'] = number
+            self.publish(image,state)
+            values = {k:native_metadata.compress(image[k]) for k in xml_inventory.owners(objects)}
+            state.update(entries={},packed_entries={})
+            states.append(native_revision.View(state,None,objects,values,set(values),number,state['repository_version']))
+            exports.append(export.index_files(self.xml))
+        self.assertEqual(set(exports[0]),set(exports[-1]))
+        self.assertNotIn(owner,states[0].state['objects'])
+        self.assertNotIn(owner,states[-1].state['objects'])
+
+        def receipts(left,right):
+            prior, current = left.state['objects'], right.state['objects']
+            return {k:dict(id=k,deleted=k not in current,version=right.number,own_version=1 if k not in prior else 2,
+                           class_id=v['class_id'],parent_id=v['parent_id'],
+                           local=repository_metadata.wire_version(v['local']))
+                    for k,v in {**prior,**current}.items() if prior.get(k)!=current.get(k)}
+
+        def summary(plan):
+            return (plan.added,plan.renamed,plan.removed,plan.moving,plan.paths,plan.parents,plan.plans,
+                    plan.links.before,plan.links.after)
+
+        expected = {}
+        for mode in ('partial','complete'):
+            samples = []
+            for view, xml in zip(states,exports):
+                files = {p:b for p,b in xml.items() if mode=='complete' or p!='ConfigDumpInfo.xml'}
+                source = git_baseline.Tree(git,git.tree(files))
+                parsed = complete_types.Declarations(view.state['objects'])
+                for p,raw in files.items():
+                    if complete_types.declaration(p):
+                        parsed.collect(p,raw)
+                identities = source.inventory()
+                meta = dict(tree=source.tree,kind='cf',path='src/cf',profile='only',endpoint='local',
+                            coverage=mode,number=view.number,repository_version=view.version,
+                            files=len(files),index_sha256=environment_snapshot.index_hash(identities),
+                            **{k:view.state[k] for k in ('platform','repository_id','root_id')})
+                data = parsed.finish(view.state,identities,{})
+                data['type_owners'] = partial_baseline.replace_types({},view.state['objects'],parsed.types)
+                samples.append((source,meta,data,files))
+            head,_,seed,_ = samples[-1]
+            series = {}
+            elapsed = 0
+            for i, (left,right) in enumerate(zip(states,states[1:])):
+                source, meta, oracle, _ = samples[i]
+                row = dict(number=right.number,repository_version=right.version,series=series,preceding=meta)
+                rows = receipts(left,right)
+                links = inventory.dependencies(left.state['objects'],right.state['objects'],root,oracle['entries'])
+                final = structural_delta.plan(oracle,left.state['objects'],right.state,left,right,
+                                              links,set(rows),source)
+                started = perf_counter()
+                with mock.patch.object(git_baseline.Tree,'inventory',side_effect=AssertionError('full scan')):
+                    step = structural_history.plan(row,left,right,head,seed,rows)
+                elapsed += perf_counter()-started
+                built = series['structure_inventory'][1]
+                for field in ('files','objects','type_owners'):
+                    self.assertEqual(built[field],oracle[field],field)
+                self.assertEqual({k:set(v['outputs']) for k,v in built['entries'].items()},
+                                 {k:set(v['outputs']) for k,v in oracle['entries'].items()})
+                self.assertEqual(summary(final),summary(step))
+                self.assertEqual(expected.setdefault(i,summary(step)),summary(step))
+                for proof in (step,final):
+                    proof.verify(samples[i+1][3])
+                if i == 0:
+                    self.assertEqual(step.added[owner]['path'],'Catalogs/ObjA.xml')
+                    other = next(k for k,r in oracle['objects'].items()
+                                 if r['definition']['kind']=='Catalog')
+                    title = oracle['objects'][other]['definition']['name']
+                    records = copy.deepcopy(right.state['objects'])
+                    records[other]['local'] = str(uuid.uuid4())
+                    changed = right(other)[1].replace(('"'+title+'"').encode(),b'"IndependentMove"')
+                    mixed = native_revision.View(right.state,right,records,
+                                {other:native_metadata.compress(changed)},set(right.state['entries']),
+                                right.number,right.version)
+                    combined = structural_history.plan(row,left,mixed,head,seed,receipts(left,mixed))
+                    self.assertEqual(combined.renamed,{other:'IndependentMove'})
+                    self.assertEqual(combined.added,step.added)
+                    with self.assertRaisesRegex(ValueError,'Mixed'):
+                        combined.require_projectable()
+                    missing = native_revision.View(right.state,right,right.state['objects'],
+                                {root:left(root)[0]},set(right.state['entries']),right.number,right.version)
+                    with self.assertRaisesRegex(ValueError,'registration'):
+                        structural_history.plan(row,left,missing,head,seed,rows)
+                elif i == 1:
+                    self.assertEqual(step.renamed,{owner:'ObjB'})
+                    self.assertEqual(step.paths['Catalogs/ObjA.xml'],'Catalogs/ObjB.xml')
+                    with self.assertRaises(ValueError):
+                        structural_history.plan(dict(row,series={},preceding=dict(meta,index_sha256='0'*64)),
+                                                left,right,head,seed,rows)
+                    with self.assertRaises(ValueError):
+                        structural_history.plan(row,left,right,head,seed,{})
+                    for key in ('id','class_id','parent_id','local'):
+                        wrong = {owner:dict(rows[owner],**{key:str(uuid.uuid4())})}
+                        with self.assertRaises(ValueError):
+                            structural_history.plan(row,left,right,head,seed,wrong)
+                elif i == 2:
+                    self.assertEqual(step.added[child]['path'],'Catalogs/ObjB/Forms/Main.xml')
+                    with self.assertRaises(ValueError):
+                        step.verify({p:b for p,b in samples[i+1][3].items() if p!=step.added[child]['path']})
+                    # A missed independent step must use the actual previous tree, even on restart.
+                    resumed = structural_history.plan(dict(row,series={}),left,right,head,seed,rows)
+                    self.assertEqual(summary(step),summary(resumed))
+                else:
+                    self.assertEqual(step.removed,{owner,child,*left.state['objects'][owner]['externals'],
+                                                  *left.state['objects'][child]['externals']})
+                    self.assertEqual(built['files']['Catalogs/ObjB'+self.module]['owner_ids'],[child])
+                    # The fast BSL path advances Git without advancing the structural inventory.
+                    path = 'Catalogs/ObjB'+self.module
+                    raw = samples[i][3][path]+b'\r\n// independent step\r\n'
+                    token = str(uuid.uuid4())
+                    records = copy.deepcopy(left.state['objects'])
+                    records[child]['externals'][self.stream] = token
+                    interim = native_revision.View(left.state,left,records,{},set(left.state['entries']),
+                                                  left.number,str(uuid.uuid4()))
+                    updates = {path:raw}
+                    if mode=='complete':
+                        dump = 'ConfigDumpInfo.xml'
+                        original = cf_versions.expected_versions(left.state)[self.stream]
+                        updates[dump] = samples[i][3][dump].replace(original.encode(),
+                                               repository_metadata.wire_version(token).encode())
+                    tree = git_baseline.Tree(git,git.tree(updates,base=source.tree))
+                    meta = dict(meta,tree=tree.tree,repository_version=interim.version,
+                                index_sha256=environment_snapshot.index_hash(tree.inventory()))
+                    _,advanced = structural_history.inventory_at(dict(row,preceding=meta),interim,head,seed)
+                    self.assertEqual(advanced['files'][path]['sha256'],native.digest(raw))
+                    self.assertEqual(advanced['type_owners'],built['type_owners'])
+            print('Adjacent CF plans',mode,round(elapsed,3),'s, 4 steps',flush=True)
+
     def test_invalid_moves_are_not_deletions_or_new_identities(self):
         self.start(False)
         t = self.t
@@ -389,9 +545,11 @@ class FinalTreeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Ambiguous'):
             plan()
         t.data['files'][self.old+self.module] = original
+        image[self.owner] = t.original[self.owner]
         other = str(uuid.uuid4())
         current[other] = current.pop(self.child)
         current[other]['externals'] = {}
-        with self.assertRaisesRegex(ValueError,'subtree replacement'):
+        image[other] = image.pop(self.child).replace(self.child.encode(),other.encode())
+        with self.assertRaisesRegex(ValueError,'Conflicting subtree addition'):
             plan()
         self.assertEqual(self.before.tree,git_baseline.Source(baseline.header(t.cache.directory)).tree)
