@@ -4,7 +4,7 @@ from hashlib import sha1, sha256
 
 from crs_tools.cache import repository_cache
 from crs_tools.changes.native_history import version_identities
-from crs_tools.formats import native_metadata as native
+from crs_tools.formats import cf_records, native_metadata as native
 from crs_tools.repository import cf_versions, metadata_context, repository_metadata
 
 
@@ -133,6 +133,9 @@ class View:
     """A private overlay of differences from an immutable, verified head."""
     def __init__(self, base, reader, objects, values, names, number, version):
         self.reader = reader
+        self.source_generation = reader.source_generation if isinstance(reader, View) else base.get('generation')
+        self.header = (reader.header if isinstance(reader, View) else
+                       {k:base['entries'].get(k) for k in ('root','version')})
         self.packed = values
         self.private = frozenset(values)
         self.number, self.version = number, version
@@ -144,6 +147,21 @@ class View:
         self.state = dict(objects=objects, entries=entries, packed_entries=packed,
                           repository_version=version, repository_number=number,
                           **{k:base[k] for k in ('platform','repository_id','root_id')})
+
+    def fragment_record(self, key):
+        """Only the fixed CF header comes from the head. Fragments rebuild versions locally."""
+        if key not in self.header:
+            return self(key)
+        if not self.header[key] or self.reader is None:
+            raise ValueError('Missing historical CF header: '+key)
+        if isinstance(self.reader, View):
+            return self.reader.fragment_record(key)
+        packed, raw = self.reader(key)
+        if sha256(raw).hexdigest() != self.header[key]:
+            raise ValueError('Foreign historical CF header: '+key)
+        if key == 'root':
+            cf_records.require_root(raw, self.state['root_id'])
+        return packed, raw
 
     def __call__(self, key):
         if key not in self.state['entries']:

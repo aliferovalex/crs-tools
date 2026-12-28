@@ -173,6 +173,11 @@ def replacements(data, source, old_cf, state, cf, config, *, store=None):
                     raise UnsupportedDelta('Ambiguous vendor support output: ' + list_name)
                 files.update(projected)
     dump = 'ConfigDumpInfo.xml'
+    if structure and structure.replacement:
+        if dump in data['files']:
+            files[dump] = structure.dump(frozen_bytes(source, dump, data['files'][dump]))
+        data.update(structure.target)
+        inventory.recount(data)
     if dump in data['files']:
         original = files.get(dump) or frozen_bytes(source, dump, data['files'][dump])
         files[dump] = partial.dump_info(original, state,

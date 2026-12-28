@@ -1,8 +1,10 @@
 """Compare both final Git deltas against full, independently converted CF fixtures."""
 import copy
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import shutil
+from time import perf_counter
 import unittest
 from unittest import mock
 import uuid
@@ -10,13 +12,42 @@ from xml.etree import ElementTree as ET
 
 import test_workspace_covered_delta as fixtures
 import test_partial_structure_preparation as stored
-from crs_tools.cache import repository_cache as native
+from crs_tools.cache import repository_cache as native, shared_native
 from crs_tools.changes import partial_delta_inventory as inventory
 from crs_tools.exports import configuration_export as export, partial_baseline, complete_types
 from crs_tools.exports import rename_dependencies, structural_delta
 from crs_tools.formats.xml_qnames import DUMP_INFO as D
 from crs_tools.metadata import native_collections
 from crs_tools.workspace import git_baseline, partial_delta, repository_baseline as baseline, rlm_workspace
+from crs_tools.workspace import environment_snapshot, native_revision, structural_history
+from crs_tools.repository import repository_metadata
+from crs_tools.exports import xml_inventory
+from crs_tools.formats import native_metadata
+
+
+def receipts(left, right):
+    prior, current = left.state['objects'], right.state['objects']
+    return {k:dict(id=k,deleted=k not in current,version=right.number,own_version=1 if k not in prior else 2,
+                   class_id=v['class_id'],parent_id=v['parent_id'],
+                   local=repository_metadata.wire_version(v['local']))
+            for k,v in {**prior,**current}.items() if prior.get(k)!=current.get(k)}
+
+
+def sample(git, mode, view, xml):
+    files = {p:b for p,b in xml.items() if mode=='complete' or p!='ConfigDumpInfo.xml'}
+    source = git_baseline.Tree(git,git.tree(files))
+    parsed = complete_types.Declarations(view.state['objects'])
+    for p,raw in files.items():
+        if complete_types.declaration(p):
+            parsed.collect(p,raw)
+    identities = source.inventory()
+    meta = dict(tree=source.tree,kind='cf',path='src/cf',profile='only',endpoint='local',
+                coverage=mode,number=view.number,repository_version=view.version,
+                files=len(files),index_sha256=environment_snapshot.index_hash(identities),
+                **{k:view.state[k] for k in ('platform','repository_id','root_id')})
+    data = parsed.finish(view.state,identities,{})
+    data['type_owners'] = partial_baseline.replace_types({},view.state['objects'],parsed.types)
+    return source,meta,data,files
 
 
 class DependencyProofTests(unittest.TestCase):
@@ -258,7 +289,7 @@ class FinalTreeTests(unittest.TestCase):
         self.assertFalse({self.owner,self.child,self.stream} & deleted['entries'].keys())
         self.assertFalse(any(self.owner in ids for ids in deleted['type_owners'].values()))
 
-    def dependencies(self, complete, *, edit=False, fallback=False):
+    def reference_fixture(self):
         from test_form_reference_types import platform_form
 
         model = stored.PartialStoredPreparationTests()
@@ -282,11 +313,15 @@ class FinalTreeTests(unittest.TestCase):
             del t.original[key]
         t.state['objects'][root]['externals'] = {}
         t.original['versions'] = native.service_versions(t.original,t.state['objects'])
+        return doc, label, model.case.ids['CommonForm']
+
+    def dependencies(self, complete, *, edit=False, fallback=False):
+        doc, label, form = self.reference_fixture()
+        t = self.t
         self.start(complete)
         image = t.original.copy()
         state = copy.deepcopy(t.state)
         if edit:
-            form = model.case.ids['CommonForm']
             stream = form+'.0'
             self.assertIn(b'"PlatformValue"', image[stream])
             image[stream] = image[stream].replace(b'"PlatformValue"', b'"EditedValue"')
@@ -358,12 +393,94 @@ class FinalTreeTests(unittest.TestCase):
         self.platform_tool = os.environ['CRS_TEST_DESIGNER_851']
         self.exercise(True)
 
+    def test_historical_rename_dependencies(self):
+        self.historical_dependencies()
+
+    @unittest.skipUnless(os.environ.get('CRS_TEST_DESIGNER_851'), 'Isolated Designer not selected')
+    def test_historical_rename_designer(self):
+        self.platform_tool = os.environ['CRS_TEST_DESIGNER_851']
+        self.historical_dependencies()
+
+    def historical_dependencies(self):
+        doc, original, form = self.reference_fixture()
+        t = self.t
+        git = git_baseline.Git(self.sync['git_directory'])
+        git.initialize()
+        stream = form+'.0'
+        states, exports = [], []
+        names = [original, 'MiddleB', 'MiddleC', 'FinalD']
+        state = copy.deepcopy(t.state)
+        for number, name in enumerate(names, 1):
+            image = t.original.copy()
+            state = copy.deepcopy(state)
+            state['repository_number'] = number
+            objects = state['objects']
+            image[doc] = image[doc].replace(('"'+original+'"').encode(), ('"'+name+'"').encode())
+            objects[doc]['local'] = str(uuid.uuid4())
+            if number >= 3:
+                image[stream] = image[stream].replace(b'"PlatformValue"', b'"EditedValue"')
+                if number == 3:
+                    objects[form]['externals'][stream] = str(uuid.uuid4())
+            self.publish(image, state)
+            exports.append(export.index_files(self.xml))
+            states.append((state, image))
+
+        store = shared_native.SharedCache(t.work/'selected', t.work/'shared')
+        store.publish(image, state)
+        base = store.load_metadata()[0]
+        resources = ExitStack()
+        self.addCleanup(resources.close)
+        read = resources.enter_context(store.history_reader(base))
+
+        def overlay(snapshot, raw):
+            keys = set(xml_inventory.owners(snapshot['objects']))
+            values = {k:native_metadata.compress(raw[k]) for k in keys if raw[k] != image[k]}
+            return native_revision.View(base, read, snapshot['objects'], values, keys,
+                                        snapshot['repository_number'], snapshot['repository_version'])
+        states = [overlay(*item) for item in states]
+
+        for mode in ('partial','complete'):
+            samples = [sample(git, mode, view, xml) for view, xml in zip(states,exports)]
+            head, _, seed, _ = samples[-1]
+            series = {}
+            for i, (left,right) in enumerate(zip(states,states[1:])):
+                _, meta, prior, files = samples[i]
+                expected = samples[i+1][3]
+                row = dict(number=right.number,repository_version=right.version,series=series,preceding=meta)
+                args = left,right,head,seed,receipts(left,right),t.config
+                started = perf_counter()
+                step, updates = structural_history.project_rename(row,*args)
+                elapsed = perf_counter()-started
+                deps = step.dependents
+                print('Historical references',mode,right.number,round(elapsed,3),'s, Git',
+                      round(deps.seconds,3),'s, candidates/updated/direct/fallback',
+                      len(deps.keys),deps.updated,deps.projected,deps.fallback,flush=True)
+                self.assertEqual(step.renamed, {doc:names[i+1]})
+                self.assertEqual(deps.edited, {stream} if i == 1 else set())
+                self.assertEqual(series['structure_inventory'][1]['files'],prior['files'])
+                self.assertEqual(updates, {p:b for p,b in expected.items()
+                                          if p!='ConfigDumpInfo.xml' and files.get(p)!=b})
+                self.assertEqual(files.keys()-expected.keys(),step.paths.keys())
+                self.assertIn(('cfg:DocumentRef.'+names[i+1]).encode(),updates[t.form])
+                self.assertEqual(b'EditedValue' in updates[t.form],i>=1)
+                catalog = updates['Catalogs/CRSAPI_TestCatalog.xml']
+                self.assertIn(('<Name>'+original+'</Name>').encode(),catalog)
+                self.assertGreaterEqual(deps.projected, 1)
+                for key in set(deps.keys.values()) - deps.edited:
+                    self.assertEqual(prior['entries'][key]['version'],samples[i+1][2]['entries'][key]['version'])
+                if i == 0:
+                    with mock.patch.object(right, 'source_generation', 'foreign'):
+                        with self.assertRaisesRegex(ValueError, 'source generation'):
+                            structural_history.project_rename(row,*args)
+                    with mock.patch.object(rename_dependencies.reference_name_projection,
+                                           'project_covered',return_value={}):
+                        fallback, repeated = structural_history.project_rename(dict(row,series={}),*args)
+                    self.assertEqual(repeated,updates)
+                    self.assertEqual(fallback.dependents.fallback,len(set(deps.keys.values())))
+        self.assertEqual(store.load_metadata()[0]['generation'],base['generation'])
+
     def test_adjacent_structural_plans(self):
-        from crs_tools.workspace import structural_history, native_revision, environment_snapshot
-        from crs_tools.exports import xml_inventory
-        from crs_tools.formats import native_metadata
-        from crs_tools.repository import cf_versions, repository_metadata
-        from time import perf_counter
+        from crs_tools.repository import cf_versions
 
         t = self.t
         root = t.state['root_id']
@@ -397,35 +514,13 @@ class FinalTreeTests(unittest.TestCase):
         self.assertNotIn(owner,states[0].state['objects'])
         self.assertNotIn(owner,states[-1].state['objects'])
 
-        def receipts(left,right):
-            prior, current = left.state['objects'], right.state['objects']
-            return {k:dict(id=k,deleted=k not in current,version=right.number,own_version=1 if k not in prior else 2,
-                           class_id=v['class_id'],parent_id=v['parent_id'],
-                           local=repository_metadata.wire_version(v['local']))
-                    for k,v in {**prior,**current}.items() if prior.get(k)!=current.get(k)}
-
         def summary(plan):
             return (plan.added,plan.renamed,plan.removed,plan.moving,plan.paths,plan.parents,plan.plans,
                     plan.links.before,plan.links.after)
 
         expected = {}
         for mode in ('partial','complete'):
-            samples = []
-            for view, xml in zip(states,exports):
-                files = {p:b for p,b in xml.items() if mode=='complete' or p!='ConfigDumpInfo.xml'}
-                source = git_baseline.Tree(git,git.tree(files))
-                parsed = complete_types.Declarations(view.state['objects'])
-                for p,raw in files.items():
-                    if complete_types.declaration(p):
-                        parsed.collect(p,raw)
-                identities = source.inventory()
-                meta = dict(tree=source.tree,kind='cf',path='src/cf',profile='only',endpoint='local',
-                            coverage=mode,number=view.number,repository_version=view.version,
-                            files=len(files),index_sha256=environment_snapshot.index_hash(identities),
-                            **{k:view.state[k] for k in ('platform','repository_id','root_id')})
-                data = parsed.finish(view.state,identities,{})
-                data['type_owners'] = partial_baseline.replace_types({},view.state['objects'],parsed.types)
-                samples.append((source,meta,data,files))
+            samples = [sample(git, mode, view, xml) for view, xml in zip(states,exports)]
             head,_,seed,_ = samples[-1]
             series = {}
             elapsed = 0
