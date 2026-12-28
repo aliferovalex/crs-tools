@@ -320,6 +320,9 @@ def project(repository, history, row, config, folder, args, records, source, dat
     if any(item['deleted'] or (item['own_version']==1) != (oid not in prior[4])
            for oid,item in rows.items()):
         raise ValueError('Unsupported historical membership change')
+    if row.get('verify_final') or structural_history.rename_candidate(rows, data, state, prior[3]):
+        return structural_history.replay_rename(repository, history, row, config, folder, args, records,
+                                                source, data, state, cf, files, rows)
     if (state['root_id'] in rows and 'origin' not in data and (data['permitted'] or data['bindings'])):
         data['origin'] = _root_history(data, state, row['prior'], cf)
     step = native_revision.read(repository, row, folder, records, state, rows)

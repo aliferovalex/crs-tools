@@ -932,6 +932,12 @@ class EnvironmentTests(unittest.TestCase):
         tree = snapshot.stage_component(self.git, new, old)
         staged = new[0], snapshot.StagedTree(tree), new[2]
         proof = snapshot.removal_digest(old, dict(new[0], tree=tree), self.main[2].keys() - new[2].keys())
+        with self.assertRaisesRegex(ValueError, 'staged evidence'):
+            snapshot.staged_membership(self.git, old, old, staged, '0'*64)
+        self.assertEqual(snapshot.staged_membership(self.git, old, old, staged, proof),
+                         snapshot.membership_digest(old, dict(new[0],tree=tree),
+                                                    new[2].keys()-self.main[2].keys(),
+                                                    self.main[2].keys()-new[2].keys()))
         with self.assertRaisesRegex(ValueError, 'confirmed deletion'):
             self.publish(staged, expected=start, removal_sha256='0'*64)
         with self.assertRaisesRegex(ValueError, 'staged paths'):

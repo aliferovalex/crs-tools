@@ -60,7 +60,8 @@ def read_head(session, folder, prior, *, include_revisions=False, include_author
                 continue
             for item in history.objects(step['number']):
                 oid = item['id']
-                identity = (item.get('class_id'), item.get('parent_id'), item.get('name'))
+                # Names are versioned. Only the adjacent native states can prove a move.
+                identity = (item.get('class_id'), item.get('parent_id'))
                 if (item['deleted'] or seen.setdefault(oid, identity) != identity
                         or (prior['coverage'] == 'partial' and item['own_version'] == 1)):
                     unsupported = 'unsupported_historical_registration'
@@ -361,11 +362,16 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
         context = series.setdefault(path, dict(identities={}))
         context['identities'][entry['number']] = entry['repository_version']
     steps = []
+    closing_cf = None
     with TemporaryDirectory(prefix='crs-revisions-') as directory, HistoryGit(git) as stream, ExitStack() as resources:
         for path, entry in revisions:
             head = targets[path]
             component = None
-            if entry['number'] != head['number']:
+            # A staged final basis proves the net change. After a historical move
+            # the last receipt has a different predecessor and needs its own proof.
+            closing = (head['kind'] == 'cf' and entry['number'] == head['number']
+                       and series[path].get('renamed'))
+            if entry['number'] != head['number'] or closing:
                 context = series[path]
                 context.update(work=Path(directory))
                 if head['kind'] == 'cf':
@@ -374,12 +380,20 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
                                   repository_version=entry['repository_version'],
                                   head_version=head['repository_version'], head_number=head['number'],
                                   preceding=previous[path], series=context)
-                (meta, tree, files), proof = staged(historical)
-                component = dict(meta, tree=tree.oid)
-                if head['kind'] == 'cf' and proof and 'membership_sha256' in proof:
-                    entry = dict(entry, membership_sha256=proof['membership_sha256'])
-                previous[path] = component
-                del files
+                if closing:
+                    historical['verify_final'] = True
+                result, proof = staged(historical)
+                meta, tree, files = result
+                if closing:
+                    closing_cf = result, proof
+                else:
+                    component = dict(meta, tree=tree.oid)
+                    previous[path] = component
+                    if head['kind'] == 'cf' and proof and 'membership_sha256' in proof:
+                        entry = dict(entry, membership_sha256=proof['membership_sha256'])
+                        if proof.get('mode') == 'cf_rename':
+                            context['renamed'] = True
+                del result, files
             steps.append((path, entry, component))
 
     series.clear()
@@ -402,7 +416,12 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
             target = row
             if row['kind'] == 'cfe' and previous.get(path) != old.get(path):
                 target = dict(row, preceding=previous[path])
-            source, proof = staged(target)
+            source, proof = closing_cf if path == 'src/cf' and closing_cf else staged(target)
+            if (path == 'src/cf' and pin and not closing_cf and pin.get('git_xml', {}).get('removal_sha256')
+                    and any(key == path for key, _, _ in steps)
+                    and not any('membership_sha256' in item for key, item, _ in steps if key == path)):
+                proof = dict(proof or {}, membership_sha256=snapshot.staged_membership(
+                    git, old[path], previous[path], source, pin['git_xml']['removal_sha256']))
             if proof:
                 if row['kind'] == 'cf' and 'membership_sha256' in proof:
                     steps = [(key, dict(item, membership_sha256=proof['membership_sha256'])

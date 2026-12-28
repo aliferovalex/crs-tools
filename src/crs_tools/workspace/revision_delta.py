@@ -10,7 +10,7 @@ from crs_tools.exports import partial_baseline
 from crs_tools.formats import native_metadata as native
 from crs_tools.repository import repository_metadata
 from crs_tools.storage.frozen_inputs import frozen_bytes
-from crs_tools.workspace import native_revision
+from crs_tools.workspace import native_revision, structural_history
 from crs_tools.workspace.native_revision import changes
 from crs_tools.workspace import environment_snapshot as snapshot, git_baseline, partial_delta, repository_baseline
 
@@ -18,11 +18,14 @@ from crs_tools.workspace import environment_snapshot as snapshot, git_baseline, 
 def check(repository, row, config):
     old = row['prior']
     previous = row['preceding']
+    closing = (row.get('verify_final') and row['kind'] == 'cf' and row['series'].get('renamed')
+               and row['number'] == row['head_number'] and row['repository_version'] == row['head_version'])
     if (repository.repository_id() != row['repository_id'] or old['platform'] != config['platform']
             or old['endpoint'] != snapshot.snapshot_endpoint(config['url'])
             or any(previous[k] != old[k] for k in snapshot.BINDING)
             or any(row[k] != old[k] for k in ('kind', 'path', 'profile', 'repository_id'))
-            or not old['number'] <= previous['number'] < row['number'] < row['head_number']
+            or not old['number'] <= previous['number'] < row['number']
+            or (row['number'] >= row['head_number'] and not closing)
             or row['number'] != previous['number'] + 1):
         raise ValueError('Historical component differs from the verified plan')
     expected = row['series'].get('identities')
@@ -139,7 +142,7 @@ def _configuration_basis(row, config):
         raise ValueError('Cannot prove the historical CF inventory')
     store = (shared_native.SharedCache(cache.directory, config['shared_native_directory'])
              if config.get('shared_native_directory') else cache)
-    return source, data, state, store
+    return source, dict(data, pin=pin), state, store
 
 
 def configuration(repository, history, row, config, folder, args):
@@ -148,12 +151,12 @@ def configuration(repository, history, row, config, folder, args):
         series['basis'] = _configuration_basis(row, config)
     source, data, state, store = series['basis']
     previous = row['preceding']
-    if 'pin' in data:
-        if 'export_attempt' in row:
-            pin = data['pin']
-            row['export_attempt'].bind(config['cache_directory'], state, [
-                pin['git_xml'], pin['kind'], pin['baseline_id'], config.get('shared_native_directory'),
-                row['prior'], previous, row['number'], row['repository_version'], series['identities']])
+    pin = data.get('pin')
+    if pin and 'export_attempt' in row:
+        row['export_attempt'].bind(config['cache_directory'], state, [
+            pin['git_xml'], pin['kind'], pin['baseline_id'], config.get('shared_native_directory'),
+            row['prior'], previous, row['number'], row['repository_version'], series['identities']])
+    if pin and pin['kind'] == 'complete':
         from crs_tools.workspace import complete_history
         if isinstance(store, shared_native.SharedCache) and 'native' not in data:
             data['native'] = series['resources'].enter_context(
@@ -161,10 +164,16 @@ def configuration(repository, history, row, config, folder, args):
         return complete_history.project(repository, history, row, config, folder, args, records,
                                         source, data, state, store)
     stream = series['git_history']
-    _, files = git_baseline.history_inventory(row, source, data, stable=True)
     rows = changes(history, row['number'], row['number'])
     if any(r['deleted'] or r['own_version'] == 1 or oid not in state['objects'] for oid,r in rows.items()):
         raise ValueError('Historical CF delta requires stable object membership')
+    candidate = any(data['objects'][oid].get('definition') for oid in rows)
+    _, files = git_baseline.history_inventory(row, source, data, stable=not candidate)
+    if row.get('verify_final') or structural_history.rename_candidate(rows, data, state, files=files):
+        return structural_history.replay_rename(repository, history, row, config, folder, args, records,
+                                                source, data, state, store, files, rows)
+    if candidate and files.keys() != data['files'].keys():
+        raise ValueError('Historical CF membership changed')
     step = native_revision.read(repository, row, folder, records, state, rows)
     updates = {}
     if step.packed.keys() & step.objects.keys():

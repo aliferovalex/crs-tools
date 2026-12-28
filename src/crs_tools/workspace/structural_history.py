@@ -1,10 +1,15 @@
 """One verified predecessor inventory per CF series. Never publish from a plan alone."""
+from hashlib import sha256
+from pathlib import Path
+
 from crs_tools.build import ibcmd_backend
+from crs_tools.cache import shared_native
 from crs_tools.changes import partial_delta_inventory as inventory, native_owner_paths
+from crs_tools.formats import cf_records
 from crs_tools.exports import complete_types, partial_baseline, partial_delta_export, structural_delta, xml_inventory
 from crs_tools.repository import cf_versions, repository_metadata
 from crs_tools.storage.frozen_inputs import frozen_bytes
-from crs_tools.workspace import complete_delta, environment_snapshot as snapshot, git_baseline
+from crs_tools.workspace import baseline_reader, complete_delta, environment_snapshot as snapshot, git_baseline, native_revision
 
 
 def _bindings(source, previous, files, state):
@@ -195,7 +200,96 @@ def project_rename(row, previous, current, head, seed, receipts, config, *, perm
     return structure, changes
 
 
-def write_tree(stream, previous, files, structure, updates, *, index_blocks=None):
+def rename_candidate(rows, data, state, names=None, *, files=None):
+    """Receipt names select the proof to attempt. Only native records can authorize a move."""
+    for oid, item in rows.items():
+        if oid == state.get('root_id') or item['own_version'] == 1:
+            continue
+        if names is not None:
+            old = names.get(oid, '').rsplit('.', 1)[-1]
+        else:
+            definition = data['objects'][oid].get('definition')
+            if not definition:
+                continue
+            if definition['path'] not in files:
+                return True
+            old = definition['name']
+        if old and item.get('name') and old != item['name']:
+            return True
+    return False
+
+
+def _rename_views(repository, history, row, folder, records, state, data, store, rows):
+    series = row['series']
+    if 'native' not in data:
+        if isinstance(store, shared_native.SharedCache):
+            context = store.history_reader(state, checkpoints='identities' in series)
+        else:
+            path = store if isinstance(store, Path) else store.directory/'generations'/state['generation']/'base.cf'
+            context = cf_records.open_cf_records(path, expected_names=state['entries'], file_backed=True)
+        data['native'] = series['resources'].enter_context(context)
+    reader = data['native']
+    native_revision.resume(row, state, reader)
+    previous = row['preceding']
+    left = series.get('native_view')
+    if row.get('verify_final'):
+        if (state['repository_version'] != row['repository_version'] or row['number'] != row['head_number']
+                or state.get('repository_number', row['number']) != row['number']):
+            raise ValueError('Historical rename differs from pinned head')
+        right = native_revision.View(state, reader, state['objects'], {}, set(xml_inventory.owners(state['objects'])),
+                                     row['number'], row['repository_version'])
+    else:
+        step = native_revision.read(repository, row, folder, records, state, rows)
+        right = native_revision.context(repository, history, row, folder, records, state, reader, step)
+    if not left or left.number != previous['number'] or left.version != previous['repository_version']:
+        left = native_revision.predecessor(repository, history, row, folder, records, right)
+    return left, right
+
+
+def replay_rename(repository, history, row, config, folder, args, records, head, data, state, store, files, rows):
+    """Verify one adjacent move, including a return to the original paths on the last receipt."""
+    series, previous = row['series'], row['preceding']
+    mode = previous['coverage']
+    permitted = data.get('permitted', ())
+    if state['root_id'] in rows and (permitted or data.get('bindings')):
+        raise ValueError('Historical rename cannot change protected root streams')
+    left, right = _rename_views(repository, history, row, folder, records, state, data, store, rows)
+    seed = None
+    if 'structure_inventory' not in series:
+        if mode == 'complete':
+            pin = data['pin']
+            directory = Path(config['cache_directory'])/'baselines'/pin['baseline_id']
+            seed = baseline_reader.complete_index(directory, pin, state)
+        else:
+            seed = data
+    inputs = row, left, right, head, seed, rows
+    if row.get('verify_final') and files.keys() == data['files'].keys():
+        if plan(*inputs, permitted=permitted, checked_files=files):
+            raise ValueError('Unexpected final structural change after rename')
+        result = git_baseline.history_component(row, args, head, data['files'], mode)
+        return result, {}
+    structure, updates = project_rename(*inputs, config, permitted=permitted, checked_files=files)
+    for oid, name in structure.renamed.items():
+        if rows[oid].get('name') != name:
+            raise ValueError('Historical rename differs from the native name')
+    if row.get('verify_final'):
+        added, removed = _paths(previous, files, structure, updates, series['index_blocks'])
+        projected = head
+    else:
+        projected, added, removed = write_tree(series['git_history'], previous, files, structure, updates,
+                                              index_blocks=series['index_blocks'])
+    for path in removed:
+        del files[path]
+    files.update({p:dict(bytes=len(raw), sha256=sha256(raw).hexdigest()) for p,raw in updates.items()})
+    if row.get('verify_final') and xml_inventory.identities(files) != xml_inventory.identities(data['files']):
+        raise ValueError('Historical rename differs from final XML')
+    result = git_baseline.history_component(row, args, projected, files, mode)
+    data.pop('bodies', None)
+    after = dict(result[0], tree=projected.tree)
+    return result, dict(mode='cf_rename', membership_sha256=snapshot.membership_digest(previous, after, added, removed))
+
+
+def _paths(previous, files, structure, updates, index_blocks):
     """Apply one verified projection. A missing output is never a deletion instruction."""
     structure.verify(updates)
     moves = structure.paths
@@ -209,5 +303,11 @@ def write_tree(stream, previous, files, structure, updates, *, index_blocks=None
         raise ValueError('Historical structural inventory differs from predecessor')
     if not structure.added and not updates.keys() <= retained.keys():
         raise ValueError('Unverified historical XML addition')
-    projected = stream.project(previous['tree'], updates, moves=moves.items(), removed=removed, files=files)
-    return projected, updates.keys() - files.keys(), removed | moves.keys()
+    return updates.keys() - files.keys(), removed | moves.keys()
+
+
+def write_tree(stream, previous, files, structure, updates, *, index_blocks=None):
+    added, removed = _paths(previous, files, structure, updates, index_blocks)
+    projected = stream.project(previous['tree'], updates, moves=structure.paths.items(),
+                               removed=structure.discarded, files=files)
+    return projected, added, removed

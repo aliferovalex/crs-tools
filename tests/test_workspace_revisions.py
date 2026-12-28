@@ -129,6 +129,11 @@ class RevisionTests(unittest.TestCase):
                     self.assertEqual(objects.call_count, 2)
                     objects.return_value = [dict(id=root, deleted=True)]
                     self.assertIn('history_block', probe(False))
+                    item = dict(id=root, class_id='doc', parent_id='owner', deleted=False, own_version=2)
+                    for change in (dict(name='B'), dict(parent_id='other'), dict(class_id='other')):
+                        objects.side_effect = [[dict(item, name='A')], [dict(item, **change)]]
+                        self.assertEqual('history_block' in probe(False), 'name' not in change)
+                    objects.side_effect = None
                     objects.return_value = []
                 with patch.object(History, 'versions', return_value=versions[1:]):
                     with self.assertRaises(HistoryStateError):

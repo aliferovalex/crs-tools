@@ -324,6 +324,18 @@ def membership_digest(before, after, added, removed):
     return sha256(_encoded(transition)).hexdigest()
 
 
+def staged_membership(git, origin, before, source, evidence):
+    """Bind the final move to a stable series prefix and its verified aggregate removal."""
+    meta, tree, files = source
+    after = dict(meta, tree=tree.oid)
+    paths = _paths(git, before['tree'])
+    removed = paths - files.keys()
+    if (origin['files'] != before['files'] or len(paths) != before['files']
+            or removal_digest(origin, after, removed) != evidence):
+        raise ValueError('Final CF removal differs from staged evidence')
+    return membership_digest(before, after, files.keys() - paths, removed)
+
+
 def _membership_changes(git, pairs):
     """Parse each unique ordered pair, including repeated or empty trees."""
     requests = {(a,b): f'{_object_id(a)} {_object_id(b)}\n'.encode() for a,b in pairs}
@@ -351,7 +363,7 @@ def _membership_changes(git, pairs):
 def _cf_history(git, prior, final, steps, staged, removal_sha256):
     path = 'src/cf'
     chain = [(entry, row or final[path]) for key, entry, row in steps if key == path]
-    if staged is None and len(chain) < 2:
+    if staged is None and len(chain) < 2 and not (chain and chain[0][0].get('membership_sha256')):
         return
     old, new = prior[path], final[path]
     pairs = [(old['tree'], new['tree'])]

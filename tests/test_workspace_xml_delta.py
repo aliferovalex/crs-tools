@@ -488,7 +488,9 @@ class WorkspaceDeltaTests(unittest.TestCase):
         hdr = docs(oid,obj['parent_id'],obj['local'],{self.stream:token})
         hdr[0][2] = n.atom(obj['class_id'])
         hdr[0][5:7] = [n.atom(550),n.atom(2)]
-        item = dict(snapshot_descriptor(oid,hdr),deleted=False)
+        name = data['dump'][3][oid].rsplit('.', 1)[-1]
+        hdr[0][9] = n.atom(name, True)
+        item = dict(snapshot_descriptor(oid,hdr),deleted=False,name=name)
         history = mock.Mock()
         history.objects.return_value = [item]
         text = b'// only in the intermediate version\r\n'

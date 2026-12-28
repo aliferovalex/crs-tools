@@ -401,6 +401,156 @@ class FinalTreeTests(unittest.TestCase):
         self.platform_tool = os.environ['CRS_TEST_DESIGNER_851']
         self.historical_dependencies()
 
+    def test_per_revision_renames_and_return_after_checkpoint(self):
+        from crs_tools.changes.native_history import History
+        from crs_tools.repository import metadata_context
+        from test_repository_cache import docs, snapshot_descriptor
+
+        doc, original, form = self.reference_fixture()
+        t = self.t
+        n = native_metadata
+        for last in ('LastName', original):
+            names = [original, 'MiddleName', last]
+            state = copy.deepcopy(t.state)
+            images, states, outputs, descriptions, items, versions = [], [], [], {}, {}, []
+            for number, name in enumerate(names, 1):
+                image = t.original.copy()
+                state = copy.deepcopy(state)
+                state['repository_number'] = number
+                objects = state['objects']
+                obj = objects[doc]
+                image[doc] = image[doc].replace(('"'+original+'"').encode(), ('"'+name+'"').encode())
+                obj['local'] = str(uuid.uuid4())
+                self.publish(image, state)
+                images.append(image)
+                states.append(state)
+                outputs.append(export.index_files(self.xml))
+                versions.append(dict(number=number, id=state['repository_version'], user=doc,
+                                     date='2026-03-23T09:00:00', labels=[], comment=name))
+                fields = docs(doc, obj['parent_id'], obj['local'], obj['externals'])
+                fields[0][2] = n.atom(obj['class_id'])
+                fields[0][5:7] = [n.atom(number), n.atom(number)]
+                fields[0][9] = n.atom(name, True)
+                children = {}
+                for key, child in objects.items():
+                    if child['parent_id'] == doc:
+                        children.setdefault(child['class_id'], []).append(key)
+                fields[0][12] = metadata_context.children_row(children)
+                descriptions[number] = fields
+                items[number] = dict(snapshot_descriptor(doc, fields), name=name, deleted=False)
+            store = shared_native.SharedCache(t.work/uuid.uuid4().hex, t.work/'pool')
+            store.publish(images[-1], state)
+            base = dict(store.load_metadata()[0], cf_sha256=None)
+            views = [native_revision.View(base, None, v['objects'],
+                      {doc:n.compress(image[doc])}, set(xml_inventory.owners(v['objects'])), i, v['repository_version'])
+                     for i,(v,image) in enumerate(zip(states, images), 1)]
+            history = History(t.repository.session, t.work)
+            history.repository = t.repository
+            history.versions = lambda *a, **kw: versions
+            history.objects = lambda number, **kw: [items[number]]
+            history.descriptions_at = lambda keys, number, *a, **kw: {k:items[number] for k in keys}
+            t.repository.repository_id.return_value = base['repository_id']
+
+            def records(repository, rows, head, folder, streams=None):
+                for oid, row in rows.items():
+                    self.assertEqual(oid, doc)
+                    i = row['version']
+                    yield oid, descriptions[i], n.compress(images[i-1][oid]), {}
+
+            for mode in ('partial','complete'):
+                with self.subTest(mode=mode, last=last), \
+                        mock.patch.dict(os.environ, GIT_COMMITTER_DATE='2026-03-23T09:10:00+00:00'):
+                    clean = self.sync_renames(mode, views, outputs, base, store, history, records, resume=False)
+                    retry = self.sync_renames(mode, views, outputs, base, store, history, records, resume=True)
+                    self.assertEqual(clean, retry)
+
+    def sync_renames(self, mode, views, outputs, base, store, history, records, *, resume):
+        from crs_tools.agent.config import CLIError
+        from crs_tools.workspace import environment_export, revision_delta, sync
+        snap = environment_snapshot
+        t = self.t
+        git = git_baseline.Git(t.work/uuid.uuid4().hex, 'storage/sample')
+        git.initialize()
+        samples = [sample(git, mode, view, xml) for view, xml in zip(views, outputs)]
+        head, end, seed, _ = samples[-1]
+        start, first, _, _ = samples[0]
+        url = 'tcp://localhost/sample'
+        first['endpoint'] = url
+        meta = dict(first)
+        del meta['tree']
+        initial = snap.publish(git, 'sample', [(meta, snap.StagedTree(start.tree), start.inventory())], expected=None)
+        pin = dict(base, kind=mode, baseline_id=uuid.uuid4().hex, git_xml=dict(tree=head.tree))
+        pin['git_xml']['removal_sha256'] = snap.removal_digest(first, end, samples[0][3].keys()-samples[-1][3].keys())
+        config = dict(environment='sample', git_directory=git.directory, components={'src/cf':'only'},
+                      document=dict(repositories={'only':dict(url=url, platform=base['platform'])}),
+                      required_baseline=pin, checkpoint_claims={})
+        settings = dict(t.config, url=url, platform=base['platform'], cache_directory=t.cache.directory)
+        calls = []
+
+        def basis(row, settings):
+            data = dict(files=head.inventory(), pin=pin) if mode=='complete' else dict(seed, pin=pin)
+            return head, data, base, store
+
+        def probe(name, prior):
+            return sync.read_head(t.repository.session, t.work, prior, include_revisions=True)
+
+        def project(row, folder):
+            calls.append(row['number'])
+            if resume and calls == [2,3]:
+                raise ValueError('interrupted')
+            return environment_export.export_component(t.repository, row, settings, folder)
+
+        def run():
+            return sync.synchronize(config, dict(dry_run=False), probe, project, CLIError)
+
+        with ExitStack() as stack:
+            for key, value in [('crs_tools.changes.native_history.History', history),
+                               ('crs_tools.workspace.revision_delta.History', history),
+                               ('crs_tools.repository.repository_user_rpc.author_names', {}),
+                               ('crs_tools.repository.repository_user_rpc.scoped_authors', False),
+                               ('crs_tools.workspace.baseline_reader.complete_index', seed)]:
+                stack.enter_context(mock.patch(key, return_value=value))
+            stack.enter_context(mock.patch.object(revision_delta, '_configuration_basis', basis))
+            stack.enter_context(mock.patch.object(revision_delta, 'records', records))
+            expected_calls = [2,3]
+            if resume:
+                with self.assertRaisesRegex(CLIError, 'interrupted'):
+                    run()
+                self.assertEqual(git.head(), initial)
+                expected_calls.append(3)
+                if samples[0][3].keys() == samples[-1][3].keys():
+                    original = structural_history.project_rename
+
+                    def corrupt(*args, **kwargs):
+                        transition, changes = original(*args, **kwargs)
+                        changes[t.form] += b' '
+                        return transition, changes
+
+                    with mock.patch.object(structural_history, 'project_rename', corrupt), \
+                            self.assertRaisesRegex(CLIError, 'differs from final XML'):
+                        run()
+                    self.assertEqual(git.head(), initial)
+                    expected_calls.append(3)
+            with mock.patch.object(snap, 'membership_digest', wraps=snap.membership_digest) as digest:
+                run()
+            pairs = [(1,2), (2,3)]
+            self.assertEqual([(c.args[0]['number'], c.args[1]['number']) for c in digest.call_args_list],
+                             (pairs[1:] if resume else pairs) + pairs)
+            self.assertEqual(calls, expected_calls)
+            commits = git.execute('rev-list','--reverse',initial+'..'+git.head()).stdout.splitlines()
+            self.assertEqual(len(commits),2)
+            for commit, (tree, expected, _, xml) in zip(commits, samples[1:]):
+                current = snap.read_snapshot(git, commit.decode(), 'sample')['src/cf']
+                self.assertEqual(current['tree'],tree.tree)
+                self.assertEqual(current['repository_version'],expected['repository_version'])
+                self.assertEqual(current['index_sha256'],expected['index_sha256'])
+                self.assertEqual(git_baseline.Tree(git,current['tree']).blob(t.form),xml[t.form])
+            done = git.head()
+            run()
+            self.assertEqual(git.head(),done)
+            self.assertEqual(calls,expected_calls)
+            return commits
+
     def historical_dependencies(self):
         doc, original, form = self.reference_fixture()
         t = self.t

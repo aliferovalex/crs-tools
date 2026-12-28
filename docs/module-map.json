@@ -22935,6 +22935,10 @@
       "callee": "python:crs_tools.workspace.repository_baseline"
     },
     {
+      "caller": "python:crs_tools.workspace.revision_delta",
+      "callee": "python:crs_tools.workspace.structural_history"
+    },
+    {
       "caller": "python:crs_tools.workspace.revision_history",
       "callee": "python:crs_tools.changes.native_history"
     },
@@ -23000,6 +23004,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.cache.shared_native"
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.changes.native_owner_paths"
     },
     {
@@ -23028,6 +23036,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.formats.cf_records"
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.repository.cf_versions"
     },
     {
@@ -23040,6 +23052,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.workspace.baseline_reader"
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.workspace.complete_delta"
     },
     {
@@ -23049,6 +23065,10 @@
     {
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.workspace.git_baseline"
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.workspace.native_revision"
     },
     {
       "caller": "python:crs_tools.workspace.sync",
@@ -50667,6 +50687,8 @@
       "callee": "python:crs_tools.workspace.structural_history",
       "functions": [
         "plan",
+        "rename_candidate",
+        "replay_rename",
         "write_tree"
       ]
     },
@@ -53120,6 +53142,14 @@
       ]
     },
     {
+      "caller": "python:crs_tools.workspace.revision_delta",
+      "callee": "python:crs_tools.workspace.structural_history",
+      "functions": [
+        "rename_candidate",
+        "replay_rename"
+      ]
+    },
+    {
       "caller": "python:crs_tools.workspace.revision_history",
       "callee": "python:crs_tools.changes.native_history",
       "functions": [
@@ -53292,6 +53322,13 @@
     },
     {
       "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.formats.cf_records",
+      "functions": [
+        "open_cf_records"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.repository.cf_versions",
       "functions": [
         "record_versions"
@@ -53313,6 +53350,13 @@
     },
     {
       "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.workspace.baseline_reader",
+      "functions": [
+        "complete_index"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.workspace.complete_delta",
       "functions": [
         "blocks",
@@ -53324,14 +53368,27 @@
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.workspace.environment_snapshot",
       "functions": [
-        "matches_inventory"
+        "matches_inventory",
+        "membership_digest"
       ]
     },
     {
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.workspace.git_baseline",
       "functions": [
-        "Tree"
+        "Tree",
+        "history_component"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.workspace.native_revision",
+      "functions": [
+        "View",
+        "context",
+        "predecessor",
+        "read",
+        "resume"
       ]
     },
     {
@@ -53453,7 +53510,8 @@
         "index_hash",
         "publish",
         "read_snapshot",
-        "snapshot_id"
+        "snapshot_id",
+        "staged_membership"
       ]
     },
     {
