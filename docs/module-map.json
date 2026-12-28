@@ -2088,6 +2088,12 @@
       "path": "src/crs_tools/workspace/partial_workspace.py",
       "purpose": "Инициализирует частичную основу, восстанавливает настройки и копирует выбранные файлы для редактирования без перезаписи изменений."
     },
+    "python:crs_tools.workspace.publication_recovery": {
+      "name": "crs_tools.workspace.publication_recovery",
+      "language": "Python",
+      "path": "src/crs_tools/workspace/publication_recovery.py",
+      "purpose": "Связывает публикацию ветки с нативным поколением и восстанавливает локальные этапы до обращения к серверу."
+    },
     "python:crs_tools.workspace.repository_baseline": {
       "name": "crs_tools.workspace.repository_baseline",
       "language": "Python",
@@ -2111,6 +2117,12 @@
       "language": "Python",
       "path": "src/crs_tools/workspace/rlm_delta.py",
       "purpose": "Под блокировкой RLM обновляет индекс по проверенным путям или только перехваты расширений и сверяет итоговую привязку."
+    },
+    "python:crs_tools.workspace.rlm_recovery": {
+      "name": "crs_tools.workspace.rlm_recovery",
+      "language": "Python",
+      "path": "src/crs_tools/workspace/rlm_recovery.py",
+      "purpose": "Проверяет транзакцию RLM и привязку предыдущего индекса для продолжения дельты."
     },
     "python:crs_tools.workspace.rlm_workspace": {
       "name": "crs_tools.workspace.rlm_workspace",
@@ -6377,7 +6389,7 @@
     {
       "module": "python:crs_tools.workspace.environment_snapshot",
       "function": "publish",
-      "signature": "publish(git, environment, sources, *, expected, removal_sha256=None, stage=import_tree, recheck=None, steps=(), commits=None, completion=None)",
+      "signature": "publish(git, environment, sources, *, expected, removal_sha256=None, stage=import_tree, recheck=None, steps=(), commits=None, completion=None, before_update=None)",
       "inputs": "Проверенные деревья компонентов, ожидаемый коммит и повторная сверка источников",
       "outputs": "Git строит цепочку коммитов за один импорт. После проверки ветка среды переключается один раз"
     },
@@ -22194,6 +22206,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.layers",
+      "callee": "python:crs_tools.workspace.rlm_recovery"
+    },
+    {
+      "caller": "python:crs_tools.workspace.layers",
       "callee": "python:crs_tools.workspace.settings"
     },
     {
@@ -22657,6 +22673,26 @@
       "callee": "python:crs_tools.workspace.baseline_reader"
     },
     {
+      "caller": "python:crs_tools.workspace.publication_recovery",
+      "callee": "python:crs_tools.cache.repository_cache"
+    },
+    {
+      "caller": "python:crs_tools.workspace.publication_recovery",
+      "callee": "python:crs_tools.changes.preparation_journal"
+    },
+    {
+      "caller": "python:crs_tools.workspace.publication_recovery",
+      "callee": "python:crs_tools.workspace.environment"
+    },
+    {
+      "caller": "python:crs_tools.workspace.publication_recovery",
+      "callee": "python:crs_tools.workspace.repository_baseline"
+    },
+    {
+      "caller": "python:crs_tools.workspace.publication_recovery",
+      "callee": "python:crs_tools.workspace.revision_history"
+    },
+    {
       "caller": "python:crs_tools.workspace.repository_baseline",
       "callee": "python:crs_tools.build.ibcmd_backend"
     },
@@ -22877,6 +22913,18 @@
       "callee": "python:crs_tools.repository.repository_user_rpc"
     },
     {
+      "caller": "python:crs_tools.workspace.rlm_recovery",
+      "callee": "python:crs_tools.workspace.environment_snapshot"
+    },
+    {
+      "caller": "python:crs_tools.workspace.rlm_recovery",
+      "callee": "python:crs_tools.workspace.git_baseline"
+    },
+    {
+      "caller": "python:crs_tools.workspace.rlm_recovery",
+      "callee": "python:crs_tools.workspace.rlm_delta"
+    },
+    {
       "caller": "python:crs_tools.workspace.rlm_workspace",
       "callee": "python:crs_tools.cache.repository_cache"
     },
@@ -22907,6 +22955,10 @@
     {
       "caller": "python:crs_tools.workspace.rlm_workspace",
       "callee": "python:crs_tools.workspace.rlm_delta"
+    },
+    {
+      "caller": "python:crs_tools.workspace.rlm_workspace",
+      "callee": "python:crs_tools.workspace.rlm_recovery"
     },
     {
       "caller": "python:crs_tools.workspace.rlm_workspace",
@@ -23059,6 +23111,10 @@
     {
       "caller": "python:crs_tools.workspace.sync",
       "callee": "python:crs_tools.workspace.maintenance.generation_retention"
+    },
+    {
+      "caller": "python:crs_tools.workspace.sync",
+      "callee": "python:crs_tools.workspace.publication_recovery"
     },
     {
       "caller": "python:crs_tools.workspace.sync",
@@ -51070,7 +51126,9 @@
         "_inventory",
         "_save",
         "project",
-        "refresh"
+        "refresh",
+        "resume_stage",
+        "verify_projection"
       ]
     },
     {
@@ -51685,6 +51743,13 @@
       "callee": "python:crs_tools.workspace.environment_sources",
       "functions": [
         "extension_trees"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.layers",
+      "callee": "python:crs_tools.workspace.rlm_recovery",
+      "functions": [
+        "confirmed"
       ]
     },
     {
@@ -52523,6 +52588,46 @@
       ]
     },
     {
+      "caller": "python:crs_tools.workspace.publication_recovery",
+      "callee": "python:crs_tools.cache.repository_cache",
+      "functions": [
+        "Cache"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.publication_recovery",
+      "callee": "python:crs_tools.changes.preparation_journal",
+      "functions": [
+        "atomic",
+        "digest",
+        "encoded"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.publication_recovery",
+      "callee": "python:crs_tools.workspace.environment",
+      "functions": [
+        "component_action",
+        "local_snapshot"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.publication_recovery",
+      "callee": "python:crs_tools.workspace.repository_baseline",
+      "functions": [
+        "header",
+        "reuse_current",
+        "workspace_result"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.publication_recovery",
+      "callee": "python:crs_tools.workspace.revision_history",
+      "functions": [
+        "mode"
+      ]
+    },
+    {
       "caller": "python:crs_tools.workspace.repository_baseline",
       "callee": "python:crs_tools.build.ibcmd_backend",
       "functions": [
@@ -52953,6 +53058,28 @@
       ]
     },
     {
+      "caller": "python:crs_tools.workspace.rlm_recovery",
+      "callee": "python:crs_tools.workspace.environment_snapshot",
+      "functions": [
+        "index_hash"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.rlm_recovery",
+      "callee": "python:crs_tools.workspace.git_baseline",
+      "functions": [
+        "Tree"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.rlm_recovery",
+      "callee": "python:crs_tools.workspace.rlm_delta",
+      "functions": [
+        "compatible",
+        "receipt"
+      ]
+    },
+    {
       "caller": "python:crs_tools.workspace.rlm_workspace",
       "callee": "python:crs_tools.cache.repository_cache",
       "functions": [
@@ -53012,6 +53139,16 @@
       "callee": "python:crs_tools.workspace.rlm_delta",
       "functions": [
         "navigation_digest"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.rlm_workspace",
+      "callee": "python:crs_tools.workspace.rlm_recovery",
+      "functions": [
+        "confirmed",
+        "previous",
+        "remember",
+        "token"
       ]
     },
     {
@@ -53294,6 +53431,15 @@
       "callee": "python:crs_tools.workspace.maintenance.generation_retention",
       "functions": [
         "finish"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.sync",
+      "callee": "python:crs_tools.workspace.publication_recovery",
+      "functions": [
+        "finish",
+        "record",
+        "recover"
       ]
     },
     {

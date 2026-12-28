@@ -441,6 +441,74 @@ class EnvironmentTests(unittest.TestCase):
             self.assertEqual(run()['sync']['status'], 'failed')
             self.assertEqual(self.git.head(), merged['commit'])
 
+    def test_published_git_recovers_before_probe_with_both_commands(self):
+        from crs_tools.workspace import publication_recovery as recovery, repository_baseline, layers
+        from crs_tools.workspace import rlm_workspace as view
+        config = self.registry(self.main, self.extra)
+        root = self.work/'src'
+        cache = self.work/'cache'
+        cache.mkdir()
+        config.update(source_directory=root, initial_cache=cache)
+        main = dict(cache_directory=cache, environment_sync=config, limits={})
+        generation = 'c'*32
+        pointer = cache/'current.json'
+        pointer.write_text(json.dumps(dict(generation=generation, state_sha256='d'*64)))
+        start = None
+        for kind in ('partial','complete'):
+            docs = self.make('primary', 9 if not start else 10, coverage=kind)
+            pin = dict(docs[0], workspace_layout='git', baseline_id=('a' if not start else 'b')*32,
+                       cache_generation=generation, kind=kind, file_count=len(docs[2]))
+
+            def before_update(target):
+                self.assertEqual(self.git.head(), start)
+                cf = snapshot.read_snapshot(self.git, target, 'test')['src/cf']
+                pin.update(git_xml=dict(directory=str(self.git.directory), environment='test',
+                                         commit=target, tree=cf['tree'], index_sha256=cf['index_sha256']))
+                recovery.record(config, pin, start, target, 'per_revision')
+
+            head = self.publish(docs, self.extra, expected=start, before_update=before_update)
+            dispatch = Mock(side_effect=AssertionError('unexpected RPC or export'))
+            params = dict(dry_run=False, expected_commit=head)
+            def run(init=None):
+                return agent_sync.run(config, params, None, dispatch, cli.CLIError, main=main, init_request=init)
+            with patch.object(repository_baseline, 'header', return_value=pin), \
+                 patch.object(repository_baseline, 'reuse_current', side_effect=lambda *a, **k:dict(pin)), \
+                 patch.object(view, '_inventory', return_value=(docs[2], {})), \
+                 patch.object(environment_sources.baseline_publication, 'pin_git') as bind:
+                with self.assertRaisesRegex(cli.CLIError, 'expected_commit'):
+                    recovery.recover(config, dict(params, expected_commit='0'*40), main, cli.CLIError)
+                with self.assertRaisesRegex(ValueError, 'generation changed'):
+                    with patch.object(repository_baseline, 'header', return_value=dict(pin, cache_generation='f'*32)):
+                        recovery.recover(config, params, main, cli.CLIError)
+                pin['git_xml']['commit'] = None
+                self.git.execute('update-ref', git_baseline._stage_ref(pin['baseline_id']), pin['git_xml']['tree'])
+                bind.side_effect = ValueError('interrupted after src')
+                self.assertFalse(run()['ready'])
+                rows = snapshot.read_snapshot(self.git, head, 'test')
+                layer = layers._sources(config, head, rows, pin)
+                self.assertEqual((layer['status'], layer['publication']), ('ready','pending'))
+                good = dict(status='ready')
+                self.assertFalse(layers.layers_ready(dict(cache=good, xml=good, sources=layer, rlm=good)))
+                bind.side_effect = None
+                pin['git_xml']['commit'] = head
+                path = root/'cf/Configuration.xml'
+                raw = path.read_bytes()
+                path.write_bytes(b'local edit')
+                self.assertFalse(run()['ready'])
+                self.assertEqual(path.read_bytes(), b'local edit')
+                path.write_bytes(raw)
+                with patch.object(view, 'project', side_effect=AssertionError('repeated projection')):
+                    result = run(dict(params={}))['sync'] if not start else run()
+                    self.assertTrue(result['ready'], result)
+                    self.assertEqual(bind.call_count, 1)
+                    self.assertEqual(result['sources']['extension_files_changed'], 0)
+                self.assertEqual(result['server']['status'], 'not_checked')
+                self.assertTrue(result['local_recovery'])
+                self.assertEqual(result['commit'], head)
+                self.assertFalse((cache/'local-publication.json').exists())
+                dispatch.assert_not_called()
+            start = head
+
     def test_managed_commands_share_plan_and_retry_after_index_failure(self):
         config = self.registry(self.main, self.extra)
         document = config['document']

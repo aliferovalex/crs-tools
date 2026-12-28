@@ -459,7 +459,7 @@ def _author(name, email, date):
 
 
 def publish(git, environment, sources, *, expected, removal_sha256=None, stage=import_tree, recheck=None,
-            steps=(), commits=None, completion=None):
+            steps=(), commits=None, completion=None, before_update=None):
     """Publish a complete component set, with one compare-and-swap on the source ref."""
     if git.source_branch != 'storage/' + snapshot_name(environment):
         raise ValueError('Wrong environment branch')
@@ -506,6 +506,8 @@ def publish(git, environment, sources, *, expected, removal_sha256=None, stage=i
     commit = chain[-1]['commit']
     if recheck is not None:
         recheck()
+    if before_update is not None:
+        before_update(commit)
     git.execute('update-ref', git.source_ref, commit, expected or '0' * 40)
     if commits is not None:
         commits.extend(chain)

@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from crs_tools.workspace.timing import stage as timed
 
 from crs_tools.workspace import environment_snapshot as snapshot
-from crs_tools.workspace import environment_resume, initial_export, revision_history, sync_report, timing
+from crs_tools.workspace import environment_resume, initial_export, publication_recovery, revision_history, sync_report, timing
 from crs_tools.workspace.git_repository import Git
 from crs_tools.workspace.history_git import HistoryGit
 from crs_tools.repository.repository_objects import RepositoryAdvanced
@@ -411,9 +411,15 @@ def publish_plan(config, plan, probe, export, error_type, *, revisions=()):
         sources.append(source)
     evidence = (pin or {}).get('git_xml', {}).get('removal_sha256')
     commits = []
+    options = dict(completion=completion) if completion else {}
+    if config.get('initial_cache') and pin and pin.get('git_xml'):
+        def checkpoint(commit):
+            if not behind:
+                publication_recovery.record(config, pin, expected, commit, plan['commit_mode'])
+        options['before_update'] = checkpoint
     commit = snapshot.publish(git, plan['environment'], sources, expected=expected, recheck=recheck,
                               removal_sha256=evidence, steps=steps, commits=commits,
-                              **({'completion': completion} if completion else {}))
+                              **options)
     exports.finish()
     if behind:
         plan.update(ready=False, status='behind', behind=behind, failed_stage='heads.recheck',
@@ -557,8 +563,16 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
         with version_scope(), inventory_scope():
             if init_request and init_request['params'].get('allow_partial') is False:
                 config = dict(config, complete_requested=True)
-            result = synchronize(config, params, probe, export, error_type,
-                                 prepare_main=prepare_main if init_request is not None or linked else None)
+            recovered = None
+            if managed and config.get('initial_cache'):
+                with resource_limits.scope(main['limits']):
+                    recovered = publication_recovery.recover(config, params, main, error_type)
+            if recovered:
+                result, baseline, checksum = recovered
+                config = dict(config, recovery_checksum=checksum)
+            else:
+                result = synchronize(config, params, probe, export, error_type,
+                                     prepare_main=prepare_main if init_request is not None or linked else None)
     except repository_baseline.WorkspaceBindingError as exc:
         raise error_type('workspace_conflict', str(exc)) from exc
     except (ValueError, KeyError, TypeError, OSError) as exc:
@@ -573,9 +587,14 @@ def run(config, params, resolve, dispatch, error_type, *, main=None, init_reques
 
     if managed and result['ready']:
         try:
+            tracked = baseline and baseline.get('git_xml') and config.get('initial_cache')
+            if tracked and not result.get('local_recovery') and not result['changed']:
+                publication_recovery.record(config, baseline, result['commit'], result['commit'], result['commit_mode'])
             pinned = dict(config, required_baseline=baseline) if baseline else config
             with timed('sources', result['components'][0]):
                 result['sources'] = environment_sources.refresh(pinned, main, result)
+                if tracked:
+                    publication_recovery.finish(config, result['commit'])
             result['status'] = 'ready'
         except (ValueError, KeyError, TypeError, OSError) as exc:
             failed = 'rlm' if result.get('rlm', {}).get('status') == 'failed' else 'sources'
