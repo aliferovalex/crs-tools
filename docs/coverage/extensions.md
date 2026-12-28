@@ -206,11 +206,11 @@
 ### Условия отдельных проверок
 
 - [`CalculationRegister` · Свои дети · О](../research/coverage-relations.md#case-110) — Добавление собственного пересчёта к заимствованному регистру отклонено. Локальная форма проверена отдельно.
-- [`ChartOfCharacteristicTypes` · Заимствование · П](../research/coverage-adoption.md#case-065) — Первое заимствование проверено с resource_cf. Прямая сборка ПВХ на ibcmd-rs 0.9.0 отклонена.
-- [`ChartOfCharacteristicTypes` · Заимствование · О](../research/coverage-adoption.md#case-065) — Ограничение прямой сборки XML в ibcmd-rs 0.9.0. С нативным образцом пакет проверен.
-- [`Constant` · Заимствование · О](../research/coverage-adoption.md#case-066) — В ibcmd-rs 0.9.0 не проходит обратная сверка при первом заимствовании из XML.
-- [`DocumentJournal` · Заимствование · П](../research/coverage-adoption.md#case-065) — Первое заимствование проверено с resource_cf. Прямая сборка ПВХ на ibcmd-rs 0.9.0 отклонена.
-- [`Enum` · Заимствование · П](../research/coverage-adoption.md#case-065) — Первое заимствование проверено с resource_cf. Прямая сборка ПВХ на ibcmd-rs 0.9.0 отклонена.
-- [`FilterCriterion` · Заимствование · П](../research/coverage-adoption.md#case-065) — Первое заимствование проверено с resource_cf. Прямая сборка ПВХ на ibcmd-rs 0.9.0 отклонена.
+- [`ChartOfCharacteristicTypes` · Заимствование · П](../research/coverage-adoption.md#case-065) — Первое заимствование проверено с resource_cf. При прежней проверке компилятор отклонил прямую сборку ПВХ.
+- [`ChartOfCharacteristicTypes` · Заимствование · О](../research/coverage-adoption.md#case-065) — При прежней проверке компилятор отклонил прямую сборку XML. С нативным образцом пакет проверен.
+- [`Constant` · Заимствование · О](../research/coverage-adoption.md#case-066) — При прежней проверке обратная сверка при первом заимствовании из XML завершилась ошибкой.
+- [`DocumentJournal` · Заимствование · П](../research/coverage-adoption.md#case-065) — Первое заимствование проверено с resource_cf. При прежней проверке компилятор отклонил прямую сборку ПВХ.
+- [`Enum` · Заимствование · П](../research/coverage-adoption.md#case-065) — Первое заимствование проверено с resource_cf. При прежней проверке компилятор отклонил прямую сборку ПВХ.
+- [`FilterCriterion` · Заимствование · П](../research/coverage-adoption.md#case-065) — Первое заимствование проверено с resource_cf. При прежней проверке компилятор отклонил прямую сборку ПВХ.
 - [`Report` · Имя · О](../research/coverage-relations.md#case-109) — При прежнем имени в основной конфигурации обновление расширения отклонено.
-- [`SettingsStorage` · Заимствование · П](../research/coverage-adoption.md#case-065) — Первое заимствование проверено с resource_cf. Прямая сборка ПВХ на ibcmd-rs 0.9.0 отклонена.
+- [`SettingsStorage` · Заимствование · П](../research/coverage-adoption.md#case-065) — Первое заимствование проверено с resource_cf. При прежней проверке компилятор отклонил прямую сборку ПВХ.

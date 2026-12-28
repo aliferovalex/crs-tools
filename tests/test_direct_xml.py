@@ -7,7 +7,6 @@ import unittest
 from uuid import UUID
 
 from crs_tools.build import direct_xml as direct
-from crs_tools.compiler import ibcmd_runtime
 from crs_tools.formats import native_metadata as native
 from crs_tools.formats.xml_qnames import MD
 
@@ -30,8 +29,6 @@ def form(field='', bar='', attribute='', extra=''):
 class DirectPropertyTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
     def test_constant_fill_checking_with_real_row_compiler(self):
-        if ibcmd_runtime.require(os.environ['CRS_IBCMD_TEST_EXE']) != '0.0.14-alpha':
-            self.skipTest('Direct Config row compilation requires the tested preview')
         oid = '58ca0989-ef10-44c1-a6d1-6f441d04c0f1'
         root = 'b7be9a00-5420-4b3b-b08c-44d178c5bbb2'
         wrapper = (f'<MetaDataObject xmlns="{MD[1:-1]}" version="2.20" '

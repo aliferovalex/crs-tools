@@ -897,7 +897,7 @@ class CoveredWorkspaceTests(unittest.TestCase):
             return baseline.initialize_workspace(self.repository, self.params, self.config)
 
     def verify(self, result, paths, *, rows=False):
-        if rows and scoped.ibcmd_runtime.require(self.executable) == scoped.ibcmd_runtime.SUPPORTED_PREVIEW:
+        if rows:
             self.assertEqual(len(self.row_inputs), 1)
             self.assertFalse(self.fragments)
         else:

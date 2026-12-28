@@ -487,7 +487,7 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
 
     deleted = {name for name,k in paths.items() if k in removed}
     executable = config['ibcmd']
-    version = ibcmd_runtime.require(executable)
+    ibcmd_runtime.require(executable)
     options = dict(compiler=dict(backend='ibcmd', executable=executable),
                    compiler_timeout_seconds=config.get('compiler_timeout_seconds'))
     target = {}
@@ -500,7 +500,7 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
 
         groups = plan(keys, paths)
         pair = None
-        if (prior and not pinned and not equivalent and version == ibcmd_runtime.SUPPORTED_PREVIEW and len(groups) == 1
+        if (prior and not pinned and not equivalent and len(groups) == 1
                 and not (added or removed or parents or compact)):
             _, left, right = groups[0]
             if left == right:

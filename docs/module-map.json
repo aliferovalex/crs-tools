@@ -1810,7 +1810,7 @@
       "name": "crs_tools.runtime.tool_version",
       "language": "Python",
       "path": "src/crs_tools/runtime/tool_version.py",
-      "purpose": "Проверяет имя и минимальную стабильную версию индексатора RLM и компилятора ibcmd-rs по выводу настроенной программы."
+      "purpose": "Проверяет имя и минимальную версию инструмента в выбранной линейке по выводу программы. Для RLM нужна стабильная версия, для ibcmd-rs — публичная альфа."
     },
     "python:crs_tools.runtime.windows_passwords": {
       "name": "crs_tools.runtime.windows_passwords",
