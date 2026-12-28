@@ -44,6 +44,16 @@ class Tree:
     def blob(self, name):
         return self.git.execute('cat-file', 'blob', self.tree + ':' + snapshot.checked_path(name)).stdout
 
+    def verify_files(self, files, names):
+        """Check selected immutable blobs without retaining large XML in memory."""
+        entries = self.git.entries(self.tree, names)
+        if entries.keys() != set(names):
+            raise ValueError('Missing required Git XML file')
+        actual = self._read_inventory({}, list(entries.items()), None)
+        for name, row in actual.items():
+            if name not in files or any(files[name][key] != value for key, value in row.items()):
+                raise ValueError('Frozen XML inventory differs from Git: '+name)
+
     def read_files(self, files, consume):
         if len(files) <= 1:
             for name, row in files.items():

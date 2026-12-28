@@ -1,5 +1,6 @@
 """Type ownership on complete Git baselines uses the normal workspace SQLite blocks."""
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -135,7 +136,7 @@ class CompleteTypes(TestCase):
 
     def test_corrupt_payload_is_not_a_legacy_snapshot(self):
         types.save(self.folder,self.pin,self.idx)
-        with sqlite3.connect(self.root/workspace_index.DATABASE) as db:
+        with closing(sqlite3.connect(self.root/workspace_index.DATABASE)) as db, db:
             db.execute("UPDATE blocks SET payload=x'00'")
         with self.assertRaises(ValueError):
             types.load(self.folder,self.pin)[self.x]

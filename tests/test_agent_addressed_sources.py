@@ -33,7 +33,11 @@ class AddressedAgentSourceTests(unittest.TestCase):
             oscript=str(life.case.work/'missing-oscript.exe'))
         request=dict(schema=1,action='changes.prepare',profile='fixture',params=params)
         sourced=set()
-        def transport(query,config):
+        def transport(query,config,*,source_scope=None):
+            if source_scope is not None:
+                self.assertEqual(query['action'],'partial.sources')
+                self.assertFalse(query['params']['include_context'])
+                self.assertTrue(query['params']['expected_repository_version'])
             calls.append(query)
             if query['action']=='partial.sources':
                 result=life.model.fetch(query['params']['snapshot_ids'],query['params']['streams'])
