@@ -152,14 +152,20 @@ class Transition:
     subsystem_outputs: dict = field(default_factory=dict)
     root_projection: tuple[str, bytes] | None = None
     modules: ModuleDelta = field(default_factory=ModuleDelta)
+    former_names: frozenset = frozenset()
 
     @property
     def replacement(self):
         return bool(self.removed or self.moving)
 
     def require_projectable(self, *, historical=False):
-        if historical and not self.moving:
-            incoming = self.links.after.keys() - self.links.before.keys()
+        incoming = self.links.after.keys() - self.links.before.keys()
+        if historical and (not self.moving or incoming):
+            if self.moving and (not self.renamed or not self.added or self.removed or self.modules
+                    or self.discarded or not self.moving.isdisjoint(incoming)
+                    or any(self.links.before.get(k) != self.links.after[k] for k in self.moving)
+                    or any(self.target['objects'][oid]['parent_id'] in self.moving for oid in self.added)):
+                raise ValueError('Unverified mixed historical move')
             if {k for k in incoming if self.links.after[k] not in self.added} != self.modules.incoming.keys():
                 raise ValueError('Unverified mixed historical membership')
             outgoing = self.links.before.keys() - self.links.after.keys()
@@ -169,7 +175,7 @@ class Transition:
                     or not self.added.keys() <= incoming or not self.discarded.isdisjoint(self.subsystem_outputs)):
                 raise ValueError('Unverified mixed historical membership')
             return
-        if self.replacement and self.links.after.keys() - self.links.before.keys():
+        if self.replacement and incoming:
             raise ValueError('Mixed registrations and subtree replacement require target XML proof')
         if self.subsystem_outputs and (self.removed or self.added):
             raise ValueError('Subsystem membership transition requires target inventory proof')
@@ -484,6 +490,7 @@ def plan(data, previous, state, old, new, links, candidates, source, *, compact_
     tokens = affected | {objects[i]['definition']['name'] for i in affected
                          if previous[i]['parent_id'] not in affected}
     prefixes = {_label(objects,i) for i in affected}
+    transition.former_names = frozenset(prefixes | aliases)
     tokens.update(prefixes)
     if history:
         tokens.update(added)
@@ -501,18 +508,17 @@ def plan(data, previous, state, old, new, links, candidates, source, *, compact_
                 if any(token in text for token in tokens):
                     external.add(path)
     elapsed = perf_counter() - started
+    # A subsystem can acquire its first reference here and be absent from Git search.
+    members = {p for p in external if p.startswith('Subsystems/') and declaration_name_projection.accepts(p)}
+    if history and (added or deleted):
+        for oid in transition.changed - affected:
+            definition = objects.get(oid,{}).get('definition')
+            if definition and definition['kind']=='Subsystem':
+                members.add(definition['path'])
     if external and affected and not deleted and hasattr(source,'git'):
         transition.dependents = rename_dependencies.bind(
-            data, source, external, state, old, new, prefixes | aliases, elapsed)
+            data, source, external | members, state, old, new, transition.former_names, elapsed)
     if history:
-        # A newly registered UUID can already occur literally in the previous Git tree.
-        # Also inspect changed declarations that first acquire a reference in this step.
-        members = {p for p in external if p.startswith('Subsystems/') and declaration_name_projection.accepts(p)}
-        if added or deleted:
-            for oid in transition.changed - affected:
-                definition = objects.get(oid,{}).get('definition')
-                if definition and definition['kind']=='Subsystem':
-                    members.add(definition['path'])
         if members:
             historical_types.require_binding(data,source,old,new)
             if previous is not old.state['objects'] or state is not new.state:

@@ -20,6 +20,12 @@ def _stale(raw, prefixes):
     return None
 
 
+def verify_references(outputs, paths, prefixes):
+    for path in paths:
+        if path.endswith('.xml') and (path not in outputs or _stale(outputs[path], prefixes)):
+            raise ProjectionError('Missing or stale target XML reference: '+path)
+
+
 def _unresolved(raw, prefixes):
     # Unknown XML slots can coexist with a proven slot in the same file.
     # A qualified name in a literal also goes to the exporter for confirmation.

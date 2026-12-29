@@ -1108,6 +1108,88 @@ class FinalTreeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'addition paths'):
                 structural_history._check_targets(initial,final,dict(updates,**{'Foreign.xml':b'bad'}),seed)
 
+    def test_historical_addition_and_rename(self):
+        self.historical_addition_and_rename()
+
+    @unittest.skipUnless(os.environ.get('CRS_TEST_DESIGNER_851'), 'Isolated Designer not selected')
+    def test_historical_addition_and_rename_designer(self):
+        self.platform_tool = os.environ['CRS_TEST_DESIGNER_851']
+        self.historical_addition_and_rename()
+
+    def historical_addition_and_rename(self):
+        doc, label, form = self.reference_fixture()
+        t = self.t
+        root = t.state['root_id']
+        extra, generation = str(uuid.uuid4()), uuid.uuid4().hex
+        git = git_baseline.Git(self.sync['git_directory'])
+        git.initialize()
+        states, exports = [], []
+        for number in (1,2):
+            image = t.original.copy()
+            state = copy.deepcopy(t.state)
+            objects = state['objects']
+            if number==2:
+                image[doc] = image[doc].replace(('"'+label+'"').encode(), b'"RenamedDocument"')
+                objects[doc]['local'] = str(uuid.uuid4())
+                cls = objects[form]['class_id']
+                member = f'{{{cls},1,{form}}}'.encode()
+                self.assertEqual(image[root].count(member),1)
+                image[root] = image[root].replace(member,f'{{{cls},2,{form},{extra}}}'.encode())
+                objects[root]['local'] = str(uuid.uuid4())
+                objects[extra] = dict(objects[form],local=extra,original=extra,externals={extra+'.0':extra})
+                image[extra] = image[form].replace(form.encode(),extra.encode()).replace(
+                    b'CRSAPI_StartPage',b'SecondForm')
+                image[extra+'.0'] = image[form+'.0']
+            state['repository_number'] = number
+            self.publish(image,state)
+            values = {k:native_metadata.compress(image[k]) for k in xml_inventory.owners(objects)}
+            state.update(entries={k:native.digest(image[k]) for k in ('root','version')},
+                         packed_entries={},generation=generation)
+            def reader(k,raw=image):
+                return native_metadata.compress(raw[k]),raw[k]
+            states.append(native_revision.View(state,reader,objects,values,set(values),number,state['repository_version']))
+            exports.append(export.index_files(self.xml))
+        left,right = states
+        for mode in ('partial','complete'):
+            source,meta,initial,files = sample(git,mode,left,exports[0])
+            head,_,seed,expected = sample(git,mode,right,exports[1])
+            row = dict(number=2,repository_version=right.version,series={},preceding=meta)
+            inputs = row,left,right,head,seed,receipts(left,right),t.config
+            step,updates = structural_history.project_transition(*inputs)
+            self.assertEqual(step.renamed,{doc:'RenamedDocument'})
+            self.assertEqual(set(step.added),{extra})
+            self.assertEqual(updates,{p:v for p,v in expected.items() if files.get(p)!=v})
+            with history_git.HistoryGit(git) as writer:
+                view,added,removed = structural_history.write_tree(writer,meta,initial['files'],step,updates)
+                self.assertEqual((view.tree,added,removed),(head.tree,expected.keys()-files.keys(),files.keys()-expected.keys()))
+                writer.checkpoint('refs/crs-sync/'+'d'*64+'/'+view.tree.ljust(64,'0'),dict(tree=view.tree))
+            with mock.patch.object(partial_delta.partial_delta_export,'project',side_effect=AssertionError):
+                final,selected = structural_history.project_transition(*inputs,final_files=seed['files'])
+                self.assertEqual(selected,updates)
+            for path in [next(iter(final.paths.values())),final.added[extra]['path']]:
+                with self.assertRaises(ValueError):
+                    final.verify({p:v for p,v in selected.items() if p!=path})
+            row['verify_final'] = True
+            row['series'].update(index_blocks=environment_snapshot.IndexBlocks(),git_history=history_git.HistoryGit)
+            args = dict(profile='only',endpoint='tcp://localhost/offline',number=2)
+            result,proof = structural_history.finish(row,args,initial['files'],selected,
+                structure=final,final=head,final_files=seed['files'])
+            self.assertEqual(proof['membership_sha256'],environment_snapshot.membership_digest(
+                meta,dict(result[0],tree=head.tree),expected.keys()-files.keys(),files.keys()-expected.keys()))
+            target = final.added[extra]['path']
+            stale = dict(selected)
+            stale[target] = next(raw for path,raw in final.dependents.originals.items()
+                                 if rename_dependencies._stale(raw,final.former_names))
+            with self.assertRaisesRegex(rename_dependencies.ProjectionError,'stale target'):
+                structural_history._check_targets(initial,final,stale,seed)
+            foreign = dict(seed,files=dict(seed['files']))
+            foreign['files'][next(iter(final.paths))] = {}
+            with self.assertRaisesRegex(ValueError,'mixed move destinations'):
+                structural_history._check_targets(initial,final,selected,foreign)
+            with self.assertRaisesRegex(ValueError,'mixed historical move'):
+                final.removed = {doc}
+                final.require_projectable(historical=True)
+
     def test_adjacent_structural_plans(self):
         from crs_tools.repository import cf_versions
 

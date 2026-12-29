@@ -7,7 +7,7 @@ from crs_tools.changes import partial_delta_inventory as inventory, native_owner
 from crs_tools.formats import cf_records
 from crs_tools.metadata import native_streams
 from crs_tools.exports import historical_exchange, historical_types, object_rows, partial_vendor_support as vendor
-from crs_tools.exports import complete_types, partial_baseline, partial_delta_export, structural_delta, xml_inventory
+from crs_tools.exports import complete_types, partial_baseline, partial_delta_export, rename_dependencies, structural_delta, xml_inventory
 from crs_tools.repository import cf_versions, repository_metadata
 from crs_tools.storage.frozen_inputs import frozen_bytes
 from crs_tools.workspace import partial_delta, baseline_reader, complete_delta, environment_snapshot as snapshot, git_baseline, native_revision
@@ -305,6 +305,31 @@ def _stable_streams(source, data, previous, current, structure, links, keys):
     return outputs
 
 
+def _pinned_dependencies(head, structure, target, changes, platform):
+    dependents = structure.dependents
+    if not dependents:
+        return
+
+    keys = set(dependents.keys.values())
+    claims = partial_delta_export.selected_outputs(target, keys)
+    if claims != partial_delta_export.selected_outputs(dependents.data, keys):
+        raise ValueError('Changed dependent file ownership')
+    actual = {}
+    head.read_files({p:target['files'][p] for p in claims}, actual.__setitem__)
+
+    def pinned(pending):
+        return {p:actual[p] for p,key in claims.items() if key in pending}
+
+    # Include context-only edits even when their own record did not change.
+    expected = dependents.apply(structure.target, changes, platform, pinned)
+    for path, original in dependents.originals.items():
+        raw = changes.get(path, expected.get(path,original))
+        if raw != actual[path]:
+            raise ValueError('Dependent XML differs from pinned target: '+path)
+        if raw != original:
+            changes[path] = raw
+
+
 def _check_targets(data, structure, changes, target):
     """Prove every added file against its native producer, independently of Git diff."""
     incoming = structure.links.after.keys() - structure.links.before.keys()
@@ -313,6 +338,13 @@ def _check_targets(data, structure, changes, target):
     if (paths.keys() | structure.modules.outputs.keys() != changes.keys() - data['files'].keys() - set(structure.paths.values())
             or not paths.keys().isdisjoint(structure.discarded)):
         raise ValueError('Unverified historical addition paths')
+    if structure.moving:
+        moved = partial_delta_export.selected_outputs(target,structure.moving)
+        if (moved != partial_delta_export.selected_outputs(structure.target,structure.moving)
+                or moved.keys() != set(structure.paths.values()) or not moved.keys().isdisjoint(paths)
+                or structure.paths.keys() & target['files'].keys()):
+            raise ValueError('Unverified mixed move destinations')
+        rename_dependencies.verify_references(changes, moved.keys() | paths.keys(), structure.former_names)
     for oid, definition in structure.added.items():
         if definition != target['objects'][oid]['definition']:
             raise ValueError('Historical added declaration differs from target coverage')
@@ -355,11 +387,15 @@ def project_transition(row, previous, current, head, seed, receipts, config, *, 
         # The final basis has already passed conversion. Bind its paths to this
         # receipt instead of running the compiler again or trusting a Git diff.
         target = _bindings(head, data, xml_inventory.identities(final_files), current.state)
-        outputs = partial_delta_export.selected_outputs(target, keys | added | structure.parents.keys())
+        outputs = partial_delta_export.selected_outputs(target, keys | added | structure.moving | structure.parents.keys())
         for key, path in structure.modules.incoming.items():
             if outputs.get(path) != key or target['entries'][key]['outputs'] != [path]:
                 raise ValueError('Unverified final module binding: '+path)
         changes = {p:frozen_bytes(head, p, final_files[p]) for p in outputs if p not in direct}
+        if structure.moving:
+            inventory.verify_subtrees(current.state['objects'], structure.moving | structure.added.keys(),
+                                      current, target['objects'], changes, current.state['platform'])
+            _pinned_dependencies(head, structure, target, changes, current.state['platform'])
         if any(frozen_bytes(head,p,final_files[p]) != raw for p,raw in direct.items()):
             raise ValueError('Verified dependency differs from final XML')
     elif not (keys or (structure and (structure.added or structure.moving or structure.parents))):
