@@ -8,6 +8,7 @@ from crs_tools.metadata import native_asset_owners
 from crs_tools.repository.cf_versions import digest
 from crs_tools.runtime import resource_limits
 from crs_tools.storage.frozen_inputs import frozen_bytes
+from crs_tools.workspace import historical_schema
 from crs_tools.workspace.timing import stage as timed
 
 
@@ -15,7 +16,7 @@ def eligible(owners, keys, records, routes):
     return bool(keys and len(owners) == len(keys)
                 and owners <= records.keys()
                 and all(routes.get(k, {}).get('codec') in row_contents.CODECS for k in keys)
-                and all(r['codec'] != 'Template' or r.get('template_type') in row_contents.TEMPLATES
+                and all(r['codec'] != 'Template' or r.get('template_type') in row_contents.TEMPLATES | {'DataCompositionSchema'}
                         for r in (routes[k] for k in keys))
                 and {routes[k]['owner_id'] for k in keys} == owners)
 
@@ -78,6 +79,16 @@ def project(config, left, right, records, routes, keys, source, files, *, index=
     state = right.state
     try:
         scope = partial_cf.context(data, keys, left, right)
+        contexts = {}
+        for key in keys:
+            route = routes[key]
+            if route.get('template_type') != 'DataCompositionSchema':
+                continue
+            context = historical_schema.context(left, right, records[route['owner_id']], route, key, source, files)
+            if context is None:
+                return None
+            providers, contexts[key] = context
+            scope.update(providers)
         bodies = partial_cf.dependency_context(state['objects'], state['root_id'], scope,
                                                right, state['platform'])
         if any(left.state['entries'][oid] != state['entries'][oid] for oid in bodies):
@@ -86,9 +97,14 @@ def project(config, left, right, records, routes, keys, source, files, *, index=
                        compiler_timeout_seconds=config.get('compiler_timeout_seconds'))
         label = 'history.form_rows' if all(routes[k]['codec'] == 'ManagedForm' for k in keys) else 'history.asset_rows'
         with timed(label), ibcmd.Driver(options, base_free=True) as driver:
+            def check_schema(record, route, key, raw, outputs):
+                return historical_schema.verify(driver, state['platform'], contexts[key],
+                                                record, route, key, raw, outputs)
+
             pair = partial_rows.project(driver, data, source, left.state, state,
                                         left.fragment_record, right.fragment_record,
-                                        bodies, keys, paths, header=right.header, expected=expected)
+                                        bodies, keys, paths, header=right.header, expected=expected,
+                                        check_schema=check_schema if contexts else None)
     except (resource_limits.ContextCapacityExceeded, partial_cf.ContextLimit):
         return None
     if pair is None:

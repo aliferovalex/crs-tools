@@ -8,6 +8,7 @@ from uuid import UUID
 
 from crs_tools.build import direct_xml as direct
 from crs_tools.compiler import ibcmd_runtime
+from crs_tools.build import row_audit
 from crs_tools.formats import native_metadata as native
 from crs_tools.formats.xml_qnames import MD
 
@@ -99,8 +100,8 @@ class DirectPropertyTests(unittest.TestCase):
         owner = dict(kind='Constant', name='Example')
         for names in (['Other'], ['Example', 'Example']):
             with self.assertRaisesRegex(ValueError, 'registration'):
-                direct._root(xml(names), oid, owner)
-        self.assertNotIn(b'Other', direct._root(xml(['Other', 'Example']), oid, owner))
+                row_audit.restricted_root(xml(names), oid, [owner])
+        self.assertNotIn(b'Other', row_audit.restricted_root(xml(['Other', 'Example']), oid, [owner]))
 
 
 class DirectRowTests(unittest.TestCase):
@@ -124,7 +125,7 @@ class DirectRowTests(unittest.TestCase):
         self.manifest.write_bytes((self.header+''.join(self.lines)).encode())
 
     def read(self, **overrides):
-        return direct._read_row(self.work, {**self.report, **overrides}, 'example.0')
+        return row_audit.read_row(self.work, {**self.report, **overrides}, 'example.0')
 
     def test_selects_only_requested_row_and_verifies_entire_inventory(self):
         self.assertEqual(self.read(), b'example.0')
@@ -133,7 +134,7 @@ class DirectRowTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.read(**changes)
         with self.assertRaises(ValueError):
-            direct._read_row(self.work, self.report, 'missing')
+            row_audit.read_row(self.work, self.report, 'missing')
         (self.rows/'extra').write_bytes(b'')
         with self.assertRaises(ValueError):
             self.read()

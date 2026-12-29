@@ -1,6 +1,5 @@
 """Compile a verified existing owner's property edit to one Config row."""
 import re
-import zlib
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -10,13 +9,12 @@ from crs_tools.changes import compiled_metadata, partial_dependencies, partial_f
 from crs_tools.compiler import export_xml, ibcmd_runtime, platform_export
 from crs_tools.compiler.compiler_report import CompilationRejected
 from crs_tools.exports import cf_projection, partial_baseline, partial_rows
-from crs_tools.exports.export_snapshot import write_bootstrap_source
-from crs_tools.formats import cf_records, native_metadata as native, xml_namespaces
+from crs_tools.formats import cf_records, native_metadata as native
 from crs_tools.ibcmd import Driver
 from crs_tools.metadata import compiled_graph, native_identity
 from crs_tools.metadata.forms import native_form_reader
 from crs_tools.repository import cf_versions, repository_metadata
-from crs_tools.runtime import resource_limits as limits
+from crs_tools.build import row_audit
 from crs_tools.storage.frozen_inputs import frozen_bytes
 
 _Q = export_xml.Q
@@ -33,18 +31,9 @@ _LAYOUT = {
 }
 
 
-def _parse(text):
-    if '<!DOCTYPE' in text.upper():
-        raise ValueError('Unsafe XML declaration')
-    try:
-        return ET.fromstring(text)
-    except ET.ParseError as exc:
-        raise ValueError('Malformed direct XML input') from exc
-
-
 def _scope(raw, kind):
     """Split allowed values from the immutable XML structure, including owner identity."""
-    root = _parse(raw.decode('utf-8-sig'))
+    root = row_audit.parse(raw.decode('utf-8-sig'))
     values = {}
     if kind == 'Form':
         if root.tag != _FORM+'Form':
@@ -80,66 +69,6 @@ def supports(kind, original, edited):
     triggers = _PROPERTIES.get(kind) or set().union(*_LAYOUT.values())
     return before == after and any(key[1] in triggers and old.get(key) != new.get(key)
                                    for key in old.keys() | new.keys())
-
-
-def _root(raw, root_id, definition):
-    """Limit the compiler context only. Never take the generated root as an edit."""
-    text = raw.decode('utf-8-sig')
-    doc = _parse(text)
-    if doc.tag != _Q+'MetaDataObject' or len(doc) != 1 or doc[0].get('uuid') != root_id:
-        raise ValueError('Configuration differs from direct XML root')
-    config = doc[0]
-    children = config.find(_Q+'ChildObjects')
-    if (config.tag != _Q+'Configuration' or children is None
-            or config.find(_Q+'Properties/'+_Q+'ConfigurationExtensionPurpose') is not None):
-        raise ValueError('Expected configuration registration')
-    registered = [n for n in children if n.tag == _Q+definition['kind'] and n.text == definition['name']]
-    if len(registered) != 1:
-        raise ValueError('Missing or ambiguous XML registration')
-    children[:] = registered
-    for name in ('DefaultLanguage', 'DefaultRoles', 'ReportsVariantsStorage', 'DefaultReportForm',
-                 'DefaultReportVariantForm', 'DefaultReportSettingsForm'):
-        prop = config.find(_Q+'Properties/'+_Q+name)
-        if prop is not None:
-            prop.clear()
-    return xml_namespaces.render(doc, text).encode('utf-8-sig')
-
-
-def _read_row(folder, report, key):
-    manifest = export_xml.read(folder/'rows.tsv').splitlines()
-    if (report.get('failures') != 0 or report.get('failure_reasons') != {} or not manifest
-            or Path(report.get('root') or '') != folder/'input'
-            or Path(report.get('rows') or '') != folder/'stored'
-            or manifest[0] != 'file_name\tfamily\tbytes\tblob_sha256\tplain_sha256'
-            or report.get('produced_rows') != len(manifest)-1):
-        raise ValueError('Incomplete direct XML compilation')
-    rows = folder/'native'
-    expected = set()
-    selected = None
-    budget = limits.ContextBudget(folder)
-    total = 0
-    for line in manifest[1:]:
-        name, _, size, packed_hash, plain_hash = line.split('\t')
-        path = rows/(name+'__part0.bin')
-        if (not re.fullmatch('[a-z0-9._-]+', name) or path in expected
-                or path.is_symlink() or not path.is_file() or path.stat().st_size != int(size)):
-            raise ValueError('Invalid direct XML row: '+name)
-        expected.add(path)
-        budget.require(total+int(size), len(expected))
-        packed = path.read_bytes()
-        try:
-            plain = native.inflate(packed)
-        except zlib.error as exc:
-            raise ValueError('Invalid compressed XML row: '+name) from exc
-        total += len(plain)
-        budget.require(total)
-        if cache.digest(packed) != packed_hash.lower() or cache.digest(plain) != plain_hash.lower():
-            raise ValueError('Direct XML row checksum mismatch: '+name)
-        if name == key:
-            selected = plain
-    if not selected or expected != set(rows.iterdir()):
-        raise ValueError('Unverified direct XML row inventory')
-    return selected
 
 
 def _unsupported_property(report, work, kind):
@@ -198,15 +127,8 @@ def _platform_record(driver, image, key, path, original, edited, root, platform)
 def _compile(driver, data, definition, files, image, key, platform):
     work = driver.work
     inputs = dict(files)
-    inputs['Configuration.xml'] = _root(inputs['Configuration.xml'], data['root_id'], definition)
-    write_bootstrap_source(work/'input', inputs)
-    stored = work/'stored'
-    stored.mkdir()
-    (stored/(key+'__part0.bin')).write_bytes(native.compress(image[key]))
-    report = driver.execute('audit-empty-stage', work/'input', stored, '--platform', platform,
-                            '--rows-out', work/'native', '--manifest', work/'rows.tsv',
-                            '--output', work/'result.json', '--no-prompt')
-    return _read_row(work, report, key)
+    inputs['Configuration.xml'] = row_audit.restricted_root(inputs['Configuration.xml'], data['root_id'], [definition])
+    return row_audit.compile_row(driver, work, inputs, key, platform, prior=image[key])
 
 
 def bind(current, state, data, image, folder, config, oid, key, files):

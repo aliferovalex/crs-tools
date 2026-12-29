@@ -171,6 +171,31 @@ class TemplateResourceTests(unittest.TestCase):
         self.assertEqual(dto['changed_ids'],[oid]);docs,_,_=packet_objects(dto)[oid]
         self.assertNotIn(catalog,native.metadata_relations(docs[0][14]))
 
+    def test_historical_schema_rows_reject_rewritten_query(self):
+        from crs_tools import ibcmd
+        from crs_tools.build import row_audit
+        from crs_tools.workspace import historical_schema
+
+        initial = self.life.working
+        oid, _ = self.source('DataCompositionSchema', schema_xml())
+        view = self.resource.source_view
+        files = {name:(view.frozen/name).read_bytes() for name in view.data['files']}
+        key = oid+'.0'
+        route = object_resources.routes(object_resources.xml_records(files))[key]
+        record = dict(path='CommonTemplates/TypedTemplate.xml', kind='CommonTemplate', name='TypedTemplate')
+        config = (initial/'Configuration.xml').read_bytes()
+        root = ET.fromstring(config)[0].get('uuid')
+        inputs = {'Configuration.xml':row_audit.restricted_root(config,root,[record])}
+        options = dict(compiler=dict(backend='ibcmd',executable=os.environ['CRS_IBCMD_TEST_EXE']))
+        with ibcmd.Driver(options,base_free=True) as driver:
+            def verify():
+                return historical_schema.verify(driver,'8.5.1.1529',inputs,record,route,key,view.image[key],files)
+            self.assertTrue(verify())
+            path = route['path']
+            files[path] = files[path].replace('ВЫБРАТЬ 1 КАК Code'.encode(),'ВЫБРАТЬ 2 КАК Code'.encode())
+            with self.assertRaisesRegex(ValueError,'Native DCS differs in schema'):
+                verify()
+
     def test_dcs_source_inverse_preserves_every_native_document(self):
         self.assert_dcs_inverse(schema_xml())
 
