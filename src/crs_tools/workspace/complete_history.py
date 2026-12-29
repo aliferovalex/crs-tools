@@ -520,11 +520,11 @@ def project(repository, history, row, config, folder, args, records, source, dat
     source = stream.view(source.tree)
     prior = _inventory(before, files, series, source, data, state) if mode == 'complete' else None
     rows = native_revision.changes(history, row['number'], row['number'])
+    if prior and state['root_id'] in rows and 'origin' not in data and (data['permitted'] or data['bindings']):
+        data['origin'] = _root_history(data, state, row['prior'], cf)
     if structural_history.requires_projection(row, rows, data, state, files, prior[3] if prior else None):
         return structural_history.replay(repository, history, row, config, folder, args, records,
                                          source, data, state, cf, files, rows)
-    if prior and state['root_id'] in rows and 'origin' not in data and (data['permitted'] or data['bindings']):
-        data['origin'] = _root_history(data, state, row['prior'], cf)
     step = native_revision.read(repository, row, folder, records, state, rows)
     objects, values = step.objects, step.packed
     if prior:

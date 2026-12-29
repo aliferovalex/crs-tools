@@ -137,7 +137,7 @@ def merge_blocks(previous, target, versions):
     return _assemble(previous, selected, names, expected, versions)
 
 
-def revision_blocks(previous, old, new, *, permitted=(), links=None, predefined=None):
+def revision_blocks(previous, old, new, *, permitted=(), links=None, predefined=None, support_key=None):
     """Derive affected sections from adjacent verified CF views, never from the tip XML."""
     if (not isinstance(previous, _VerifiedBlocks) or new.number != old.number+1
             or new.version == old.version or old.source_generation != new.source_generation
@@ -175,7 +175,7 @@ def revision_blocks(previous, old, new, *, permitted=(), links=None, predefined=
                     or previous.names.get(oid+'.7') != label+'.Predefined'):
                 raise ValueError('Foreign historical Predefined registration')
         return merge_blocks(previous, previous, edits)
-    selected, names, changed = complete_registrations.revision(previous, old, new, links, wanted)
+    selected, names, changed = complete_registrations.revision(previous, old, new, links, wanted, support_key=support_key)
     return _assemble(previous, selected, names, wanted, changed)
 
 

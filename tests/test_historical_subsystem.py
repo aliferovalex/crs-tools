@@ -9,6 +9,7 @@ from crs_tools.exports import historical_subsystem as sub, object_rows as rows, 
 from crs_tools.formats import native_metadata as n, xml_namespaces as ns
 from crs_tools.metadata import metadata_structure, metadata_identifiers as ids
 from crs_tools.repository import cf_versions
+from crs_tools.workspace import structural_history
 
 
 def uid():
@@ -242,6 +243,15 @@ class Content(TestCase):
         if action!='rename':
             with self.assertRaises(ValueError):
                 result.require_projectable()
+            result.require_projectable(historical=True)
+            outputs, excluded, support = structural_history._direct(
+                source,index,left,right,result,changed,())
+            self.assertEqual(excluded,{owner})
+            self.assertIsNone(support)
+            result.verify_dependencies(outputs)
+            for unsafe in ({},{path:original}):
+                with self.assertRaisesRegex(ValueError,'dependent subsystem'):
+                    result.verify_dependencies(unsafe)
         else:
             self.assertEqual(result.subsystem_outputs,result.dependents.expected)
         return result.subsystem_outputs[path]
@@ -254,6 +264,33 @@ class Content(TestCase):
                     self.assertIn(b'<Comment>Catalog.Same</Comment>',raw)
                     self.assertEqual(sub.content.positions(raw),{value:[0,2],'Document.Same':[1]})
             self.assertEqual(sub.content.positions(self.transition(mode,'delete',drop=True)),{'Document.Same':[0]})
+
+    def test_structural_support_requires_stable_attachment_and_verified_stream(self):
+        root, key, member = self.root,uid()+'.4',self.root+'.'+uid()
+        data = dict(root_id=root,files={})
+        original = dict(root_id=root,objects={root:dict(externals={key:uid(),member:uid()})},
+                        entries={member:'old'},packed_entries={member:dict(bytes=3,sha256='packed')})
+        previous = SimpleNamespace(state=original)
+        path = structural_history.vendor.LIST_PATH
+        bindings = {path:key,'vendor.cf':member}
+        with patch.object(structural_history.vendor,'frozen_bindings',return_value=bindings):
+            for fault in ('checksum','packed','version','keys','wrong_key','missing_version'):
+                state = deepcopy(original)
+                externals = state['objects'][root]['externals']
+                externals[key] = uid()
+                if fault=='checksum':
+                    state['entries'][member] = 'other'
+                elif fault=='packed':
+                    state['packed_entries'][member]['sha256'] = 'other'
+                elif fault=='version':
+                    externals[member] = uid()
+                elif fault=='keys':
+                    externals.pop(member)
+                elif fault=='missing_version':
+                    externals.pop(key)
+                changed = {member} if fault=='wrong_key' else {key}
+                with self.subTest(fault=fault),self.assertRaises(ValueError):
+                    structural_history._direct(None,data,previous,SimpleNamespace(state=state),None,changed,())
 
     def test_unproven_transitions_cannot_publish(self):
         for mode in ('partial','complete'):

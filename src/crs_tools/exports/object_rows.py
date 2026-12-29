@@ -28,9 +28,14 @@ def supports(kind):
     return kind in _classes()
 
 
+def inventory_supported(kind):
+    # The layout proves feature paths without promising direct XML conversion.
+    return supports(kind) or kind in ('DataProcessor','Report','ChartOfCharacteristicTypes','AccumulationRegister')
+
+
 @lru_cache(maxsize=None)
 def _inline(kind):
-    if not supports(kind):
+    if not inventory_supported(kind):
         raise ValueError('Unsupported declaration profile')
     return frozenset(c['xml_name'] for c in metadata_structure.profile(kind)['collections']
                      if c['storage'] == 'inline_xml')
@@ -48,7 +53,7 @@ def available(config,obj,root):
 def _children(node, prefix):
     """Match Designer's flat, UUID-sorted registrations, including section columns."""
     record = dict(id=node.get('uuid'), node=node)
-    allowed = _inline(prefix.split('.')[0])
+    allowed = _inline(prefix.split('.')[-2])
     features = compiled_graph.named_features(record)
     if set(features.values()) != set(compiled_graph.features(record)):
         raise ValueError('Missing inline feature path')
