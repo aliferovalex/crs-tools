@@ -44,6 +44,9 @@ class ModuleMapTests(unittest.TestCase):
         self.assertIn(('python:crs_tools.agent.commit_execution', 'python:crs_tools.cache.repository_cache'), edges)
         self.assertIn(('python:crs_tools.cache.repository_cache', 'python:crs_tools.formats.cf_records'), edges)
         imports = {(row['caller'], row['callee']) for row in data['imports']}
+        proof = 'python:crs_tools.exports.row_contents'
+        self.assertIn(('python:crs_tools.exports.partial_rows', proof), imports)
+        self.assertNotIn((proof, 'python:crs_tools.workspace.complete_history'), imports)
         self.assertIn(('python:crs_tools.workspace.repository_baseline', 'python:crs_tools.workspace.initial_export'), imports)
         for client, provider in [('sync', 'publication_recovery'), ('rlm_workspace', 'rlm_recovery'),
                                  ('layers', 'rlm_recovery')]:

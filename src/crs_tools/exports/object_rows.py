@@ -267,5 +267,7 @@ def convert_rows(config, platform, image, records, paths):
         with ibcmd.Driver(options, base_free=True) as driver:
             return partial_rows.verified_conversion(driver, driver.work, image, set(paths.values()), platform,
                                                     records, paths, {}, {}, set(records))
+    except partial_rows.ContentMismatch:
+        raise
     except (IndexError, KeyError, TypeError, ET.ParseError, ValueError):
         return None
