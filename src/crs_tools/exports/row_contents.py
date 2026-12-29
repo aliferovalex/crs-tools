@@ -2,7 +2,7 @@
 from xml.etree import ElementTree as ET
 
 from crs_tools.changes import partial_form_files, xml_compare
-from crs_tools.exports import export_coverage as coverage
+from crs_tools.exports import export_coverage as coverage, historical_controls
 from crs_tools.formats import module_stream, native_metadata as native
 from crs_tools.metadata import native_asset_owners, native_streams
 from crs_tools.metadata.forms import native_form_reader
@@ -14,10 +14,10 @@ CODECS = frozenset(('Module', 'Help', 'Picture', 'RawBinary', 'Template', 'Manag
 TEMPLATES = frozenset(('TextDocument', 'BinaryData', 'HTMLDocument'))
 
 
-def form_layout(old, new, original):
+def _layout(old, new, original, controls):
     """Explain all bytes except the separately checked BSL slot."""
     if old == new:
-        return original
+        return original, old
     try:
         prior = native_form_reader.bundle(old)[2]
         current = native_form_reader.bundle(new)[2]
@@ -26,7 +26,7 @@ def form_layout(old, new, original):
                                              old.decode('utf-8-sig')[prior.start:prior.end])])
         if restored == old:
             partial_form_files.verify_module_only(old, new, 'Module.bsl', native.val(current).encode())
-            return original
+            return original, old
     except (ValueError, TypeError, IndexError):
         return None
     for project in (historical_xml.group_titles, historical_xml.form, historical_xml.form_properties):
@@ -35,8 +35,19 @@ def form_layout(old, new, original):
         except (ValueError, TypeError, IndexError, AttributeError, ET.ParseError):
             continue
         if expected is not None:
-            return expected
+            return expected, old
+    if controls:
+        try:
+            expected = historical_controls.project(old, restored, original)
+            return expected, historical_controls.settings_before(old,new)
+        except (ValueError, KeyError, TypeError, IndexError, AttributeError, ET.ParseError):
+            return None
     return None
+
+
+def form_layout(old, new, original, *, controls=False):
+    proof = _layout(old,new,original,controls)
+    return proof[0] if proof else None
 
 
 def _equal(path, expected, actual):
@@ -51,14 +62,16 @@ def _form(record, key, path, old, new, before, files):
         coverage.verify_compound_outputs(record, rule, raw, group)
         if bool(coverage._form_module(raw)) != (module in group):
             raise ValueError('Unverified form module membership: '+path)
-    expected = form_layout(old, new, before[path])
-    if expected is None:
+    controls = record['kind']=='Form' and path.startswith('DataProcessors/')
+    proof = _layout(old, new, before[path], controls)
+    if not proof:
         return False
+    expected, verified = proof
     _equal(path, expected, files[path])
     if expected != before[path]:
         # A title or conditional edit must preserve service fields and dependencies.
         route = dict(path=path, module=module, kind=record['kind'])
-        if partial_form_files.verify_layout_change(old, new, route, before[path], expected,
+        if partial_form_files.verify_layout_change(verified, new, route, before[path], expected,
                                                    files.get(module, b'')):
             raise ValueError('Unverified references in historical form: '+path)
     return True
