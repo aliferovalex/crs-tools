@@ -52,7 +52,9 @@ def _bindings(source, previous, files, state):
                     raise ValueError('Ambiguous historical producer: '+path)
                 bindings[path] = key
     complete_types.bind_new(source, state, files, definitions, parsed, bindings)
-    types = partial_baseline.replace_types(previous['type_owners'], objects, parsed.types)
+    types = previous['type_owners']
+    if parsed.types or previous['objects'].keys() != objects.keys():
+        types = partial_baseline.replace_types(types, objects, parsed.types)
     if 'ConfigDumpInfo.xml' in files:
         result = xml_inventory.complete(state, files, definitions, bindings)
     else:
@@ -88,7 +90,7 @@ def inventory_at(row, view, head, seed, permitted=(), *, checked_files=None):
             or prior['repository_version'] != view.version
             or any(prior[k] != state[k] for k in ('platform','repository_id','root_id'))):
         raise ValueError('Foreign native predecessor')
-    binding = (head.git.directory,head.tree,mode,*(prior[k] for k in snapshot.BINDING))
+    binding = (head.git.directory,head.tree,mode,view.source_generation,*(prior[k] for k in snapshot.BINDING))
     if series.setdefault('structure_binding',binding) != binding:
         raise ValueError('Foreign structural history')
     tree, data = series.get('structure_inventory',(head.tree,seed))
@@ -116,6 +118,8 @@ def inventory_at(row, view, head, seed, permitted=(), *, checked_files=None):
         for oid in state['objects']:
             if labels.get(oid) != structural_delta._label(result['objects'],oid):
                 raise ValueError('Wrong historical inventory name: '+oid)
+    result['type_binding'] = (source.tree, view.source_generation, view.number, view.version,
+                              state['repository_id'], state['root_id'], state['platform'])
     series['structure_inventory'] = source.tree,result
     return source,result
 
@@ -206,7 +210,8 @@ def project_transition(row, previous, current, head, seed, receipts, config, *, 
         changes = partial_delta_export.project(
             data, state, previous.state['objects'], previous.fragment_record, current.fragment_record, keys,
             config, source, added, removed, links.parents, links=links,
-            compiler_factory=ibcmd_backend.Compiler, structure=structure, historical=True)
+            compiler_factory=ibcmd_backend.Compiler, structure=structure, historical=True,
+            type_transition=(previous, current, receipts))
     if 'prior_dump' in data:
         raw, target = complete_delta.revision_blocks(
             data['prior_dump'], previous, current, permitted=permitted, links=links)
@@ -269,22 +274,26 @@ def views(repository, history, row, folder, records, state, data, store, rows, *
     return native_revision.adjacent(repository, history, row, folder, records, right, left), right
 
 
+def seed_for(row, config, data, state):
+    if 'structure_inventory' in row['series']:
+        return None
+    if row['preceding']['coverage'] != 'complete':
+        return data
+    pin = data['pin']
+    if (pin['cache_generation'] != state['generation']
+            or any(pin[k] != state[k] for k in ('root_id','platform','repository_id','repository_version'))):
+        raise ValueError('Foreign complete type inventory')
+    directory = Path(config['cache_directory'])/'baselines'/pin['baseline_id']
+    return baseline_reader.complete_index(directory, pin, state)
+
+
 def replay(repository, history, row, config, folder, args, records, head, data, state, store, files, rows):
     """Verify the receipt against its predecessor even when the cumulative path diff is empty."""
-    series, previous = row['series'], row['preceding']
-    mode = previous['coverage']
     permitted = data.get('permitted', ())
     if state['root_id'] in rows and (permitted or data.get('bindings')):
         raise ValueError('Historical transition cannot change protected root streams')
     left, right = views(repository, history, row, folder, records, state, data, store, rows)
-    seed = None
-    if 'structure_inventory' not in series:
-        if mode == 'complete':
-            pin = data['pin']
-            directory = Path(config['cache_directory'])/'baselines'/pin['baseline_id']
-            seed = baseline_reader.complete_index(directory, pin, state)
-        else:
-            seed = data
+    seed = seed_for(row, config, data, state)
     inputs = row, left, right, head, seed, rows
     final = row.get('verify_final')
     structure, updates = project_transition(*inputs, config, permitted=permitted, checked_files=files,

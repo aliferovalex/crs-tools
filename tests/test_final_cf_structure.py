@@ -479,7 +479,8 @@ class FinalTreeTests(unittest.TestCase):
         meta = dict(first)
         del meta['tree']
         initial = snap.publish(git, 'sample', [(meta, snap.StagedTree(start.tree), start.inventory())], expected=None)
-        pin = dict(base, kind=mode, baseline_id=uuid.uuid4().hex, git_xml=dict(tree=head.tree))
+        pin = dict(base, kind=mode, baseline_id=uuid.uuid4().hex, cache_generation=base['generation'],
+                   git_xml=dict(tree=head.tree))
         if membership != []:
             pin['git_xml']['removal_sha256'] = snap.removal_digest(
                 first, end, samples[0][3].keys()-samples[-1][3].keys())
@@ -807,6 +808,75 @@ class FinalTreeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Ambiguous'):
             complete_delta.revision_blocks(blocks,left,altered(body.replace(b'"ObjB"',('"'+title+'"').encode())))
 
+    def _check_type_transition(self, source, index, left, right, rows, expected, owner):
+        from crs_tools.exports import historical_types as types
+        from crs_tools.formats.xml_qnames import XR
+        from crs_tools.metadata import compiled_graph
+
+        def ref(data, tree):
+            if owner not in data['objects']:
+                return set()
+            d = data['objects'][owner]['definition']
+            node = ET.fromstring(tree.blob(d['path']))[0]
+            alias = 'cfg:CatalogRef.'+d['name']
+            return {compiled_graph.generated_type_aliases(dict(node=node))[alias]}
+        before = ref(index,source)
+        after = ref(expected[2],expected[0])
+        expected = expected[2]
+        def resolve(old, new):
+            return types.resolve(index,source,left,right,rows,old,new)
+
+        previous, current = resolve(before,after)
+        for side, data in ((previous,index),(current,expected)):
+            for tid,item in side.items():
+                self.assertEqual(item.owner,owner)
+                self.assertEqual(item.name,data['objects'][owner]['definition']['name'])
+                self.assertEqual(item.path,data['objects'][owner]['definition']['path'])
+        if before and after:
+            tid, = before
+            self.assertEqual(current[tid].alias,'cfg:CatalogRef.'+current[tid].name)
+            with mock.patch.dict(index['type_owners'],{tid:[owner,owner]}), self.assertRaisesRegex(ValueError,'Ambiguous'):
+                resolve(before,after)
+            with mock.patch.dict(index,type_binding=('foreign',)), self.assertRaisesRegex(ValueError,'Foreign'):
+                resolve(before,after)
+            with mock.patch.dict(index['objects'][owner]['definition'],name='Stale'), self.assertRaises(ValueError):
+                resolve(before,after)
+            with mock.patch.dict(right.state['entries'],{owner:'0'*64}), self.assertRaises(ValueError):
+                resolve(before,after)
+            with mock.patch.object(right,'source_generation','foreign'), self.assertRaisesRegex(ValueError,'Foreign'):
+                resolve(before,after)
+            declaration = ET.fromstring(source.blob(previous[tid].path))[0]
+            value = next(declaration.iter(XR+'ValueId')).text
+            with self.assertRaises(ValueError):
+                resolve(before,{value})
+            with self.assertRaises(ValueError):
+                resolve(before,{owner})
+        if before and not after:
+            with self.assertRaises(types.Unavailable):
+                resolve(before,before)
+            # Replace a catalog by an unrelated one under the same name.
+            root = left.state['root_id']
+            new_id, new_type = str(uuid.uuid4()), str(uuid.uuid4())
+            old_type, = before
+            objects = copy.deepcopy(left.state['objects'])
+            objects[new_id] = objects.pop(owner)
+            for record in objects.values():
+                if record['parent_id'] == owner:
+                    record['parent_id'] = new_id
+            changed = {key if key != owner else new_id:native_metadata.compress(
+                left(key)[1].replace(owner.encode(),new_id.encode()).replace(old_type.encode(),new_type.encode()))
+                for key in (owner,root)}
+            replacement = native_revision.View(left.state,left,objects,changed,
+                left.state['entries'].keys()-{owner}|{new_id},right.number,right.version)
+            delta = {owner,new_id,root}
+            old, new = types.resolve(index,source,left,replacement,delta,before,{new_type})
+            self.assertEqual(old[old_type].name,new[new_type].name)
+            self.assertEqual(new[new_type].owner,new_id)
+            with self.assertRaises(types.Unavailable):
+                types.resolve(index,source,left,replacement,delta,before,before)
+            with mock.patch.dict(replacement.state['objects'][new_id], parent_id=owner), self.assertRaises(ValueError):
+                types.resolve(index,source,left,replacement,delta,before,{new_type})
+
     def test_adjacent_structural_plans(self):
         from crs_tools.repository import cf_versions
 
@@ -816,6 +886,7 @@ class FinalTreeTests(unittest.TestCase):
         git = git_baseline.Git(self.sync['git_directory'])
         git.initialize()
         states, exports = [], []
+        generation = uuid.uuid4().hex
         # The first and last trees have no A or B. Export each version independently.
         for number, (label, form) in enumerate(((None,False),('ObjA',False),('ObjB',False),
                                                   ('ObjB',True),(None,False)),1):
@@ -835,7 +906,7 @@ class FinalTreeTests(unittest.TestCase):
             state['repository_number'] = number
             self.publish(image,state)
             values = {k:native_metadata.compress(image[k]) for k in xml_inventory.owners(objects)}
-            state.update(entries={},packed_entries={})
+            state.update(entries={},packed_entries={},generation=generation)
             states.append(native_revision.View(state,None,objects,values,set(values),number,state['repository_version']))
             exports.append(export.index_files(self.xml))
         self.assertEqual(set(exports[0]),set(exports[-1]))
@@ -866,6 +937,11 @@ class FinalTreeTests(unittest.TestCase):
                     step = structural_history.plan(row,left,right,head,seed,rows)
                 elapsed += perf_counter()-started
                 built = series['structure_inventory'][1]
+                self._check_type_transition(source,built,left,right,rows,samples[i+1],owner)
+                if i == 1:
+                    restored = dict(row,series={})
+                    _, recovered = structural_history.inventory_at(restored,left,head,seed)
+                    self._check_type_transition(source,recovered,left,right,rows,samples[i+1],owner)
                 for field in ('files','objects','type_owners'):
                     self.assertEqual(built[field],oracle[field],field)
                 self.assertEqual({k:set(v['outputs']) for k,v in built['entries'].items()},

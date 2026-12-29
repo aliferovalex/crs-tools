@@ -8,7 +8,7 @@ from crs_tools.formats import cf_records, schema_content
 from crs_tools.storage.frozen_inputs import frozen_bytes
 from crs_tools.compiler import ibcmd_runtime
 from crs_tools.compiler.compiler_report import CompilationRejected
-from crs_tools.exports import export_coverage, partial_baseline as partial, partial_rows
+from crs_tools.exports import historical_types, export_coverage, partial_baseline as partial, partial_rows
 from crs_tools.changes import compiled_metadata, partial_role_rights as rights
 from crs_tools.changes.partial_cf import (
     ProjectionError, context, context_groups, dependency_context, fragment_image, provider_ids,
@@ -348,7 +348,7 @@ def _role_providers(data, paths, source):
     return {key: {resolved[p] for p in refs if p in resolved} for key, refs in references.items()}
 
 
-def _projection_groups(data, state, previous, old, new, keys, paths, source, added, removed, parents, *, budget=None, pinned=frozenset(), links=None):
+def _projection_groups(data, state, previous, old, new, keys, paths, source, added, removed, parents, *, budget=None, pinned=frozenset(), links=None, type_transition=None):
     root, current = data['root_id'], state['objects']
     if pinned:
         paths = {p: k for p, k in paths.items() if k not in pinned}
@@ -393,29 +393,45 @@ def _projection_groups(data, state, previous, old, new, keys, paths, source, add
     if (before or after) and 'type_owners' not in data and data.get('cache_index_sha256'):
         with timed('coverage.type_owners'):
             rebuild_types(data, source)
-    owners = _type_owners(data, source, before | after)
-    # A previous declaration proves a target owner only while its body is unchanged.
-    if old is not new:
-        for oid in {owners[value] for value in after}:
-            if oid not in current or oid not in previous or old(oid)[1] != new(oid)[1]:
-                raise ProjectionError('Cannot prove target schema type owner: ' + oid)
+    if type_transition and (before or after):
+        # Both exports still have to reproduce the pinned source and pass their own coverage checks.
+        from crs_tools.metadata import metadata_type_sets
+        previous_view, selected_view, _ = type_transition
+        if (previous is not previous_view.state['objects'] or current is not selected_view.state['objects']
+                or old != previous_view.fragment_record or new != selected_view.fragment_record):
+            raise ValueError('Foreign native readers in historical projection')
+        platform_types = set(metadata_type_sets.profile().values())
+        try:
+            left, right = historical_types.resolve(data, source, *type_transition,
+                                                   before-platform_types, after-platform_types)
+        except historical_types.Unavailable as exc:
+            raise ProjectionError(str(exc)) from exc
+        original = {item.owner for item in left.values()}
+        target = {item.owner for item in right.values()}
+    else:
+        owners = _type_owners(data, source, before | after)
+        original = {owners[value] for value in before}
+        target = {owners[value] for value in after}
+        if old is not new:
+            for oid in target:
+                if oid not in current or oid not in previous or old(oid)[1] != new(oid)[1]:
+                    raise ProjectionError('Cannot prove target schema type owner: ' + oid)
 
-    def closed(records, read, selection, types):
+    def closed(records, read, selection, required):
         if not selection:
             return set()
-        required = {owners[value] for value in types}
         return dependency_context(records, root, bodies & records.keys(), read, state['platform'],
                                   required=required)
 
-    return [(keys, closed(previous, old, keys | removed, before), closed(current, new, keys | added, after))]
+    return [(keys, closed(previous, old, keys | removed, original), closed(current, new, keys | added, target))]
 
 
-def _dependent_outputs(keys, data, state, previous, old, new, source, structure, options, factory):
+def _dependent_outputs(keys, data, state, previous, old, new, source, structure, options, factory, type_transition):
     """Prove the old rendering before accepting a new interpretation of the same stream."""
     paths = selected_outputs(data, keys)
     with factory(options, base_free=True) as driver:
         groups = _projection_groups(data, state, previous, old, new, keys, paths, source,
-                                    set(), set(), structure.parents, links=structure.links,
+                                    set(), set(), structure.parents, links=structure.links, type_transition=type_transition,
                                     budget=limits.ContextBudget(driver.work))
         outputs = {}
         for group, left, right in groups:
@@ -439,7 +455,7 @@ def compact_collections(root, previous, current):
 
 
 def project(data, state, previous, old, new, keys, config, source, added, removed, parents, *,
-            compiler_factory, prior=None, links=None, structure=None, historical=False):
+            compiler_factory, prior=None, links=None, structure=None, historical=False, type_transition=None):
     root = data['root_id']
     current = state['objects']
     if not parents <= keys:
@@ -496,7 +512,8 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
 
         def plan(selection, selected_paths):
             return _projection_groups(data, state, previous, old, new, selection, selected_paths, source,
-                                      added, removed, parents, budget=budget, pinned=pinned.keys(), links=links)
+                                      added, removed, parents, budget=budget, pinned=pinned.keys(), links=links,
+                                      type_transition=type_transition)
 
         groups = plan(keys, paths)
         pair = None
@@ -619,7 +636,7 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
         if structure.dependents:
             def export_pending(pending):
                 return _dependent_outputs(pending, data, state, previous, old, new, source,
-                                          structure, options, compiler_factory)
+                                          structure, options, compiler_factory, type_transition)
             changed.update(structure.dependents.apply(
                 structure.target, changed, state['platform'], export_pending))
         return changed

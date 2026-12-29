@@ -4,7 +4,7 @@ from xml.etree import ElementTree as ET
 
 from crs_tools.cache import shared_native
 from crs_tools.exports import object_rows, partial_delta_export, partial_vendor_support as vendor
-from crs_tools.formats import cf_records, native_metadata as native
+from crs_tools.formats import cf_records, native_metadata as native, schema_content
 from crs_tools.metadata import native_asset_owners
 from crs_tools.repository import cf_versions, repository_metadata
 from crs_tools.storage.frozen_inputs import checked_bytes, frozen_bytes
@@ -197,7 +197,7 @@ def _root_changes(data, state, objects, values, previous, files, before, read):
 
 
 def _project(source, files, state, cf, previous, objects, values, config, folder, data,
-             *, before=None, bodies=None, recover=None, context_at=None, previous_at=None):
+             *, before=None, bodies=None, recover=None, context_at=None, previous_at=None, inventory_at=None):
     versions = cf_versions.expected_versions(dict(objects=objects))
     prior = previous[4]
     target = data['dump']
@@ -272,10 +272,18 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
             if (previous_at and config.get('ibcmd') and pending == owners and not added
                     and all(previous[3][oid].split('.')[0] in (
                         'Document','Catalog','CommonForm','CommonModule','CommonPicture','CommonTemplate','XDTOPackage')
+                            or (previous[3][oid].startswith('Report.') and declarations[oid]['kind'] == 'Template'
+                                and routes.get(oid+'.0', {}).get('template_type') == 'DataCompositionSchema')
                             for oid in pending)
                     and historical_rows.eligible(pending, missing, declarations, routes)):
                 left = previous_at(view)
-                outputs = historical_rows.project(config, left, view, declarations, routes, missing, before, files)
+                index = None
+                if inventory_at and any(routes[k].get('template_type') == 'DataCompositionSchema'
+                                        and (schema_content.type_ids(left(k)[1]) or schema_content.type_ids(view(k)[1]))
+                                        for k in missing):
+                    index = inventory_at(left)
+                outputs = historical_rows.project(config, left, view, declarations, routes, missing, before, files,
+                                                  type_index=index, touched=owners)
                 if outputs is not None:
                     raw, merged = delta.revision_blocks(previous, left, view, permitted=data['permitted'])
                     if any(merged[4].get(k) != v for k,v in versions.items()):
@@ -375,8 +383,13 @@ def _complete(repository, history, row, config, folder, records, source, data, s
         return _previous_bodies(repository, history, row, folder, records, {oid:objects[oid]},
                                 values, prior, data).get(oid)
 
+    def inventory_at(left):
+        seed = structural_history.seed_for(row, config, data, state)
+        return structural_history.inventory_at(row, left, source, seed, data['permitted'], checked_files=files)[1]
+
     return _project(source, files, state, cf, prior, objects, values, config, folder, data,
-                               before=before, bodies=bodies, recover=recover, context_at=context_at, previous_at=previous_at)
+                               before=before, bodies=bodies, recover=recover, context_at=context_at, previous_at=previous_at,
+                               inventory_at=inventory_at)
 
 
 def _partial_files(data, files, source, step, store, state, series):
@@ -478,7 +491,7 @@ def _partial(repository, history, row, config, folder, records, source, data, st
             with timing.reserve(right.number, {oid}, keys, reason):
                 if eligible and config.get('ibcmd'):
                     edits = historical_rows.project(config, left, right, declarations, routes, keys,
-                                                     before, files, index=index)
+                                                     before, files, index=index, touched=rows)
                 if edits is None:
                     raise ValueError('Unverified historical CF body or stream: '+oid)
         delta.combine(result, edits)
