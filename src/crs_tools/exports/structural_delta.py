@@ -1,10 +1,13 @@
 """Plan a CF transition from two adjacent native states and the older XML bindings."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import perf_counter
 from xml.etree import ElementTree as ET
 
+from crs_tools.changes import declaration_name_projection, partial_subsystem_content as content
 from crs_tools.changes import native_owner_paths, partial_delta_inventory as inventory
 from crs_tools.compiler.export_xml import metadata_xml
+from crs_tools.repository import repository_metadata
+from crs_tools.exports import historical_subsystem, historical_types
 from crs_tools.exports import partial_delta_export as scoped, object_rows, rename_dependencies
 from crs_tools.formats.xml_qnames import DUMP_INFO as D, MD
 from crs_tools.metadata import compiled_graph
@@ -45,6 +48,7 @@ class Transition:
     changed: set
     discarded: frozenset
     dependents: rename_dependencies.Dependents = None
+    subsystem_outputs: dict = field(default_factory=dict)
 
     @property
     def replacement(self):
@@ -53,6 +57,8 @@ class Transition:
     def require_projectable(self):
         if self.replacement and self.links.after.keys() - self.links.before.keys():
             raise ValueError('Mixed registrations and subtree replacement require target XML proof')
+        if self.subsystem_outputs and (self.removed or self.added):
+            raise ValueError('Subsystem membership transition requires target inventory proof')
 
     def verify(self, outputs):
         if not set(self.paths.values()) <= outputs.keys():
@@ -147,6 +153,41 @@ def _insertions(added, objects, state, read, occupied, moving):
         definitions[oid] = dict(name=name,kind=kind,path=path)
         objects[oid] = dict(row,definition=definitions[oid])
     return definitions
+
+
+def _subsystems(transition, data, source, paths, old, new, prefixes, seconds):
+    """Git only selects candidates. Prove the MDObjectRef slots on both native sides."""
+    bound = transition.dependents or rename_dependencies.bind(
+        data, source, paths, new.state, old, new, prefixes, seconds)
+    affected = transition.removed | transition.moving | transition.added.keys()
+    tokens = {x.casefold() for x in prefixes | affected}
+    for path in paths:
+        original = bound.originals[path]
+        key = bound.keys[path]
+        definition = data['objects'][key]['definition']
+        if definition['kind'] != 'Subsystem' or path != definition['path']:
+            raise ValueError('Unverified subsystem declaration: '+path)
+        _declaration(data['objects'],key,original)
+        before = historical_types.body_bytes(old,key)
+        after = historical_types.body_bytes(new,key)
+        previous = historical_subsystem._split(before)[0]
+        current = historical_subsystem._split(after)[0]
+        if affected.isdisjoint(previous) and affected.isdisjoint(current):
+            if any(name.casefold() in tokens for name in content.positions(original)):
+                raise ValueError('Subsystem reference contradicts native membership: '+path)
+            continue
+        record = dict(definition,id=key)
+        context = old,new,data
+        versions = {key:repository_metadata.wire_version(data['entries'][key]['version'])}
+        object_rows._owner(context,record,source,versions,after,new.state['objects'][key])
+        name = _label(data['objects'],key)
+        if 'prior_dump' in data:
+            name = data['prior_dump'][3][key]
+        result = historical_subsystem.project(
+            context,record,original,before,after,{key:name},transition=transition)
+        if result is None:
+            raise ValueError('Unverified subsystem membership transition: '+path)
+        transition.subsystem_outputs[path] = result
 
 
 def plan(data, previous, state, old, new, links, candidates, source, *, compact_root=False):
@@ -279,17 +320,23 @@ def plan(data, previous, state, old, new, links, candidates, source, *, compact_
     transition = Transition(target, removed, moving, moves, parents, labels, registrations, links,
                             incoming, renamed, candidates & links.before.keys() & links.after.keys(),
                             frozenset(p for p, key in paths.items() if key in removed))
-    if not affected:
+    history = 'type_binding' in data or hasattr(old,'source_generation')
+    if not affected and not history:
         return transition
     # A dependency outside the selected declarations needs a separate projection proof.
     # Descendant labels are qualified by the branch. A bare form name such as
     # Main would also match unrelated MainTable fields throughout the workspace.
     tokens = affected | {objects[i]['definition']['name'] for i in affected
                          if previous[i]['parent_id'] not in affected}
-    ignored = paths.keys() | {objects[i]['definition']['path'] for i in parents} | {'ConfigDumpInfo.xml'}
+    prefixes = {_label(objects,i) for i in affected}
+    tokens.update(prefixes)
+    if history:
+        tokens.update(added)
+    ignored = paths.keys() | {objects[i]['definition']['path'] for i in parents if i in objects} | {'ConfigDumpInfo.xml'}
     started = perf_counter()
     if hasattr(source, 'git'):
-        external = scoped._git_xml_matches(source, tokens, ignore_case=True) - ignored
+        pattern = '*.xml' if affected else 'Subsystems/*.xml'
+        external = scoped._git_xml_matches(source, tokens, ignore_case=True, pattern=pattern) - ignored
     else:
         tokens = [s.casefold() for s in tokens]
         external = set()
@@ -299,10 +346,27 @@ def plan(data, previous, state, old, new, links, candidates, source, *, compact_
                 if any(token in text for token in tokens):
                     external.add(path)
     elapsed = perf_counter() - started
-    if external:
-        if deleted or not hasattr(source, 'git'):
-            raise ValueError('Unverified external XML dependency: '+min(external))
-        prefixes = {a for a,b in labels.values() if a != b}
+    if external and affected and not deleted and hasattr(source,'git'):
         transition.dependents = rename_dependencies.bind(
             data, source, external, state, old, new, prefixes | aliases, elapsed)
+    if history:
+        # A newly registered UUID can already occur literally in the previous Git tree.
+        # Also inspect changed declarations that first acquire a reference in this step.
+        members = {p for p in external if p.startswith('Subsystems/') and declaration_name_projection.accepts(p)}
+        if added or deleted:
+            for oid in transition.changed - affected:
+                definition = objects.get(oid,{}).get('definition')
+                if definition and definition['kind']=='Subsystem':
+                    members.add(definition['path'])
+        if members:
+            historical_types.require_binding(data,source,old,new)
+            if previous is not old.state['objects'] or state is not new.state:
+                raise ValueError('Unbound subsystem transition states')
+            _subsystems(transition,data,source,members,old,new,prefixes,elapsed)
+        if transition.dependents:
+            transition.dependents.expected = transition.subsystem_outputs
+        if deleted:
+            external.difference_update(transition.subsystem_outputs)
+    if external and affected and not transition.dependents:
+        raise ValueError('Unverified external XML dependency: '+min(external))
     return transition

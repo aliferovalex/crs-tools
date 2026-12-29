@@ -201,13 +201,13 @@ def inline_renames(data, key, prior, actual, *, old=None, new=None, records=None
     return {path: after[oid] for oid, path in before.items() if path != after[oid]}
 
 
-def _git_xml_matches(source, tokens, *, declarations=False, ignore_case=False):
+def _git_xml_matches(source, tokens, *, declarations=False, ignore_case=False, pattern='*.xml'):
     # External resources cannot declare a generated type. Search only the pinned tree.
     options = ('-i',) if declarations or ignore_case else ()
     exclude = (':(exclude,glob)**/Ext/*',) if declarations else ()
     with timed('xml.search'):
         matches = source.git.execute('grep', '-a', '-F', '-l', '-z', *options, '-f', '-', source.tree,
-                                     '--', '*.xml', *exclude,
+                                     '--', pattern, *exclude,
                                      input=('\n'.join(sorted(tokens))+'\n').encode(), allowed=(0, 1))
     if matches.stderr or bool(matches.stdout) != (matches.returncode == 0):
         raise ProjectionError('Cannot establish XML reference usage')

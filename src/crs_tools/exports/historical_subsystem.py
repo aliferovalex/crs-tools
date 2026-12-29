@@ -4,7 +4,7 @@ from collections import Counter
 from crs_tools.changes import declaration_name_projection, native_owner_paths, partial_subsystem_content as content
 from crs_tools.exports import historical_types
 from crs_tools.formats import native_metadata as native, xml_namespaces, xml_qnames
-from crs_tools.metadata import native_object_reader as reader
+from crs_tools.metadata import native_collections, native_object_reader as reader
 
 
 def _split(raw):
@@ -26,6 +26,8 @@ def _path(index, view, key):
         raise ValueError('Missing or cyclic subsystem dependency')
     parent, family, path = root, 'Configuration', 'Configuration.xml'
     for oid,kind,cls in chain:
+        if oid not in objects:
+            raise ValueError('Missing subsystem member binding')
         item = objects[oid]
         definition = item['definition']
         if not definition:
@@ -41,50 +43,94 @@ def _path(index, view, key):
     return native_owner_paths.stored_qualified_name(objects,root,key), chain
 
 
-def _names(index,left,right,old,new,oid):
-    labels = {}
-    seen = {}
+def _names(index,left,right,old,new,oid,transition=None):
+    """The predecessor proves old names only. A matching name never transfers a UUID."""
+    target = transition.target if transition else index
     counts, requested = Counter(old), Counter(new)
-    verify = set(new)-set(old)
-    for key in set(old)|set(new)|{oid}:
-        if key not in left.state['objects'] or key not in right.state['objects']:
-            # Native membership is authoritative, even if the previous XML is sparse.
-            if (key in left.state['objects'] or key in right.state['objects'] or key == oid
-                    or key in index['objects'] or key in index['entries']
-                    or key in left.state['entries'] or key in right.state['entries']
-                    or 'prior_dump' in index and key in index['prior_dump'][3]
-                    or requested[key] > counts[key]):
+    labels = {}, {}
+    seen = {}, {}
+    verify = {oid}, {oid}
+    for key in counts.keys() | requested.keys() | {oid}:
+        present = key in left.state['objects'], key in right.state['objects']
+        if not all(present):
+            if key == oid or (not present[0] and (
+                    key in index['objects'] or key in index['entries'] or key in left.state['entries']
+                    or 'prior_dump' in index and key in index['prior_dump'][3])):
+                raise ValueError('Unverified previous subsystem reference')
+            if not present[1] and (key in target['objects'] or key in right.state['entries']
+                                   or requested[key] > counts[key]):
                 raise ValueError('Unverified unresolved subsystem reference')
-            # _verified requires the original typed line verbatim at each native position.
-            labels[key] = key
-            continue
-        label, chain = _path(index,left,key)
-        if _path(index,right,key) != (label,chain) or seen.setdefault(label.casefold(),key) != key:
-            raise ValueError('Ambiguous subsystem member or changed ownership')
-        labels[key] = label
-        for parent,_,_ in chain:
-            prior = left.state['objects'][parent]
-            current = right.state['objects'][parent]
-            entry = index['entries'][parent]
-            if entry['owner_id'] != parent or entry['version'] != prior['local']:
-                raise ValueError('Foreign subsystem member version')
-            if left.state['entries'][parent] != right.state['entries'][parent]:
-                if prior['local'] == current['local']:
+            if any(present):
+                if not transition or key not in (transition.removed if present[0] else transition.added):
+                    raise ValueError('Missing structural proof for subsystem reference')
+            for side,exists in enumerate(present):
+                if not exists:
+                    labels[side][key] = key
+        chains = []
+        check = not all(present) or key not in counts
+        for side,(data,view) in enumerate(((index,left),(target,right))):
+            if not present[side]:
+                continue
+            label,chain = _path(data,view,key)
+            if not all(present):
+                # The first missing edge must be in the surviving parent's registration delta.
+                other = left if side else right
+                edge,kind,_ = next(row for row in chain if row[0] not in other.state['objects'])
+                parent = view.state['objects'][edge]['parent_id']
+                lists = transition.plans.get(parent,{}).get(kind)
+                if not lists or edge not in lists[side] or edge in lists[1-side]:
+                    raise ValueError('Missing subsystem dependency registration delta')
+            chains.append(chain)
+            if seen[side].setdefault(label.casefold(),key) != key:
+                raise ValueError('Ambiguous subsystem member')
+            labels[side][key] = label
+            for parent,_,_ in chain:
+                if not side:
+                    entry = index['entries'][parent]
+                    if (entry['owner_id'] != parent
+                            or entry['version'] != left.state['objects'][parent]['local']):
+                        raise ValueError('Foreign subsystem member version')
+                if parent not in view.state['entries']:
+                    raise ValueError('Missing native member body')
+        if all(present):
+            if chains[0] != chains[1]:
+                raise ValueError('Changed subsystem ownership or class')
+            if labels[0][key] != labels[1][key]:
+                if not transition or key not in transition.moving or key == oid:
+                    raise ValueError('Unverified subsystem member rename')
+                check = True
+            for parent,_,_ in chains[0]:
+                if left.state['objects'][parent]['local'] != right.state['objects'][parent]['local']:
+                    check = True
+                elif left.state['entries'][parent] != right.state['entries'][parent]:
                     raise ValueError('Subsystem member changed under the same token')
-                verify.add(key)
-            elif prior['local'] != current['local']:
-                verify.add(key)
-    # Batch the owner and changed dependencies. Parse each registration tree once per side.
-    verify.add(oid)
-    for view in (left,right):
-        actual = historical_types.registered(view,verify)
-        if actual.keys()!=verify:
+        if check:
+            for side,exists in enumerate(present):
+                if exists:
+                    verify[side].add(key)
+    for side,(data,view) in enumerate(((index,left),(target,right))):
+        actual = historical_types.registered(view,verify[side])
+        if actual.keys()!=verify[side]:
             raise ValueError('Incomplete subsystem member registrations')
         for key, definition in actual.items():
-            item = index['objects'][key]['definition']
+            item = data['objects'][key]['definition']
             if definition != (item['kind'],item['name'],item['path']):
                 raise ValueError('Changed subsystem member registration')
     return labels
+
+
+def _root_matches(left,right,transition):
+    root = left.state['root_id']
+    if left.state['entries'][root]==right.state['entries'][root]:
+        return True
+    if (not transition or root not in transition.plans
+            or left.state['objects'][root]['local']==right.state['objects'][root]['local']):
+        return False
+    # The structural planner already verified both complete registration lists.
+    def properties(view):
+        return native_collections.project_root_members(
+            historical_types.body_bytes(view,root),root,view.state['platform'],set())
+    return properties(left)==properties(right)
 
 
 def _lines(names):
@@ -114,20 +160,19 @@ def _verified(xml,raw,order,labels):
     return block
 
 
-def project(context,record,original,prior,raw,names):
+def project(context,record,original,prior,raw,names,*,transition=None):
     left,right,index = context
     oid = record['id']
     old, before = _split(prior)
     new, after = _split(raw)
-    root = left.state['root_id']
-    if (before != after or left.state['entries'][root]!=right.state['entries'][root]
+    if (before != after or not _root_matches(left,right,transition)
             or left.state['objects'][oid]['externals'] != right.state['objects'][oid]['externals']):
         return None
-    labels = _names(index,left,right,old,new,oid)
+    labels, target = _names(index,left,right,old,new,oid,transition)
     if (not declaration_name_projection.accepts(record['path']) or names[oid]!=labels[oid]
             or any(record[k]!=index['objects'][oid]['definition'][k] for k in ('kind','name','path'))):
         raise ValueError('Foreign historical subsystem path')
     block = _verified(original,prior,old,labels)
-    result = original.replace(block,_lines([labels[key] for key in new]),1)
-    _verified(result,raw,new,labels)
+    result = original.replace(block,_lines([target[key] for key in new]),1)
+    _verified(result,raw,new,target)
     return result

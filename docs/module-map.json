@@ -19270,6 +19270,10 @@
     },
     {
       "caller": "python:crs_tools.exports.historical_subsystem",
+      "callee": "python:crs_tools.metadata.native_collections"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_subsystem",
       "callee": "python:crs_tools.metadata.native_object_reader"
     },
     {
@@ -20706,6 +20710,10 @@
     },
     {
       "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.changes.declaration_name_projection"
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
       "callee": "python:crs_tools.changes.native_owner_paths"
     },
     {
@@ -20714,7 +20722,19 @@
     },
     {
       "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.changes.partial_subsystem_content"
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
       "callee": "python:crs_tools.compiler.export_xml"
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.exports.historical_subsystem"
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.exports.historical_types"
     },
     {
       "caller": "python:crs_tools.exports.structural_delta",
@@ -20735,6 +20755,10 @@
     {
       "caller": "python:crs_tools.exports.structural_delta",
       "callee": "python:crs_tools.metadata.compiled_graph"
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.repository.repository_metadata"
     },
     {
       "caller": "python:crs_tools.exports.structural_delta",
@@ -46726,6 +46750,7 @@
       "callee": "python:crs_tools.exports.historical_types",
       "functions": [
         "Unavailable",
+        "body_bytes",
         "registered"
       ]
     },
@@ -46741,6 +46766,13 @@
       "callee": "python:crs_tools.formats.xml_namespaces",
       "functions": [
         "parse"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_subsystem",
+      "callee": "python:crs_tools.metadata.native_collections",
+      "functions": [
+        "project_root_members"
       ]
     },
     {
@@ -49343,6 +49375,13 @@
     },
     {
       "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.changes.declaration_name_projection",
+      "functions": [
+        "accepts"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
       "callee": "python:crs_tools.changes.native_owner_paths",
       "functions": [
         "owner_chain",
@@ -49364,6 +49403,13 @@
     },
     {
       "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.changes.partial_subsystem_content",
+      "functions": [
+        "positions"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
       "callee": "python:crs_tools.compiler.export_xml",
       "functions": [
         "metadata_xml"
@@ -49371,9 +49417,26 @@
     },
     {
       "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.exports.historical_subsystem",
+      "functions": [
+        "_split",
+        "project"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.exports.historical_types",
+      "functions": [
+        "body_bytes",
+        "require_binding"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
       "callee": "python:crs_tools.exports.object_rows",
       "functions": [
         "_children",
+        "_owner",
         "supports",
         "xml_suffix"
       ]
@@ -49398,6 +49461,13 @@
       "callee": "python:crs_tools.metadata.compiled_graph",
       "functions": [
         "generated_type_aliases"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.repository.repository_metadata",
+      "functions": [
+        "wire_version"
       ]
     },
     {

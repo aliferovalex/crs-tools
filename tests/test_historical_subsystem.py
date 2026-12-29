@@ -5,7 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
 
-from crs_tools.exports import historical_subsystem as sub, object_rows as rows
+from crs_tools.exports import historical_subsystem as sub, object_rows as rows, structural_delta as structural
 from crs_tools.formats import native_metadata as n, xml_namespaces as ns
 from crs_tools.metadata import metadata_structure, metadata_identifiers as ids
 from crs_tools.repository import cf_versions
@@ -131,6 +131,137 @@ class Content(TestCase):
             def sparse(l,r,index):
                 index['objects'][self.b]['definition'] = None
             self.assertIsNone(self.run_pair(mode,old,old,mutate=sparse))
+
+    def transition(self, mode, action, *, corrupt=None, drop=False):
+        root, key, owner = self.root, self.a, self.owner
+        path = self.rec['path']
+        left_defs = {**self.defs,root:('Configuration','Config','Configuration.xml')}
+        right_defs = dict(left_defs)
+        if action == 'add':
+            del left_defs[key]
+        elif action == 'rename':
+            right_defs[key] = ('Catalog','New','Catalogs/New.xml')
+        else:
+            del right_defs[key]
+            if action == 'replace':
+                right_defs[uid()] = left_defs[key]
+        old = [key,self.b,key]
+        new = [self.b] if drop else old
+        original = self.xml(old)
+        if action == 'add':
+            original = original.replace(b'Catalog.Same',key.encode())
+        original = original.replace(b'<Name>',b'<Comment>Catalog.Same</Comment><Name>')
+        if corrupt == 'type':
+            original = original.replace(b'MDObjectRef',b'String')
+        if corrupt == 'position':
+            original = original.replace(b'Document.Same',b'Catalog.Same')
+        if corrupt == 'owner':
+            original = original.replace(owner.encode(),uid().encode())
+        def view(number, definitions, order):
+            objects = {k:dict(self.objects.get(k,self.objects[key])) for k in definitions}
+            if number==2:
+                for k in (root,owner,key):
+                    if k in objects:
+                        objects[k]['local'] = uid()
+            raw = {k:d[1].encode() for k,d in definitions.items()}
+            raw[owner] = self.body(order)
+            version = uid()
+            state = dict(objects=objects,root_id=root,platform='8.3.27.1936',repository_id=self.repo,
+                         repository_number=number,repository_version=version,
+                         entries={k:rows.digest(v) for k,v in raw.items()})
+            class View:
+                def __call__(self,k):
+                    return None,raw[k]
+            result = View()
+            result.state, result.header, result.number = state,{},number
+            result.source_generation, result.version = 'g',version
+            return result
+        left,right = view(1,left_defs,old),view(2,right_defs,new)
+        objects, entries, files, blobs = {}, {}, {}, {}
+        for oid,(kind,name,p) in left_defs.items():
+            row = left.state['objects'][oid]
+            objects[oid] = dict(row,definition=dict(kind=kind,name=name,path=p),entries=[oid])
+            entries[oid] = dict(owner_id=oid,outputs=[p],status='supported',version=row['local'])
+            children = '<Catalog>Same</Catalog>' if oid==root and key in left_defs else ''
+            raw = (f'<MetaDataObject xmlns="{ns.MD}"><{kind} uuid="{oid}"><Properties><Name>{name}</Name>'
+                   f'</Properties><ChildObjects>{children}</ChildObjects></{kind}></MetaDataObject>').encode()
+            blobs[p] = original if oid==owner else raw
+            files[p] = dict(sha256=rows.digest(blobs[p]),bytes=len(blobs[p]),owner_ids=[oid])
+        index = dict(objects=objects,entries=entries,files=files,root_id=root,
+                     type_binding=('tree','g',1,left.version,self.repo,root,left.state['platform']))
+        if mode=='complete':
+            index['prior_dump'] = (None,None,None,{owner:self.label},cf_versions.expected_versions(left.state))
+        def grep(*args,**kw):
+            self.assertIn('tree',args)
+            self.assertIn(key.encode() if action=='add' else b'Catalog.Same',kw['input'].splitlines())
+            return SimpleNamespace(stdout=('tree:'+path+'\0').encode(),stderr=b'',returncode=0)
+        source = SimpleNamespace(tree='tree',git=SimpleNamespace(execute=grep),blob=blobs.__getitem__,
+                                 read_files=lambda files,put:[put(p,blobs[p]) for p in files])
+        if corrupt=='tree':
+            index['type_binding'] = ('foreign',*index['type_binding'][1:])
+        if corrupt=='token':
+            entries[owner]['version'] = uid()
+        if corrupt=='hash':
+            left.state['entries'][owner] = uid()
+        if corrupt=='root':
+            right.state['entries'][root] = uid()
+        if corrupt=='class':
+            right.state['objects'][owner]['class_id'] = uid()
+        if corrupt=='uuid':
+            original_key = key.encode() if action=='add' else b'Catalog.Same'
+            blobs[path] = original.replace(original_key,uid().encode())
+            files[path].update(sha256=rows.digest(blobs[path]),bytes=len(blobs[path]))
+        if corrupt=='missing':
+            index.pop('type_binding')
+        def registered(v,keys):
+            definitions = left_defs if v is left else right_defs
+            return {k:definitions[k] for k in keys if k!=key or corrupt!='native'}
+        def members(defs):
+            return [k for k,d in defs.items() if d[0]=='Catalog']
+        plans = {'Catalog':(members(left_defs),members(right_defs))}
+        if corrupt=='edge':
+            plans.clear()
+        previous = left.state['objects']
+        links = structural.inventory.dependencies(previous,right.state['objects'],root,entries)
+        with (patch.object(structural.inventory,'_native_name',side_effect=lambda v,k:(left_defs if v is left else right_defs)[k][1]),
+              patch.object(structural.inventory,'registrations',return_value=plans),
+              patch.object(structural.inventory,'registered',return_value={}),
+              patch.object(sub.historical_types,'registered',side_effect=registered)):
+            changed = {root} | ({key} if action=='rename' else set()) | ({owner} if drop else set())
+            if action=='replace':
+                # The renderer follows UUID even when the path planner rejects the collision.
+                with self.assertRaisesRegex(ValueError,'Conflicting subtree addition'):
+                    structural.plan(index,previous,right.state,left,right,links,changed,source)
+                target = dict(objects={k:dict(right.state['objects'][k],definition=dict(kind=t,name=n,path=p))
+                                       for k,(t,n,p) in right_defs.items()})
+                proof = SimpleNamespace(removed={key},added=set(right_defs)-set(left_defs),target=target,
+                                        plans={root:plans},moving=set())
+                return sub.project((left,right,index),self.rec,original,left(owner)[1],right(owner)[1],
+                                   {owner:self.label},transition=proof)
+            result = structural.plan(index,previous,right.state,left,right,links,changed,source)
+        if action!='rename':
+            with self.assertRaises(ValueError):
+                result.require_projectable()
+        else:
+            self.assertEqual(result.subsystem_outputs,result.dependents.expected)
+        return result.subsystem_outputs[path]
+
+    def test_registered_name_literal_and_return_on_the_same_uuid(self):
+        for mode in ('partial','complete'):
+            for action,value in (('delete',self.a),('replace',self.a),('add','Catalog.Same'),('rename','Catalog.New')):
+                with self.subTest(mode=mode,action=action):
+                    raw = self.transition(mode,action)
+                    self.assertIn(b'<Comment>Catalog.Same</Comment>',raw)
+                    self.assertEqual(sub.content.positions(raw),{value:[0,2],'Document.Same':[1]})
+            self.assertEqual(sub.content.positions(self.transition(mode,'delete',drop=True)),{'Document.Same':[0]})
+
+    def test_unproven_transitions_cannot_publish(self):
+        for mode in ('partial','complete'):
+            for action in ('add','delete'):
+                for case in ('type','position','owner','tree','token','hash','native','edge',
+                             'root','class','uuid','missing'):
+                    with self.subTest(mode=mode,action=action,case=case),self.assertRaises(ValueError):
+                        self.transition(mode,action,corrupt=case)
 
     def test_legacy_content_can_only_be_read_explicitly(self):
         for marker in ('20','21'):
