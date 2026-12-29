@@ -265,6 +265,24 @@ class Content(TestCase):
                     self.assertEqual(sub.content.positions(raw),{value:[0,2],'Document.Same':[1]})
             self.assertEqual(sub.content.positions(self.transition(mode,'delete',drop=True)),{'Document.Same':[0]})
 
+    def test_next_revision_consumes_literal_from_preceding_deletion(self):
+        # A deleted target can remain in Content until a later receipt replaces the links.
+        for mode in ('partial','complete'):
+            with self.subTest(mode=mode), patch.dict(self.objects), patch.dict(self.defs):
+                previous = self.transition(mode,'delete')
+                retired = self.a
+                old = [retired,self.b,retired]
+                replacement = uid()
+                self.objects[replacement] = self.objects.pop(retired)
+                self.defs[replacement] = self.defs.pop(retired)
+                new = [self.b,replacement]
+                expected = self.xml(new).replace(b'<Name>',b'<Comment>Catalog.Same</Comment><Name>')
+                self.assertEqual(self.run_pair(mode,old,new,xml=previous),expected)
+                # The replacement has the old name but a different UUID.
+                stale = previous.replace(retired.encode(),b'Catalog.Same')
+                with self.assertRaises(ValueError):
+                    self.run_pair(mode,old,new,xml=stale)
+
     def test_structural_support_requires_stable_attachment_and_verified_stream(self):
         root, key, member = self.root,uid()+'.4',self.root+'.'+uid()
         data = dict(root_id=root,files={})
