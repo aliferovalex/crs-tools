@@ -877,6 +877,70 @@ class FinalTreeTests(unittest.TestCase):
             with mock.patch.dict(replacement.state['objects'][new_id], parent_id=owner), self.assertRaises(ValueError):
                 types.resolve(index,source,left,replacement,delta,before,{new_type})
 
+    def test_historical_mixed_subtrees_against_independent_exports(self):
+        t = self.t
+        root = t.state['root_id']
+        old, new = self.owner, str(uuid.uuid4())
+        git = git_baseline.Git(self.sync['git_directory'])
+        git.initialize()
+        states, exports = [], []
+        generation = uuid.uuid4().hex
+        for number in (1,2):
+            image = t.original.copy()
+            state = copy.deepcopy(t.state)
+            objects = state['objects']
+            if number==2:
+                for key in (self.child,*objects.pop(self.child)['externals']):
+                    image.pop(key)
+                objects[new] = objects.pop(old)
+                objects[new]['local'] = str(uuid.uuid4())
+                image[new] = native_collections.project_members(
+                    image.pop(old),old,'Catalog',t.platform,objects).replace(
+                        old.encode(),new.encode()).replace(b'"NewStoredCatalog"',b'"OtherCatalog"')
+                streams = {}
+                for key in objects[new]['externals']:
+                    prefix, suffix = key.split('.')
+                    target = new if prefix==old else str(uuid.uuid4())
+                    image[new] = image[new].replace(prefix.encode(),target.encode())
+                    image[target+'.'+suffix] = image.pop(key)
+                    streams[target+'.'+suffix] = str(uuid.uuid4())
+                objects[new]['externals'] = streams
+                image[root] = image[root].replace(old.encode(),new.encode())
+                objects[root]['local'] = str(uuid.uuid4())
+            state['repository_number'] = number
+            self.publish(image,state)
+            values = {k:native_metadata.compress(image[k]) for k in xml_inventory.owners(objects)}
+            state.update(entries={k:native.digest(image[k]) for k in ('root','version')},
+                         packed_entries={},generation=generation)
+            def reader(k,raw=image):
+                return native_metadata.compress(raw[k]),raw[k]
+            states.append(native_revision.View(state,reader,objects,values,set(values),number,state['repository_version']))
+            exports.append(export.index_files(self.xml))
+        left,right = states
+        for mode in ('partial','complete'):
+            source,meta,initial,files = sample(git,mode,left,exports[0])
+            head,after,seed,expected = sample(git,mode,right,exports[1])
+            row = dict(number=2,repository_version=right.version,series={},preceding=meta)
+            inputs = row,left,right,head,seed,receipts(left,right),t.config
+            step,updates = structural_history.project_transition(*inputs)
+            self.assertEqual(step.discarded,files.keys()-expected.keys())
+            self.assertEqual(updates,{p:v for p,v in expected.items() if files.get(p)!=v})
+            with history_git.HistoryGit(git) as writer:
+                view,added,removed = structural_history.write_tree(writer,meta,initial['files'],step,updates)
+                self.assertEqual(view.tree,head.tree)
+                self.assertEqual(added,expected.keys()-files.keys())
+                self.assertEqual(removed,files.keys()-expected.keys())
+                writer.checkpoint('refs/crs-sync/'+'d'*64+'/'+view.tree.ljust(64,'0'),dict(tree=view.tree))
+            with mock.patch.object(partial_delta.partial_delta_export,'project',side_effect=AssertionError):
+                final,selected = structural_history.project_transition(*inputs,final_files=seed['files'])
+                self.assertEqual(updates,selected)
+                self.assertEqual(final.discarded,removed)
+            step.removed = set()
+            with self.assertRaisesRegex(ValueError,'mixed historical membership'):
+                step.require_projectable(historical=True)
+            with self.assertRaisesRegex(ValueError,'addition paths'):
+                structural_history._check_targets(initial,final,dict(updates,**{'Foreign.xml':b'bad'}),seed)
+
     def test_adjacent_structural_plans(self):
         from crs_tools.repository import cf_versions
 

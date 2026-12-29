@@ -4274,7 +4274,7 @@
     {
       "module": "python:crs_tools.exports.partial_delta_export",
       "function": "project",
-      "signature": "project(data, state, previous, old, new, keys, config, source, added, removed, parents, *, compiler_factory, prior=None, links=None, structure=None, historical=False, type_transition=None)",
+      "signature": "project(data, state, previous, old, new, keys, config, source, added, removed, parents, *, compiler_factory, prior=None, links=None, structure=None, historical=False, type_transition=None, target_coverage=None)",
       "inputs": "Карта покрытия, два локальных CF и ключ потока формы с изменённым макетом",
       "outputs": "Проверенное содержимое Form.xml без неизменённого Module.bsl"
     },
@@ -21946,6 +21946,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.changes.native_owner_paths"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
       "callee": "python:crs_tools.changes.partial_cf"
     },
     {
@@ -23474,11 +23478,19 @@
     },
     {
       "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.exports.historical_types"
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.exports.partial_baseline"
     },
     {
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.exports.partial_delta_export"
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.exports.partial_vendor_support"
     },
     {
       "caller": "python:crs_tools.workspace.structural_history",
@@ -23523,6 +23535,10 @@
     {
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.workspace.native_revision"
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.workspace.partial_delta"
     },
     {
       "caller": "python:crs_tools.workspace.sync",
@@ -49437,6 +49453,7 @@
       "functions": [
         "_children",
         "_owner",
+        "inventory_supported",
         "supports",
         "xml_suffix"
       ]
@@ -51695,6 +51712,13 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_registrations",
+      "callee": "python:crs_tools.changes.native_owner_paths",
+      "functions": [
+        "owner_chain"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_registrations",
       "callee": "python:crs_tools.changes.partial_cf",
       "functions": [
         "fragment_image"
@@ -51717,6 +51741,7 @@
       "functions": [
         "_suffix",
         "convert_rows",
+        "inventory_supported",
         "native_children",
         "supports"
       ]
@@ -54491,6 +54516,13 @@
     },
     {
       "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.exports.historical_types",
+      "functions": [
+        "body_bytes"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.exports.partial_baseline",
       "functions": [
         "replace_types"
@@ -54502,6 +54534,15 @@
       "functions": [
         "project",
         "selected_outputs"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.exports.partial_vendor_support",
+      "functions": [
+        "frozen_bindings",
+        "metadata_xml",
+        "root_identity"
       ]
     },
     {
@@ -54563,7 +54604,9 @@
       "functions": [
         "blocks",
         "check_inventory",
-        "revision_blocks"
+        "combine",
+        "revision_blocks",
+        "root_records"
       ]
     },
     {
@@ -54591,6 +54634,13 @@
         "context",
         "read",
         "resume"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.workspace.partial_delta",
+      "functions": [
+        "_support_list"
       ]
     },
     {

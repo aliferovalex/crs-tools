@@ -1,7 +1,7 @@
 """Derive hierarchical registrations from verified native declarations and streams."""
 from xml.etree import ElementTree as ET
 
-from crs_tools.changes import partial_cf, partial_delta_inventory as inventory
+from crs_tools.changes import native_owner_paths, partial_cf, partial_delta_inventory as inventory
 from crs_tools.exports import object_rows
 from crs_tools.storage.frozen_inputs import frozen_bytes
 from crs_tools.formats import native_metadata as native
@@ -38,7 +38,8 @@ def _stream_name(objects, names, key, *, producer=None, inline=None, retained=No
         raise ValueError('Invalid inline stream owner')
     kind = name.split('.')[-2]
     rule = native_streams.routes(kind).get('.'+suffix)
-    if rule and retained and rule['codec'] in ('Picture', 'Help', 'RawBinary'):
+    if rule and retained and rule['codec'] in (
+            'Picture','Help','RawBinary','CommandInterface','Predefined','Flowchart','ExchangePlanContent'):
         expected = name+'.'+rule['role']
         if retained.get(key) == expected:
             return expected
@@ -48,9 +49,10 @@ def _stream_name(objects, names, key, *, producer=None, inline=None, retained=No
 
 
 def _features(body, kind, name, platform):
-    if object_rows.supports(kind):
+    if object_rows.inventory_supported(kind):
         return object_rows.native_children(body, kind, name, platform)
-    if kind not in ('Role', 'Template', 'Form', 'CommonForm'):
+    if kind not in ('Role', 'Template', 'Form', 'CommonForm', 'EventSubscription',
+                    'ScheduledJob', 'CommonTemplate', 'CommonAttribute'):
         raise ValueError('Unsupported changed declaration')
     return {}
 
@@ -78,7 +80,7 @@ def _branch(view, owners, retained=None):
         native.Parser(raw.decode('utf-8-sig')).documents(), root, platform)
     register(root, 'Configuration.'+native.val(common[2]))
     inventory.registered(root, 'Configuration', raw, records, platform)
-    for oid in sorted(owners & records.keys() - {root}, key=lambda k: records[k]['parent_id'] != root):
+    for oid in sorted(owners & records.keys() - {root}, key=lambda k: len(native_owner_paths.owner_chain(state,k))):
         record = records[oid]
         parent = record['parent_id']
         if native_identity.identifier(oid) != oid or parent not in names:
@@ -93,7 +95,7 @@ def _branch(view, owners, retained=None):
         if not label.isidentifier():
             raise ValueError('Invalid historical object name: '+oid)
         name = ('' if parent == root else names[parent]+'.') + kind+'.'+label
-        if object_rows.supports(kind):
+        if object_rows.inventory_supported(kind):
             inventory.registered(oid, kind, raw, records, platform)
         if kind in ('CommonTemplate', 'CommonPicture', 'XDTOPackage') and retained and retained.get(oid) == name:
             inline = {}
@@ -108,7 +110,7 @@ def _branch(view, owners, retained=None):
     return names, sections
 
 
-def revision(previous, old, new, links, wanted):
+def revision(previous, old, new, links, wanted, *, support_key=None):
     """Produce a complete target map without trusting a later version's paths."""
     root = old.state['root_id']
     prior = previous[4]
@@ -119,11 +121,16 @@ def revision(previous, old, new, links, wanted):
     # Include the parent of a changed form and the children of a renamed owner.
     owners = set(links.groups(changed & links.before.keys(), previous=True))
     owners.update(links.groups(changed & links.after.keys()))
-    if any(not changed.isdisjoint(view.state['objects'][root]['externals']) for view in (old,new)):
-        raise ValueError('Unverified root stream transition')
     for view in (old, new):
         records = view.state['objects']
-        owners.update(records[k]['parent_id'] for k in owners & records.keys() - {root})
+        touched = changed.intersection(records[root]['externals'])
+        if touched and touched != {support_key}:
+            raise ValueError('Unverified root stream transition')
+        for oid in owners & records.keys() - {root}:
+            chain = native_owner_paths.owner_chain(view.state,oid)
+            if not chain:
+                raise ValueError('Unverified historical owner chain')
+            owners.update(k for k,_,_ in chain)
     parents = owners - {root}
     for view in (old, new):
         owners.update(k for k,r in view.state['objects'].items() if r['parent_id'] in parents)
@@ -132,8 +139,21 @@ def revision(previous, old, new, links, wanted):
                 if oid != root and old.state['entries'][oid] == new.state['entries'][oid]
                 and old.state['objects'][oid]['externals'].keys() == new.state['objects'][oid]['externals'].keys()
                 for k in (oid, *old.state['objects'][oid]['externals']) if k in previous[3]}
+    # A stable named resource of an edited object keeps its proven role only
+    # when the stream and its producer are identical in both snapshots.
+    for oid in owners & old.state['objects'].keys() & new.state['objects'].keys():
+        for key in old.state['objects'][oid]['externals'].keys() - changed:
+            if key in prior and links.before[key] == links.after.get(key) == oid:
+                retained[key] = previous[3][key]
     before, original = _branch(old, owners, retained)
     after, rendered = _branch(new, owners, retained)
+    if support_key is not None:
+        label = before[root]+'.ParentConfigurations'
+        if (not support_key.endswith('.4') or previous[3].get(support_key) != label
+                or previous[1][support_key] != (_prefix(label,support_key),b'"/>\r\n')
+                or any(links_for_side.get(support_key)!=root for links_for_side in (links.before,links.after))):
+            raise ValueError('Unverified historical support section')
+        rendered[support_key] = previous[1][support_key]
     if before[root] != after[root]:
         raise ValueError('Unsupported configuration rename')
     for key, name in before.items():

@@ -54,7 +54,16 @@ class Transition:
     def replacement(self):
         return bool(self.removed or self.moving)
 
-    def require_projectable(self):
+    def require_projectable(self, *, historical=False):
+        if historical and not self.moving:
+            # Only disjoint full owners may enter/leave. A new stream on an
+            # existing object needs its own path and companion proof.
+            incoming = self.links.after.keys() - self.links.before.keys()
+            outgoing = self.links.before.keys() - self.links.after.keys()
+            if (outgoing != self.removed or any(self.links.after[k] not in self.added for k in incoming)
+                    or not self.added.keys() <= incoming or not self.discarded.isdisjoint(self.subsystem_outputs)):
+                raise ValueError('Unverified mixed historical membership')
+            return
         if self.replacement and self.links.after.keys() - self.links.before.keys():
             raise ValueError('Mixed registrations and subtree replacement require target XML proof')
         if self.subsystem_outputs and (self.removed or self.added):
@@ -72,6 +81,11 @@ class Transition:
             for kind, values in self.parents.get(oid, {}).items():
                 inventory.verify_registration(node, kind, values)
 
+    def verify_dependencies(self, outputs):
+        for path, expected in self.subsystem_outputs.items():
+            if outputs.get(path) != expected:
+                raise ValueError('Missing or inconsistent dependent subsystem XML: '+path)
+
     def verify_sections(self, sections, outputs):
         """Check generated inventory against the declarations actually projected for this step."""
         objects = self.target['objects']
@@ -83,7 +97,7 @@ class Transition:
             if sections.names.get(oid) != name:
                 raise ValueError('Unexpected target declaration name: '+oid)
             node = _declaration(objects, oid, outputs[definition['path']])
-            if (object_rows.supports(definition['kind'])
+            if (object_rows.inventory_supported(definition['kind'])
                     and object_rows.xml_suffix(node, name) != sections.sections[oid][1]):
                 raise ValueError('Historical native feature path differs from XML: '+oid)
 
@@ -245,6 +259,12 @@ def plan(data, previous, state, old, new, links, candidates, source, *, compact_
     for oid in deleted:
         definitions.pop(oid)
     for key in removed:
+        if hasattr(old,'state'):
+            entry = data['entries'][key]
+            if entry['version'] != (previous[key]['local'] if key in previous else
+                                    previous[links.before[key]]['externals'][key]):
+                raise ValueError('Deleted entry has a foreign native token')
+            historical_types.body_bytes(old,key)
         target['entries'].pop(key)
     for path in paths:
         target['files'].pop(path)
@@ -264,6 +284,10 @@ def plan(data, previous, state, old, new, links, candidates, source, *, compact_
             raise ValueError('Invalid source owner, name or path: '+oid)
         node = _declaration(objects, oid, original[path])
         if oid in deleted:
+            for key in row['entries']:
+                for output in data['entries'][key]['outputs']:
+                    if paths.get(output) != key or (output != path and not output.startswith(path[:-4]+'/')):
+                        raise ValueError('Deleted output outside canonical subtree: '+output)
             continue
         label = renamed.get(oid, name)
         if label != name:

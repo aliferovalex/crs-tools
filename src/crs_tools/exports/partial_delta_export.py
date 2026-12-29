@@ -455,19 +455,27 @@ def compact_collections(root, previous, current):
 
 
 def project(data, state, previous, old, new, keys, config, source, added, removed, parents, *,
-            compiler_factory, prior=None, links=None, structure=None, historical=False, type_transition=None):
+            compiler_factory, prior=None, links=None, structure=None, historical=False, type_transition=None, target_coverage=None):
     root = data['root_id']
     current = state['objects']
     if not parents <= keys:
         raise ProjectionError('Changed object lacks its owner registration')
     plans = structure.plans if structure else {}
     if structure:
-        structure.require_projectable()
+        structure.require_projectable(historical=historical)
         if not structure.replacement:
             structure = None
     if structure:
-        parents = structure.parents.keys()
+        parents = structure.parents.keys() - structure.added.keys()
         keys = keys | structure.moving | parents
+    if historical and structure and removed:
+        # The predecessor tree, native registration delta and all outgoing
+        # producers were proved in structural_delta.plan. Never reconstruct
+        # deleted legacy declarations from an incomplete compiler context.
+        if (removed != structure.removed or structure.discarded != selected_outputs(data,removed).keys()
+                or not removed.isdisjoint(keys)):
+            raise ProjectionError('Historical deletion differs from the verified subtree')
+        removed = set()
     compact = root in keys and compact_collections(root, previous, current)
     if compact:
         def stripped(read):
@@ -485,7 +493,8 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
         plans[oid] = inventory.registrations(oid,kind,old(oid)[1],new(oid)[1],previous,current,
                                              state['platform'], compact_root=compact and oid == root)
     if compact and not (keys or added or removed):
-        name, raw = inventory.root_xml(source, data, data['objects'], plans[root], read_before=old, read_after=new)
+        definitions = structure.target['objects'] if structure else data['objects']
+        name, raw = inventory.root_xml(source, data, definitions, plans[root], read_before=old, read_after=new)
         return {name: raw}
     paths = selected_outputs(data, keys | removed)
     pinned = {}
@@ -506,7 +515,7 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
     version = ibcmd_runtime.require(executable)
     options = dict(compiler=dict(backend='ibcmd', executable=executable),
                    compiler_timeout_seconds=config.get('compiler_timeout_seconds'))
-    target = {}
+    target = {} if target_coverage is None else target_coverage
     with compiler_factory(options, base_free=True) as driver:
         budget = limits.ContextBudget(driver.work)
 
@@ -632,7 +641,7 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
         changed[name] = raw
     if structure:
         structure.verify(changed)
-        inventory.verify_subtrees(current, structure.moving, new, definitions, after, state['platform'])
+        inventory.verify_subtrees(current, structure.moving | structure.added.keys(), new, definitions, after, state['platform'])
         if structure.dependents:
             def export_pending(pending):
                 return _dependent_outputs(pending, data, state, previous, old, new, source,

@@ -5,10 +5,11 @@ from crs_tools.build import ibcmd_backend
 from crs_tools.cache import shared_native
 from crs_tools.changes import partial_delta_inventory as inventory, native_owner_paths
 from crs_tools.formats import cf_records
+from crs_tools.exports import historical_types, partial_vendor_support as vendor
 from crs_tools.exports import complete_types, partial_baseline, partial_delta_export, structural_delta, xml_inventory
 from crs_tools.repository import cf_versions, repository_metadata
 from crs_tools.storage.frozen_inputs import frozen_bytes
-from crs_tools.workspace import baseline_reader, complete_delta, environment_snapshot as snapshot, git_baseline, native_revision
+from crs_tools.workspace import partial_delta, baseline_reader, complete_delta, environment_snapshot as snapshot, git_baseline, native_revision
 
 
 def _bindings(source, previous, files, state):
@@ -176,6 +177,59 @@ def plan(row, previous, current, head, seed, receipts, *, permitted=(), checked_
     return _transition(row, previous, current, head, seed, receipts, permitted, checked_files)[2]
 
 
+def _direct(source, data, previous, current, structure, candidates, permitted):
+    """Prove context-only XML and versioned support files before choosing compiler inputs."""
+    root = data['root_id']
+    outputs, excluded = {}, set()
+    if structure and not structure.moving and structure.subsystem_outputs:
+        expected = structure.subsystem_outputs
+        owners = {data['files'][path]['owner_ids'][0] for path in expected}
+        paths = partial_delta_export.selected_outputs(data,owners)
+        if paths.keys() != expected.keys() or owners & structure.parents.keys():
+            raise ValueError('Ambiguous historical subsystem outputs')
+        for path, oid in paths.items():
+            if (data['objects'][oid]['definition']['path'] != path
+                    or structure.target['objects'][oid]['definition'] != data['objects'][oid]['definition']):
+                raise ValueError('Moved historical subsystem declaration')
+        outputs.update(expected)
+        excluded.update(owners)
+    old, new = previous.state, current.state
+    streams = old['objects'][root]['externals']
+    if streams.keys() != new['objects'][root]['externals'].keys():
+        raise ValueError('Unverified root attachment membership')
+    changed = candidates.intersection(streams)
+    if not changed:
+        return outputs, excluded, None
+    bindings = vendor.frozen_bindings(source,data['files'])
+    key = bindings.get(vendor.LIST_PATH)
+    if not key or changed != {key} or key in permitted or not key.endswith('.4'):
+        raise ValueError('Unverified structural root stream change')
+    attachments = set(bindings.values()) - {key}
+    if complete_delta.root_records(old,attachments) != complete_delta.root_records(new,attachments):
+        raise ValueError('Changed historical vendor attachment')
+    before, after = historical_types.body_bytes(previous,key), historical_types.body_bytes(current,key)
+    if streams[key] == new['objects'][root]['externals'][key]:
+        raise ValueError('Historical support changed without a new token')
+    outputs[vendor.LIST_PATH] = partial_delta._support_list(
+        dict(data,vendor_support=bindings), source, new, key, before, after, candidates)
+    return outputs, excluded | {key}, key
+
+
+def _check_targets(data, structure, changes, target):
+    """Prove every added file against its native producer, independently of Git diff."""
+    incoming = structure.links.after.keys() - structure.links.before.keys()
+    paths = partial_delta_export.selected_outputs(target,incoming)
+    if (paths.keys() != changes.keys() - data['files'].keys() - set(structure.paths.values())
+            or not paths.keys().isdisjoint(structure.discarded)):
+        raise ValueError('Unverified historical addition paths')
+    for oid, definition in structure.added.items():
+        if definition != target['objects'][oid]['definition']:
+            raise ValueError('Historical added declaration differs from target coverage')
+    for key in incoming:
+        if target['entries'][key]['owner_id'] != structure.links.after[key]:
+            raise ValueError('Foreign incoming native stream')
+
+
 def project_transition(row, previous, current, head, seed, receipts, config, *, permitted=(),
                        checked_files=None, final_files=None):
     """Project adjacent states, including edits to objects absent at the pinned head."""
@@ -187,22 +241,30 @@ def project_transition(row, previous, current, head, seed, receipts, config, *, 
     added = links.after.keys() - links.before.keys()
     removed = links.before.keys() - links.after.keys()
     if structure:
-        structure.require_projectable()
+        structure.require_projectable(historical=True)
     if (added and (not structure or any(links.after[k] not in structure.added for k in added))
             or removed and not structure):
         raise ValueError('Unverified stream change on existing historical object')
     keys = {k for k in candidates if previous.state['entries'][k] != current.state['entries'][k]}
+    direct, excluded, support = _direct(source,data,previous,current,structure,candidates,permitted)
+    keys.difference_update(excluded)
     if final_files is not None and not structure:
         if data['files'].keys() != final_files.keys():
             raise ValueError('Unverified final CF membership')
+        if any(frozen_bytes(head,p,final_files[p]) != raw for p,raw in direct.items()):
+            raise ValueError('Historical root differs from final XML')
         return None, {}
+    target = {}
     if final_files is not None and (added or removed):
         # The final basis has already passed conversion. Bind its paths to this
         # receipt instead of running the compiler again or trusting a Git diff.
         target = _bindings(head, data, xml_inventory.identities(final_files), current.state)
         outputs = partial_delta_export.selected_outputs(target, keys | added | structure.parents.keys())
         changes = {p:frozen_bytes(head, p, final_files[p]) for p in outputs}
-        structure.verify(changes)
+        if any(frozen_bytes(head,p,final_files[p]) != raw for p,raw in direct.items()):
+            raise ValueError('Verified dependency differs from final XML')
+    elif not (keys or added or removed or structure):
+        changes = {}
     else:
         if not config.get('ibcmd'):
             raise ValueError('Historical transition requires scoped XML export')
@@ -211,10 +273,21 @@ def project_transition(row, previous, current, head, seed, receipts, config, *, 
             data, state, previous.state['objects'], previous.fragment_record, current.fragment_record, keys,
             config, source, added, removed, links.parents, links=links,
             compiler_factory=ibcmd_backend.Compiler, structure=structure, historical=True,
-            type_transition=(previous, current, receipts))
+            type_transition=(previous, current, receipts), target_coverage=target)
+    complete_delta.combine(changes,direct)
+    if structure:
+        structure.verify(changes)
+        structure.verify_dependencies(changes)
+        if added:
+            _check_targets(data,structure,changes,target)
+    if support:
+        node = vendor.metadata_xml(changes.get('Configuration.xml') or
+            frozen_bytes(source,'Configuration.xml',data['files']['Configuration.xml']),data['root_id'])
+        if vendor.root_identity(node) != (data['root_id'],support):
+            raise ValueError('Changed historical vendor list binding')
     if 'prior_dump' in data:
         raw, target = complete_delta.revision_blocks(
-            data['prior_dump'], previous, current, permitted=permitted, links=links)
+            data['prior_dump'], previous, current, permitted=permitted, links=links, support_key=support)
         if structure:
             structure.verify_sections(target, changes)
         changes[complete_delta.DUMP] = raw
@@ -290,9 +363,17 @@ def seed_for(row, config, data, state):
 def replay(repository, history, row, config, folder, args, records, head, data, state, store, files, rows):
     """Verify the receipt against its predecessor even when the cumulative path diff is empty."""
     permitted = data.get('permitted', ())
-    if state['root_id'] in rows and (permitted or data.get('bindings')):
-        raise ValueError('Historical transition cannot change protected root streams')
     left, right = views(repository, history, row, folder, records, state, data, store, rows)
+    if state['root_id'] in rows and (permitted or data.get('bindings')):
+        if not data.get('origin'):
+            raise ValueError('Missing historical root stream proof')
+        for view in (left,right):
+            if complete_delta.root_records(view.state,permitted) != {k:data['origin'][k] for k in permitted}:
+                raise ValueError('Changed protected historical root attachment')
+            for key, proof in complete_delta.root_records(view.state,set(data['bindings'].values())).items():
+                origin = data['origin'][key]
+                if proof['version']==origin['version'] and proof!=origin:
+                    raise ValueError('Historical root token contradicts the origin')
     seed = seed_for(row, config, data, state)
     inputs = row, left, right, head, seed, rows
     final = row.get('verify_final')
@@ -356,6 +437,7 @@ def finish(row, args, files, updates, *, structure=None, additions=(), final=Non
 def _paths(previous, files, structure, updates, index_blocks):
     """Apply one verified projection. A missing output is never a deletion instruction."""
     structure.verify(updates)
+    structure.verify_dependencies(updates)
     moves = structure.paths
     retained = structure.target['files']
     removed = structure.discarded
