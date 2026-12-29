@@ -3,7 +3,7 @@ from collections import ChainMap
 
 from crs_tools import ibcmd
 from crs_tools.changes import partial_cf
-from crs_tools.exports import historical_types, partial_delta_export, partial_rows, row_contents
+from crs_tools.exports import historical_predefined, historical_types, partial_delta_export, partial_rows, row_contents
 from crs_tools.metadata import native_asset_owners
 from crs_tools.repository.cf_versions import digest
 from crs_tools.runtime import resource_limits
@@ -15,7 +15,11 @@ from crs_tools.workspace.timing import stage as timed
 def eligible(owners, keys, records, routes):
     return bool(keys and len(owners) == len(keys)
                 and owners <= records.keys()
-                and all(routes.get(k, {}).get('codec') in row_contents.CODECS for k in keys)
+                and all(routes.get(k, {}).get('codec') in row_contents.CODECS
+                        or (routes.get(k, {}).get('codec') == 'Predefined'
+                            and routes[k]['owner_id'] in owners
+                            and historical_predefined.eligible(records[routes[k]['owner_id']], k))
+                        for k in keys)
                 and all(r['codec'] != 'Template' or r.get('template_type') in row_contents.TEMPLATES | {'DataCompositionSchema'}
                         for r in (routes[k] for k in keys))
                 and {routes[k]['owner_id'] for k in keys} == owners)
@@ -38,7 +42,10 @@ def _forms(left, right, records, routes, keys, source, files, index):
         if (any(obj[k] != previous[k] for k in ('class_id','parent_id'))
                 or key not in obj['externals'] or obj['externals'].keys() != previous['externals'].keys()):
             raise ValueError('Historical selection differs from native registration')
-        if obj['local'] != previous['local'] or set(obj['externals']) != {key}:
+        if route['codec'] == 'Predefined':
+            if obj['local'] != previous['local'] and old['entries'][owner] != new['entries'][owner]:
+                return None
+        elif obj['local'] != previous['local'] or set(obj['externals']) != {key}:
             return None
         if old['entries'][owner] != new['entries'][owner] or obj['externals'][key] == previous['externals'][key]:
             raise ValueError('Historical stream differs under unchanged version')
@@ -72,20 +79,28 @@ def _forms(left, right, records, routes, keys, source, files, index):
 
 
 def project(config, left, right, records, routes, keys, source, files, *, index=None, type_index=None, touched=()):
-    group = _forms(left, right, records, routes, keys, source, files, index)
+    coverage = index if index is not None else type_index
+    proof = coverage if any(routes[k]['codec'] == 'Predefined' for k in keys) else index
+    group = _forms(left, right, records, routes, keys, source, files, proof)
     if not group:
         return None
     data, paths, expected = group
     state = right.state
     try:
         scope = partial_cf.context(data, keys, left, right)
-        contexts, bindings = {}, {}
+        contexts, bindings, checks = {}, {}, {}
         for key in keys:
             route = routes[key]
+            if route['codec'] == 'Predefined':
+                path = route['path']
+                providers, checks[path] = historical_predefined.context(
+                    coverage, source, left, right, records[route['owner_id']], key, path)
+                scope.update(providers)
+                continue
             if route.get('template_type') != 'DataCompositionSchema':
                 continue
             context = historical_schema.context(left, right, records[route['owner_id']], route, key, source, files,
-                                                index=index if index is not None else type_index, touched=touched)
+                                                index=coverage, touched=touched)
             if context is None:
                 return None
             providers, contexts[key], bindings[key] = context
@@ -103,7 +118,6 @@ def project(config, left, right, records, routes, keys, source, files, *, index=
                                                 record, route, key, raw, outputs, types=bindings[key])
 
             selected = keys
-            coverage = index if index is not None else type_index
             if contexts and coverage is not None:
                 selected = partial_delta_export._fragment_keys(coverage, state['objects'], bodies, keys)
             pair = partial_rows.project(driver, data, source, left.state, state,
@@ -114,4 +128,6 @@ def project(config, left, right, records, routes, keys, source, files, *, index=
         return None
     if pair is None:
         return None
+    for path, check in checks.items():
+        check(pair[1][path])
     return pair[1]

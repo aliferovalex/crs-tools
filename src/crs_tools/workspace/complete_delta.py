@@ -137,7 +137,7 @@ def merge_blocks(previous, target, versions):
     return _assemble(previous, selected, names, expected, versions)
 
 
-def revision_blocks(previous, old, new, *, permitted=(), links=None):
+def revision_blocks(previous, old, new, *, permitted=(), links=None, predefined=None):
     """Derive affected sections from adjacent verified CF views, never from the tip XML."""
     if (not isinstance(previous, _VerifiedBlocks) or new.number != old.number+1
             or new.version == old.version or old.source_generation != new.source_generation
@@ -159,6 +159,22 @@ def revision_blocks(previous, old, new, *, permitted=(), links=None):
         del after[key]
     wanted = {k:previous.versions[k] for k,v in after.items() if before.get(k) == v}
     wanted.update(cf_versions._wire_versions({k:v for k,v in after.items() if k not in wanted}))
+    if predefined:
+        # The checked .7 projection preserved the pinned declaration including nested fields.
+        # Only the owner's version and the version of its Predefined section may change.
+        edits = {k:v for k,v in wanted.items() if previous.versions.get(k) != v}
+        streams = {oid+'.7' for oid in predefined}
+        if (links.before != links.after or wanted.keys() != previous.versions.keys()
+                or not streams <= edits.keys() <= streams | predefined.keys()
+                or any(old.state['entries'][k] != new.state['entries'][k]
+                       for k in links.before if k not in streams)):
+            raise ValueError('Unverified change outside historical Predefined')
+        for oid, name in predefined.items():
+            label = 'ChartOfCharacteristicTypes.'+name
+            if (links.after.get(oid+'.7') != oid or previous.names.get(oid) != label
+                    or previous.names.get(oid+'.7') != label+'.Predefined'):
+                raise ValueError('Foreign historical Predefined registration')
+        return merge_blocks(previous, previous, edits)
     selected, names, changed = complete_registrations.revision(previous, old, new, links, wanted)
     return _assemble(previous, selected, names, wanted, changed)
 

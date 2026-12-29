@@ -213,7 +213,7 @@ class SchemaTests(TestCase):
             with self.assertRaisesRegex(ValueError,'Ambiguous'):
                 audit._named_ids({alias},None,index['files'])
         with (patch.object(resolver,'frozen_bytes',return_value=xml(generated)) as read,
-              patch.object(resolver,'verify_features'), patch.object(resolver,'_bytes'),
+              patch.object(resolver,'verify_features'), patch.object(resolver,'body_bytes'),
               patch.object(resolver.type_name_projection,'native_binding',return_value=self.type_id) as native):
             resolver._verify_xml(index,None,view,binding,self.type_id)
             native.return_value = str(uuid4())

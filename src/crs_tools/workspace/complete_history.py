@@ -272,13 +272,16 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
             if (previous_at and config.get('ibcmd') and pending == owners and not added
                     and all(previous[3][oid].split('.')[0] in (
                         'Document','Catalog','CommonForm','CommonModule','CommonPicture','CommonTemplate','XDTOPackage')
+                            or (previous[3][oid].startswith('ChartOfCharacteristicTypes.')
+                                and oid+'.7' in missing)
                             or (previous[3][oid].startswith('Report.') and declarations[oid]['kind'] == 'Template'
                                 and routes.get(oid+'.0', {}).get('template_type') == 'DataCompositionSchema')
                             for oid in pending)
                     and historical_rows.eligible(pending, missing, declarations, routes)):
                 left = previous_at(view)
                 index = None
-                if inventory_at and any(routes[k].get('template_type') == 'DataCompositionSchema'
+                if inventory_at and any(routes[k]['codec'] == 'Predefined'
+                                        or routes[k].get('template_type') == 'DataCompositionSchema'
                                         and any(schema_content.type_ids(raw) or schema_content.named_types(raw)
                                                 for raw in (left(k)[1],view(k)[1]))
                                         for k in missing):
@@ -286,7 +289,10 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
                 outputs = historical_rows.project(config, left, view, declarations, routes, missing, before, files,
                                                   type_index=index, touched=owners)
                 if outputs is not None:
-                    raw, merged = delta.revision_blocks(previous, left, view, permitted=data['permitted'])
+                    options = {}
+                    if all(routes[k]['codec'] == 'Predefined' for k in missing):
+                        options['predefined'] = {oid:declarations[oid]['name'] for oid in owners}
+                    raw, merged = delta.revision_blocks(previous, left, view, permitted=data['permitted'], **options)
                     if any(merged[4].get(k) != v for k,v in versions.items()):
                         raise ValueError('Historical rows differ from selected versions')
                     outputs[delta.DUMP] = raw
