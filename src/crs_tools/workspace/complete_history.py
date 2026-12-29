@@ -525,8 +525,9 @@ def project(repository, history, row, config, folder, args, records, source, dat
     if structural_history.requires_projection(row, rows, data, state, files, prior[3] if prior else None):
         return structural_history.replay(repository, history, row, config, folder, args, records,
                                          source, data, state, cf, files, rows)
-    step = native_revision.read(repository, row, folder, records, state, rows)
-    if historical_exchange.standalone(step, series.get('native_view')):
+    step = native_revision.read(repository, row, folder, records, state, rows, stable=False)
+    if (structural_history.changed_streams(row, step, state, data, files, prior)
+            or historical_exchange.standalone(step, series.get('native_view'))):
         return structural_history.replay(repository, history, row, config, folder, args, records,
                                          source, data, state, cf, files, rows, step=step)
     objects, values = step.objects, step.packed

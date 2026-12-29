@@ -20784,6 +20784,10 @@
     },
     {
       "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.metadata.native_streams"
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
       "callee": "python:crs_tools.repository.repository_metadata"
     },
     {
@@ -49544,6 +49548,7 @@
       "callee": "python:crs_tools.exports.historical_types",
       "functions": [
         "body_bytes",
+        "registered",
         "require_binding"
       ]
     },
@@ -49579,6 +49584,14 @@
       "callee": "python:crs_tools.metadata.compiled_graph",
       "functions": [
         "generated_type_aliases"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.structural_delta",
+      "callee": "python:crs_tools.metadata.native_streams",
+      "functions": [
+        "export_path",
+        "routes"
       ]
     },
     {
@@ -51818,6 +51831,7 @@
       "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.workspace.structural_history",
       "functions": [
+        "changed_streams",
         "finish",
         "inputs",
         "inventory_at",
@@ -53565,6 +53579,8 @@
       "caller": "python:crs_tools.workspace.partial_delta",
       "callee": "python:crs_tools.exports.structural_delta",
       "functions": [
+        "Snapshot",
+        "modules",
         "plan"
       ]
     },
@@ -53595,7 +53611,8 @@
       "caller": "python:crs_tools.workspace.partial_delta",
       "callee": "python:crs_tools.metadata.native_streams",
       "functions": [
-        "module_source_path"
+        "module_source_path",
+        "routes"
       ]
     },
     {
@@ -54666,8 +54683,7 @@
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.exports.historical_types",
       "functions": [
-        "body_bytes",
-        "registered"
+        "body_bytes"
       ]
     },
     {
@@ -54698,9 +54714,9 @@
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.exports.structural_delta",
       "functions": [
-        "_declaration",
         "_label",
-        "plan"
+        "plan",
+        "stream_owners"
       ]
     },
     {
@@ -54724,6 +54740,7 @@
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.metadata.native_streams",
       "functions": [
+        "export_path",
         "module_source_path",
         "routes"
       ]
