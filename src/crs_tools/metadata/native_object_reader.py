@@ -550,38 +550,41 @@ def metadata_reference_counts(documents, *, kind=None):
     return counts
 
 
-def subsystem_properties(documents):
+def subsystem_properties(documents, *, legacy=False):
     """Locate properties in a verified native Subsystem layout."""
     if len(documents)!=1:raise ValueError('Invalid native Subsystem documents')
     body=documents[0]
-    if (not isinstance(body,list) or len(body)<3 or not isinstance(body[1],list)
-            or len(body[1])!=9 or s.val(body[0])!='1' or s.val(body[1][0])!='22'):
+    # Legacy layouts are for read-only historical comparisons, never implicit write targets.
+    layouts = (('22',9),('21',8),('20',8)) if legacy else (('22',9),)
+    if (not isinstance(body,list) or len(body)<3 or not plain_token(body[0],'1')
+            or not isinstance(body[1],list) or not body[1] or not plain_token(body[1][0])
+            or (s.val(body[1][0]),len(body[1])) not in layouts):
         raise ValueError('Unsupported native Subsystem layout')
     return body[1]
 
 
-def subsystem_content_field(documents):
+def subsystem_content_field(documents, *, legacy=False):
     """Locate the ordered Subsystem Content container in a verified layout."""
-    content=subsystem_properties(documents)[7]
-    if (not isinstance(content,list) or len(content)<2 or s.val(content[0])!='0'
-            or s.val(content[1])!=str(len(content)-2)):
+    content=subsystem_properties(documents,legacy=legacy)[7]
+    if (not isinstance(content,list) or len(content)<2 or not plain_token(content[0],'0')
+            or not plain_token(content[1],str(len(content)-2))):
         raise ValueError('Invalid native Subsystem Content count')
     return content
 
 
-def subsystem_content_atoms(documents):
+def subsystem_content_atoms(documents, *, legacy=False):
     """Return UUID tokens from the ordered, typed Subsystem Content field."""
     result=[]
-    for node in subsystem_content_field(documents)[2:]:
+    for node in subsystem_content_field(documents,legacy=legacy)[2:]:
         value=metadata_reference_uuid(node)
         if value is None:raise ValueError('Invalid native Subsystem Content reference')
         result.append((value,node[2][1]))
     return result
 
 
-def subsystem_content(raw):
+def subsystem_content(raw, *, legacy=False):
     """Read ordered references from the native Subsystem Content field."""
-    return tuple(value for value,_ in subsystem_content_atoms(s.Parser(raw.decode('utf-8-sig')).documents()))
+    return tuple(value for value,_ in subsystem_content_atoms(s.Parser(raw.decode('utf-8-sig')).documents(),legacy=legacy))
 
 
 def reference_dependencies(source,layout,oid):

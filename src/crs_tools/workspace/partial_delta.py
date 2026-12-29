@@ -297,14 +297,38 @@ def refresh(repository, cache, basis, binding, config):
         return advance(repository,cache,basis,binding,config,check)
 
 
-def _complete_structure(source, data, prior, old_cf, state, cf, store, readers):
+def _module_pair(source, data, prior, old_cf, state, cf, store, readers, links):
+    """Use the same file proof for a pure module transition at the pinned end."""
+    if links.before.keys() == links.after.keys() or prior['objects'].keys() != state['objects'].keys():
+        return None
+    changed = links.before.keys() ^ links.after.keys()
+    for key in changed:
+        oid = links.before.get(key) or links.after[key]
+        definition = data['objects'][oid]['definition']
+        if (oid == state['root_id'] or not definition or not key.startswith(oid+'.')
+                or native_streams.routes(definition['kind']).get(key[len(oid):],{}).get('codec') != 'Module'):
+            return None
+    if any(prior['entries'][k] != state['entries'][k]
+           for k in prior['entries'].keys() & state['entries'].keys() - {'versions'}):
+        return None
+
+    def side(index, path, previous):
+        read = readers.enter_context(_records(path, index['entries'].keys(), index, store, previous=previous))
+        return structural_delta.Snapshot(index, read)
+
+    old = side(prior, old_cf, True)
+    new = side(state, cf, False)
+    proof = structural_delta.modules(data, source, old, new, links, project_module)
+    return old, new, proof
+
+
+def _complete_structure(source, data, prior, old_cf, state, cf, store, readers, links):
     previous, current = prior['objects'], state['objects']
     root = state['root_id']
     candidates = {oid for oid in previous.keys() & current.keys() - {root}
                   if prior['entries'][oid] != state['entries'][oid]}
     if not candidates and previous.keys() == current.keys():
         return None
-    links = inventory.dependencies(previous, current, root, data['entries'])
     old = readers.enter_context(_records(old_cf, prior['entries'].keys(), prior, store, previous=True))
     with _records(cf, state['entries'].keys(), state, store) as new:
         return structural_delta.plan(data, previous, state, old, new, links, candidates, source)
@@ -328,10 +352,6 @@ def advance(repository, cache, basis, binding, config, check):
             raise UnsupportedDelta('Complete delta requires a pinned Git baseline')
         if basis.get('version_evidence'):
             raise UnsupportedDelta('Complete Git delta requires a versioned hierarchical dump')
-        try:
-            complete_delta.exporter(config)
-        except ValueError as exc:
-            raise UnsupportedDelta(str(exc)) from exc
     if current['repository_version'] != binding['repository_version']:
         with timed('native.refresh'):
             if store:
@@ -378,11 +398,21 @@ def advance(repository, cache, basis, binding, config, check):
             with timed('native.compare'), ExitStack() as readers:
                 if complete:
                     evidence = {}
-                    structure = _complete_structure(source, prior_data, previous_state, old_cf, state, cf, store, readers)
+                    with timed('xml.dependencies'):
+                        links = inventory.dependencies(previous_state['objects'], state['objects'],
+                                                       state['root_id'], prior_data['entries'])
+                    pair = _module_pair(source, prior_data, previous_state, old_cf, state, cf,
+                                        store, readers, links)
+                    structure = _complete_structure(source, prior_data, previous_state, old_cf, state, cf,
+                                                    store, readers, links)
                     changes, feature = complete_delta.replacements(
                         source, old_files, basis, old_cf, state, cf, config, store=store,
                         module_projector=project_module, type_owners=prior_data['type_owners'], previous_state=previous_state,
-                        evidence=evidence, structure=structure)
+                        evidence=evidence, structure=structure, links=links, module_pair=pair)
+                    if pair:
+                        for key, path in pair[2].outgoing.items():
+                            del prior_data['entries'][key]
+                            del data['files'][path]
                     if structure and structure.replacement:
                         prior_data = structure.target
                         data['files'] = xml_inventory.identities(prior_data['files'])

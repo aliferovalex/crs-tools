@@ -336,6 +336,10 @@ def export_component(repository, row, config, folder):
 
 
 def _extension_xml(row, config, folder, args, source, binding, pending=None, *, previous_index=None):
+    from crs_tools.workspace.repository_baseline import WorkspaceCompilerError
+    tool = platform_export.extension_tool(config)
+    if not tool or not Path(tool).is_file():
+        raise WorkspaceCompilerError('CFE sync requires a configured platform_tool or runtime.designer')
     xml = folder / 'xml'
     if not pending and not row.get('historical') and row.get('preceding'):
         preceding = row['preceding']
@@ -346,7 +350,6 @@ def _extension_xml(row, config, folder, args, source, binding, pending=None, *, 
     basis = pending or extension_xml_delta.baseline(row, config, binding)
     if basis is not None and previous_index is not None:
         basis = extension_xml_delta.HistoricalBasis(basis, previous_index)
-    tool = platform_export.extension_tool(config)
     with timed(platform_export.tool_name(tool)+'.'+row['path']):
         proof, projection = export_extension(source, xml, binding['platform'], tool,
                                              config['compiler_timeout_seconds'], basis)

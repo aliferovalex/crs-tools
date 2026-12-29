@@ -451,6 +451,13 @@ class SQLiteProjectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'corrupt'):
             self.project(read=Mock(side_effect=ValueError('corrupt')))
 
+    def test_platform_fallback_requires_extension_tool_before_conversion(self):
+        from crs_tools.workspace.repository_baseline import WorkspaceCompilerError
+        with patch.object(environment_export, 'export_extension', side_effect=AssertionError):
+            for config in ({}, {'designer':'absent/1cv8.exe'}):
+                with self.assertRaisesRegex(WorkspaceCompilerError, 'platform_tool'):
+                    environment_export._extension_xml(self.row, config, Path('work'), {}, None, self.binding)
+
     def test_workspace_rechecks_head_and_retries_without_previous_root(self):
         repository = Mock()
         row = dict(self.row, kind='cfe', profile='demo', path='src/cfe/Sample')

@@ -1,7 +1,7 @@
 """Derive hierarchical registrations from verified native declarations and streams."""
 from xml.etree import ElementTree as ET
 
-from crs_tools.changes import partial_cf, partial_delta_inventory as inventory
+from crs_tools.changes import native_owner_paths, partial_cf, partial_delta_inventory as inventory
 from crs_tools.exports import object_rows
 from crs_tools.storage.frozen_inputs import frozen_bytes
 from crs_tools.formats import native_metadata as native
@@ -28,7 +28,7 @@ def _prefix(name, key):
     return f'\t\t<Metadata name="{name}" id="{key}" configVersion="'.encode()
 
 
-def _stream_name(objects, names, key, *, producer=None, inline=None):
+def _stream_name(objects, names, key, *, producer=None, inline=None, retained=None):
     owner, suffix = key.split('.')
     oid = producer or owner
     if native_identity.identifier(owner) != owner or oid not in objects or key not in objects[oid]['externals']:
@@ -38,20 +38,26 @@ def _stream_name(objects, names, key, *, producer=None, inline=None):
         raise ValueError('Invalid inline stream owner')
     kind = name.split('.')[-2]
     rule = native_streams.routes(kind).get('.'+suffix)
+    if rule and retained and rule['codec'] in (
+            'Picture','Help','RawBinary','CommandInterface','Predefined','Flowchart','ExchangePlanContent'):
+        expected = name+'.'+rule['role']
+        if retained.get(key) == expected:
+            return expected
     if not rule or rule['codec'] not in ('Module', 'ManagedForm', 'Template', 'Rights'):
         raise ValueError('Unsupported native stream')
     return name+'.'+rule['role']
 
 
 def _features(body, kind, name, platform):
-    if kind in ('Document', 'Catalog'):
+    if object_rows.inventory_supported(kind):
         return object_rows.native_children(body, kind, name, platform)
-    if kind not in ('CommonModule', 'Role', 'Template', 'Form', 'CommonForm'):
+    if kind not in ('Role', 'Template', 'Form', 'CommonForm', 'EventSubscription',
+                    'ScheduledJob', 'CommonTemplate', 'CommonAttribute'):
         raise ValueError('Unsupported changed declaration')
     return {}
 
 
-def _branch(view, owners):
+def _branch(view, owners, retained=None, *, declarations=None):
     """Rebuild the same owner scope on either side, including unchanged child streams."""
     state = view.state
     records, root, platform = state['objects'], state['root_id'], state['platform']
@@ -74,7 +80,7 @@ def _branch(view, owners):
         native.Parser(raw.decode('utf-8-sig')).documents(), root, platform)
     register(root, 'Configuration.'+native.val(common[2]))
     inventory.registered(root, 'Configuration', raw, records, platform)
-    for oid in sorted(owners & records.keys() - {root}, key=lambda k: records[k]['parent_id'] != root):
+    for oid in sorted(owners & records.keys() - {root}, key=lambda k: len(native_owner_paths.owner_chain(state,k))):
         record = records[oid]
         parent = record['parent_id']
         if native_identity.identifier(oid) != oid or parent not in names:
@@ -89,19 +95,31 @@ def _branch(view, owners):
         if not label.isidentifier():
             raise ValueError('Invalid historical object name: '+oid)
         name = ('' if parent == root else names[parent]+'.') + kind+'.'+label
-        if kind in ('Document', 'Catalog'):
+        if object_rows.inventory_supported(kind):
             inventory.registered(oid, kind, raw, records, platform)
-        inline = _features(body, kind, name, platform)
+        # Cache only the checked registration of this adjacent pair. Both
+        # bodies and their parent registrations must still pass independently.
+        proof = oid, parent, record['class_id'], name, state['entries'][oid]
+        if declarations is not None and proof in declarations:
+            inline, suffix = declarations[proof]
+        else:
+            if kind in ('CommonTemplate', 'CommonPicture', 'XDTOPackage') and retained and retained.get(oid) == name:
+                inline = {}
+            else:
+                inline = _features(body, kind, name, platform)
+            suffix = object_rows._suffix(inline)
+            if declarations is not None and retained and retained.get(oid) == name:
+                declarations[proof] = inline, suffix
         if not children.isdisjoint(inline) or any(uid in records for uid in inline):
             raise ValueError('Duplicate historical feature UUID')
         children.update(inline)
-        register(oid, name, object_rows._suffix(inline))
+        register(oid, name, suffix)
         for key in record['externals']:
-            register(key, _stream_name(records, names, key, producer=oid, inline=inline))
+            register(key, _stream_name(records, names, key, producer=oid, inline=inline, retained=retained))
     return names, sections
 
 
-def revision(previous, old, new, links, wanted):
+def revision(previous, old, new, links, wanted, *, support_key=None):
     """Produce a complete target map without trusting a later version's paths."""
     root = old.state['root_id']
     prior = previous[4]
@@ -112,16 +130,40 @@ def revision(previous, old, new, links, wanted):
     # Include the parent of a changed form and the children of a renamed owner.
     owners = set(links.groups(changed & links.before.keys(), previous=True))
     owners.update(links.groups(changed & links.after.keys()))
-    if any(not changed.isdisjoint(view.state['objects'][root]['externals']) for view in (old,new)):
-        raise ValueError('Unverified root stream transition')
     for view in (old, new):
         records = view.state['objects']
-        owners.update(records[k]['parent_id'] for k in owners & records.keys() - {root})
+        touched = changed.intersection(records[root]['externals'])
+        if touched and touched != {support_key}:
+            raise ValueError('Unverified root stream transition')
+        for oid in owners & records.keys() - {root}:
+            chain = native_owner_paths.owner_chain(view.state,oid)
+            if not chain:
+                raise ValueError('Unverified historical owner chain')
+            owners.update(k for k,_,_ in chain)
     parents = owners - {root}
     for view in (old, new):
         owners.update(k for k,r in view.state['objects'].items() if r['parent_id'] in parents)
-    before, original = _branch(old, owners)
-    after, rendered = _branch(new, owners)
+    # Additional resource routes can only retain a previously verified registration.
+    retained = {k:previous[3][k] for oid in owners & old.state['objects'].keys() & new.state['objects'].keys()
+                if oid != root and old.state['entries'][oid] == new.state['entries'][oid]
+                and old.state['objects'][oid]['externals'].keys() == new.state['objects'][oid]['externals'].keys()
+                for k in (oid, *old.state['objects'][oid]['externals']) if k in previous[3]}
+    # A stable named resource of an edited object keeps its proven role only
+    # when the stream and its producer are identical in both snapshots.
+    for oid in owners & old.state['objects'].keys() & new.state['objects'].keys():
+        for key in old.state['objects'][oid]['externals'].keys() - changed:
+            if key in prior and links.before[key] == links.after.get(key) == oid:
+                retained[key] = previous[3][key]
+    declarations = {}
+    before, original = _branch(old, owners, retained, declarations=declarations)
+    after, rendered = _branch(new, owners, retained, declarations=declarations)
+    if support_key is not None:
+        label = before[root]+'.ParentConfigurations'
+        if (not support_key.endswith('.4') or previous[3].get(support_key) != label
+                or previous[1][support_key] != (_prefix(label,support_key),b'"/>\r\n')
+                or any(links_for_side.get(support_key)!=root for links_for_side in (links.before,links.after))):
+            raise ValueError('Unverified historical support section')
+        rendered[support_key] = previous[1][support_key]
     if before[root] != after[root]:
         raise ValueError('Unsupported configuration rename')
     for key, name in before.items():
@@ -189,7 +231,7 @@ def _expand(original, old, state, previous, wanted, bodies, added, streams, stru
         body, = native.Parser(raw.decode('utf-8-sig')).documents()
         native_identity.common_identity(body, key, label)
         suffix = object_rows._suffix(_features(body, kind, names[key], state['platform']))
-        if kind not in ('Document','Catalog') and sections[key][1] != suffix:
+        if not object_rows.supports(kind) and sections[key][1] != suffix:
             raise ValueError('Unsupported changed declaration')
         sections[key] = sections[key][0], suffix
     xml = _root(original, old, state, names, bodies[root], structure) if added else None

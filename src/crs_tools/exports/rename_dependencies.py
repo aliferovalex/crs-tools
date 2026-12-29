@@ -1,5 +1,5 @@
 """Verify references outside a renamed CF branch before publishing the new tree."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from xml.etree import ElementTree as ET
 
 from crs_tools.changes import reference_name_projection, xml_metadata_references
@@ -18,6 +18,12 @@ def _stale(raw, prefixes):
         if alias in prefixes:
             return alias
     return None
+
+
+def verify_references(outputs, paths, prefixes):
+    for path in paths:
+        if path.endswith('.xml') and (path not in outputs or _stale(outputs[path], prefixes)):
+            raise ProjectionError('Missing or stale target XML reference: '+path)
 
 
 def _unresolved(raw, prefixes):
@@ -40,6 +46,7 @@ class Dependents:
     projected: int = 0
     fallback: int = 0
     updated: int = 0
+    expected: dict = field(default_factory=dict)
 
     def apply(self, target, changes, platform, export):
         """Use a proven native projection or an independent export, never a text substitution."""
@@ -96,6 +103,8 @@ class Dependents:
                 raise ProjectionError('Cannot verify dependent XML: '+path) from error
             if stale:
                 raise ProjectionError('Unresolved XML reference in '+path+': '+stale)
+            if path in self.expected and self.expected[path] != value:
+                raise ProjectionError('Dependent XML contradicts subsystem membership: '+path)
             if raw != value:
                 self.updated += 1
         return {p:v for p,v in result.items() if self.originals[p] != v}

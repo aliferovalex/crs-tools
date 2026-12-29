@@ -457,10 +457,12 @@ def python_repository_backend(request, config, *, source_scope=None):
                 return agent_transfer.collect(session, folder, params['selection'], params['target'], config)
             if action == 'workspace.sync':
                 if 'target' in params:
-                    from crs_tools.workspace import environment_export
+                    from crs_tools.workspace import environment_export, repository_baseline
                     try:
                         return environment_export.export_component(RepositoryObjects(session, folder),
                             params['target'], config, params['folder'])
+                    except repository_baseline.WorkspaceCompilerError as exc:
+                        fail(str(exc), 'configuration_error')
                     except (ValueError, OSError) as exc:
                         fail(str(exc), 'workspace_export_failed')
                 from crs_tools.workspace import sync as agent_sync

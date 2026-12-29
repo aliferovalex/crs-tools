@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 from crs_tools.agent import cli
 from crs_tools.agent import config
@@ -92,10 +93,6 @@ def registration(client, before, servers):
             raise SetupError('invalid_client')
         table=doc.setdefault('mcpServers',{})
     else:
-        try:
-            import tomllib
-        except ImportError:
-            raise SetupError('toml_requires_python_311') from None
         text = (before or b'').decode('utf-8-sig')
         table = tomllib.loads(text).get('mcp_servers',{})
     if not isinstance(table,dict):

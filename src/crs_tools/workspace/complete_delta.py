@@ -20,7 +20,7 @@ from crs_tools.repository import cf_versions
 from crs_tools.storage import workspace_index
 from crs_tools.storage.frozen_inputs import frozen_bytes
 from crs_tools.workspace import complete_registrations, historical_xml
-from crs_tools.workspace.timing import entering, stage as timed
+from crs_tools.workspace.timing import entering, history_call, stage as timed
 
 
 DUMP = 'ConfigDumpInfo.xml'
@@ -137,7 +137,7 @@ def merge_blocks(previous, target, versions):
     return _assemble(previous, selected, names, expected, versions)
 
 
-def revision_blocks(previous, old, new, *, permitted=(), links=None):
+def revision_blocks(previous, old, new, *, permitted=(), links=None, predefined=None, support_key=None):
     """Derive affected sections from adjacent verified CF views, never from the tip XML."""
     if (not isinstance(previous, _VerifiedBlocks) or new.number != old.number+1
             or new.version == old.version or old.source_generation != new.source_generation
@@ -159,7 +159,23 @@ def revision_blocks(previous, old, new, *, permitted=(), links=None):
         del after[key]
     wanted = {k:previous.versions[k] for k,v in after.items() if before.get(k) == v}
     wanted.update(cf_versions._wire_versions({k:v for k,v in after.items() if k not in wanted}))
-    selected, names, changed = complete_registrations.revision(previous, old, new, links, wanted)
+    if predefined:
+        # The checked .7 projection preserved the pinned declaration including nested fields.
+        # Only the owner's version and the version of its Predefined section may change.
+        edits = {k:v for k,v in wanted.items() if previous.versions.get(k) != v}
+        streams = {oid+'.7' for oid in predefined}
+        if (links.before != links.after or wanted.keys() != previous.versions.keys()
+                or not streams <= edits.keys() <= streams | predefined.keys()
+                or any(old.state['entries'][k] != new.state['entries'][k]
+                       for k in links.before if k not in streams)):
+            raise ValueError('Unverified change outside historical Predefined')
+        for oid, name in predefined.items():
+            label = 'ChartOfCharacteristicTypes.'+name
+            if (links.after.get(oid+'.7') != oid or previous.names.get(oid) != label
+                    or previous.names.get(oid+'.7') != label+'.Predefined'):
+                raise ValueError('Foreign historical Predefined registration')
+        return merge_blocks(previous, previous, edits)
+    selected, names, changed = complete_registrations.revision(previous, old, new, links, wanted, support_key=support_key)
     return _assemble(previous, selected, names, wanted, changed)
 
 
@@ -304,7 +320,7 @@ def try_declaration(before, after, original, record):
         return None
 
 
-def project_owner(record, obj, keys, routes, inputs, module_projector, *, render=None):
+def project_owner(record, obj, keys, routes, inputs, module_projector, *, render=None, form_outputs=()):
     """Project an owner atomically. Fetch/verify inputs outside the codec fallback."""
     oid = record['id']
     edits = {}
@@ -342,7 +358,20 @@ def project_owner(record, obj, keys, routes, inputs, module_projector, *, render
             try:
                 value = historical_xml.form(before, after, original)
             except (ValueError, ET.ParseError, IndexError, TypeError):
-                return None
+                # A module-only change must leave every other form slot intact.
+                module = path.removesuffix('.xml')+'/Module.bsl'
+                if module not in form_outputs or module in edits:
+                    return None
+                pair = inputs(key, module)
+                if pair is None:
+                    return None
+                try:
+                    value = module_projector(oid, obj['class_id'], key, module, *pair)
+                except ValueError:
+                    return None
+                if not value or not value.decode('utf-8-sig'):
+                    return None
+                path = module
         edits[path] = value
     return edits
 
@@ -592,7 +621,8 @@ def prior_state(basis, old_cf):
     return old
 
 
-def replacements(source, files, basis, old_cf, state, cf, config, *, store=None, module_projector=None, type_owners=None, previous_state=None, evidence=None, structure=None):
+def replacements(source, files, basis, old_cf, state, cf, config, *, store=None, module_projector=None,
+                 type_owners=None, previous_state=None, evidence=None, structure=None, links=None, module_pair=None):
     if DUMP not in files:
         raise ValueError('Complete Git delta requires a versioned hierarchical dump')
     old = previous_state if previous_state is not None else prior_state(basis, old_cf)
@@ -607,7 +637,8 @@ def replacements(source, files, basis, old_cf, state, cf, config, *, store=None,
         permitted.add(prior['key'])
     raw = frozen_bytes(source, DUMP, files[DUMP])
     previous = _inventory(raw, old, permitted)
-    links = structure.links if structure else _dependencies(old, state)
+    if links is None:
+        links = structure.links if structure else _dependencies(old, state)
     root = state['root_id']
     protected = set(bindings.values()) | permitted
     key = bindings.get(vendor.LIST_PATH)
@@ -640,6 +671,19 @@ def replacements(source, files, basis, old_cf, state, cf, config, *, store=None,
         node = vendor.metadata_xml(frozen_bytes(source, 'Configuration.xml', files['Configuration.xml']), root)
         vendor.verified_list(node, bindings, before, support, state['objects'][root]['externals'])
         support = (key, support)
+    if module_pair:
+        left, right, proof = module_pair
+        if (left.state is not old or right.state is not state or structure or support
+                or links.before.keys() - links.after.keys() != proof.outgoing.keys()
+                or links.after.keys() - links.before.keys() != proof.incoming.keys()):
+            raise ValueError('Unverified final module transition')
+        prior = blocks(raw,previous)
+        wanted = cf_versions.expected_versions(state)
+        for k in permitted:
+            del wanted[k]
+        sections, names, edits = complete_registrations.revision(prior,left,right,links,wanted)
+        dump, _ = _assemble(prior,sections,names,wanted,edits)
+        return {DUMP:dump, **proof.outputs}, current_feature
     changes = _project_changes(source, files, raw, previous, old, old_cf, state, cf, config, permitted,
                                store, module_projector, type_owners, links, support, structure)
     if support is not None and changes.get(vendor.LIST_PATH) != support[1]:
@@ -718,12 +762,15 @@ def project(files, previous, old, state, cf, config, permitted, *, selection=Non
         info, xml = work/'info', work/'xml'
         info.mkdir()
         xml.mkdir()
-        with entering('platform.load', platform_export.loaded(cf, work, exporter(config), timeout)) as session:
+        tool = exporter(config)
+        history_call('platform_load')
+        with entering('platform.load', platform_export.loaded(cf, work, tool, timeout)) as session:
             with timed('xml.inventory'):
                 root_xml = None
                 if additions:
                     target, current, root_xml, sections = additions
                 else:
+                    history_call('platform_inventory')
                     session.inventory(info)
                     rows = index_files(info)
                     if set(rows) != {DUMP}:
@@ -751,6 +798,7 @@ def project(files, previous, old, state, cf, config, permitted, *, selection=Non
                     requested.discard(state['root_id'])
                 selection = sorted({current[1][k] for k in requested})
             with timed('xml.project'):
+                history_call('platform_selection')
                 session.objects(xml, selection)
                 output = index_files(xml)
                 if root_xml is not None:
@@ -794,7 +842,7 @@ def project(files, previous, old, state, cf, config, permitted, *, selection=Non
                     for oid in owners:
                         name = current[1][oid]
                         path, kind, _ = declaration(name)
-                        if kind in ('Document', 'Catalog'):
+                        if object_rows.supports(kind):
                             node = ET.fromstring(changes[path])[0]
                             if sections[oid][1] != object_rows.xml_suffix(node, name):
                                 raise ValueError('Platform nested registrations differ from SQLite')

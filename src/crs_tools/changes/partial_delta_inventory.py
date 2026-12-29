@@ -113,11 +113,21 @@ def _registered_classes(kind):
 
 def registered(oid, kind, raw, objects, platform):
     expected = {key:r['class_id'] for key,r in objects.items() if r['parent_id']==oid}
+    return verify_registered(oid, kind, raw, expected, platform)
+
+
+def verify_registered(oid, kind, raw, expected, platform):
+    """Compare every native collection with the child classes indexed for this owner."""
     groups = native_collections.groups(raw, oid, kind, platform, expected.values())[1]
     pairs = [(child, cls) for cls, children in groups.items() for child in children]
     if len(pairs) != len(expected) or dict(pairs) != expected:
         raise ValueError('Incomplete native registration for ' + oid)
     return groups
+
+
+def reordered(left, right, previous, current):
+    """Compare only surviving identities, never labels or positions of new members."""
+    return [i for i in left if i in current] != [i for i in right if i in previous]
 
 
 def registrations(oid, kind, before, after, previous, current, platform, *, compact_root=False, renamed=()):
@@ -133,7 +143,7 @@ def registrations(oid, kind, before, after, previous, current, platform, *, comp
         # The compact root writer verifies both full lists against their XML.
         # Other routes still require stable relative order of surviving children.
         if cls not in classes or (not (compact_root and kind == 'Configuration')
-                and [i for i in a if i in current] != [i for i in b if i in previous]):
+                                  and reordered(a, b, previous, current)):
             raise ValueError('Unverified registration class or reorder')
         result[classes[cls]] = a,b
     if not result:

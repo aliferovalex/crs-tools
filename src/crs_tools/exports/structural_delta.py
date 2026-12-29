@@ -1,13 +1,16 @@
 """Plan a CF transition from two adjacent native states and the older XML bindings."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import perf_counter
 from xml.etree import ElementTree as ET
 
+from crs_tools.changes import declaration_name_projection, partial_subsystem_content as content
 from crs_tools.changes import native_owner_paths, partial_delta_inventory as inventory
 from crs_tools.compiler.export_xml import metadata_xml
+from crs_tools.repository import repository_metadata
+from crs_tools.exports import historical_subsystem, historical_types
 from crs_tools.exports import partial_delta_export as scoped, object_rows, rename_dependencies
 from crs_tools.formats.xml_qnames import DUMP_INFO as D, MD
-from crs_tools.metadata import compiled_graph
+from crs_tools.metadata import compiled_graph, native_streams
 from crs_tools.storage.frozen_inputs import frozen_bytes
 
 
@@ -30,6 +33,107 @@ def _declaration(objects, oid, raw):
     return node
 
 
+@dataclass(frozen=True)
+class Snapshot:
+    state: dict
+    read: object
+
+    def __call__(self, key):
+        return self.read(key)
+
+
+@dataclass
+class ModuleDelta:
+    """One canonical path per external module on a surviving owner."""
+    incoming: dict = field(default_factory=dict)
+    outgoing: dict = field(default_factory=dict)
+    outputs: dict = field(default_factory=dict)
+
+    def __bool__(self):
+        return bool(self.incoming or self.outgoing)
+
+    def verify(self, outputs):
+        if (set(self.incoming.values()) != self.outputs.keys()
+                or any(outputs.get(path) != raw for path, raw in self.outputs.items())
+                or any(path in outputs for path in self.outgoing.values())):
+            raise ValueError('Historical module paths or bytes differ from native records')
+
+
+def stream_owners(data, source, old, new, owners, streams):
+    """Bind retained declarations to both native registrations and to the preceding tree."""
+    left = historical_types.registered(old, owners)
+    right = historical_types.registered(new, owners)
+    claims = scoped.selected_outputs(data, owners | streams)
+    for oid in owners:
+        owner = data['objects'][oid]
+        definition = owner['definition']
+        if not definition:
+            raise ValueError('Missing covered owner declaration')
+        path = definition['path']
+        if (left.get(oid) != right.get(oid) or left.get(oid) != (
+                definition['kind'], definition['name'], path)
+                or claims.get(path) != oid or data['entries'][oid]['owner_id'] != oid
+                or data['entries'][oid]['outputs'] != [path]):
+            raise ValueError('Unverified external stream registration: '+oid)
+        _declaration(data['objects'], oid, frozen_bytes(source, path, data['files'][path]))
+    return claims
+
+
+def modules(data, source, old, new, links, projector):
+    """Prove both presence and absence from the complete native graphs, not sparse XML."""
+    result = ModuleDelta()
+    previous, current = old.state['objects'], new.state['objects']
+    added = {k for k in links.after.keys()-links.before.keys() if links.after[k] in previous}
+    removed = {k for k in links.before.keys()-links.after.keys() if links.before[k] in current}
+    if not added and not removed:
+        return result
+    owners = {links.after[k] for k in added} | {links.before[k] for k in removed}
+    root = old.state['root_id']
+    if root in owners:
+        raise ValueError('Unverified external module owner')
+    claims = stream_owners(data, source, old, new, owners, removed)
+    for oid in owners:
+        owner = data['objects'][oid]
+        if (data['entries'][oid]['version'] != previous[oid]['local']
+                or set(owner['entries']) != {oid, *previous[oid]['externals']}
+                or any(owner[k] != previous[oid][k] or owner[k] != current[oid][k]
+                       for k in ('class_id','parent_id'))):
+            raise ValueError('Unverified external module registration: '+oid)
+    occupied = {p.casefold() for p in data['files']}
+    for key in sorted(added | removed):
+        incoming = key in added
+        view, absent = (new, old) if incoming else (old, new)
+        oid = (links.after if incoming else links.before)[key]
+        item = view.state['objects'][oid]
+        definition = data['objects'][oid]['definition']
+        rule = native_streams.routes(definition['kind']).get(key[len(oid):])
+        if (not key.startswith(oid+'.') or not rule or rule['codec'] != 'Module'
+                or not item['externals'].get(key) or key in absent.state['entries']
+                or key in absent.state['objects'][oid]['externals']):
+            raise ValueError('Unsupported external module transition: '+key)
+        path = native_streams.export_path(definition, rule)
+        original = None
+        if incoming:
+            if key in data['entries'] or path.casefold() in occupied:
+                raise ValueError('Conflicting incoming module path: '+path)
+            occupied.add(path.casefold())
+            result.incoming[key] = path
+        else:
+            entry = data['entries'][key]
+            if (claims.get(path) != key or entry['outputs'] != [path]
+                    or entry['version'] != item['externals'][key]):
+                raise ValueError('Unverified removed module binding: '+path)
+            original = frozen_bytes(source, path, data['files'][path])
+            result.outgoing[key] = path
+        raw = historical_types.body_bytes(view, key)
+        projected = projector(oid, item['class_id'], key, path, original, None, raw)
+        if not projected or not projected.decode('utf-8-sig') or (not incoming and projected != original):
+            raise ValueError('Unverified external module content: '+path)
+        if incoming:
+            result.outputs[path] = projected
+    return result
+
+
 @dataclass
 class Transition:
     target: dict
@@ -45,16 +149,42 @@ class Transition:
     changed: set
     discarded: frozenset
     dependents: rename_dependencies.Dependents = None
+    subsystem_outputs: dict = field(default_factory=dict)
+    root_projection: tuple[str, bytes] | None = None
+    modules: ModuleDelta = field(default_factory=ModuleDelta)
+    former_names: frozenset = frozenset()
 
     @property
     def replacement(self):
         return bool(self.removed or self.moving)
 
-    def require_projectable(self):
-        if self.replacement and self.links.after.keys() - self.links.before.keys():
+    def require_projectable(self, *, historical=False):
+        incoming = self.links.after.keys() - self.links.before.keys()
+        if historical and (not self.moving or incoming):
+            if self.moving and (not self.renamed or not self.added or self.removed or self.modules
+                    or self.discarded or not self.moving.isdisjoint(incoming)
+                    or any(self.links.before.get(k) != self.links.after[k] for k in self.moving)
+                    or any(self.target['objects'][oid]['parent_id'] in self.moving for oid in self.added)):
+                raise ValueError('Unverified mixed historical move')
+            if {k for k in incoming if self.links.after[k] not in self.added} != self.modules.incoming.keys():
+                raise ValueError('Unverified mixed historical membership')
+            outgoing = self.links.before.keys() - self.links.after.keys()
+            surviving = {k for k in outgoing if self.links.before[k] in self.target['objects']}
+            if (outgoing != self.removed or surviving != self.modules.outgoing.keys()
+                    or not set(self.modules.outgoing.values()) <= self.discarded
+                    or not self.added.keys() <= incoming or not self.discarded.isdisjoint(self.subsystem_outputs)):
+                raise ValueError('Unverified mixed historical membership')
+            return
+        if self.replacement and incoming:
             raise ValueError('Mixed registrations and subtree replacement require target XML proof')
+        if self.subsystem_outputs and (self.removed or self.added):
+            raise ValueError('Subsystem membership transition requires target inventory proof')
 
     def verify(self, outputs):
+        if self.root_projection is not None:
+            path, expected = self.root_projection
+            if outputs.get(path) != expected:
+                raise ValueError('Historical root differs from verified registration order')
         if not set(self.paths.values()) <= outputs.keys():
             raise ValueError('Missing projected subtree output')
         objects = self.target['objects']
@@ -65,6 +195,12 @@ class Transition:
             node = _declaration(objects, oid, outputs[path])
             for kind, values in self.parents.get(oid, {}).items():
                 inventory.verify_registration(node, kind, values)
+
+    def verify_dependencies(self, outputs):
+        self.modules.verify(outputs)
+        for path, expected in self.subsystem_outputs.items():
+            if outputs.get(path) != expected:
+                raise ValueError('Missing or inconsistent dependent subsystem XML: '+path)
 
     def verify_sections(self, sections, outputs):
         """Check generated inventory against the declarations actually projected for this step."""
@@ -77,7 +213,7 @@ class Transition:
             if sections.names.get(oid) != name:
                 raise ValueError('Unexpected target declaration name: '+oid)
             node = _declaration(objects, oid, outputs[definition['path']])
-            if (definition['kind'] in ('Document', 'Catalog')
+            if (object_rows.inventory_supported(definition['kind'])
                     and object_rows.xml_suffix(node, name) != sections.sections[oid][1]):
                 raise ValueError('Historical native feature path differs from XML: '+oid)
 
@@ -123,7 +259,7 @@ class Transition:
                 name, nested = observed[oid]
                 if name != _label(self.target['objects'], oid):
                     raise ValueError('Unexpected target declaration name: '+oid)
-                if definition['kind'] in ('Document', 'Catalog'):
+                if object_rows.supports(definition['kind']):
                     if object_rows._children(_declaration(self.target['objects'], oid, outputs[path]), name) != nested:
                         raise ValueError('Unexpected nested platform registrations: '+oid)
 
@@ -149,7 +285,42 @@ def _insertions(added, objects, state, read, occupied, moving):
     return definitions
 
 
-def plan(data, previous, state, old, new, links, candidates, source, *, compact_root=False):
+def _subsystems(transition, data, source, paths, old, new, prefixes, seconds):
+    """Git only selects candidates. Prove the MDObjectRef slots on both native sides."""
+    bound = transition.dependents or rename_dependencies.bind(
+        data, source, paths, new.state, old, new, prefixes, seconds)
+    affected = transition.removed | transition.moving | transition.added.keys()
+    tokens = {x.casefold() for x in prefixes | affected}
+    for path in paths:
+        original = bound.originals[path]
+        key = bound.keys[path]
+        definition = data['objects'][key]['definition']
+        if definition['kind'] != 'Subsystem' or path != definition['path']:
+            raise ValueError('Unverified subsystem declaration: '+path)
+        _declaration(data['objects'],key,original)
+        before = historical_types.body_bytes(old,key)
+        after = historical_types.body_bytes(new,key)
+        previous = historical_subsystem._split(before)[0]
+        current = historical_subsystem._split(after)[0]
+        if affected.isdisjoint(previous) and affected.isdisjoint(current):
+            if any(name.casefold() in tokens for name in content.positions(original)):
+                raise ValueError('Subsystem reference contradicts native membership: '+path)
+            continue
+        record = dict(definition,id=key)
+        context = old,new,data
+        versions = {key:repository_metadata.wire_version(data['entries'][key]['version'])}
+        object_rows._owner(context,record,source,versions,after,new.state['objects'][key])
+        name = _label(data['objects'],key)
+        if 'prior_dump' in data:
+            name = data['prior_dump'][3][key]
+        result = historical_subsystem.project(
+            context,record,original,before,after,{key:name},transition=transition)
+        if result is None:
+            raise ValueError('Unverified subsystem membership transition: '+path)
+        transition.subsystem_outputs[path] = result
+
+
+def plan(data, previous, state, old, new, links, candidates, source, *, compact_root=False, historical=False, module_projector=None):
     """Classify by identity before looking at paths or matching old and new names."""
     current, root = state['objects'], state['root_id']
     objects = data['objects']
@@ -167,10 +338,15 @@ def plan(data, previous, state, old, new, links, candidates, source, *, compact_
             continue
         if name != definition['name']:
             renamed[oid] = name
-    if not (deleted or renamed or added):
+    streams = ModuleDelta()
+    if historical and module_projector:
+        streams = modules(data, source, old, new, links, module_projector)
+        if streams:
+            historical_types.require_binding(data, source, old, new)
+    if not (deleted or renamed or added or streams):
         return None
     removed = links.before.keys() - links.after.keys()
-    if any(links.before[k] not in deleted for k in removed):
+    if any(links.before[k] not in deleted for k in removed - streams.outgoing.keys()):
         raise ValueError('Unproven removal of a surviving owner stream')
     affected = set(renamed) | deleted
     children = {}
@@ -204,6 +380,12 @@ def plan(data, previous, state, old, new, links, candidates, source, *, compact_
     for oid in deleted:
         definitions.pop(oid)
     for key in removed:
+        if hasattr(old,'state'):
+            entry = data['entries'][key]
+            if entry['version'] != (previous[key]['local'] if key in previous else
+                                    previous[links.before[key]]['externals'][key]):
+                raise ValueError('Deleted entry has a foreign native token')
+            historical_types.body_bytes(old,key)
         target['entries'].pop(key)
     for path in paths:
         target['files'].pop(path)
@@ -223,6 +405,10 @@ def plan(data, previous, state, old, new, links, candidates, source, *, compact_
             raise ValueError('Invalid source owner, name or path: '+oid)
         node = _declaration(objects, oid, original[path])
         if oid in deleted:
+            for key in row['entries']:
+                for output in data['entries'][key]['outputs']:
+                    if paths.get(output) != key or (output != path and not output.startswith(path[:-4]+'/')):
+                        raise ValueError('Deleted output outside canonical subtree: '+output)
             continue
         label = renamed.get(oid, name)
         if label != name:
@@ -251,21 +437,36 @@ def plan(data, previous, state, old, new, links, candidates, source, *, compact_
     if len(occupied) != len(target['files']):
         raise ValueError('Case-insensitive subtree collision')
     occupied.update(p.casefold() for p in paths)
+    occupied.update(p.casefold() for p in streams.outputs)
     incoming = _insertions(added, definitions, state, new, occupied, moving)
     inventory.verify_subtrees(previous, affected, old, objects, original, state['platform'])
     parents, registrations = {}, {}
+    projected_root = None
     for oid in owner_ids:
         definition = objects[oid]['definition']
         if not definition:
             raise ValueError('Opaque structural parent: '+oid)
-        plans = inventory.registrations(oid, definition['kind'], old(oid)[1], new(oid)[1],
+        mixed = oid == root and historical and bool(added and deleted) and not moving
+        if mixed:
+            if previous is not old.state['objects'] or state is not new.state or root not in candidates:
+                raise ValueError('Unbound historical root transition')
+            before, after = historical_types.body_bytes(old, root), historical_types.body_bytes(new, root)
+        else:
+            before, after = old(oid)[1], new(oid)[1]
+        plans = inventory.registrations(oid, definition['kind'], before, after,
                                         previous, current, state['platform'], renamed=moving,
-                                        compact_root=compact_root and not affected and oid == root)
+                                        compact_root=mixed or (compact_root and not affected and oid == root))
         registrations[oid] = plans
         path = definition['path']
         if claims.get(path) != oid:
             raise ValueError('Missing structural parent output: '+oid)
-        node = _declaration(objects, oid, original.get(path) or frozen_bytes(source, path, data['files'][path]))
+        raw = original.get(path) or frozen_bytes(source, path, data['files'][path])
+        node = _declaration(objects, oid, raw)
+        if mixed and any(inventory.reordered(a,b,previous,current) for a,b in plans.values()):
+            # Also bind the final step, which consumes a ready Git tree without running the exporter.
+            scoped.verify_root_properties(root, state['platform'], before, after, historical=True)
+            projected_root = path, inventory.replace_registrations(
+                raw, root, objects, definitions, plans, read_before=old, read_after=new)
         parents[oid] = {}
         for kind, (left, right) in plans.items():
             inventory.verify_registration(node, kind, inventory.names(objects, kind, left, parent=oid, read=old))
@@ -278,18 +479,26 @@ def plan(data, previous, state, old, new, links, candidates, source, *, compact_
                         for cls, children in groups.items() if children}
     transition = Transition(target, removed, moving, moves, parents, labels, registrations, links,
                             incoming, renamed, candidates & links.before.keys() & links.after.keys(),
-                            frozenset(p for p, key in paths.items() if key in removed))
-    if not affected:
+                            frozenset(p for p, key in paths.items() if key in removed),
+                            root_projection=projected_root, modules=streams)
+    history = 'type_binding' in data or hasattr(old,'source_generation')
+    if not affected and (not history or not added):
         return transition
     # A dependency outside the selected declarations needs a separate projection proof.
     # Descendant labels are qualified by the branch. A bare form name such as
     # Main would also match unrelated MainTable fields throughout the workspace.
     tokens = affected | {objects[i]['definition']['name'] for i in affected
                          if previous[i]['parent_id'] not in affected}
-    ignored = paths.keys() | {objects[i]['definition']['path'] for i in parents} | {'ConfigDumpInfo.xml'}
+    prefixes = {_label(objects,i) for i in affected}
+    transition.former_names = frozenset(prefixes | aliases)
+    tokens.update(prefixes)
+    if history:
+        tokens.update(added)
+    ignored = paths.keys() | {objects[i]['definition']['path'] for i in parents if i in objects} | {'ConfigDumpInfo.xml'}
     started = perf_counter()
     if hasattr(source, 'git'):
-        external = scoped._git_xml_matches(source, tokens, ignore_case=True) - ignored
+        pattern = '*.xml' if affected else 'Subsystems/*.xml'
+        external = scoped._git_xml_matches(source, tokens, ignore_case=True, pattern=pattern) - ignored
     else:
         tokens = [s.casefold() for s in tokens]
         external = set()
@@ -299,10 +508,26 @@ def plan(data, previous, state, old, new, links, candidates, source, *, compact_
                 if any(token in text for token in tokens):
                     external.add(path)
     elapsed = perf_counter() - started
-    if external:
-        if deleted or not hasattr(source, 'git'):
-            raise ValueError('Unverified external XML dependency: '+min(external))
-        prefixes = {a for a,b in labels.values() if a != b}
+    # A subsystem can acquire its first reference here and be absent from Git search.
+    members = {p for p in external if p.startswith('Subsystems/') and declaration_name_projection.accepts(p)}
+    if history and (added or deleted):
+        for oid in transition.changed - affected:
+            definition = objects.get(oid,{}).get('definition')
+            if definition and definition['kind']=='Subsystem':
+                members.add(definition['path'])
+    if external and affected and not deleted and hasattr(source,'git'):
         transition.dependents = rename_dependencies.bind(
-            data, source, external, state, old, new, prefixes | aliases, elapsed)
+            data, source, external | members, state, old, new, transition.former_names, elapsed)
+    if history:
+        if members:
+            historical_types.require_binding(data,source,old,new)
+            if previous is not old.state['objects'] or state is not new.state:
+                raise ValueError('Unbound subsystem transition states')
+            _subsystems(transition,data,source,members,old,new,prefixes,elapsed)
+        if transition.dependents:
+            transition.dependents.expected = transition.subsystem_outputs
+        if deleted:
+            external.difference_update(transition.subsystem_outputs)
+    if external and affected and not transition.dependents:
+        raise ValueError('Unverified external XML dependency: '+min(external))
     return transition

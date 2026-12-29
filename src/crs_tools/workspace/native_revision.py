@@ -4,6 +4,7 @@ from hashlib import sha1, sha256
 
 from crs_tools.cache import repository_cache
 from crs_tools.workspace import native_checkpoint
+from crs_tools.changes import native_owner_paths, partial_delta_inventory as inventory
 from crs_tools.changes.native_history import version_identities
 from crs_tools.formats import cf_records, native_metadata as native
 from crs_tools.repository import cf_versions, metadata_context, repository_metadata
@@ -57,6 +58,31 @@ class Delta:
     children: dict
 
 
+def _receipt_descriptor(docs, selected):
+    """The third revision-5 document can list the streams returned by this read."""
+    if len(docs) != 3 or not isinstance(docs[2],list) or not docs[2]:
+        return None
+    if repository_metadata.revision(docs[0]) != '5':
+        return None
+    refs = dict(repository_metadata.stream_values(docs[0][11]))
+    cache = docs[2]
+    if len(cache) != len(selected)+1 or native.render(cache[0]) != str(len(selected)):
+        return None
+    seen = set()
+    for entry in cache[1:]:
+        if not isinstance(entry,list) or len(entry)!=3 or native.render(entry[2])!='1':
+            return None
+        if not isinstance(entry[0],native.Atom) or not isinstance(entry[1],native.Atom):
+            return None
+        name = native.val(entry[0])
+        if (not entry[0].quoted or name in seen or name not in selected or name not in refs
+                or native.render(entry[1]) != native.render(refs[name])
+                or repository_metadata.version_token('5',entry[1]).hex() != selected[name]):
+            return None
+        seen.add(name)
+    return sha256(native.text_bytes([*docs[:2],[native.atom(0)]])).digest()
+
+
 def read(repository, row, folder, records, state, rows, *, stable=True):
     """Compare addressed CF records with the end generation. Never infer a stream from its path."""
     selected, objects, values, children, descriptors = {}, {}, {}, {}, {}
@@ -86,7 +112,9 @@ def read(repository, row, folder, records, state, rows, *, stable=True):
     for oid, docs, body, streams in records(repository, {k:rows[k] for k in selected},
                                            row['head_version'], folder, selected):
         if (oid not in pending or streams.keys() != selected[oid].keys()
-                or descriptors[oid] != (sha256(native.text_bytes(docs)).digest(), sha256(body).digest())):
+                or descriptors[oid][1] != sha256(body).digest()
+                or (descriptors[oid][0] != sha256(native.text_bytes(docs)).digest()
+                    and descriptors[oid][0] != _receipt_descriptor(docs, selected[oid]))):
             raise ValueError('Inconsistent historical CF snapshot: '+oid)
         pending.remove(oid)
         for key, raw in streams.items():
@@ -102,7 +130,30 @@ def read(repository, row, folder, records, state, rows, *, stable=True):
     return Delta(objects, values, children)
 
 
-def _validate(objects, children, root):
+def _confirm_children(oid, actual, objects, base, reader, values):
+    """A short receipt is evidence only for the edges it actually contains."""
+    root = base['root_id']
+    kind = 'Configuration'
+    if oid != root:
+        chain = native_owner_paths.owner_chain(dict(objects=objects, root_id=root), oid)
+        if not chain:
+            raise ValueError('Unknown historical registration owner: '+oid)
+        kind = chain[-1][1]
+    routes = native_owner_paths.stored_kinds()
+    if any((kind, cls) not in routes for _, cls in actual):
+        raise ValueError('Unknown historical child class: '+oid)
+    if oid in values:
+        raw = native.inflate(values[oid])
+    else:
+        if reader is None or oid not in base['entries']:
+            raise ValueError('Missing historical registration body: '+oid)
+        _, raw = reader(oid)
+        if sha256(raw).hexdigest() != base['entries'][oid]:
+            raise ValueError('Changed historical registration body: '+oid)
+    inventory.verify_registered(oid, kind, raw, dict(actual), base['platform'])
+
+
+def _validate(objects, children, root, *, base=None, reader=None, values=None):
     registered = {}
     names = set(objects)
     if root not in objects or objects[root]['parent_id'] != native.ZERO:
@@ -117,8 +168,16 @@ def _validate(objects, children, root):
             raise ValueError('Ambiguous historical record ownership: '+oid)
         names.update(obj['externals'])
     for oid, expected in children.items():
-        if set(expected) != registered.get(oid,set()):
+        reported, actual = set(expected), registered.get(oid,set())
+        if oid not in objects or len(reported) != len(expected) or not reported <= actual:
             raise ValueError('Historical child registrations differ: '+oid)
+        if reported != actual:
+            if base is None or values is None:
+                raise ValueError('Historical child registrations differ: '+oid)
+            try:
+                _confirm_children(oid, actual, objects, base, reader, values)
+            except ValueError as exc:
+                raise ValueError('Unverified historical child registrations: '+oid+' ('+str(exc)+')') from exc
         seen = set()
         while oid != root:
             if oid in seen:
@@ -177,6 +236,13 @@ class View:
         return raw, native.inflate(raw)
 
 
+def adjacent(repository, history, row, folder, records, selected, cached):
+    previous = row['preceding']
+    if cached and cached.number == previous['number'] and cached.version == previous['repository_version']:
+        return cached
+    return predecessor(repository, history, row, folder, records, selected)
+
+
 def predecessor(repository, history, row, folder, records, selected):
     """Reverse only the selected receipt when the prior native view was not retained."""
     previous = row['preceding']
@@ -190,7 +256,7 @@ def predecessor(repository, history, row, folder, records, selected):
     step = read(repository, dict(row,number=number), folder, records, state, rows, stable=False)
     objects = {oid:obj for oid,obj in base.items() if oid not in absent}
     objects.update(step.objects)
-    names = _validate(objects,step.children,state['root_id'])
+    names = _validate(objects, step.children, state['root_id'], base=state, reader=selected, values=step.packed)
     return View(state,selected,objects,step.packed,names,number,version)
 
 
@@ -277,7 +343,7 @@ def context(repository, history, row, folder, records, state, reader, step, *, r
         parent = (base.get(oid) or objects[oid])['parent_id']
         if parent in objects and parent not in children:
             raise ValueError('Missing historical parent registration: '+oid)
-    names = _validate(objects,children,state['root_id'])
+    names = _validate(objects, children, state['root_id'], base=state, reader=reader, values=values)
     if not values.keys() <= names:
         raise ValueError('Historical record outside selected version')
     view = View(state,reader,objects,values,names,number,version)

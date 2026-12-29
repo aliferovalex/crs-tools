@@ -4,6 +4,7 @@ from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
 from crs_tools.changes import form_conditional_appearance as rules, xml_compare, xml_metadata_references
+from crs_tools.changes import form_layout_properties as layout
 from crs_tools.exports.export_coverage import declaration_node
 from crs_tools.formats import native_metadata as native, xml_namespaces
 from crs_tools.formats.xml_qnames import MD
@@ -131,6 +132,92 @@ def declaration(before, after, xml, record):
     if not edits or native.splice(before, before.decode('utf-8-sig'), edits) != after:
         raise ValueError('Other native declaration changes')
     return _replace(xml, root, scalar)
+
+
+def _group_titles(raw):
+    """Only explicit translations on identified revision 22 ordinary groups."""
+    titles = {}
+    for _, row in layout.control_rows(rules.forms.bundle(raw)[1], classes={layout.GROUP_CLASS}):
+        extra = int(native.render(row[4]))
+        if (native.render(row[0]) != '22' or extra not in (0, 1)
+                or native.render(row[5+extra]) != '5'):
+            continue
+        identity = layout.control_identity(row, 6+extra)
+        title = row[7+extra]
+        if not isinstance(title, list) or native.render(title[0]) != '1':
+            continue
+        if int(native.render(title[1])) != len(title)-2:
+            raise ValueError('Invalid native group translations')
+        for language, text in title[2:]:
+            key = (*identity, native.val(language))
+            if not language.quoted or not text.quoted or key in titles:
+                raise ValueError('Ambiguous native group translation')
+            titles[key] = text
+    return titles
+
+
+def group_titles(before, after, xml):
+    """Independent byte witness for rows output. Require the entire native diff to be explained."""
+    old, new = _group_titles(before), _group_titles(after)
+    if old.keys() != new.keys():
+        return None
+    edits = [(atom.start, atom.end, native.render(new[k])) for k,atom in old.items()
+             if atom.value != new[k].value]
+    if not edits or native.splice(before, before.decode('utf-8-sig'), edits) != after:
+        return None
+    root = ET.fromstring(xml)
+    q, core = rules.forms.Q, '{'+xml_namespaces.CORE+'}'
+    changes = {}
+    for key, atom in old.items():
+        if atom.value == new[key].value:
+            continue
+        number, name, lang = key
+        group, = (g for g in root.iter(q+'UsualGroup') if g.get('id') == number and g.get('name') == name)
+        item, = (i for i in group.findall(q+'Title/'+core+'item') if i.findtext(core+'lang') == lang)
+        node, = item.findall(core+'content')
+        if node.text != atom.value or not new[key].value:
+            return None
+        changes[node] = new[key].value
+    return _replace(xml, root, changes)
+
+
+def form_properties(before, after, xml):
+    """Derive scalar layout changes, requiring an exact native round trip."""
+    old, new = layout.native_properties(before), layout.native_properties(after)
+    if old != new:
+        if layout.explicit_properties(xml) != old:
+            return None
+        edits = {k:new.get(k) for k in old.keys() | new.keys() if old.get(k) != new.get(k)}
+        if layout.apply_xml(before, edits) == after:
+            return layout.edit_properties(xml, edits)
+        return None
+
+    # Measured 4/59 layout and the canonical 2.21 spelling of AutoTitle.
+    bundle = rules.forms.bundle(before)
+    visual = bundle[1]
+    if native.val(bundle[0]) != '4' or len(visual) != 60 or native.val(visual[0]) != '59':
+        return None
+    slot = visual[9]
+    value = native.render(slot)
+    if value not in ('0','1'):
+        return None
+    replacement = '0' if value == '1' else '1'
+    if native.splice(before, before.decode('utf-8-sig'), [(slot.start, slot.end, replacement)]) != after:
+        return None
+    root = ET.fromstring(xml)
+    q = rules.forms.Q
+    if root.tag != q+'Form' or root.get('version') != '2.21' or len(root.findall(q+'AutoCommandBar')) != 1:
+        return None
+    marker = b'\r\n\t<AutoCommandBar '
+    explicit = b'\r\n\t<AutoTitle>false</AutoTitle>'+marker
+    if xml.count(marker) != 1:
+        return None
+    fields = root.findall(q+'AutoTitle')
+    if value == '1' and not fields:
+        return xml.replace(marker, explicit)
+    if value == '0' and len(fields) == 1 and fields[0].text == 'false' and explicit in xml:
+        return xml.replace(explicit, marker)
+    return None
 
 
 def _settings(raw):

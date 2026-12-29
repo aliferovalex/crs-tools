@@ -27,6 +27,21 @@ class DoctorTests(unittest.TestCase):
         self.path.write_text(json.dumps(self.doc),encoding='utf-8')
         return self.path.read_bytes()
 
+    def test_minimum_python(self):
+        for version in ((3, 9, 5), (3, 10, 14), (3, 11, 0), (3, 13, 1)):
+            with self.subTest(version=version), patch.object(sys, 'version_info', version):
+                if version < (3, 11):
+                    with self.assertRaisesRegex(SystemExit, r'Python 3\.11'):
+                        doctor.tool_version.require_python()
+                    result = doctor.diagnose(self.path, profiles=('lab',))
+                    self.assertFalse(result['ok'])
+                    self.assertFalse(result['connections_verified'])
+                    check, = result['checks']
+                    self.assertEqual((check['check'], check['status']), ('python', 'unsupported'))
+                    self.assertIn('3.11', check['action'])
+                else:
+                    doctor.tool_version.require_python()
+
     def test_profile_platform_tool_is_checked_offline(self):
         self.doc['runtime'] = dict(designer='1cv8.exe', ibcmd_fallback='absent/ibcmd.exe')
         self.profile['platform_tool'] = 'designer'

@@ -851,9 +851,166 @@ def empty_source_files(files,names,image):
     return result
 
 
-def source_values_equal(route,before,after):
+def _historical_schema_part(original, rebuilt, *, settings, types):
+    """Compare only proven positional substitutions on disposable trees."""
+    from crs_tools.formats import schema_content as dcs, xml_namespaces, xml_qnames
+    # ElementTree discards comments and instructions. Do not infer emptiness in their presence.
+    body = original.partition('?>')[2] if original.startswith('<?xml ') else original
+    if any(token in body for token in ('<!--', '<?', '<![CDATA[')):
+        return False
+    source, scopes = xml_namespaces.parse(original)
+    target, bindings = xml_namespaces.parse(rebuilt)
+    ns = dcs.SETTINGS if settings else dcs.SCHEMA
+    q = '{'+ns+'}'
+    marker = q+('outputParameters' if settings else 'appearance')
+    root = ('Settings',) if settings else ('dataCompositionSchema',)
+    if source.get(xml_compare.XML_SPACE) == 'preserve':
+        return False
+    if not settings:
+        source_body, target_body = source[0], target[0]
+    else:
+        source_body, target_body = source, target
+    changed = False
+    stack = [(source_body, target_body, root)]
+    while stack:
+        old, new, path = stack.pop()
+        if old.tag != new.tag or old.tag != q+path[-1]:
+            return False
+        if old.get(xml_compare.XML_SPACE) == 'preserve':
+            continue
+        if len(old) == len(new)+1:
+            nodes = old.findall(marker)
+            if len(nodes) != 1 or new.find(marker) is not None:
+                return False
+            node = nodes[0]
+            if (node.attrib or len(node) or node.text is not None or (node.tail or '').strip(' \t\n\r')
+                    or any(not child.tag.startswith(q) for child in old)):
+                return False
+            order = tuple(child.tag[len(q):] for child in old)
+            if (path == ('Settings','item')
+                    and not _structure_kind(old,scopes,ns,'StructureItemGroup')):
+                return False
+            if not _legacy_schema_slot(path, order):
+                return False
+            old.remove(node)
+            if not len(old) and not (old.text or '').strip(' \t\n\r'):
+                old.text = None
+            changed = True
+        if len(old) != len(new):
+            return False
+        for a,b in zip(old,new):
+            if a.tag != b.tag:
+                if not types or settings or not _match_schema_type(a,b,path,scopes,types):
+                    return False
+                changed = True
+                continue
+            child = a.tag.removeprefix(q)
+            if not a.tag.startswith(q) or not _schema_child(path,child,old,a,scopes,ns):
+                continue
+            stack.append((a,b,(*path,child)))
+    return changed and xml_compare.canonical(source,scopes) == xml_compare.canonical(target,bindings)
+
+
+def _match_schema_type(a,b,path,scopes,types):
+    from crs_tools.formats import schema_content as dcs, xml_qnames
+    if (path[1:] not in (('dataSet','field','valueType'),('calculatedField','valueType'),
+                         ('parameter','valueType')) or a.tag != '{'+dcs.CORE+'}Type'
+            or b.tag != '{'+dcs.CORE+'}TypeId' or a.attrib or b.attrib or len(a) or len(b) or not a.text):
+        return False
+    uri, name = xml_qnames.qname(a.text,scopes[a])
+    if uri != dcs.CONFIG or not b.text or types.get('cfg:'+name) != b.text:
+        return False
+    a.tag, a.text = b.tag, b.text
+    return True
+
+
+def _structure_kind(node,scopes,ns,*names):
+    from crs_tools.formats import xml_qnames
+    value = node.get(xml_qnames.XSI+'type')
+    return bool(value and xml_qnames.qname(value,scopes[node]) in {(ns,k) for k in names})
+
+
+def _schema_child(path,child,parent,node,scopes,ns):
+    from crs_tools.formats import xml_qnames
+    if path[0] == 'dataCompositionSchema':
+        if path == ('dataCompositionSchema','dataSet') and child == 'field':
+            return _structure_kind(node,scopes,ns,'DataSetFieldField')
+        return (len(path)==1 and child in ('dataSet','calculatedField','parameter')
+                or child=='valueType' and path[-1] in ('field','calculatedField','parameter'))
+    if path == ('Settings',) and child == 'item':
+        return _structure_kind(node,scopes,ns,'StructureItemGroup','StructureItemTable')
+    if path == ('Settings','item') and child in ('row','column'):
+        return (_structure_kind(parent,scopes,ns,'StructureItemTable')
+                and node.get(xml_qnames.XSI+'type') is None)
+    if path[:3] == ('Settings','item','row') and child=='item' and len(path)<5:
+        return node.get(xml_qnames.XSI+'type') is None
+    return (path in (('Settings','item'),('Settings','item','item')) and child == 'item'
+            and _structure_kind(parent,scopes,ns,'StructureItemGroup')
+            and _structure_kind(node,scopes,ns,'StructureItemGroup'))
+
+
+def _legacy_schema_slot(path, order):
+    """Only sibling positions observed in the original storage format."""
+    if path == ('dataCompositionSchema','dataSet','field'):
+        if order[:3] != ('dataPath','field','title'):
+            return False
+        rest = order[3:]
+        if rest in (('appearance',),('role','appearance')):
+            return True
+        if rest[:2] == ('useRestriction','attributeUseRestriction'):
+            return rest[2:] in (('role','appearance'),('valueType','appearance'))
+        if rest[:1] == ('attributeUseRestriction',):
+            rest = rest[1:]
+        return rest[:2]==('valueType','appearance') and all(name=='availableValue' for name in rest[2:])
+    if path == ('dataCompositionSchema','calculatedField'):
+        return (order[:3]==('dataPath','expression','title') and order[-2:]==('appearance','valueType')
+                and order[3:-2] in ((),('orderExpression',),('presentationExpression',)))
+    if path == ('Settings',):
+        return order in (('outputParameters',),('selection','filter','outputParameters','item'),
+                         ('selection','order','outputParameters','item'))
+    if path == ('Settings','item','column'):
+        return order == ('name','order','selection','outputParameters')
+    if path[:3] == ('Settings','item','row'):
+        row = ('groupItems','order','selection','outputParameters','item')
+        return order == {3:row,4:('name',)+row,5:row+('groupState',)}.get(len(path))
+    if path == ('Settings','item'):
+        group = ('groupItems','order','selection','outputParameters')
+        return order in (group[1:], group, group+('item',), group+('item','item'))
+    if path == ('Settings','item','item'):
+        return order == ('order','selection','outputParameters')
+    if path == ('Settings','item','item','item'):
+        return order == ('groupItems','order','selection','conditionalAppearance','outputParameters')
+    return False
+
+
+def schema_difference(before, after, *, historical=False, types=None):
+    """Return the first mismatching part after validating both containers."""
+    from crs_tools.formats import schema_content
+    left, right = schema_content.unpack(before), schema_content.unpack(after)
+    if len(left) != len(right):
+        return 'Settings count'
+    for i, (a, b) in enumerate(zip(left, right)):
+        if a == b:
+            continue
+        original, rebuilt = a.decode('utf-8-sig'), b.decode('utf-8-sig')
+        if xml_compare.document(original) == xml_compare.document(rebuilt):
+            continue
+        if historical and i < len(left)-1 and _historical_schema_part(original, rebuilt, settings=i>0, types=types):
+            continue
+        return 'schema' if i == 0 else 'layout' if i == len(left)-1 else f'Settings[{i}]'
+    return None
+
+
+def source_values_equal(route,before,after,*,require_schema=False,historical=False,types=None):
     """Compare complete source values, including nontext module companions."""
     from crs_tools.formats import native_metadata as native
+    if route.get('codec')=='Template' and route.get('template_type')=='DataCompositionSchema':
+        difference = schema_difference(before, after, historical=historical, types=types)
+        if require_schema and difference:
+            raise ValueError('Native DCS differs in '+difference)
+        return difference is None
+    if require_schema:
+        raise ValueError('Expected a DataCompositionSchema template')
     if before==after:return True
     if route['codec']=='Module':
         from crs_tools.exports import export_coverage
@@ -874,10 +1031,6 @@ def source_values_equal(route,before,after):
         right_xml=after.decode('utf-8-sig').lstrip().startswith('<')
         if left_xml or right_xml:
             return left_xml and right_xml and xml_compare.file_equal(route['path'],before,after)
-    if route['codec']=='Template' and route.get('template_type')=='DataCompositionSchema':
-        from crs_tools.formats import schema_content
-        return ([xml_compare.document(raw.decode('utf-8-sig')) for raw in schema_content.unpack(before)]
-            ==[xml_compare.document(raw.decode('utf-8-sig')) for raw in schema_content.unpack(after)])
     if route['codec']=='Aggregates':
         from crs_tools.metadata.native_resource_references import empty_aggregates
         # With no rows, 1C omits the file even if the table retains columns

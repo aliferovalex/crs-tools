@@ -19,6 +19,91 @@ def dump(*items):
 
 
 class IndexBlocksTests(TestCase):
+    def test_immutable_delta_boundaries_and_short_tail(self):
+        snapshot = history.snapshot
+        blocks = snapshot.IndexBlocks()
+        path = lambda i: f'Объект/Поле{i:05d}.xml'
+        raw = {path(i):dict(bytes=i,sha256=f'{i:064x}') for i in range(1025)}
+        before = blocks.freeze(raw)
+        saved = snapshot.index_hash(raw)
+        raw[path(1)]['bytes'] += 3
+        self.assertEqual(before[path(1)]['bytes'],1)
+        self.assertEqual(snapshot.index_hash(before),saved)
+        with patch.object(snapshot,'_encoded',wraps=snapshot._encoded) as encode:
+            current = blocks.advance(before,{path(1):raw[path(1)]},{path(3)})
+            self.assertEqual(encode.call_count,1)
+        raw.pop(path(3))
+        self.assertIs(current.parts[1],before.parts[1])
+        self.assertIs(current.parts[-1],before.parts[-1])
+        self.assertEqual(blocks.digest(current),snapshot.index_hash(raw))
+        self.assertEqual(blocks.digest(before),saved)
+        with self.assertRaisesRegex(ValueError,'Foreign'):
+            blocks.advance(before,{},set())
+        with self.assertRaisesRegex(ValueError,'Missing'):
+            blocks.advance(current,{}, {'none'})
+        with self.assertRaisesRegex(ValueError,'Conflicting'):
+            blocks.advance(current,{path(4):raw[path(4)]},{path(4)})
+        change = {path(4):dict(bytes=44,sha256='a'*64)}
+        current = blocks.advance(current,change,set())
+        change[path(4)]['bytes'] = 55
+        self.assertEqual(current[path(4)]['bytes'],44)
+        with self.assertRaisesRegex(ValueError,'inventory entry'):
+            blocks.advance(current,{path(6):dict(bytes=True,sha256='x')},set())
+
+    def test_split_merge_far_moves_empty_and_mass_changes(self):
+        import random
+        rng = random.Random(5855)
+        snapshot = history.snapshot
+        blocks = snapshot.IndexBlocks()
+        files = {}
+        current = blocks.freeze(files)
+        self.assertEqual(blocks.digest(current),snapshot.index_hash(files))
+        def apply(update, removed):
+            nonlocal current
+            for name in removed:
+                del files[name]
+            files.update(update)
+            current = blocks.advance(current,update,removed)
+            self.assertEqual(blocks.digest(current),snapshot.index_hash(files))
+            self.assertEqual(list(current),sorted(files))
+            self.assertTrue(all(0 < len(b.names) <= 768 for b in current.parts))
+        def entries(ids):
+            return {f'Юникод/Ё {i:04d}😀.xml':dict(bytes=i,sha256=f'{i:064x}') for i in ids}
+        apply(entries(range(768)),set())
+        self.assertEqual(len(current.parts),1)
+        apply(entries([768]),set())
+        self.assertEqual(len(current.parts),2)
+        apply({},set(sorted(files)[:129]))
+        self.assertEqual(len(current.parts),1)
+        apply(entries(range(5000)),set())
+        for i in range(100):
+            if i in (38,81):
+                apply({},set(files))
+                continue
+            update = entries(rng.sample(range(8000),rng.randrange(1,111)))
+            removed = set(rng.sample(sorted(files),min(len(files),rng.randrange(1,120))))-update.keys()
+            apply(update,removed)
+        apply({},set(files))
+        self.assertEqual(current.parts,())
+
+    def test_save_immutable_requires_same_tree_and_binding(self):
+        from crs_tools.workspace.environment_resume import Exports
+        snapshot = history.snapshot
+        blocks = snapshot.IndexBlocks()
+        files = blocks.freeze({'A.xml':dict(bytes=1,sha256='a'*64)})
+        meta = dict(files=1,index_sha256=blocks.digest(files),repository_version='v',coverage='partial')
+        blocks.bind(files,'old',meta)
+        git = Mock()
+        git.execute.return_value.stdout = b''
+        exports = Exports(git,dict(environment='test'),None)
+        stream = Mock()
+        row = dict(kind='cf',path='src/cf',historical=True,series=dict(git_history=stream,index_blocks=blocks))
+        with patch.object(exports,'_matches',return_value=True):
+            for tree, item in (('new',meta),('old',dict(meta,coverage='complete'))):
+                with self.assertRaisesRegex(ValueError,'file inventory'):
+                    exports.save(row,(item,snapshot.StagedTree(tree),files),{},None,None)
+        stream.checkpoint.assert_not_called()
+
     def test_hash_matches_full_json_at_boundaries_and_after_membership_changes(self):
         blocks = history.snapshot.IndexBlocks()
         files = {}
@@ -336,6 +421,17 @@ class Receipts(TestCase):
         with inventory_scope():
             after.inventory()
             self.assertTrue(git.read_blobs.call_args.args[0])
+
+    def test_preflight_checks_pin_without_requiring_platform(self):
+        prior = dict(tree='1'*40, platform='8.3.27.1936', root_id='root', repository_id='repo')
+        pin = dict(prior, kind='complete', git_xml={})
+        with patch.object(history.git_baseline.Tree, 'blob', return_value=dump(('A','1'))), \
+                patch('crs_tools.cache.baseline_state.header', return_value=pin), \
+                patch.object(history.delta, 'exporter', side_effect=AssertionError):
+            self.assertIsNone(history.preflight('git', prior, dict(cache_directory='cache')))
+            pin['repository_id'] = 'another'
+            self.assertEqual(history.preflight('git', prior, dict(cache_directory='cache')),
+                             'incompatible_historical_baseline')
 
     def test_preflight_missing_dump_blocks_before_baseline(self):
         git = Mock()

@@ -179,8 +179,10 @@ def fragment_image(read, versions, bodies, keys, *, budget=None):
     return image, objects
 
 
-def provider_paths(raw):
+def provider_paths(raw, *, top_level=False):
     refs, types = xml_metadata_references.read(raw.decode('utf-8-sig'))
+    if top_level and any(value.count('.')>1 and not value.startswith('Enum.') for value,_ in refs):
+        raise ValueError('Nested reference requires the original provider')
     paths = {tuple((metadata_structure.xml_name(kind), name) for kind, name in path)
              for path in xml_metadata_references.type_provider_paths(types)}
     paths.update((tuple(value.split('.')[:2]),) for value, _ in refs if '.' in value)

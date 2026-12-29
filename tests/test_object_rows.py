@@ -140,9 +140,9 @@ class RowDeclarations(TestCase):
         self.assertIsNone(self.render(self.original))
         self.read.assert_not_called()
         self.previous[4][other] = repository_metadata.wire_version(self.state['objects'][other]['local'])
-        self.assertIn(other, rows._providers(self.body, {}, self.state, self.previous, self.oid, set()))
+        self.assertIn(other, rows._providers(self.body, {}, self.state, self.previous[3], self.previous[4], self.oid, set()))
         with self.assertRaisesRegex(ValueError, 'Dependency'):
-            rows._providers(self.body, {}, self.state, self.previous, self.oid, {other})
+            rows._providers(self.body, {}, self.state, self.previous[3], self.previous[4], self.oid, {other})
 
     def test_unresolved_type_or_changed_root_is_not_borrowed_from_end(self):
         with patch.object(rows.metadata_type_references, 'type_ids', return_value={uid()}):
@@ -180,10 +180,10 @@ class RowDeclarations(TestCase):
                 f'<InternalInfo><xr:GeneratedType name="CatalogRef.{label}"><xr:TypeId>{token}</xr:TypeId>'
                 '</xr:GeneratedType></InternalInfo></Catalog></MetaDataObject>').encode()
             if label == 'One':
-                self.assertEqual(rows._providers(self.body, declarations, self.state, self.previous,
+                self.assertEqual(rows._providers(self.body, declarations, self.state, self.previous[3], self.previous[4],
                                                  self.oid, set()), {self.oid, self.root, key})
         with self.assertRaisesRegex(ValueError, 'ambiguous'):
-            rows._providers(self.body, declarations, self.state, self.previous, self.oid, set())
+            rows._providers(self.body, declarations, self.state, self.previous[3], self.previous[4], self.oid, set())
 
     def test_index_adds_provider_absent_from_original_xml_and_checks_version(self):
         token, key = uid(), uid()
@@ -278,3 +278,118 @@ class RowDeclarations(TestCase):
                                          lambda *_:pair, Mock(), render=render)
         self.assertEqual(output, {self.path:b'current xml'})
         render.assert_called_once_with(b'current')
+
+    def test_profile_features_and_counts_are_checked_on_both_sides(self):
+        for kind, field in (('Enum','EnumValue'),('InformationRegister','Resource'),
+                            ('InformationRegister','Dimension')):
+            self.setup_owner(kind)
+            if kind=='Enum':
+                slot = self.layout['structured_collections'][field]['slot']
+                item, = n.Parser('{{0,{3,{1,0,'+self.field+'},"Flag"}}}').documents()
+            else:
+                layout = self.layout['inline_collections'][field]
+                slot = layout['slot']
+                item, = n.Parser(layout['template']).documents()
+                common = item[0][1][1][1]
+                common[1][2], common[2] = n.atom(self.field), n.atom('Flag', True)
+            self.body[slot][1:] = [n.atom(1),item]
+            xml = self.xml(self.field).replace(b'Attribute',field.encode())
+            node = rows.export_xml.declaration(xml.decode())[1]
+            expected = {self.field:self.prefix+'.'+field+'.Flag'}
+            self.assertEqual(rows._children(node,self.prefix),expected)
+            self.assertEqual(rows.native_children(self.body,kind,self.prefix,self.platform),expected)
+            self.body[slot][1] = n.atom(2)
+            with self.assertRaises(ValueError):
+                rows.native_children(self.body,kind,self.prefix,self.platform)
+
+    def test_historical_pair_reuses_unchanged_xml_and_rejects_foreign_binding(self):
+        raw = n.text_bytes([self.body])
+        obj = self.obj
+        left,right = Mock(),Mock()
+        self.source.tree = uid()
+        self.state.update(repository_id=uid(),entries={self.root:uid(),self.oid:rows.digest(raw)})
+        for number,view in enumerate((left,right),11):
+            view.header = {}
+            view.source_generation = 'generation'
+            view.number, view.version = number,uid()
+            view.state = dict(self.state,repository_number=number,repository_version=view.version)
+            view.return_value = None,raw
+        self.files[self.path]['owner_ids'] = [self.oid]
+        binding = (self.source.tree,'generation',11,left.version,self.state['repository_id'],self.root,self.platform)
+        index = dict(type_binding=binding,files=self.files,type_owners={},
+                     entries={self.oid:dict(owner_id=self.oid,outputs=[self.path],version=obj['local'])})
+        self.previous[4][self.oid] = repository_metadata.wire_version(obj['local'])
+        def invoke(partial):
+            args = (dict(ibcmd='unused'),self.record,obj,raw)
+            common = (self.source,self.files,right.state,self.read,{self.oid})
+            history = left,right,index
+            if partial:
+                return rows.render_partial(*args,*self.previous[3:],*common,prior_body=raw,
+                                           type_owners={},history=history)
+            return rows.render(*args,self.previous,*common,history=history)[0]
+        def registered(view,ids):
+            return {key:(self.kind,'Example',self.path) for key in ids}
+        with patch.object(rows.historical_types,'registered',side_effect=registered), \
+                patch.object(rows.partial_delta_inventory,'registered'), patch.object(rows,'convert_rows') as convert:
+            for partial in (True,False):
+                self.assertEqual(invoke(partial),self.original)
+                right.source_generation = 'foreign'
+                with self.assertRaisesRegex(ValueError,'context'):
+                    invoke(partial)
+                right.source_generation = left.source_generation
+                index['entries'][self.oid]['owner_id'] = uid()
+                with self.assertRaisesRegex(ValueError,'coverage'):
+                    invoke(partial)
+                index['entries'][self.oid]['owner_id'] = self.oid
+            convert.assert_not_called()
+
+    def test_pure_reference_pattern_does_not_hide_other_edits(self):
+        a,b = uid(),uid()
+        def body(key,other=1):
+            return n.Parser('{'+str(other)+',{"Pattern",{"#",'+key+'}}}').documents()[0]
+        before = {a:Mock(alias='cfg:DocumentRef.Old')}
+        after = {b:Mock(alias='cfg:DocumentRef.New')}
+        raw = b'\t\t\t<Type>\r\n\t\t\t\t<v8:Type>cfg:DocumentRef.Old</v8:Type>\r\n\t\t\t</Type>'
+        self.assertEqual(rows._defined(raw,body(a),body(b),before,after),raw.replace(b'Old',b'New'))
+        self.assertIsNone(rows._defined(raw,body(a),body(b,2),before,after))
+        self.assertIsNone(rows._defined(raw,body(a),body(b),before,{}))
+        self.assertIsNone(rows._defined(raw+raw,body(a),body(b),before,after))
+
+    def test_design_time_ref_checks_value_uuid_and_category_separately(self):
+        token = uid()
+        marker = rows.metadata_identifiers.value_type_id('DesignTimeRef')
+        native, = n.Parser('{"#",'+marker+',{0,'+token+','+n.ZERO+'}}').documents()
+        self.assertEqual(rows._wanted(native),{token})
+        owner = rows.historical_types.Binding(uid(),'Catalog','Items','Catalogs/Items.xml','cfg:CatalogRef.Items')
+        xml = (f'<Root xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xr="{xml_namespaces.READABLE}">'
+               '<Value xsi:type="xr:DesignTimeRef">Catalog.Items.EmptyRef</Value></Root>').encode()
+        rows._check_types(xml,{token:owner},native,None)
+        for modified in (xml.replace(b'Items',b'Other'),xml.replace(b'DesignTimeRef',b'String')):
+            with self.assertRaises(ValueError):
+                rows._check_types(modified,{token:owner},native,None)
+
+    def test_changed_type_provider_uses_only_target_alias_and_rejects_ambiguity(self):
+        from types import SimpleNamespace
+        left,right = [SimpleNamespace(version=uid(),number=num,header={},source_generation='g') for num in (1,2)]
+        key,provider,repository = uid(),uid(),uid()
+        for v in (left,right):
+            v.state = dict(repository_id=repository,root_id=self.root,platform=self.platform,
+                           repository_number=v.number,repository_version=v.version,
+                           objects={provider:dict(self.obj, local=uid())},entries={provider:v.version})
+        src = SimpleNamespace(tree='tree')
+        idx = dict(type_binding=('tree','g',1,left.version,repository,self.root,self.platform),
+                   type_owners={key:[provider]})
+        ht = rows.historical_types
+        def aliases(view,oid,decl,wanted):
+            return {key:ht.Binding(oid,'Catalog',decl,'path','cfg:CatalogRef.'+decl)}
+        def registered(view,ids):
+            return {oid:'Old' if view is left else 'New' for oid in ids}
+        with patch.object(ht,'registered',side_effect=registered), patch.object(ht,'_aliases',side_effect=aliases), \
+                patch.object(ht,'body_bytes',return_value=key.encode()), patch.object(ht,'_verify_xml'):
+            old,new = ht.resolve(idx,src,left,right,{provider},set(),{key})
+            self.assertEqual(old,{})
+            self.assertEqual(new[key].name,'New')
+            for invalid in ([provider,uid()],[]):
+                idx['type_owners'][key]=invalid
+                with self.assertRaises(ValueError):
+                    ht.resolve(idx,src,left,right,set(),{key},{key})

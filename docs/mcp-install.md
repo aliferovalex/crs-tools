@@ -20,8 +20,8 @@
 
 | Задача | Что понадобится |
 |---|---|
-| Подключение, поиск, история, нативное чтение и BSL через `crs_modules_read` | Python 3.9+, исходники [CRS Tools](https://github.com/aliferovalex/crs-tools) и доступ к хранилищу. Дополнительные пакеты Python и OneScript не нужны |
-| Автоматическая регистрация в Codex | Python 3.11+ для разбора TOML. На Python 3.9–3.10 доступна ручная регистрация |
+| Подключение, поиск, история, нативное чтение и BSL через `crs_modules_read` | Python 3.11+, исходники [CRS Tools](https://github.com/aliferovalex/crs-tools) и доступ к хранилищу. Дополнительные пакеты Python и OneScript не нужны |
+| Регистрация MCP | Python 3.11+ для всех клиентов. Стандартная библиотека включает разбор TOML и JSON |
 | Интерактивный вход | Графический сеанс и Python с Tkinter |
 | Преобразование XML и подготовка изменений | [Проверенный ibcmd-rs](../INSTALL.md#проверка-ibcmd-rs) в `runtime.ibcmd` |
 | Ведение Workspace | Git 2.46+ в PATH и [настройки среды](workspace.md#подключение-сред). RLM подключается отдельно для анализа |

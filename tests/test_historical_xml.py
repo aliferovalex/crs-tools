@@ -1,5 +1,6 @@
 """Historical projections with local-only synthetic platform records."""
 from base64 import b64encode
+from hashlib import sha256
 from unittest import TestCase
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -66,6 +67,55 @@ def form_xml():
 
 
 class NativeProjection(TestCase):
+    def partial_owner(self, key, old, new, xml, *, status='supported', corrupt=False):
+        body = key == OWNER
+        path = RECORD['path'] if body else 'CommonForms/Example/Ext/Form.xml'
+        definition = RECORD if body else dict(kind='CommonForm', path='CommonForms/Example.xml', name='Example')
+        originals = {path:xml}
+        if not body:
+            originals[definition['path']] = (
+                f'<MetaDataObject xmlns="{xml_namespaces.MD}"><CommonForm uuid="{OWNER}">'
+                '<Properties><Name>Example</Name></Properties></CommonForm></MetaDataObject>').encode()
+        files = {p:dict(owner_ids=[OWNER], bytes=len(v), sha256=sha256(v).hexdigest())
+                 for p,v in originals.items()}
+        tree = Mock()
+        tree.blob.side_effect = originals.__getitem__
+        entry = dict(status=status, owner_id=OWNER, outputs=[path])
+        obj = dict(local=str(uuid4()), externals={} if body else {key:str(uuid4())},
+                   class_id='sample',parent_id='root')
+        objects = {OWNER:obj}
+        index = dict(objects={OWNER:dict(obj, definition=definition, entries=[key])},
+                     files=files, entries={key:entry})
+        if not body:
+            index['entries'][OWNER] = dict(status='supported',owner_id=OWNER,outputs=[definition['path']])
+        base = dict(entries={},packed_entries={},root_id='root',repository_id='sample',platform='8.3.27.1936')
+        def view(number, raw):
+            return history.native_revision.View(base,None,objects,{key:native.compress(raw)}, {key},number,str(number))
+        left, right = view(1,old), view(2,new)
+        if corrupt:
+            left.packed[key] = native.compress(b'other')
+        row = dict(series={},preceding=dict(number=1,repository_version='1'))
+        links = Mock(before={key:OWNER},after={key:OWNER})
+        step = Mock(objects=objects,packed=right.packed)
+        with patch.object(history.structural_history,'views',return_value=(left,right)), \
+                patch.object(history.structural_history,'inputs',return_value=(tree,index,links,{key})), \
+                patch.object(history.object_rows,'convert_rows',side_effect=AssertionError('unexpected conversion')):
+            return history._partial(None,None,row,{},None,None,tree,index,base,None,files,{},step)
+
+    def test_partial_adjacent_document_and_form_without_module_output(self):
+        for key, path, old, new, xml, expected in (
+                (OWNER,RECORD['path'],document(),document('After','ok'),declaration(),
+                 declaration().replace(b'Before',b'After').replace(b'<Comment/>',b'<Comment>ok</Comment>')),
+                (OWNER+'.0','CommonForms/Example/Ext/Form.xml',form(),form('Equal','B'),form_xml(),
+                 form_xml().replace(b'Contains',b'Equal').replace(b'>A<',b'>B<'))):
+            with self.subTest(path=path):
+                self.assertEqual(self.partial_owner(key,old,new,xml),{path:expected})
+                self.assertEqual(self.partial_owner(key,new,old,expected),{path:xml})
+                with self.assertRaisesRegex(ValueError,'covered record'):
+                    self.partial_owner(key,old,new,xml,status='opaque')
+                with self.assertRaisesRegex(ValueError,'Damaged private'):
+                    self.partial_owner(key,old,new,xml,corrupt=True)
+
     def test_tabular_field_preserves_xml_outside_text(self):
         old = declaration()
         expected = old.replace(b'Before',b'A &amp; B').replace(b'<Comment/>',b'<Comment>ok</Comment>')

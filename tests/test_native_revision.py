@@ -115,6 +115,22 @@ class HistoryTests(unittest.TestCase):
         self.restored_bodies = nr.resume(next_row,self.state,reader)
         return self.series.get('native_view')
 
+    def test_selective_stream_receipt_preserves_descriptor_and_matches_token(self):
+        from crs_tools.repository import repository_metadata
+        version = self.stream_version
+        docs = fx.docs(FORM,OWNER,self.versions[3],{STREAM:version})
+        selected = {STREAM:repository_metadata.wire_version(version)}
+        entry = [n.atom(STREAM,True),n.atom(version),n.atom(1)]
+        reply = [*docs[:2],[n.atom(1),entry]]
+        digest = nr.sha256(n.text_bytes(docs)).digest()
+        self.assertEqual(nr._receipt_descriptor(reply,selected),digest)
+        self.assertNotEqual(nr._receipt_descriptor([reply[0],[n.atom(1)],reply[2]],selected),digest)
+        for i,bad in enumerate((n.atom(OWNER+'.7',True),n.atom(str(uuid4())),n.atom(0))):
+            changed = list(entry)
+            changed[i] = bad
+            self.assertIsNone(nr._receipt_descriptor([*docs[:2],[n.atom(1),changed]],selected))
+        self.assertIsNone(nr._receipt_descriptor([*docs[:2],[n.atom(2),entry,entry]],selected))
+
     def test_native_checkpoint_reuses_previous_owner_and_body_in_both_modes(self):
         for mode in ('partial','complete'):
             with self.store.history_reader(self.state,checkpoints=True) as read:
@@ -345,6 +361,59 @@ class HistoryTests(unittest.TestCase):
             current = self.view(3,read)
             self.assertEqual(current(STREAM)[1],b'edited form')
             self.assertNotIn(FORM,read.state['objects'])
+
+    def owner_body(self, *children, owner=OWNER, name='B'):
+        identity = [n.atom(3), [n.atom(1), n.atom(0), n.atom(owner)], n.atom(name, True)]
+        return n.text_bytes([[identity, *metadata_context.children_row({self.family:children})]])
+
+    def test_short_registration_uses_selected_body_in_either_direction(self):
+        for number, name in ((1,'A'), (2,'B')):
+            docs, _, ext = self.inputs[number,OWNER]
+            docs[0][12] = [n.atom(0)]
+            self.inputs[number,OWNER] = docs, self.owner_body(FORM, name=name), ext
+        with self.store.history_reader(self.state) as read:
+            for mode in ('partial','complete'):
+                with self.subTest(mode=mode):
+                    self.series = {}
+                    view = self.view(2,read,mode)
+                    row = dict(number=2, preceding=self.base, repository_version=self.versions[2],
+                               head_version=self.versions[4])
+                    prior = nr.predecessor(None,self.history,row,self.folder,self.records,view)
+                    self.assertEqual(prior(OWNER)[1],self.inputs[1,OWNER][1])
+                    self.assertEqual(view(OWNER)[1],self.inputs[2,OWNER][1])
+                    self.assertEqual(self.view(3,read,mode)(OWNER)[1],view(OWNER)[1])
+
+    def test_subset_needs_exact_verified_collection(self):
+        other = str(uuid4())
+        objects = dict(self.state['objects'])
+        objects[other] = dict(objects[FORM],externals={})
+        body = self.owner_body(FORM,other)
+        base = dict(self.state, entries={OWNER:cf_versions.digest(body)})
+        read = Mock(return_value=(n.compress(body),body))
+
+        def verify(ids, values=None):
+            return nr._validate(objects,{OWNER:ids},ROOT,base=base,reader=read,
+                                values={} if values is None else values)
+
+        first, second = (FORM,self.family), (other,self.family)
+        self.assertIn(FORM,verify([first,second]))
+        for bad in ([first,first], [(FORM,fx.OLD)], [(ROOT,self.family)], [first,(fx.OLD,self.family)]):
+            with self.assertRaisesRegex(ValueError,'registrations'):
+                verify(bad)
+        read.assert_not_called()
+        self.assertIn(other,verify([second]))
+        read.assert_called_once_with(OWNER)
+        for wrong in (self.owner_body(FORM), self.owner_body(FORM,other,owner=fx.OLD),
+                      self.owner_body(FORM,other,fx.OLD), self.owner_body(FORM,FORM)):
+            with self.assertRaisesRegex(ValueError,'registrations'):
+                verify([first],{OWNER:n.compress(wrong)})
+        read.assert_called_once_with(OWNER)
+        read.return_value = None,self.owner_body(FORM,other,name='Foreign')
+        with self.assertRaisesRegex(ValueError,'registration body'):
+            verify([first])
+        objects[other] = dict(objects[other],parent_id=ROOT)
+        with self.assertRaisesRegex(ValueError,'registrations'):
+            verify([second])
 
     def test_private_corruption_and_bad_registration_fail(self):
         with self.store.history_reader(self.state) as read:

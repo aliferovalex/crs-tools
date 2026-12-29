@@ -44,6 +44,35 @@ class ModuleMapTests(unittest.TestCase):
         self.assertIn(('python:crs_tools.agent.commit_execution', 'python:crs_tools.cache.repository_cache'), edges)
         self.assertIn(('python:crs_tools.cache.repository_cache', 'python:crs_tools.formats.cf_records'), edges)
         imports = {(row['caller'], row['callee']) for row in data['imports']}
+        proof = 'python:crs_tools.exports.row_contents'
+        resolver = 'python:crs_tools.exports.historical_types'
+        controls = 'python:crs_tools.exports.historical_controls'
+        self.assertIn((proof, controls), imports)
+        self.assertNotIn((controls, proof), imports)
+        self.assertNotIn((controls, 'python:crs_tools.workspace.complete_history'), imports)
+        fields = 'python:crs_tools.exports.historical_attributes'
+        documents = 'python:crs_tools.exports.object_rows'
+        self.assertIn((documents, fields), imports)
+        self.assertNotIn((fields, documents), imports)
+        self.assertNotIn((fields, 'python:crs_tools.workspace.structural_history'), imports)
+        items = 'python:crs_tools.exports.historical_predefined'
+        self.assertIn(('python:crs_tools.workspace.historical_rows', items), imports)
+        self.assertIn((items, resolver), imports)
+        self.assertNotIn((resolver, items), imports)
+        self.assertNotIn((items, 'python:crs_tools.workspace.historical_rows'), imports)
+        for caller in ('python:crs_tools.exports.partial_delta_export','python:crs_tools.workspace.historical_schema'):
+            self.assertIn((caller,resolver), imports)
+            self.assertNotIn((resolver,caller), imports)
+        for provider in ('native_features','native_tabular','compiled_graph'):
+            dependency = 'python:crs_tools.metadata.'+provider
+            self.assertIn((resolver,dependency),imports)
+            self.assertNotIn((dependency,resolver),imports)
+        audit = 'python:crs_tools.build.row_audit'
+        for caller in ('python:crs_tools.build.direct_xml','python:crs_tools.workspace.historical_schema'):
+            self.assertIn((caller, audit), imports)
+            self.assertNotIn((audit, caller), imports)
+        self.assertIn(('python:crs_tools.exports.partial_rows', proof), imports)
+        self.assertNotIn((proof, 'python:crs_tools.workspace.complete_history'), imports)
         self.assertIn(('python:crs_tools.workspace.repository_baseline', 'python:crs_tools.workspace.initial_export'), imports)
         for client, provider in [('sync', 'publication_recovery'), ('rlm_workspace', 'rlm_recovery'),
                                  ('layers', 'rlm_recovery')]:
@@ -92,7 +121,8 @@ class ModuleMapTests(unittest.TestCase):
             self.assertNotIn((structure,consumer), imports)
         self.assertNotIn((planner, 'python:crs_tools.workspace.sync'), imports)
         self.assertNotIn((planner, 'python:crs_tools.workspace.complete_history'), imports)
-        for exporter in ('python:crs_tools.exports.partial_delta_export', 'python:crs_tools.build.ibcmd_backend'):
+        for exporter in ('python:crs_tools.exports.partial_delta_export', 'python:crs_tools.build.ibcmd_backend',
+                         'python:crs_tools.exports.rename_dependencies'):
             self.assertIn((planner, exporter), imports)
             self.assertNotIn((exporter, planner), imports)
         direct = 'python:crs_tools.workspace.extension_sqlite_delta'
@@ -148,6 +178,9 @@ class ModuleMapTests(unittest.TestCase):
         for consumer in ('complete_delta', 'partial_delta'):
             self.assertIn(('python:crs_tools.workspace.' + consumer, dependencies), imports)
         inventory = 'python:crs_tools.exports.xml_inventory'
+        for provider in (dependencies, 'python:crs_tools.exports.historical_types'):
+            self.assertIn((rows, provider), imports)
+            self.assertNotIn((provider, rows), imports)
         self.assertIn((dependencies, inventory), imports)
         self.assertNotIn((inventory, dependencies), imports)
         for consumer in (rows, 'python:crs_tools.exports.partial_delta_export'):

@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import sys
 
+from crs_tools.runtime import tool_version
 from crs_tools.agent import cli
 from crs_tools.agent import config
 from crs_tools.workspace import environment as agent_environment
@@ -38,13 +39,14 @@ def check_environment(document, path, name):
         raise ValueError('Missing workspace binding')
     config.bind_workspace(document,path,primary,main)
     if len(settings['components']) > 1:
-        from crs_tools.workspace import sync as agent_sync
         for root, profile in settings['components'].items():
-            if root != 'src/cf' and not agent_sync.extension_tool_available(config.platform_settings(document, path, profile)):
+            if root == 'src/cf':
+                continue
+            tool = platform_export.extension_tool(config.platform_settings(document, path, profile))
+            if not tool or not Path(tool).is_file():
                 raise ValueError('Missing CFE platform tool')
     if 'rlm' in main:
         from crs_tools.workspace import rlm_workspace
-        from crs_tools.runtime import tool_version
         tool_version.require(main['rlm']['executable'],'rlm-bsl-index',rlm_workspace.MINIMUM_VERSION)
     locations = {key: settings[key] for key in ('git_directory','tasks_directory','source_directory') if key in settings}
     locations.update({key: main[key] for key in ('cache_directory','shared_native_directory') if key in main})
@@ -91,10 +93,13 @@ def diagnose(path, *, profiles=(), components=None, mode='native', offline=False
                            message=message, action=action, **details))
 
     py = sys.version_info[:3]
-    if py >= (3,9):
+    if py >= tool_version.MIN_PYTHON:
         record('python','ok',version_text(py))
     else:
-        record('python','unsupported','Устаревший Python','Установите Python 3.9 или новее.')
+        record('python','unsupported','Устаревший Python',
+               f'Установите Python {tool_version.PYTHON_VERSION} или новее.')
+        return dict(schema=1,action='doctor',ok=False,mode=mode,offline=offline,
+                    checks=checks,connections_verified=False)
     git = git_version()
     if git and mode == 'workspace' and not supports_task_creation(git):
         record('git','unsupported',git,f'Для создания задач установите Git {TASK_GIT_VERSION} или новее.')

@@ -8,7 +8,7 @@ from crs_tools.formats import cf_records, schema_content
 from crs_tools.storage.frozen_inputs import frozen_bytes
 from crs_tools.compiler import ibcmd_runtime
 from crs_tools.compiler.compiler_report import CompilationRejected
-from crs_tools.exports import export_coverage, partial_baseline as partial, partial_rows
+from crs_tools.exports import historical_types, export_coverage, partial_baseline as partial, partial_rows
 from crs_tools.changes import compiled_metadata, partial_role_rights as rights
 from crs_tools.changes.partial_cf import (
     ProjectionError, context, context_groups, dependency_context, fragment_image, provider_ids,
@@ -201,13 +201,13 @@ def inline_renames(data, key, prior, actual, *, old=None, new=None, records=None
     return {path: after[oid] for oid, path in before.items() if path != after[oid]}
 
 
-def _git_xml_matches(source, tokens, *, declarations=False, ignore_case=False):
+def _git_xml_matches(source, tokens, *, declarations=False, ignore_case=False, pattern='*.xml'):
     # External resources cannot declare a generated type. Search only the pinned tree.
     options = ('-i',) if declarations or ignore_case else ()
     exclude = (':(exclude,glob)**/Ext/*',) if declarations else ()
     with timed('xml.search'):
         matches = source.git.execute('grep', '-a', '-F', '-l', '-z', *options, '-f', '-', source.tree,
-                                     '--', '*.xml', *exclude,
+                                     '--', pattern, *exclude,
                                      input=('\n'.join(sorted(tokens))+'\n').encode(), allowed=(0, 1))
     if matches.stderr or bool(matches.stdout) != (matches.returncode == 0):
         raise ProjectionError('Cannot establish XML reference usage')
@@ -348,7 +348,7 @@ def _role_providers(data, paths, source):
     return {key: {resolved[p] for p in refs if p in resolved} for key, refs in references.items()}
 
 
-def _projection_groups(data, state, previous, old, new, keys, paths, source, added, removed, parents, *, budget=None, pinned=frozenset(), links=None):
+def _projection_groups(data, state, previous, old, new, keys, paths, source, added, removed, parents, *, budget=None, pinned=frozenset(), links=None, type_transition=None):
     root, current = data['root_id'], state['objects']
     if pinned:
         paths = {p: k for p, k in paths.items() if k not in pinned}
@@ -393,29 +393,45 @@ def _projection_groups(data, state, previous, old, new, keys, paths, source, add
     if (before or after) and 'type_owners' not in data and data.get('cache_index_sha256'):
         with timed('coverage.type_owners'):
             rebuild_types(data, source)
-    owners = _type_owners(data, source, before | after)
-    # A previous declaration proves a target owner only while its body is unchanged.
-    if old is not new:
-        for oid in {owners[value] for value in after}:
-            if oid not in current or oid not in previous or old(oid)[1] != new(oid)[1]:
-                raise ProjectionError('Cannot prove target schema type owner: ' + oid)
+    if type_transition and (before or after):
+        # Both exports still have to reproduce the pinned source and pass their own coverage checks.
+        from crs_tools.metadata import metadata_type_sets
+        previous_view, selected_view, _ = type_transition
+        if (previous is not previous_view.state['objects'] or current is not selected_view.state['objects']
+                or old != previous_view.fragment_record or new != selected_view.fragment_record):
+            raise ValueError('Foreign native readers in historical projection')
+        platform_types = set(metadata_type_sets.profile().values())
+        try:
+            left, right = historical_types.resolve(data, source, *type_transition,
+                                                   before-platform_types, after-platform_types)
+        except historical_types.Unavailable as exc:
+            raise ProjectionError(str(exc)) from exc
+        original = {item.owner for item in left.values()}
+        target = {item.owner for item in right.values()}
+    else:
+        owners = _type_owners(data, source, before | after)
+        original = {owners[value] for value in before}
+        target = {owners[value] for value in after}
+        if old is not new:
+            for oid in target:
+                if oid not in current or oid not in previous or old(oid)[1] != new(oid)[1]:
+                    raise ProjectionError('Cannot prove target schema type owner: ' + oid)
 
-    def closed(records, read, selection, types):
+    def closed(records, read, selection, required):
         if not selection:
             return set()
-        required = {owners[value] for value in types}
         return dependency_context(records, root, bodies & records.keys(), read, state['platform'],
                                   required=required)
 
-    return [(keys, closed(previous, old, keys | removed, before), closed(current, new, keys | added, after))]
+    return [(keys, closed(previous, old, keys | removed, original), closed(current, new, keys | added, target))]
 
 
-def _dependent_outputs(keys, data, state, previous, old, new, source, structure, options, factory):
+def _dependent_outputs(keys, data, state, previous, old, new, source, structure, options, factory, type_transition):
     """Prove the old rendering before accepting a new interpretation of the same stream."""
     paths = selected_outputs(data, keys)
     with factory(options, base_free=True) as driver:
         groups = _projection_groups(data, state, previous, old, new, keys, paths, source,
-                                    set(), set(), structure.parents, links=structure.links,
+                                    set(), set(), structure.parents, links=structure.links, type_transition=type_transition,
                                     budget=limits.ContextBudget(driver.work))
         outputs = {}
         for group, left, right in groups:
@@ -438,26 +454,40 @@ def compact_collections(root, previous, current):
                for side in (previous, current))
 
 
+def verify_root_properties(root, platform, before, after, *, historical):
+    left = native_collections.project_root_members(before, root, platform, set())
+    right = native_collections.project_root_members(after, root, platform, set())
+    if left != right and not (historical and native_collections.same_root_xml(left, right, root, platform)):
+        raise ProjectionError('Root properties changed alongside large collections')
+
+
 def project(data, state, previous, old, new, keys, config, source, added, removed, parents, *,
-            compiler_factory, prior=None, links=None, structure=None):
+            compiler_factory, prior=None, links=None, structure=None, historical=False, type_transition=None, target_coverage=None):
     root = data['root_id']
     current = state['objects']
     if not parents <= keys:
         raise ProjectionError('Changed object lacks its owner registration')
     plans = structure.plans if structure else {}
     if structure:
-        structure.require_projectable()
+        structure.require_projectable(historical=historical)
         if not structure.replacement:
             structure = None
     if structure:
-        parents = structure.parents.keys()
+        parents = structure.parents.keys() - structure.added.keys()
         keys = keys | structure.moving | parents
-    compact = root in keys and compact_collections(root, previous, current)
+    if historical and structure and removed:
+        # The predecessor tree, native registration delta and all outgoing
+        # producers were proved in structural_delta.plan. Never reconstruct
+        # deleted legacy declarations from an incomplete compiler context.
+        if (removed != structure.removed or structure.discarded != selected_outputs(data,removed).keys()
+                or not removed.isdisjoint(keys)):
+            raise ProjectionError('Historical deletion differs from the verified subtree')
+        removed = set()
+    projected_root = structure.root_projection if historical and structure else None
+    compact = root in keys and (projected_root is not None or compact_collections(root, previous, current))
     if compact:
-        def stripped(read):
-            return native_collections.project_root_members(read(root)[1],root,state['platform'],set())
-        if stripped(old) != stripped(new):
-            raise ProjectionError('Root properties changed alongside large collections')
+        if projected_root is None:
+            verify_root_properties(root, state['platform'], old(root)[1], new(root)[1], historical=historical)
         # A permutation changes the registration but adds or removes no children.
         parents = parents | {root}
         keys = keys - {root}
@@ -469,7 +499,8 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
         plans[oid] = inventory.registrations(oid,kind,old(oid)[1],new(oid)[1],previous,current,
                                              state['platform'], compact_root=compact and oid == root)
     if compact and not (keys or added or removed):
-        name, raw = inventory.root_xml(source, data, data['objects'], plans[root], read_before=old, read_after=new)
+        definitions = structure.target['objects'] if structure else data['objects']
+        name, raw = inventory.root_xml(source, data, definitions, plans[root], read_before=old, read_after=new)
         return {name: raw}
     paths = selected_outputs(data, keys | removed)
     pinned = {}
@@ -490,13 +521,14 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
     ibcmd_runtime.require(executable)
     options = dict(compiler=dict(backend='ibcmd', executable=executable),
                    compiler_timeout_seconds=config.get('compiler_timeout_seconds'))
-    target = {}
+    target = {} if target_coverage is None else target_coverage
     with compiler_factory(options, base_free=True) as driver:
         budget = limits.ContextBudget(driver.work)
 
         def plan(selection, selected_paths):
             return _projection_groups(data, state, previous, old, new, selection, selected_paths, source,
-                                      added, removed, parents, budget=budget, pinned=pinned.keys(), links=links)
+                                      added, removed, parents, budget=budget, pinned=pinned.keys(), links=links,
+                                      type_transition=type_transition)
 
         groups = plan(keys, paths)
         pair = None
@@ -611,21 +643,25 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
                   'Changed native records have no observable file delta')
         raise ProjectionError(reason + ': ' + _record(data, key))
     if compact:
-        name, raw = inventory.root_xml(source,data,definitions,plans[root],read_before=old,read_after=new)
+        name, raw = projected_root or inventory.root_xml(
+            source, data, definitions, plans[root], read_before=old, read_after=new)
         changed[name] = raw
     if structure:
         structure.verify(changed)
-        inventory.verify_subtrees(current, structure.moving, new, definitions, after, state['platform'])
+        inventory.verify_subtrees(current, structure.moving | structure.added.keys(), new, definitions, after, state['platform'])
         if structure.dependents:
             def export_pending(pending):
                 return _dependent_outputs(pending, data, state, previous, old, new, source,
-                                          structure, options, compiler_factory)
+                                          structure, options, compiler_factory, type_transition)
             changed.update(structure.dependents.apply(
                 structure.target, changed, state['platform'], export_pending))
         return changed
     if added or removed:
         inventory.verify_subtrees(previous,removed,old,data['objects'],before,state['platform'])
         inventory.verify_subtrees(current,added,new,definitions,after,state['platform'])
+        if historical:
+            # revision_blocks owns the historical inventory. Keep the prior bindings immutable.
+            return changed
         dump = 'ConfigDumpInfo.xml'
         if dump in data['files']:
             original = frozen_bytes(source,dump,data['files'][dump])

@@ -200,7 +200,8 @@ class EnvironmentTests(unittest.TestCase):
         for row in document['repositories'].values():
             row.update(username='test', password_env='TEST_ENV_SECRET')
         document['repositories']['primary'].update(cache_directory='test/cache', sync_environment='test')
-        document['runtime'] = dict(designer=__file__)
+        # Native CFE projection may complete without invoking a platform tool.
+        document['runtime'] = {}
         path = config['config_path']
         path.write_text(json.dumps(document))
         with self.assertRaises(ValueError):
@@ -932,6 +933,12 @@ class EnvironmentTests(unittest.TestCase):
         tree = snapshot.stage_component(self.git, new, old)
         staged = new[0], snapshot.StagedTree(tree), new[2]
         proof = snapshot.removal_digest(old, dict(new[0], tree=tree), self.main[2].keys() - new[2].keys())
+        with self.assertRaisesRegex(ValueError, 'staged evidence'):
+            snapshot.staged_membership(self.git, old, old, staged, '0'*64)
+        self.assertEqual(snapshot.staged_membership(self.git, old, old, staged, proof),
+                         snapshot.membership_digest(old, dict(new[0],tree=tree),
+                                                    new[2].keys()-self.main[2].keys(),
+                                                    self.main[2].keys()-new[2].keys()))
         with self.assertRaisesRegex(ValueError, 'confirmed deletion'):
             self.publish(staged, expected=start, removal_sha256='0'*64)
         with self.assertRaisesRegex(ValueError, 'staged paths'):
@@ -1254,7 +1261,7 @@ class EnvironmentTests(unittest.TestCase):
             return cli.run_configured(request, config)
 
         with patch.object(cli, 'python_repository_backend', backend), patch.object(cli, 'configuration',
-                return_value=dict(limits={}, designer=__file__)):
+                return_value=dict(limits={})):
             with self.assertRaisesRegex(cli.CLIError, 'interrupted') as caught:
                 apply(dry_run=False)
             report = caught.exception.diagnostic
