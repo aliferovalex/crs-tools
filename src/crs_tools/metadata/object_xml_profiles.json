@@ -46,6 +46,7 @@
     }
   },
   "Subsystem": {
+    "declaration_rows": "history",
     "folder": "Subsystems",
     "modules": {}
   },

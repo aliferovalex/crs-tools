@@ -8,7 +8,7 @@ from crs_tools.changes import metadata_references, native_type_set_export
 from crs_tools.metadata import metadata_identifiers, native_values
 from crs_tools.repository.cf_versions import digest
 from crs_tools.compiler import export_xml
-from crs_tools.exports import historical_types, partial_baseline, partial_rows
+from crs_tools.exports import historical_subsystem, historical_types, partial_baseline, partial_rows
 from crs_tools.formats import native_metadata as native
 from crs_tools.formats.xml_qnames import MD
 from crs_tools.metadata import compiled_graph, metadata_structure, metadata_type_sets, native_features
@@ -37,7 +37,12 @@ def _inline(kind):
 
 
 def eligible(obj, root):
-    return obj.get('parent_id') == root and obj.get('class_id') in _classes().values()
+    return (obj.get('class_id') == _classes()['Subsystem']
+            or obj.get('parent_id') == root and obj.get('class_id') in _classes().values())
+
+
+def available(config,obj,root):
+    return eligible(obj,root) and (obj.get('class_id')==_classes()['Subsystem'] or bool(config.get('ibcmd')))
 
 
 def _children(node, prefix):
@@ -78,7 +83,7 @@ def _stored(node):
 
 def _block(record, old, updated, names, sections, body, platform, prior_body):
     oid, kind = record['id'], record['kind']
-    prefix = kind+'.'+record['name']
+    prefix = names[oid] if kind=='Subsystem' else kind+'.'+record['name']
     if prior_body is not None:
         # Partial coverage proves the old nested paths from the old native body.
         row, = native.Parser(prior_body.decode('utf-8-sig')).documents()
@@ -221,7 +226,7 @@ def _defined(raw, old, new, before, after):
         return raw.replace(left,right)
 
 
-def _history(context, record, source, versions, original, raw, body, obj, changed):
+def _owner(context, record, source, versions, raw, obj):
     left, right, index = context
     oid = record['id']
     old = left.state['objects'][oid]
@@ -237,7 +242,8 @@ def _history(context, record, source, versions, original, raw, body, obj, change
         raise ValueError('Historical declaration changed under the same token')
     definition = record['kind'],record['name'],record['path']
     for view, data in ((left,prior),(right,raw)):
-        if historical_types.registered(view,{oid}).get(oid) != definition:
+        # Subsystems verify the complete path together with affected members.
+        if record['kind']!='Subsystem' and historical_types.registered(view,{oid}).get(oid) != definition:
             raise ValueError('Historical declaration registration changed')
         partial_delta_inventory.registered(oid,record['kind'],data,view.state['objects'],view.state['platform'])
     row = index['entries'][oid]
@@ -245,6 +251,11 @@ def _history(context, record, source, versions, original, raw, body, obj, change
             or index['files'][record['path']]['owner_ids'] != [oid]
             or row['version'] != old['local']):
         raise ValueError('Historical declaration differs from file coverage')
+    return prior
+
+
+def _history(context, source, original, prior, body, changed, versions):
+    left,right,index = context
     previous, = native.Parser(prior.decode('utf-8-sig')).documents()
     before, after = historical_types.resolve(index,source,left,right,changed,_wanted(previous),_wanted(body))
     _check_types(original,before,previous,left)
@@ -257,7 +268,7 @@ def _history(context, record, source, versions, original, raw, body, obj, change
                 or (key not in changed and (prior_obj['local'] != current_obj['local']
                     or left.state['entries'][key] != right.state['entries'][key]))):
             raise ValueError('Unverified historical type owner version')
-    return prior, after, verified, before, previous
+    return after, verified, before, previous
 
 
 def _providers(body, declarations, state, names, versions, oid, changed, *, indexed=None, wanted=None, resolved=None):
@@ -311,8 +322,8 @@ def _render(config, record, obj, raw, names, versions, source, files, state, rea
     """Return only the declaration and its validated inventory block. Never export context."""
     oid, kind, path = record['id'], record['kind'], record['path']
     root = state['root_id']
-    if (kind not in _classes() or not config.get('ibcmd')
-            or obj['parent_id'] != root or obj['class_id'] != _classes()[kind]
+    if (kind not in _classes() or not available(config,obj,root)
+            or obj['class_id'] != _classes()[kind]
             or oid not in versions or path not in files or root in changed):
         return None
     if history is None:
@@ -352,13 +363,20 @@ def _render(config, record, obj, raw, names, versions, source, files, state, rea
     if history is not None:
         if history[1].state is not state:
             raise ValueError('Foreign historical declaration state')
-        try:
-            prior, resolved, confirmed, previous_types, previous = _history(
-                history, record, source, versions, original, raw, body, obj, changed)
-        except historical_types.Unavailable:
-            return None
+        prior = _owner(history,record,source,versions,raw,obj)
         if prior_body is not None and prior_body != prior:
             raise ValueError('Foreign previous declaration body')
+        try:
+            if kind=='Subsystem':
+                updated = historical_subsystem.project(history,record,original,prior,raw,names)
+                if updated is None:
+                    return None
+                _, node = export_xml.declaration(updated.decode('utf-8-sig'))
+                return updated, _block(record,old,node,names,sections,body,state['platform'],prior)
+            resolved, confirmed, previous_types, previous = _history(
+                history, source, original, prior, body, changed, versions)
+        except historical_types.Unavailable:
+            return None
         prior_body = prior
         declarations = {}
         wanted = _wanted(body)

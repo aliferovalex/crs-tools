@@ -3,6 +3,7 @@ from hashlib import sha256
 from xml.etree import ElementTree as ET
 
 from crs_tools.cache import shared_native
+from crs_tools.changes import native_owner_paths
 from crs_tools.exports import object_rows, partial_delta_export, partial_vendor_support as vendor
 from crs_tools.formats import cf_records, native_metadata as native, schema_content
 from crs_tools.metadata import native_asset_owners
@@ -237,8 +238,8 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
 
     def render(oid, record, raw):
         nonlocal historical
-        if (not config.get('ibcmd') or not isinstance(cf, shared_native.SharedCache)
-                or not object_rows.eligible(objects[oid], state['root_id'])):
+        if (not isinstance(cf, shared_native.SharedCache)
+                or not object_rows.available(config,objects[oid],state['root_id'])):
             return None
         if raw is None:
             raw = native.inflate(other[oid])
@@ -388,8 +389,8 @@ def _complete(repository, history, row, config, folder, records, source, data, s
 
     # Render a whole supported declaration before requesting a missing predecessor.
     needed = {k:v for k,v in objects.items() if not (
-        config.get('ibcmd') and isinstance(cf, shared_native.SharedCache)
-        and object_rows.eligible(v, state['root_id']) and k not in data.get('bodies', {}))}
+        isinstance(cf, shared_native.SharedCache)
+        and object_rows.available(config,v,state['root_id']) and k not in data.get('bodies', {}))}
     bodies = _previous_bodies(repository, history, row, folder, records, needed, values, prior, data)
 
     def recover(oid):
@@ -484,8 +485,7 @@ def _partial(repository, history, row, config, folder, records, source, data, st
         def render(raw):
             if not object_rows.eligible(obj, state['root_id']):
                 return None
-            names = {k:d['kind']+'.'+d['name'] for k,item in index['objects'].items()
-                     if (d:=item['definition']) and item['parent_id'] == state['root_id']}
+            names = {oid:native_owner_paths.stored_qualified_name(index['objects'],state['root_id'],oid)}
             with timing.reserve(right.number, {oid}, {oid}, 'declaration_conversion'), timed('history.object_rows'):
                 return object_rows.render_partial(
                     config, record, obj, raw, names, cf_versions.expected_versions(left.state), before, files,
