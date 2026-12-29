@@ -45,6 +45,10 @@ class ModuleMapTests(unittest.TestCase):
         self.assertIn(('python:crs_tools.cache.repository_cache', 'python:crs_tools.formats.cf_records'), edges)
         imports = {(row['caller'], row['callee']) for row in data['imports']}
         proof = 'python:crs_tools.exports.row_contents'
+        resolver = 'python:crs_tools.exports.historical_types'
+        for caller in ('python:crs_tools.exports.partial_delta_export','python:crs_tools.workspace.historical_schema'):
+            self.assertIn((caller,resolver), imports)
+            self.assertNotIn((resolver,caller), imports)
         audit = 'python:crs_tools.build.row_audit'
         for caller in ('python:crs_tools.build.direct_xml','python:crs_tools.workspace.historical_schema'):
             self.assertIn((caller, audit), imports)

@@ -3,7 +3,7 @@ from collections import ChainMap
 
 from crs_tools import ibcmd
 from crs_tools.changes import partial_cf
-from crs_tools.exports import partial_delta_export, partial_rows, row_contents
+from crs_tools.exports import historical_types, partial_delta_export, partial_rows, row_contents
 from crs_tools.metadata import native_asset_owners
 from crs_tools.repository.cf_versions import digest
 from crs_tools.runtime import resource_limits
@@ -71,7 +71,7 @@ def _forms(left, right, records, routes, keys, source, files, index):
     return data, paths, expected
 
 
-def project(config, left, right, records, routes, keys, source, files, *, index=None):
+def project(config, left, right, records, routes, keys, source, files, *, index=None, type_index=None, touched=()):
     group = _forms(left, right, records, routes, keys, source, files, index)
     if not group:
         return None
@@ -84,7 +84,8 @@ def project(config, left, right, records, routes, keys, source, files, *, index=
             route = routes[key]
             if route.get('template_type') != 'DataCompositionSchema':
                 continue
-            context = historical_schema.context(left, right, records[route['owner_id']], route, key, source, files)
+            context = historical_schema.context(left, right, records[route['owner_id']], route, key, source, files,
+                                                index=index if index is not None else type_index, touched=touched)
             if context is None:
                 return None
             providers, contexts[key] = context
@@ -101,11 +102,15 @@ def project(config, left, right, records, routes, keys, source, files, *, index=
                 return historical_schema.verify(driver, state['platform'], contexts[key],
                                                 record, route, key, raw, outputs)
 
+            selected = keys
+            coverage = index if index is not None else type_index
+            if contexts and coverage is not None:
+                selected = partial_delta_export._fragment_keys(coverage, state['objects'], bodies, keys)
             pair = partial_rows.project(driver, data, source, left.state, state,
                                         left.fragment_record, right.fragment_record,
-                                        bodies, keys, paths, header=right.header, expected=expected,
+                                        bodies, selected, paths, header=right.header, expected=expected,
                                         check_schema=check_schema if contexts else None)
-    except (resource_limits.ContextCapacityExceeded, partial_cf.ContextLimit):
+    except (resource_limits.ContextCapacityExceeded, partial_cf.ContextLimit, historical_types.Unavailable):
         return None
     if pair is None:
         return None

@@ -11,7 +11,7 @@ from crs_tools.build import row_audit
 from crs_tools.compiler.compiler_report import CompilationRejected
 from crs_tools.formats import native_metadata, schema_content as dcs
 from crs_tools.repository.cf_versions import digest
-from crs_tools.workspace import historical_schema as audit
+from crs_tools.workspace import complete_history as history, historical_schema as audit
 
 
 def wrap(body):
@@ -38,6 +38,37 @@ class SchemaTests(TestCase):
         self.owner = str(uuid4())
         self.route = dict(codec='Template',template_type='DataCompositionSchema',
                           path='CommonTemplates/Test/Ext/Template.xml',owner_id=self.owner)
+
+    def test_complete_report_schema_loads_predecessor_index_before_projection(self):
+        oid = self.owner
+        key = oid+'.0'
+        names = {oid:'Report.Sales.Template.Main',key:'Report.Sales.Template.Main.Template'}
+        path = history.delta.declaration(names[oid])[0]
+        route = dict(self.route,path=path[:-4]+'/Ext/Template.xml')
+        versions = {oid:'same',key:'new'}
+        target = (None,None,None,names,versions)
+        prior = (*target[:4],{oid:'same',key:'old'})
+        data = dict(files={path:{}},dump=target,permitted=set())
+        state = dict(entries=versions)
+        left = Mock(return_value=(None,self.raw))
+        right = Mock(state=state,number=7)
+        inventory = Mock()
+        records = {oid:dict(kind='Template',path=path)}
+        with (patch.object(history.cf_versions,'expected_versions',return_value=versions),
+              patch.object(history,'frozen_bytes',return_value=b'owner'),
+              patch.object(history.delta,'_declarations',return_value=(records,{path})),
+              patch.object(history.native_asset_owners,'routes',return_value={key:route}),
+              patch.object(history,'_direct',return_value=({},{})),
+              patch.object(history.historical_rows,'project',return_value={}) as project,
+              patch.object(history.delta,'revision_blocks',return_value=(b'dump',target))):
+            outputs, merged = history._project(None,data['files'],state,None,prior,
+                {oid:dict(externals={key:'new'})},{},dict(ibcmd=True),None,data,
+                context_at=lambda:right, previous_at=lambda view:left, inventory_at=inventory)
+        inventory.assert_called_once_with(left)
+        self.assertIs(project.call_args.kwargs['type_index'],inventory.return_value)
+        self.assertEqual(project.call_args.kwargs['touched'],{oid})
+        self.assertEqual(outputs,{history.delta.DUMP:b'dump'})
+        self.assertIs(merged,target)
 
     def test_validate_both_containers_even_if_bytes_match(self):
         for bad in (b'invalid', self.raw.replace(self.type_id.encode(), b'x'*36),
@@ -72,7 +103,7 @@ class SchemaTests(TestCase):
         record = dict(path='CommonTemplates/Test.xml',kind='CommonTemplate')
         state = dict(root_id='root',entries={'root':'pinned'},objects={self.owner:dict(parent_id='root')})
         right = Mock(state=state,return_value=(None,self.raw))
-        left = Mock(state=state)
+        left = Mock(state=state,return_value=(None,self.raw))
         key = self.owner+'.0'
         inputs = {self.route['path']:{},'Configuration.xml':{}}
         def context(route,stream):
@@ -84,6 +115,7 @@ class SchemaTests(TestCase):
         with patch.object(audit,'frozen_bytes',return_value=b'<Document/>'), \
                 patch.object(audit.partial_cf,'provider_paths',return_value=set()):
             self.assertIsNone(context(self.route,key))
+        left.assert_called_once_with(key)
         right.assert_called_once_with(key)
 
     def test_manifest_binds_key_family_size_hashes_and_all_files(self):
