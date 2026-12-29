@@ -279,7 +279,8 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
                 left = previous_at(view)
                 index = None
                 if inventory_at and any(routes[k].get('template_type') == 'DataCompositionSchema'
-                                        and (schema_content.type_ids(left(k)[1]) or schema_content.type_ids(view(k)[1]))
+                                        and any(schema_content.type_ids(raw) or schema_content.named_types(raw)
+                                                for raw in (left(k)[1],view(k)[1]))
                                         for k in missing):
                     index = inventory_at(left)
                 outputs = historical_rows.project(config, left, view, declarations, routes, missing, before, files,

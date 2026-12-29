@@ -50,8 +50,10 @@ class SchemaTests(TestCase):
         prior = (*target[:4],{oid:'same',key:'old'})
         data = dict(files={path:{}},dump=target,permitted=set())
         state = dict(entries=versions)
-        left = Mock(return_value=(None,self.raw))
-        right = Mock(state=state,number=7)
+        typed = wrap(f'<parameter xmlns:v="{dcs.CORE}" xmlns:t="{dcs.CONFIG}">'
+                     '<valueType><v:Type>t:CatalogRef.Product</v:Type></valueType></parameter>')
+        left = Mock(return_value=(None,bundle(wrap(''),[],self.layout)))
+        right = Mock(state=state,number=7,return_value=(None,bundle(typed,[],self.layout)))
         inventory = Mock()
         records = {oid:dict(kind='Template',path=path)}
         with (patch.object(history.cf_versions,'expected_versions',return_value=versions),
@@ -164,6 +166,129 @@ class SchemaTests(TestCase):
         self.assertEqual(object_resources.schema_difference(build(layout=layout),
                          clean.replace(self.layout,wrap(calculated.replace('<appearance/>',''))),
                          historical=True),'layout')
+
+    def test_only_proven_type_in_the_same_value_type_slot_is_interchangeable(self):
+        def data(content, parent='parameter', uri=dcs.CONFIG, core=dcs.CORE):
+            return bundle(wrap(f'<{parent} xmlns:v="{core}" xmlns:t="{uri}"><valueType>{content}</valueType>'
+                               f'<query>select t:EnumRef.Mode</query></{parent}>'),[],self.layout)
+        name = '<v:Type>t:EnumRef.Mode</v:Type>'
+        ident = f'<v:TypeId>{self.type_id}</v:TypeId>'
+        other = f'<v:TypeId>{uuid4()}</v:TypeId>'
+        source, target = data(name+other), data(ident+other)
+        binding = {'cfg:EnumRef.Mode':self.type_id}
+        self.assertEqual(dcs.named_types(source), set(binding))
+        self.assertEqual(dcs.named_types(target), set())
+        compare = object_resources.schema_difference
+        self.assertIsNone(compare(source,target,historical=True,types=binding))
+        self.assertEqual(compare(source,target,types=binding),'schema')
+        self.assertEqual(compare(source,target,historical=True),'schema')
+        for original, altered in [
+                (target,source), (source,data(other+ident)), (source,data(other+other)),
+                (source,target.replace(b'select',b'delete')),
+                (data(name.replace('EnumRef','EnumObject')),data(ident)),
+                (data(name.replace('<v:Type>', '<v:Type x="1">')),data(ident)),
+                (data(name),data(ident.replace('<v:TypeId>', '<v:TypeId x="1">'))),
+                (data(name,'wrong'),data(ident,'wrong')),
+                (data(name,uri='urn:other'),data(ident,uri='urn:other')),
+                (data(name,core='urn:other'),data(ident,core='urn:other'))]:
+            self.assertEqual(compare(original,altered,historical=True,types=binding),'schema')
+
+    def test_generated_type_candidate_needs_the_registered_category_and_native_uuid(self):
+        resolver = audit.historical_types
+        path,alias = 'Catalogs/Owner.xml','cfg:CatalogRef.Owner'
+        binding = resolver.Binding(self.owner,'Catalog','Owner',path,alias)
+        definition = dict(kind='Catalog',name='Owner',path=path)
+        index = dict(objects={self.owner:dict(definition=definition)},files={path:dict(owner_ids=[self.owner])},
+                     entries={self.owner:dict(outputs=[path])})
+        view = Mock(state=dict(root_id='root',platform='8.3.27.1936'))
+        generated = (f'<r:GeneratedType name="CatalogRef.Owner" category="Ref">'
+                     f'<r:TypeId>{self.type_id}</r:TypeId></r:GeneratedType>')
+        def xml(content):
+            return (f'<MetaDataObject xmlns="{audit.MD[1:-1]}" xmlns:r="{resolver.XR[1:-1]}">'
+                    f'<Catalog uuid="{self.owner}"><InternalInfo>{content}</InternalInfo>'
+                    '<Properties><Name>Owner</Name></Properties></Catalog></MetaDataObject>').encode()
+        with patch.object(audit,'frozen_bytes',return_value=xml(generated)) as read:
+            self.assertEqual(audit._named_ids({alias},None,index['files']),{alias:self.type_id})
+            read.return_value = xml(generated*2)
+            with self.assertRaisesRegex(ValueError,'Ambiguous'):
+                audit._named_ids({alias},None,index['files'])
+        with (patch.object(resolver,'frozen_bytes',return_value=xml(generated)) as read,
+              patch.object(resolver,'verify_features'), patch.object(resolver,'_bytes'),
+              patch.object(resolver.type_name_projection,'native_binding',return_value=self.type_id) as native):
+            resolver._verify_xml(index,None,view,binding,self.type_id)
+            native.return_value = str(uuid4())
+            with self.assertRaisesRegex(ValueError,'native binding'):
+                resolver._verify_xml(index,None,view,binding,self.type_id)
+            native.return_value = self.type_id
+            read.return_value = xml(generated.replace('category="Ref"','category="Object"'))
+            with self.assertRaisesRegex(ValueError,'category'):
+                resolver._verify_xml(index,None,view,binding,self.type_id)
+
+    def test_type_reference_does_not_require_unrelated_predefined_accounts(self):
+        def needs(content):
+            main = wrap(f'<parameter xmlns:v="{dcs.CORE}" xmlns:a="{dcs.CONFIG}" xmlns:xsi="{dcs.XSI}">'
+                        f'<valueType><v:Type>a:ChartOfAccountsRef.Chart</v:Type></valueType>{content}</parameter>')
+            return dcs.needs_predefined(bundle(main,[],self.layout))
+        self.assertFalse(needs('<query>Chart.Account</query>'))
+        self.assertTrue(needs('<value xsi:type="a:ChartOfAccountsRef.Chart">Account</value>'))
+        self.assertTrue(needs(f'<value>0:{self.owner}</value>'))
+
+    def test_only_a_table_owns_the_observed_column_slot(self):
+        main = wrap(f'<settingsVariant><name xmlns="{dcs.SETTINGS}">X</name></settingsVariant>')
+        for kind in ('StructureItemTable','StructureItemGroup'):
+            part = (f'<Settings xmlns="{dcs.SETTINGS}" xmlns:xsi="{dcs.XSI}">'
+                    f'<item xsi:type="{kind}"><column><name/><order/><selection/>'
+                    '<outputParameters/></column></item></Settings>').encode()
+            original = bundle(main,[part],self.layout)
+            compiled = bundle(main,[part.replace(b'<outputParameters/>',b'')],self.layout)
+            self.assertEqual(object_resources.schema_difference(original,compiled,historical=True),
+                             None if kind=='StructureItemTable' else 'Settings[1]')
+
+    def test_auxiliary_keeps_owner_type_and_enum_values_only_in_the_audit(self):
+        def document(kind,child):
+            return (f'<MetaDataObject xmlns="{audit.MD[1:-1]}"><{kind} uuid="{self.owner}">'
+                    f'<InternalInfo><TypeId>{self.type_id}</TypeId></InternalInfo>'
+                    '<Properties><Name>Test</Name><Owners><Item>Catalog.Parent</Item></Owners>'
+                    '<DefaultListForm>Form.A</DefaultListForm><UnknownForm>B</UnknownForm></Properties>'
+                    f'<ChildObjects>{child}</ChildObjects></{kind}></MetaDataObject>')
+        for kind, keep in [('Enum','<EnumValue>Value</EnumValue>'),('Catalog','')]:
+            text = document(kind,keep+'<Form>A</Form>')
+            xml = audit._auxiliary(row_audit.parse(text),text,kind)
+            node = row_audit.parse(xml.decode('utf-8-sig'))[0]
+            self.assertEqual(node.get('uuid'),self.owner)
+            self.assertEqual(node.findtext('.//'+audit.MD+'TypeId'),self.type_id)
+            self.assertEqual(node.findtext('.//'+audit.MD+'Item'),'Catalog.Parent')
+            self.assertEqual(node.findtext('.//'+audit.MD+'UnknownForm'),'B')
+            self.assertFalse(node.findtext('.//'+audit.MD+'DefaultListForm'))
+            self.assertEqual([x.text for x in node.find(audit.MD+'ChildObjects')],
+                             ['Value'] if keep else [])
+            self.assertIn('Form.A',text)
+        for kind, child in [('Catalog','<FutureObject/>'),('Report','<Template>Other</Template>')]:
+            text = document(kind,child)
+            with self.assertRaises(ValueError):
+                audit._auxiliary(row_audit.parse(text),text,kind,'Test')
+
+    def test_historical_section_uuid_name_and_features_belong_to_each_body(self):
+        resolver = audit.historical_types
+        left,right = object(),object()
+        uid, extra = str(uuid4()),str(uuid4())
+        def record(name,value,attribute=''):
+            node = row_audit.parse(f'<Catalog xmlns="{audit.MD[1:-1]}" uuid="{self.owner}">'
+                   f'<ChildObjects><TabularSection uuid="{value}"><Properties><Name>{name}</Name>'
+                   f'</Properties></TabularSection>{attribute}</ChildObjects></Catalog>')
+            return dict(id=self.owner,kind='Catalog',name='Owner',node=node)
+        def native(view,*args):
+            name, ids = ('Old',{uid}) if view is left else ('New',{uid,extra})
+            return None,None,None,ids,{name:(uid,())}
+        old = record('Old',uid)
+        new = record('New',uid,f'<Attribute uuid="{extra}"/>')
+        with patch.object(resolver,'_native_types',side_effect=native):
+            resolver.verify_features(left,old)
+            resolver.verify_features(right,new)
+            for view, bad in [(left,new),(right,old),(right,record('New',uid)),
+                              (left,record('New',uid)),(left,record('Old',str(uuid4())))]:
+                with self.assertRaises(ValueError):
+                    resolver.verify_features(view,bad)
 
     def test_no_default_omission_in_other_paths_or_for_types(self):
         def difference(old, new):

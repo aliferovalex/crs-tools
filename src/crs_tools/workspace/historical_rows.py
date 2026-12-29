@@ -79,7 +79,7 @@ def project(config, left, right, records, routes, keys, source, files, *, index=
     state = right.state
     try:
         scope = partial_cf.context(data, keys, left, right)
-        contexts = {}
+        contexts, bindings = {}, {}
         for key in keys:
             route = routes[key]
             if route.get('template_type') != 'DataCompositionSchema':
@@ -88,7 +88,7 @@ def project(config, left, right, records, routes, keys, source, files, *, index=
                                                 index=index if index is not None else type_index, touched=touched)
             if context is None:
                 return None
-            providers, contexts[key] = context
+            providers, contexts[key], bindings[key] = context
             scope.update(providers)
         bodies = partial_cf.dependency_context(state['objects'], state['root_id'], scope,
                                                right, state['platform'])
@@ -100,7 +100,7 @@ def project(config, left, right, records, routes, keys, source, files, *, index=
         with timed(label), ibcmd.Driver(options, base_free=True) as driver:
             def check_schema(record, route, key, raw, outputs):
                 return historical_schema.verify(driver, state['platform'], contexts[key],
-                                                record, route, key, raw, outputs)
+                                                record, route, key, raw, outputs, types=bindings[key])
 
             selected = keys
             coverage = index if index is not None else type_index

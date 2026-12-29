@@ -5,8 +5,9 @@ from crs_tools.changes import metadata_targets, native_owner_paths, native_refer
 from crs_tools.compiler import export_xml
 from crs_tools.exports import partial_baseline
 from crs_tools.formats import native_metadata
-from crs_tools.formats.xml_qnames import XR
+from crs_tools.formats.xml_qnames import MD, XR
 from crs_tools.metadata import compiled_graph, metadata_structure, native_object_profiles
+from crs_tools.metadata import native_features, native_identity, native_tabular
 from crs_tools.repository.cf_versions import digest
 from crs_tools.storage.frozen_inputs import frozen_bytes
 
@@ -42,6 +43,42 @@ def registered(view, ids):
         state, read, state['platform'], chains, None, label='Historical type')}
 
 
+def _native_types(view, oid, kind, name):
+    """Read the selected body, even if a different revision has the same owner name."""
+    obj = view.state['objects'][oid]
+    runtime = metadata_structure.profile(kind)['runtime_name']
+    target = metadata_targets.Target(oid, obj['class_id'], obj['parent_id'], native_metadata.ZERO, name)
+    body = native_references.generated_body(_bytes(view,oid))
+    layout = native_object_profiles.layout(runtime, view.state['platform'])
+    owner = native_references.owner_ids(body,target,layout)
+    features = frozenset(native_features.features(body,native_object_profiles.generated_layout(body,layout)))
+    if features.intersection((*owner,oid,native_metadata.ZERO)):
+        raise ValueError('Historical generated and subordinate identities overlap')
+    sections = {}
+    if runtime in native_tabular.kinds():
+        sections = native_tabular.section_identities(body,runtime,target,features,owner_ids=owner)
+    return body,layout,owner,features,sections
+
+
+def verify_features(view, record):
+    """Check linked XML only against its own revision, never against a later declaration."""
+    body,_,_,actual,sections = _native_types(view,record['id'],record['kind'],record['name'])
+    declared = set(compiled_graph.features(record))
+    named = compiled_graph.named_features(record)
+    # Older chart profiles have no command slots. Verify those commands by their native identities.
+    if record['kind'] == 'ChartOfAccounts':
+        for chain,uid in named.items():
+            if len(chain)==1 and chain[0][0]==MD+'Command' and uid not in actual:
+                native_identity.common_identity([body],uid,chain[0][1])
+                declared.remove(uid)
+    if actual != declared:
+        raise ValueError('Historical subordinate UUIDs differ from native body')
+    tables = {chain[0][1]:uid for chain,uid in named.items()
+              if len(chain)==1 and chain[0][0]==MD+'TabularSection'}
+    if tables != {name:row[0] for name,row in sections.items()}:
+        raise ValueError('Historical tabular identities differ from native body')
+
+
 def _aliases(view, oid, declaration, wanted):
     kind, name, path = declaration
     state = view.state
@@ -49,20 +86,20 @@ def _aliases(view, oid, declaration, wanted):
     runtime = metadata_structure.profile(kind)['runtime_name']
     if obj['parent_id'] != state['root_id'] or runtime not in native_object_profiles.profiles():
         raise Unavailable('Unsupported historical type owner: '+kind)
-    raw = _bytes(view, oid)
-    target = metadata_targets.Target(oid, obj['class_id'], obj['parent_id'], native_metadata.ZERO, name)
-    entry = native_references.Entry(target, raw, frozenset())
-    generated, _ = native_references.generated_groups(entry, runtime, state['platform'])
+    _,layout,generated,features,sections = _native_types(view,oid,kind,name)
     if not generated:
         raise Unavailable('Unsupported historical type layout: '+kind)
-    layout = native_object_profiles.layout(runtime, state['platform'])
     found = {}
     for prefix, category in native_object_profiles.reference_types(runtime).items():
-        value = native_references.owner_type_id(layout, generated, entry.features, category)
+        value = native_references.owner_type_id(layout, generated, features, category)
         if value in wanted:
             found[value] = Binding(oid, kind, name, path, 'cfg:'+prefix+'.'+name)
     if set(generated[::2]) & wanted != found.keys():
         raise Unavailable('Unsupported generated type category')
+    for section,(_,pairs) in sections.items():
+        for category,value in zip(('TabularSection','TabularSectionRow'),pairs[::2]):
+            if value in wanted:
+                found[value] = Binding(oid,kind,name,path,'cfg:'+kind+category+'.'+name+'.'+section)
     return found
 
 
@@ -79,9 +116,12 @@ def _verify_xml(index, source, view, item, value):
     if identity != (item.kind,oid,item.name) or compiled_graph.generated_type_aliases(record).get(item.alias) != value:
         raise ValueError('Historical type alias differs from the native owner')
     compiled_graph.generated(record)
+    verify_features(view,record)
     generated, = [n for n in node.iter(XR+'GeneratedType') if n.get('name') == item.alias[4:]]
     runtime = metadata_structure.profile(item.kind)['runtime_name']
-    category = native_object_profiles.reference_types(runtime)[item.alias.split('.')[0][4:]]
+    prefix = item.alias.split('.')[0][4:]
+    category = (prefix[len(item.kind):] if item.alias.count('.') == 2
+                else native_object_profiles.reference_types(runtime)[prefix])
     if (generated.get('category') != category
             or type_name_projection.native_binding(record,item.alias,view.state['platform'],_bytes(view,oid)) != value):
         raise ValueError('Historical type category or native binding differs')

@@ -118,6 +118,42 @@ def unpack(raw):
     return parts
 
 
+def named_types(raw):
+    """Only qualified configuration types, never strings resembling metadata names."""
+    result = set()
+    with _parse(_parts(raw)[0]) as doc:
+        for node in doc.getElementsByTagNameNS(CORE,'Type'):
+            if _elements(node):
+                raise ValueError('Nested native schema Type')
+            value = ''.join(child.data for child in node.childNodes
+                            if child.nodeType in (Node.TEXT_NODE,Node.CDATA_SECTION_NODE)).strip()
+            if value:
+                uri, name = _qname(node,value)
+                if uri == CONFIG:
+                    result.add('cfg:'+name)
+    return result
+
+
+def needs_predefined(raw):
+    """A type name alone does not refer to an instance of the provider."""
+    for part in unpack(raw):
+        with _parse(part) as doc:
+            for node in doc.getElementsByTagName('*'):
+                declared = node.getAttributeNS(XSI,'type')
+                if node.namespaceURI == CONFIG or declared and _qname(node,declared)[0] == CONFIG:
+                    return True
+                if node.localName != 'value':
+                    continue
+                text = ''.join(child.data for child in node.childNodes
+                               if child.nodeType in (Node.TEXT_NODE,Node.CDATA_SECTION_NODE))
+                try:
+                    uuid.UUID(text.strip().removeprefix('0:'))
+                except ValueError:
+                    continue
+                return True
+    return False
+
+
 def type_ids(raw):
     """Only typed core elements identify generated types, never appearance UUIDs."""
     result = set()
