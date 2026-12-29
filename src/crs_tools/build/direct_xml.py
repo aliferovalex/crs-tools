@@ -143,8 +143,7 @@ def bind(current, state, data, image, folder, config, oid, key, files):
         raise ValueError('Direct compilation source identity changed')
     if repository_metadata.revision(objects[oid][0]) != '5':
         return None
-    if ibcmd_runtime.require(config['ibcmd']) != '0.0.14-alpha':
-        return None
+    ibcmd_runtime.require(config['ibcmd'])
     partial_preparation.verify_source_owner(oid, rows[oid], data['objects'][oid])
     frames = {}
     for owner in (oid, root):

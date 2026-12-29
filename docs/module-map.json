@@ -1858,7 +1858,7 @@
       "name": "crs_tools.runtime.tool_version",
       "language": "Python",
       "path": "src/crs_tools/runtime/tool_version.py",
-      "purpose": "Проверяет версию Python при запуске и версии RLM и ibcmd-rs по выводу программ."
+      "purpose": "Проверяет версию Python при запуске и версии внешних программ. Для RLM нужна стабильная версия, для ibcmd-rs — публичная альфа."
     },
     "python:crs_tools.runtime.windows_passwords": {
       "name": "crs_tools.runtime.windows_passwords",

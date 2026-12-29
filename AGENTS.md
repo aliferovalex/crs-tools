@@ -205,8 +205,8 @@ MCP-адаптер `python tools/crs_mcp.py --config CONFIG` предостав�
 
 Для Python-тестов запускай из корня проекта `python -B -m unittest discover -s tests -v`
 с каталогами `src` и `tests` в `PYTHONPATH`.
-В текущем процессе укажи в `CRS_IBCMD_TEST_EXE` полный путь к ibcmd-rs 0.0.14-alpha.
-Для сравнения со стабильной веткой используй 0.9.0.
+В текущем процессе укажи в `CRS_IBCMD_TEST_EXE` полный путь к ibcmd-rs 0.0.15-alpha или новее в линейке 0.0.N-alpha.
+При обновлении сравнивай с последней проверенной сборкой этой линейки.
 Для тестов расширений дополнительно укажи в `CRS_IBCMD_TEST_CFE` путь
 к тестовому образцу ibcmd-rs `tests/fixtures/external/v85_form/input.cfe`
 для 8.5.1. SHA-256 проверенного образца

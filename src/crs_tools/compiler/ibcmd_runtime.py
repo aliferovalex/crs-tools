@@ -4,13 +4,12 @@ from pathlib import Path
 from crs_tools.runtime import tool_version
 
 
-MINIMUM_VERSION = (0, 9, 0)
-SUPPORTED_PREVIEW = '0.0.14-alpha'
+MINIMUM_VERSION = (0, 0, 15)
 
 
 @lru_cache(maxsize=32)
 def _checked_version(path, file_signature):
-    return tool_version.require(path, 'ibcmd-rs', MINIMUM_VERSION, preview=SUPPORTED_PREVIEW)
+    return tool_version.require(path, 'ibcmd-rs', MINIMUM_VERSION, alpha=True)
 
 
 def require(executable):

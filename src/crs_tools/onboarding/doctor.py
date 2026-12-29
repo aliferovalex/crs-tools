@@ -145,8 +145,7 @@ def diagnose(path, *, profiles=(), components=None, mode='native', offline=False
         version = ibcmd_runtime.require(compiler or '')
     except ValueError:
         record('ibcmd','unavailable','Компилятор отсутствует или несовместим.',
-               f'Проверьте runtime.ibcmd. Поддерживается {ibcmd_runtime.SUPPORTED_PREVIEW} '
-               f'или стабильная версия от {version_text(ibcmd_runtime.MINIMUM_VERSION)}.',
+               f'Проверьте runtime.ibcmd. Нужен ibcmd-rs от {version_text(ibcmd_runtime.MINIMUM_VERSION)}-alpha в линейке 0.0.N-alpha.',
                required=mode!='native')
     else:
         if 'ibcmd' not in runtime:
