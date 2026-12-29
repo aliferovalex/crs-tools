@@ -113,6 +113,11 @@ def _registered_classes(kind):
 
 def registered(oid, kind, raw, objects, platform):
     expected = {key:r['class_id'] for key,r in objects.items() if r['parent_id']==oid}
+    return verify_registered(oid, kind, raw, expected, platform)
+
+
+def verify_registered(oid, kind, raw, expected, platform):
+    """Compare every native collection with the child classes indexed for this owner."""
     groups = native_collections.groups(raw, oid, kind, platform, expected.values())[1]
     pairs = [(child, cls) for cls, children in groups.items() for child in children]
     if len(pairs) != len(expected) or dict(pairs) != expected:

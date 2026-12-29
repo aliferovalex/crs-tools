@@ -22852,6 +22852,14 @@
     },
     {
       "caller": "python:crs_tools.workspace.native_revision",
+      "callee": "python:crs_tools.changes.native_owner_paths"
+    },
+    {
+      "caller": "python:crs_tools.workspace.native_revision",
+      "callee": "python:crs_tools.changes.partial_delta_inventory"
+    },
+    {
+      "caller": "python:crs_tools.workspace.native_revision",
       "callee": "python:crs_tools.formats.cf_records"
     },
     {
@@ -53376,6 +53384,21 @@
       "callee": "python:crs_tools.changes.native_history",
       "functions": [
         "version_identities"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.native_revision",
+      "callee": "python:crs_tools.changes.native_owner_paths",
+      "functions": [
+        "owner_chain",
+        "stored_kinds"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.native_revision",
+      "callee": "python:crs_tools.changes.partial_delta_inventory",
+      "functions": [
+        "verify_registered"
       ]
     },
     {
