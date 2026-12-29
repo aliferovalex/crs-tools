@@ -1278,6 +1278,12 @@
       "path": "src/crs_tools/exports/graphical_template_export.py",
       "purpose": "Сверяет ID, имена и виды фигур. Возвращает исходные свойства в целый XML графического макета и проверяет состав картинок."
     },
+    "python:crs_tools.exports.historical_attributes": {
+      "name": "crs_tools.exports.historical_attributes",
+      "language": "Python",
+      "path": "src/crs_tools/exports/historical_attributes.py",
+      "purpose": "Проверяет добавленные реквизиты документа и переносит в прежний XML только подтверждённые фрагменты адресной выгрузки."
+    },
     "python:crs_tools.exports.historical_exchange": {
       "name": "crs_tools.exports.historical_exchange",
       "language": "Python",
@@ -19195,6 +19201,34 @@
       "callee": "python:crs_tools.metadata.native_resource_references"
     },
     {
+      "caller": "python:crs_tools.exports.historical_attributes",
+      "callee": "python:crs_tools.changes.xml_compare"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_attributes",
+      "callee": "python:crs_tools.formats.native_metadata"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_attributes",
+      "callee": "python:crs_tools.formats.xml_namespaces"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_attributes",
+      "callee": "python:crs_tools.formats.xml_qnames"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_attributes",
+      "callee": "python:crs_tools.metadata.native_features"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_attributes",
+      "callee": "python:crs_tools.metadata.native_identity"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_attributes",
+      "callee": "python:crs_tools.metadata.native_tabular"
+    },
+    {
       "caller": "python:crs_tools.exports.historical_exchange",
       "callee": "python:crs_tools.changes.partial_delta_inventory"
     },
@@ -19665,6 +19699,10 @@
     {
       "caller": "python:crs_tools.exports.object_rows",
       "callee": "python:crs_tools.compiler.export_xml"
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.exports.historical_attributes"
     },
     {
       "caller": "python:crs_tools.exports.object_rows",
@@ -23537,6 +23575,10 @@
     {
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.exports.historical_types"
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.exports.object_rows"
     },
     {
       "caller": "python:crs_tools.workspace.structural_history",
@@ -46701,6 +46743,58 @@
       ]
     },
     {
+      "caller": "python:crs_tools.exports.historical_attributes",
+      "callee": "python:crs_tools.changes.xml_compare",
+      "functions": [
+        "element_spans"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_attributes",
+      "callee": "python:crs_tools.formats.native_metadata",
+      "functions": [
+        "Parser",
+        "atom",
+        "render",
+        "text_bytes",
+        "val"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_attributes",
+      "callee": "python:crs_tools.formats.xml_namespaces",
+      "functions": [
+        "check_declarations",
+        "namespace_bindings"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_attributes",
+      "callee": "python:crs_tools.metadata.native_features",
+      "functions": [
+        "attribute_id",
+        "attribute_pattern"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_attributes",
+      "callee": "python:crs_tools.metadata.native_identity",
+      "functions": [
+        "common_identity_uuid",
+        "identifier"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_attributes",
+      "callee": "python:crs_tools.metadata.native_tabular",
+      "functions": [
+        "attribute_row",
+        "collection",
+        "common",
+        "layout"
+      ]
+    },
+    {
       "caller": "python:crs_tools.exports.historical_exchange",
       "callee": "python:crs_tools.changes.partial_delta_inventory",
       "functions": [
@@ -47539,6 +47633,15 @@
     },
     {
       "caller": "python:crs_tools.exports.object_rows",
+      "callee": "python:crs_tools.exports.historical_attributes",
+      "functions": [
+        "compact",
+        "insert",
+        "profile"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.object_rows",
       "callee": "python:crs_tools.exports.historical_subsystem",
       "functions": [
         "project"
@@ -47640,6 +47743,7 @@
       "caller": "python:crs_tools.exports.object_rows",
       "callee": "python:crs_tools.metadata.native_object_profiles",
       "functions": [
+        "layout",
         "profiles",
         "xml_kind"
       ]
@@ -51683,6 +51787,7 @@
       "callee": "python:crs_tools.exports.object_rows",
       "functions": [
         "available",
+        "document_owners",
         "eligible",
         "render",
         "render_partial"
@@ -54687,6 +54792,13 @@
       "callee": "python:crs_tools.exports.historical_types",
       "functions": [
         "body_bytes"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.exports.object_rows",
+      "functions": [
+        "document_additions"
       ]
     },
     {

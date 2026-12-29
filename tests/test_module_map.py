@@ -46,6 +46,11 @@ class ModuleMapTests(unittest.TestCase):
         imports = {(row['caller'], row['callee']) for row in data['imports']}
         proof = 'python:crs_tools.exports.row_contents'
         resolver = 'python:crs_tools.exports.historical_types'
+        fields = 'python:crs_tools.exports.historical_attributes'
+        documents = 'python:crs_tools.exports.object_rows'
+        self.assertIn((documents, fields), imports)
+        self.assertNotIn((fields, documents), imports)
+        self.assertNotIn((fields, 'python:crs_tools.workspace.structural_history'), imports)
         items = 'python:crs_tools.exports.historical_predefined'
         self.assertIn(('python:crs_tools.workspace.historical_rows', items), imports)
         self.assertIn((items, resolver), imports)

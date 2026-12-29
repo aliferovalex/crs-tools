@@ -8,7 +8,7 @@ from crs_tools.changes import metadata_references, native_type_set_export
 from crs_tools.metadata import metadata_identifiers, native_values
 from crs_tools.repository.cf_versions import digest
 from crs_tools.compiler import export_xml
-from crs_tools.exports import historical_subsystem, historical_types, partial_baseline, partial_rows
+from crs_tools.exports import historical_attributes, historical_subsystem, historical_types, partial_baseline, partial_rows
 from crs_tools.formats import native_metadata as native
 from crs_tools.formats.xml_qnames import MD
 from crs_tools.metadata import compiled_graph, metadata_structure, metadata_type_sets, native_features
@@ -482,6 +482,69 @@ def _render(config, record, obj, raw, names, versions, source, files, state, rea
         return result[path], block
     except (IndexError, KeyError, TypeError, ET.ParseError, ValueError):
         return None
+
+
+def document_owners(objects, owners):
+    return all(objects[k]['class_id'] == _classes()['Document'] for k in owners)
+
+
+def document_additions(config, source, index, left, right, owners, touched):
+    """Project a stable set of document owners in the same receipt as the support list."""
+    state = right.state
+    root, platform = state['root_id'], state['platform']
+    if (not config.get('ibcmd') or not platform.startswith('8.3.27.') or not owners
+            or owners | {root} != set(touched) or left.state['entries'][root] != state['entries'][root]
+            or not document_owners(state['objects'], owners)):
+        return None
+    layout = native_object_profiles.layout('Document', platform)
+    dump = index.get('prior_dump')
+    versions = dump[4] if dump else {oid:repository_metadata.wire_version(left.state['objects'][oid]['local'])
+                                     for oid in owners}
+    outputs = {}
+    for oid in sorted(owners):
+        definition = index['objects'][oid]['definition']
+        if not definition or definition['kind'] != 'Document':
+            raise ValueError('Missing historical document owner')
+        record = dict(definition, id=oid)
+        path, title = record['path'], record['name']
+        old_xml = frozen_bytes(source,path,index['files'][path])
+        identity, old = export_xml.declaration(old_xml.decode('utf-8-sig'))
+        if identity != ('Document',oid,title):
+            raise ValueError('Foreign historical document declaration')
+        raw = historical_types.body_bytes(right,oid)
+        prior = _owner((left,right,index),record,source,versions,raw,state['objects'][oid])
+        before, = native.Parser(prior.decode('utf-8-sig')).documents()
+        body, = native.Parser(raw.decode('utf-8-sig')).documents()
+        plan = historical_attributes.compact(before, body, layout)
+        if plan is None:
+            return None
+        section, _, fields, temporary = plan
+        types = [historical_attributes.profile(field,section is not None,layout) for field in fields]
+        wanted = set(types) - {None}
+        _, resolved = historical_types.resolve(index,source,left,right,touched,wanted,wanted)
+        for binding in resolved.values():
+            if binding.kind != 'Enum' or binding.alias != 'cfg:EnumRef.'+binding.name or binding.owner in touched:
+                raise ValueError('Unverified added document type')
+        aliases = [resolved[t].alias if t else 'xs:boolean' for t in types]
+        keys = {oid,root} | {item.owner for item in resolved.values()}
+
+        def read(key):
+            if key == oid:
+                return None,temporary
+            if key in keys:
+                return None,historical_types.body_bytes(right,key)
+            return right.fragment_record(key)
+
+        image, _ = partial_cf.fragment_image(read,state['objects'],keys,set())
+        files = convert_rows(config,platform,image,{oid:record},{path:oid})
+        if files is None:
+            raise ValueError('Incomplete addressed document export')
+        xml = historical_attributes.insert(old_xml,files[path],plan,aliases)
+        _, updated = export_xml.declaration(xml.decode('utf-8-sig'))
+        names = dump[3] if dump else {oid:'Document.'+title}
+        _block(record,old,updated,names,dump[1] if dump else None,body,platform,prior)
+        outputs[path] = xml
+    return outputs
 
 
 def convert_rows(config, platform, image, records, paths):
