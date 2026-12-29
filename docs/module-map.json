@@ -1284,6 +1284,12 @@
       "path": "src/crs_tools/exports/historical_attributes.py",
       "purpose": "Проверяет добавленные реквизиты документа и переносит в прежний XML только подтверждённые фрагменты адресной выгрузки."
     },
+    "python:crs_tools.exports.historical_controls": {
+      "name": "crs_tools.exports.historical_controls",
+      "language": "Python",
+      "path": "src/crs_tools/exports/historical_controls.py",
+      "purpose": "Проверяет добавление группы с кнопкой по соседнему образцу, смену команды и пустые настройки исторической формы обработки."
+    },
     "python:crs_tools.exports.historical_exchange": {
       "name": "crs_tools.exports.historical_exchange",
       "language": "Python",
@@ -19229,6 +19235,34 @@
       "callee": "python:crs_tools.metadata.native_tabular"
     },
     {
+      "caller": "python:crs_tools.exports.historical_controls",
+      "callee": "python:crs_tools.changes.form_conditional_appearance"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_controls",
+      "callee": "python:crs_tools.changes.form_layout_properties"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_controls",
+      "callee": "python:crs_tools.changes.xml_compare"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_controls",
+      "callee": "python:crs_tools.changes.xml_metadata_references"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_controls",
+      "callee": "python:crs_tools.formats.native_metadata"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_controls",
+      "callee": "python:crs_tools.formats.xml_namespaces"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_controls",
+      "callee": "python:crs_tools.metadata.forms.native_form_reader"
+    },
+    {
       "caller": "python:crs_tools.exports.historical_exchange",
       "callee": "python:crs_tools.changes.partial_delta_inventory"
     },
@@ -20663,6 +20697,10 @@
     {
       "caller": "python:crs_tools.exports.row_contents",
       "callee": "python:crs_tools.exports.export_coverage"
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.exports.historical_controls"
     },
     {
       "caller": "python:crs_tools.exports.row_contents",
@@ -46795,6 +46833,58 @@
       ]
     },
     {
+      "caller": "python:crs_tools.exports.historical_controls",
+      "callee": "python:crs_tools.changes.form_conditional_appearance",
+      "functions": [
+        "storage"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_controls",
+      "callee": "python:crs_tools.changes.form_layout_properties",
+      "functions": [
+        "control_identity",
+        "control_rows"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_controls",
+      "callee": "python:crs_tools.changes.xml_compare",
+      "functions": [
+        "element_spans"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_controls",
+      "callee": "python:crs_tools.changes.xml_metadata_references",
+      "functions": [
+        "apply_edits"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_controls",
+      "callee": "python:crs_tools.formats.native_metadata",
+      "functions": [
+        "render",
+        "splice"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_controls",
+      "callee": "python:crs_tools.formats.xml_namespaces",
+      "functions": [
+        "parse"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_controls",
+      "callee": "python:crs_tools.metadata.forms.native_form_reader",
+      "functions": [
+        "attribute_entries",
+        "bundle"
+      ]
+    },
+    {
       "caller": "python:crs_tools.exports.historical_exchange",
       "callee": "python:crs_tools.changes.partial_delta_inventory",
       "functions": [
@@ -49401,6 +49491,14 @@
         "help_payload",
         "require_complete_export",
         "verify_compound_outputs"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.row_contents",
+      "callee": "python:crs_tools.exports.historical_controls",
+      "functions": [
+        "project",
+        "settings_before"
       ]
     },
     {

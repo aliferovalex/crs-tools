@@ -268,8 +268,11 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
     if direct.keys() != owners:
         pending, missing = delta.remaining(owners, streams, objects, direct)
         view = context_at()
-        if view.state['entries'].keys() != state['entries'].keys() - cf_versions.SERVICE:
-            raise ValueError('Historical platform context requires stable membership')
+        # A later addition can change head membership after this stable form pair.
+        stable_head = view.state['entries'].keys() == state['entries'].keys() - cf_versions.SERVICE
+        processor_forms = {oid for oid in pending if previous[3].get(oid,'').startswith('DataProcessor.')
+                           and declarations[oid]['kind']=='Form' and oid+'.0' in missing
+                           and routes[oid+'.0']['codec']=='ManagedForm'}
         reason = 'unsupported_owner' if not missing else 'unsupported_stream'
         if added:
             reason = 'new_registration'
@@ -277,10 +280,12 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
             reason = 'unproven_form_projection'
         with timing.reserve(view.number, pending, missing or pending, reason):
             if (previous_at and config.get('ibcmd') and pending == owners and not added
+                    and (stable_head or pending == processor_forms)
                     and all(previous[3][oid].split('.')[0] in (
                         'Document','Catalog','CommonForm','CommonModule','CommonPicture','CommonTemplate','XDTOPackage')
                             or (previous[3][oid].startswith('ChartOfCharacteristicTypes.')
                                 and oid+'.7' in missing)
+                            or oid in processor_forms
                             or (previous[3][oid].startswith('Report.') and declarations[oid]['kind'] == 'Template'
                                 and routes.get(oid+'.0', {}).get('template_type') == 'DataCompositionSchema')
                             for oid in pending)
@@ -304,6 +309,8 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
                         raise ValueError('Historical rows differ from selected versions')
                     outputs[delta.DUMP] = raw
                     return outputs, merged
+            if not stable_head:
+                raise ValueError('Historical platform context requires stable membership')
             values = view.packed
             context = dict(state, objects=view.state['objects'], entries={**state['entries'],**view.state['entries']})
             temp = folder/'context.cf'

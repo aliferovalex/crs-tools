@@ -42,10 +42,14 @@ def _forms(left, right, records, routes, keys, source, files, index):
         if (any(obj[k] != previous[k] for k in ('class_id','parent_id'))
                 or key not in obj['externals'] or obj['externals'].keys() != previous['externals'].keys()):
             raise ValueError('Historical selection differs from native registration')
+        controls = (route['codec']=='ManagedForm' and record['kind']=='Form'
+                    and record['path'].startswith('DataProcessors/') and new['platform'].startswith('8.3.27.'))
         if route['codec'] == 'Predefined':
             if obj['local'] != previous['local'] and old['entries'][owner] != new['entries'][owner]:
                 return None
-        elif obj['local'] != previous['local'] or set(obj['externals']) != {key}:
+        elif set(obj['externals']) != {key}:
+            return None
+        elif obj['local'] != previous['local'] and (not controls or old['entries'][owner] != new['entries'][owner]):
             return None
         if old['entries'][owner] != new['entries'][owner] or obj['externals'][key] == previous['externals'][key]:
             raise ValueError('Historical stream differs under unchanged version')
@@ -69,7 +73,7 @@ def _forms(left, right, records, routes, keys, source, files, index):
         if digest(before) != old['entries'][key] or digest(after) != new['entries'][key]:
             raise ValueError('Unverified historical owner stream')
         if route['codec'] == 'ManagedForm':
-            xml = row_contents.form_layout(before, after, original)
+            xml = row_contents.form_layout(before, after, original, controls=controls)
             if xml is None:
                 return None
             expected[path] = xml
