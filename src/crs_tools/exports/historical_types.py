@@ -25,7 +25,7 @@ class Binding:
     alias: str
 
 
-def _bytes(view, key):
+def body_bytes(view, key):
     raw = view(key)[1]
     if digest(raw) != view.state['entries'][key]:
         raise ValueError('Historical type body checksum mismatch')
@@ -38,7 +38,7 @@ def registered(view, ids):
     if not all(chains):
         raise ValueError('Unregistered historical type owner')
     def read(key):
-        return None, _bytes(view, key)
+        return None, body_bytes(view, key)
     return {oid:(kind,name,path) for oid,kind,name,path in native_owner_paths.declarations(
         state, read, state['platform'], chains, None, label='Historical type')}
 
@@ -48,7 +48,7 @@ def _native_types(view, oid, kind, name):
     obj = view.state['objects'][oid]
     runtime = metadata_structure.profile(kind)['runtime_name']
     target = metadata_targets.Target(oid, obj['class_id'], obj['parent_id'], native_metadata.ZERO, name)
-    body = native_references.generated_body(_bytes(view,oid))
+    body = native_references.generated_body(body_bytes(view,oid))
     layout = native_object_profiles.layout(runtime, view.state['platform'])
     owner = native_references.owner_ids(body,target,layout)
     features = frozenset(native_features.features(body,native_object_profiles.generated_layout(body,layout)))
@@ -103,19 +103,28 @@ def _aliases(view, oid, declaration, wanted):
     return found
 
 
+def pinned_declaration(index, source, view, oid, declaration):
+    kind, name, path = declaration
+    definition = index['objects'][oid]['definition']
+    row = index['files'][path]
+    if (definition != dict(kind=kind, name=name, path=path)
+            or row['owner_ids'] != [oid] or index['entries'][oid]['outputs'] != [path]):
+        raise ValueError('Foreign historical type declaration')
+    xml = frozen_bytes(source, path, row)
+    identity, node = export_xml.declaration(xml.decode('utf-8-sig'))
+    if identity != (kind,oid,name):
+        raise ValueError('Foreign historical type identity')
+    record = dict(definition, node=node, id=oid, parent_id=view.state['root_id'])
+    compiled_graph.generated(record)
+    return record
+
+
 def _verify_xml(index, source, view, item, value):
     oid = item.owner
-    definition = index['objects'][oid]['definition']
-    row = index['files'][item.path]
-    if (definition != dict(kind=item.kind, name=item.name, path=item.path)
-            or row['owner_ids'] != [oid] or index['entries'][oid]['outputs'] != [item.path]):
-        raise ValueError('Foreign historical type declaration')
-    xml = frozen_bytes(source, item.path, row)
-    identity, node = export_xml.declaration(xml.decode('utf-8-sig'))
-    record = dict(definition, node=node, id=oid, parent_id=view.state['root_id'])
-    if identity != (item.kind,oid,item.name) or compiled_graph.generated_type_aliases(record).get(item.alias) != value:
+    record = pinned_declaration(index, source, view, oid, (item.kind,item.name,item.path))
+    node = record['node']
+    if compiled_graph.generated_type_aliases(record).get(item.alias) != value:
         raise ValueError('Historical type alias differs from the native owner')
-    compiled_graph.generated(record)
     verify_features(view,record)
     generated, = [n for n in node.iter(XR+'GeneratedType') if n.get('name') == item.alias[4:]]
     runtime = metadata_structure.profile(item.kind)['runtime_name']
@@ -123,12 +132,11 @@ def _verify_xml(index, source, view, item, value):
     category = (prefix[len(item.kind):] if item.alias.count('.') == 2
                 else native_object_profiles.reference_types(runtime)[prefix])
     if (generated.get('category') != category
-            or type_name_projection.native_binding(record,item.alias,view.state['platform'],_bytes(view,oid)) != value):
+            or type_name_projection.native_binding(record,item.alias,view.state['platform'],body_bytes(view,oid)) != value):
         raise ValueError('Historical type category or native binding differs')
 
 
-def resolve(index, source, left, right, touched, before, after):
-    """Never infer a target name from Git. The target need not have a commit yet."""
+def require_binding(index, source, left, right):
     old, new = left.state, right.state
     keys = ('repository_id','root_id','platform')
     binding = (source.tree, left.source_generation, left.number, left.version, *(old[k] for k in keys))
@@ -139,6 +147,12 @@ def resolve(index, source, left, right, touched, before, after):
             or any(v.state['repository_version'] != v.version or v.state['repository_number'] != v.number
                    for v in (left,right))):
         raise ValueError('Foreign historical type context')
+
+
+def resolve(index, source, left, right, touched, before, after):
+    """Never infer a target name from Git. The target need not have a commit yet."""
+    require_binding(index, source, left, right)
+    old, new = left.state, right.state
     wanted = before | after
     a, b = old['objects'], new['objects']
     if any(value in a or value in b for value in wanted):
@@ -172,7 +186,7 @@ def resolve(index, source, left, right, touched, before, after):
     needles = [value.encode('ascii') for value in after]
     for oid in changed:
         if oid != new['root_id'] and oid in b and needles:
-            body = _bytes(right,oid).lower()
+            body = body_bytes(right,oid).lower()
             if any(value in body for value in needles):
                 candidates.add(oid)
     current = {}

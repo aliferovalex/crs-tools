@@ -115,6 +115,22 @@ class HistoryTests(unittest.TestCase):
         self.restored_bodies = nr.resume(next_row,self.state,reader)
         return self.series.get('native_view')
 
+    def test_selective_stream_receipt_preserves_descriptor_and_matches_token(self):
+        from crs_tools.repository import repository_metadata
+        version = self.stream_version
+        docs = fx.docs(FORM,OWNER,self.versions[3],{STREAM:version})
+        selected = {STREAM:repository_metadata.wire_version(version)}
+        entry = [n.atom(STREAM,True),n.atom(version),n.atom(1)]
+        reply = [*docs[:2],[n.atom(1),entry]]
+        digest = nr.sha256(n.text_bytes(docs)).digest()
+        self.assertEqual(nr._receipt_descriptor(reply,selected),digest)
+        self.assertNotEqual(nr._receipt_descriptor([reply[0],[n.atom(1)],reply[2]],selected),digest)
+        for i,bad in enumerate((n.atom(OWNER+'.7',True),n.atom(str(uuid4())),n.atom(0))):
+            changed = list(entry)
+            changed[i] = bad
+            self.assertIsNone(nr._receipt_descriptor([*docs[:2],[n.atom(1),changed]],selected))
+        self.assertIsNone(nr._receipt_descriptor([*docs[:2],[n.atom(2),entry,entry]],selected))
+
     def test_native_checkpoint_reuses_previous_owner_and_body_in_both_modes(self):
         for mode in ('partial','complete'):
             with self.store.history_reader(self.state,checkpoints=True) as read:

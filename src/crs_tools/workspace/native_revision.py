@@ -57,6 +57,31 @@ class Delta:
     children: dict
 
 
+def _receipt_descriptor(docs, selected):
+    """The third revision-5 document can list the streams returned by this read."""
+    if len(docs) != 3 or not isinstance(docs[2],list) or not docs[2]:
+        return None
+    if repository_metadata.revision(docs[0]) != '5':
+        return None
+    refs = dict(repository_metadata.stream_values(docs[0][11]))
+    cache = docs[2]
+    if len(cache) != len(selected)+1 or native.render(cache[0]) != str(len(selected)):
+        return None
+    seen = set()
+    for entry in cache[1:]:
+        if not isinstance(entry,list) or len(entry)!=3 or native.render(entry[2])!='1':
+            return None
+        if not isinstance(entry[0],native.Atom) or not isinstance(entry[1],native.Atom):
+            return None
+        name = native.val(entry[0])
+        if (not entry[0].quoted or name in seen or name not in selected or name not in refs
+                or native.render(entry[1]) != native.render(refs[name])
+                or repository_metadata.version_token('5',entry[1]).hex() != selected[name]):
+            return None
+        seen.add(name)
+    return sha256(native.text_bytes([*docs[:2],[native.atom(0)]])).digest()
+
+
 def read(repository, row, folder, records, state, rows, *, stable=True):
     """Compare addressed CF records with the end generation. Never infer a stream from its path."""
     selected, objects, values, children, descriptors = {}, {}, {}, {}, {}
@@ -86,7 +111,9 @@ def read(repository, row, folder, records, state, rows, *, stable=True):
     for oid, docs, body, streams in records(repository, {k:rows[k] for k in selected},
                                            row['head_version'], folder, selected):
         if (oid not in pending or streams.keys() != selected[oid].keys()
-                or descriptors[oid] != (sha256(native.text_bytes(docs)).digest(), sha256(body).digest())):
+                or descriptors[oid][1] != sha256(body).digest()
+                or (descriptors[oid][0] != sha256(native.text_bytes(docs)).digest()
+                    and descriptors[oid][0] != _receipt_descriptor(docs, selected[oid]))):
             raise ValueError('Inconsistent historical CF snapshot: '+oid)
         pending.remove(oid)
         for key, raw in streams.items():
