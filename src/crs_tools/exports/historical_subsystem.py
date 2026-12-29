@@ -1,4 +1,6 @@
 """Project Subsystem Content from two adjacent CF states and a pinned XML declaration."""
+from collections import Counter
+
 from crs_tools.changes import declaration_name_projection, native_owner_paths, partial_subsystem_content as content
 from crs_tools.exports import historical_types
 from crs_tools.formats import native_metadata as native, xml_namespaces, xml_qnames
@@ -8,8 +10,8 @@ from crs_tools.metadata import native_object_reader as reader
 def _split(raw):
     text = raw.decode('utf-8-sig')
     docs = native.Parser(text).documents()
-    field = reader.subsystem_content_field(docs)
-    order = tuple(value for value,_ in reader.subsystem_content_atoms(docs))
+    field = reader.subsystem_content_field(docs,legacy=True)
+    order = tuple(value for value,_ in reader.subsystem_content_atoms(docs,legacy=True))
     if native.ZERO in order:
         raise ValueError('Zero subsystem member')
     return order, (raw.startswith(b'\xef\xbb\xbf'), text[:field.start], text[field.end:])
@@ -42,8 +44,20 @@ def _path(index, view, key):
 def _names(index,left,right,old,new,oid):
     labels = {}
     seen = {}
+    counts, requested = Counter(old), Counter(new)
     verify = set(new)-set(old)
     for key in set(old)|set(new)|{oid}:
+        if key not in left.state['objects'] or key not in right.state['objects']:
+            # Native membership is authoritative, even if the previous XML is sparse.
+            if (key in left.state['objects'] or key in right.state['objects'] or key == oid
+                    or key in index['objects'] or key in index['entries']
+                    or key in left.state['entries'] or key in right.state['entries']
+                    or 'prior_dump' in index and key in index['prior_dump'][3]
+                    or requested[key] > counts[key]):
+                raise ValueError('Unverified unresolved subsystem reference')
+            # _verified requires the original typed line verbatim at each native position.
+            labels[key] = key
+            continue
         label, chain = _path(index,left,key)
         if _path(index,right,key) != (label,chain) or seen.setdefault(label.casefold(),key) != key:
             raise ValueError('Ambiguous subsystem member or changed ownership')
@@ -93,7 +107,7 @@ def _verified(xml,raw,order,labels):
         raise ValueError('Unverified typed subsystem Content positions')
     positions = content.positions(xml)
     content.verify_positions(raw,{label:dict(owner_id=key,positions=positions[label])
-                                   for key,label in labels.items() if label in positions})
+                                   for key,label in labels.items() if label in positions},legacy=True)
     block = _lines(names)
     if xml.count(block)!=1:
         raise historical_types.Unavailable('Unsupported subsystem XML formatting')

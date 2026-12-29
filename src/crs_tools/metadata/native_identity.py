@@ -13,6 +13,19 @@ def common_identity_uuid(row):
     revision=s.val(row[0]);marker=s.val(identity[0])
     if revision=='3' and marker=='1':
         return s.val(identity[2])
+    if (revision,marker,len(row)) in (('1','0',9),('2','1',10)):
+        # Exactly one counted registration, followed by the revision-2 target if present.
+        if (not isinstance(row[2],s.Atom) or not row[2].quoted or not row[2].value
+                or any(not isinstance(a,s.Atom) or a.quoted for a in (row[0],*identity,*row[5:]))
+                or s.val(identity[1])!='0' or s.val(row[5])!='0' or s.val(row[6])!='1'
+                or s.val(row[8])!='3' or revision=='2' and s.val(row[9])!=s.ZERO):
+            return None
+        try:
+            if any(identifier(a.value)!=a.value.lower() for a in (identity[2],row[7])):
+                return None
+        except ValueError:
+            return None
+        return s.val(identity[2])
     if ((revision,marker,len(row)) in (('1','0',7),('2','1',8)) and s.val(identity[1])=='0'
             and not any(value.quoted for value in (row[0],*identity))):
         return s.val(identity[2])
