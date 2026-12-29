@@ -57,7 +57,7 @@ def _features(body, kind, name, platform):
     return {}
 
 
-def _branch(view, owners, retained=None):
+def _branch(view, owners, retained=None, *, declarations=None):
     """Rebuild the same owner scope on either side, including unchanged child streams."""
     state = view.state
     records, root, platform = state['objects'], state['root_id'], state['platform']
@@ -97,14 +97,23 @@ def _branch(view, owners, retained=None):
         name = ('' if parent == root else names[parent]+'.') + kind+'.'+label
         if object_rows.inventory_supported(kind):
             inventory.registered(oid, kind, raw, records, platform)
-        if kind in ('CommonTemplate', 'CommonPicture', 'XDTOPackage') and retained and retained.get(oid) == name:
-            inline = {}
+        # Cache only the checked registration of this adjacent pair. Both
+        # bodies and their parent registrations must still pass independently.
+        proof = oid, parent, record['class_id'], name, state['entries'][oid]
+        if declarations is not None and proof in declarations:
+            inline, suffix = declarations[proof]
         else:
-            inline = _features(body, kind, name, platform)
+            if kind in ('CommonTemplate', 'CommonPicture', 'XDTOPackage') and retained and retained.get(oid) == name:
+                inline = {}
+            else:
+                inline = _features(body, kind, name, platform)
+            suffix = object_rows._suffix(inline)
+            if declarations is not None and retained and retained.get(oid) == name:
+                declarations[proof] = inline, suffix
         if not children.isdisjoint(inline) or any(uid in records for uid in inline):
             raise ValueError('Duplicate historical feature UUID')
         children.update(inline)
-        register(oid, name, object_rows._suffix(inline))
+        register(oid, name, suffix)
         for key in record['externals']:
             register(key, _stream_name(records, names, key, producer=oid, inline=inline, retained=retained))
     return names, sections
@@ -145,8 +154,9 @@ def revision(previous, old, new, links, wanted, *, support_key=None):
         for key in old.state['objects'][oid]['externals'].keys() - changed:
             if key in prior and links.before[key] == links.after.get(key) == oid:
                 retained[key] = previous[3][key]
-    before, original = _branch(old, owners, retained)
-    after, rendered = _branch(new, owners, retained)
+    declarations = {}
+    before, original = _branch(old, owners, retained, declarations=declarations)
+    after, rendered = _branch(new, owners, retained, declarations=declarations)
     if support_key is not None:
         label = before[root]+'.ParentConfigurations'
         if (not support_key.endswith('.4') or previous[3].get(support_key) != label

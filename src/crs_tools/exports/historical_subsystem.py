@@ -130,7 +130,7 @@ def _root_matches(left,right,transition):
     def properties(view):
         return native_collections.project_root_members(
             historical_types.body_bytes(view,root),root,view.state['platform'],set())
-    return properties(left)==properties(right)
+    return native_collections.same_root_xml(properties(left), properties(right), root, left.state['platform'])
 
 
 def _lines(names):

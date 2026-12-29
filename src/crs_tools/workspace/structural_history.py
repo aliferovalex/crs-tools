@@ -5,6 +5,7 @@ from crs_tools.build import ibcmd_backend
 from crs_tools.cache import shared_native
 from crs_tools.changes import partial_delta_inventory as inventory, native_owner_paths
 from crs_tools.formats import cf_records
+from crs_tools.metadata import native_streams
 from crs_tools.exports import historical_types, partial_vendor_support as vendor
 from crs_tools.exports import complete_types, partial_baseline, partial_delta_export, structural_delta, xml_inventory
 from crs_tools.repository import cf_versions, repository_metadata
@@ -215,6 +216,60 @@ def _direct(source, data, previous, current, structure, candidates, permitted):
     return outputs, excluded | {key}, key
 
 
+def _stable_modules(source, data, previous, current, structure, links, keys):
+    """Project standalone BSL in mixed receipts without re-exporting its owner."""
+    if not structure or structure.moving:
+        return {}
+    old, new = previous.state, current.state
+    groups = links.groups(keys)
+    selected = {}
+    for oid, streams in groups.items():
+        if oid in structure.parents or oid in keys or oid == data['root_id']:
+            continue
+        record = old['objects'][oid]
+        after = new['objects'][oid]
+        if (record['parent_id'] != data['root_id'] or record['class_id'] != after['class_id']
+                or record['parent_id'] != after['parent_id']
+                or record['externals'].keys() != after['externals'].keys()
+                or old['entries'][oid] != new['entries'][oid]):
+            continue
+        definition = data['objects'][oid]['definition']
+        if not definition or not streams <= record['externals'].keys():
+            continue
+        routes = native_streams.routes(definition['kind'])
+        if all(k.partition('.')[0] == oid and routes.get('.'+k.partition('.')[2],{}).get('codec') == 'Module'
+               for k in streams):
+            selected[oid] = streams
+    if not selected:
+        return {}
+    streams = set().union(*selected.values())
+    paths = partial_delta_export.selected_outputs(data,streams | selected.keys())
+    left = historical_types.registered(previous,selected)
+    right = historical_types.registered(current,selected)
+    outputs = {}
+    for oid, members in selected.items():
+        definition = data['objects'][oid]['definition']
+        path = definition['path']
+        expected = definition['kind'], definition['name'], path
+        if (left.get(oid) != expected or right.get(oid) != expected
+                or data['entries'][oid]['outputs'] != [path] or paths.get(path) != oid):
+            raise ValueError('Unverified retained module owner')
+        original = frozen_bytes(source,path,data['files'][path])
+        structural_delta._declaration(data['objects'],oid,original)
+        for key in members:
+            if old['objects'][oid]['externals'][key] == new['objects'][oid]['externals'][key]:
+                raise ValueError('Changed historical module under unchanged token')
+            name, raw = partial_delta.module_file(data,key,historical_types.body_bytes(previous,key),
+                                                   historical_types.body_bytes(current,key),source)
+            route = native_streams.module_source_path(name)
+            if (not route or route[0] != path or paths.get(name) != key
+                    or data['entries'][key]['outputs'] != [name] or not raw.decode('utf-8-sig')):
+                raise ValueError('Unverified historical module output')
+            outputs[name] = raw
+    keys.difference_update(streams)
+    return outputs
+
+
 def _check_targets(data, structure, changes, target):
     """Prove every added file against its native producer, independently of Git diff."""
     incoming = structure.links.after.keys() - structure.links.before.keys()
@@ -248,6 +303,7 @@ def project_transition(row, previous, current, head, seed, receipts, config, *, 
     keys = {k for k in candidates if previous.state['entries'][k] != current.state['entries'][k]}
     direct, excluded, support = _direct(source,data,previous,current,structure,candidates,permitted)
     keys.difference_update(excluded)
+    complete_delta.combine(direct, _stable_modules(source,data,previous,current,structure,links,keys))
     if final_files is not None and not structure:
         if data['files'].keys() != final_files.keys():
             raise ValueError('Unverified final CF membership')

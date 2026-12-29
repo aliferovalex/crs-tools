@@ -21254,11 +21254,19 @@
     },
     {
       "caller": "python:crs_tools.metadata.native_features",
+      "callee": "python:crs_tools.metadata.metadata_structure"
+    },
+    {
+      "caller": "python:crs_tools.metadata.native_features",
       "callee": "python:crs_tools.metadata.native_commands"
     },
     {
       "caller": "python:crs_tools.metadata.native_features",
       "callee": "python:crs_tools.metadata.native_inline"
+    },
+    {
+      "caller": "python:crs_tools.metadata.native_features",
+      "callee": "python:crs_tools.metadata.native_object_profiles"
     },
     {
       "caller": "python:crs_tools.metadata.native_features",
@@ -23503,6 +23511,10 @@
     {
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.formats.cf_records"
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.metadata.native_streams"
     },
     {
       "caller": "python:crs_tools.workspace.structural_history",
@@ -46788,7 +46800,8 @@
       "caller": "python:crs_tools.exports.historical_subsystem",
       "callee": "python:crs_tools.metadata.native_collections",
       "functions": [
-        "project_root_members"
+        "project_root_members",
+        "same_root_xml"
       ]
     },
     {
@@ -47522,6 +47535,8 @@
       "callee": "python:crs_tools.metadata.native_features",
       "functions": [
         "features",
+        "has_inventory_layout",
+        "inventory_layout",
         "scopes"
       ]
     },
@@ -47538,7 +47553,6 @@
       "caller": "python:crs_tools.exports.object_rows",
       "callee": "python:crs_tools.metadata.native_object_profiles",
       "functions": [
-        "layout",
         "profiles",
         "xml_kind"
       ]
@@ -48349,7 +48363,8 @@
       "caller": "python:crs_tools.exports.partial_delta_export",
       "callee": "python:crs_tools.metadata.native_collections",
       "functions": [
-        "project_root_members"
+        "project_root_members",
+        "same_root_xml"
       ]
     },
     {
@@ -50202,6 +50217,7 @@
       "callee": "python:crs_tools.formats.native_metadata",
       "functions": [
         "Parser",
+        "render",
         "splice",
         "val"
       ]
@@ -50211,6 +50227,7 @@
       "callee": "python:crs_tools.metadata.native_configuration_reader",
       "functions": [
         "default_roles",
+        "retained_properties",
         "structural_common_properties"
       ]
     },
@@ -50388,6 +50405,13 @@
     },
     {
       "caller": "python:crs_tools.metadata.native_features",
+      "callee": "python:crs_tools.metadata.metadata_structure",
+      "functions": [
+        "profile"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.metadata.native_features",
       "callee": "python:crs_tools.metadata.native_commands",
       "functions": [
         "features"
@@ -50404,11 +50428,20 @@
     },
     {
       "caller": "python:crs_tools.metadata.native_features",
+      "callee": "python:crs_tools.metadata.native_object_profiles",
+      "functions": [
+        "layout"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.metadata.native_features",
       "callee": "python:crs_tools.metadata.native_tabular",
       "functions": [
         "attributes",
+        "collection",
         "common",
-        "feature_ids"
+        "feature_ids",
+        "layout"
       ]
     },
     {
@@ -54518,7 +54551,8 @@
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.exports.historical_types",
       "functions": [
-        "body_bytes"
+        "body_bytes",
+        "registered"
       ]
     },
     {
@@ -54549,6 +54583,7 @@
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.exports.structural_delta",
       "functions": [
+        "_declaration",
         "_label",
         "plan"
       ]
@@ -54568,6 +54603,14 @@
       "callee": "python:crs_tools.formats.cf_records",
       "functions": [
         "open_cf_records"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.metadata.native_streams",
+      "functions": [
+        "module_source_path",
+        "routes"
       ]
     },
     {
@@ -54640,7 +54683,8 @@
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.workspace.partial_delta",
       "functions": [
-        "_support_list"
+        "_support_list",
+        "module_file"
       ]
     },
     {

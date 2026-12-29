@@ -30,7 +30,8 @@ def supports(kind):
 
 def inventory_supported(kind):
     # The layout proves feature paths without promising direct XML conversion.
-    return supports(kind) or kind in ('DataProcessor','Report','ChartOfCharacteristicTypes','AccumulationRegister')
+    return (supports(kind) or native_features.has_inventory_layout(kind)
+            or kind in ('DataProcessor','Report','ChartOfCharacteristicTypes','AccumulationRegister'))
 
 
 @lru_cache(maxsize=None)
@@ -122,7 +123,7 @@ def native_suffix(body, kind, prefix, platform):
 def native_children(body, kind, prefix, platform):
     """Keep the UUID paths available for streams owned by inline commands."""
     allowed = _inline(kind)
-    layout = native_object_profiles.layout(metadata_structure.profile(kind)['runtime_name'], platform)
+    layout = native_features.inventory_layout(body,kind,platform)
     for group in ('inline_collections','tabular_collections'):
         for profile in layout.get(group,{}).values():
             items = body[profile['slot']]

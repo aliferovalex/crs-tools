@@ -42,6 +42,38 @@ def member_atoms(text,node):
     return {native_identity.identifier(native.val(atom)):text[atom.start:atom.end].rstrip() for atom in node[2:]}
 
 
+def same_root_xml(left, right, oid, platform):
+    """Compare registration-stripped CF roots only for historical XML projection."""
+    if left == right:
+        return True
+    if not platform.startswith('8.3.27.') or abs(len(left)-len(right)) != 24:
+        return False
+    # Designer 8.3.27 retains both native spellings but exports the same XML.
+    # Require the exact position, typed key order and boolean encoding. Splice
+    # a comparison copy so all surviving bytes (including flags) must match.
+    short, long = sorted((left, right), key=len)
+    text = long.decode('utf-8-sig')
+    docs = native.Parser(text).documents()
+    props = native_configuration_reader.retained_properties(docs, oid)
+    if not props or len(props) != 61 or native.render(props[0]) != '68':
+        return False
+    field = props[40]
+    if not isinstance(field, list) or len(field) != 30 or native.render(field[0]) != '29':
+        return False
+    marker = ',\r\n{\r\n{"U"},\r\n{"B",0}\r\n}'
+    if (not isinstance(field[1], list) or not isinstance(field[2], list)
+            or text[field[1].end:field[2].end] != marker):
+        return False
+    keys = (28,25,30,24,22,21,19,18,17,13,12,27,10,31,26,9,8,20,7,29,16,6,5,3,2,11,23,1)
+    for entry, key in zip(field[1:2]+field[3:], keys, strict=True):
+        if (not isinstance(entry, list) or len(entry) != 2
+                or native.render(entry[0]) != '{"#",e4c53f94-e5f7-4a34-8c10-218bd811cae1,'+str(key)+'}'
+                or native.render(entry[1]) not in ('{"B",0}','{"B",1}')):
+            return False
+    return native.splice(long, text, [(field[0].start,field[0].end,'28'),
+                                      (field[1].end,field[2].end,'')]) == short
+
+
 def project_root_members(raw,oid,platform,available):
     """Limit a temporary export root to children with available native bodies."""
     return project_members(raw,oid,'Configuration',platform,available)
