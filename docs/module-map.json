@@ -51700,7 +51700,7 @@
       "callee": "python:crs_tools.exports.partial_vendor_support",
       "functions": [
         "metadata_xml",
-        "root_identity",
+        "protected_records",
         "verified_list"
       ]
     },
@@ -51836,8 +51836,11 @@
         "inputs",
         "inventory_at",
         "replay",
+        "require_same_source",
         "requires_projection",
         "seed_for",
+        "support_change",
+        "verify_support_owner",
         "views"
       ]
     },

@@ -181,7 +181,6 @@ def plan(row, previous, current, head, seed, receipts, *, permitted=(), checked_
 
 def _direct(source, data, previous, current, structure, candidates, permitted):
     """Prove context-only XML and versioned support files before choosing compiler inputs."""
-    root = data['root_id']
     outputs, excluded = {}, set()
     if structure and not structure.moving and structure.subsystem_outputs:
         expected = structure.subsystem_outputs
@@ -195,26 +194,54 @@ def _direct(source, data, previous, current, structure, candidates, permitted):
                 raise ValueError('Moved historical subsystem declaration')
         outputs.update(expected)
         excluded.update(owners)
+    key, raw = support_change(source, data, previous, current, candidates, permitted)
+    if key:
+        outputs[vendor.LIST_PATH] = raw
+        excluded.add(key)
+    return outputs, excluded, key
+
+
+def require_same_source(previous, current):
+    if (not current.source_generation or previous.source_generation != current.source_generation
+            or previous.header != current.header):
+        raise ValueError('Inconsistent historical CF source generation or header')
+
+
+def support_change(source, data, previous, current, candidates, permitted=(), *, pinned=None):
+    """Prove the list against adjacent native states, including the unchanged attachment."""
+    root = data['root_id']
     old, new = previous.state, current.state
     streams = old['objects'][root]['externals']
     if streams.keys() != new['objects'][root]['externals'].keys():
         raise ValueError('Unverified root attachment membership')
     changed = candidates.intersection(streams)
     if not changed:
-        return outputs, excluded, None
-    bindings = vendor.frozen_bindings(source,data['files'])
+        return None, None
+    bindings = vendor.frozen_bindings(source, data['files'])
+    if pinned is not None and bindings != pinned:
+        raise ValueError('Historical vendor support differs from the pinned binding')
     key = bindings.get(vendor.LIST_PATH)
-    if not key or changed != {key} or key in permitted or not key.endswith('.4'):
+    if not key or key not in changed or key in permitted or not key.endswith('.4'):
         raise ValueError('Unverified structural root stream change')
     attachments = set(bindings.values()) - {key}
-    if complete_delta.root_records(old,attachments) != complete_delta.root_records(new,attachments):
+    if (changed & attachments
+            or complete_delta.root_records(old, attachments) != complete_delta.root_records(new, attachments)):
         raise ValueError('Changed historical vendor attachment')
-    before, after = historical_types.body_bytes(previous,key), historical_types.body_bytes(current,key)
+    if changed != {key}:
+        raise ValueError('Unverified additional root stream change')
+    before, after = historical_types.body_bytes(previous, key), historical_types.body_bytes(current, key)
     if streams[key] == new['objects'][root]['externals'][key]:
         raise ValueError('Historical support changed without a new token')
-    outputs[vendor.LIST_PATH] = partial_delta._support_list(
+    if (data['entries'][key]['version'] != streams[key]
+            or data['files']['Configuration.xml']['owner_ids'] != [root]):
+        raise ValueError('Historical support version differs from the preceding inventory')
+    return key, partial_delta._support_list(
         dict(data,vendor_support=bindings), source, new, key, before, after, candidates)
-    return outputs, excluded | {key}, key
+
+
+def verify_support_owner(raw, root, key):
+    if vendor.root_identity(vendor.metadata_xml(raw, root)) != (root, key):
+        raise ValueError('Changed historical vendor list binding')
 
 
 def _stable_streams(source, data, previous, current, structure, links, keys):
@@ -299,9 +326,7 @@ def project_transition(row, previous, current, head, seed, receipts, config, *, 
     """Project adjacent states, including edits to objects absent at the pinned head."""
     source, data, structure, links, candidates = _transition(
         row, previous, current, head, seed, receipts, permitted, checked_files)
-    if (not current.source_generation or previous.source_generation != current.source_generation
-            or previous.header != current.header):
-        raise ValueError('Inconsistent historical CF source generation or header')
+    require_same_source(previous, current)
     added = links.after.keys() - links.before.keys()
     removed = links.before.keys() - links.after.keys()
     if structure:
@@ -351,10 +376,9 @@ def project_transition(row, previous, current, head, seed, receipts, config, *, 
         if added:
             _check_targets(data,structure,changes,target)
     if support:
-        node = vendor.metadata_xml(changes.get('Configuration.xml') or
-            frozen_bytes(source,'Configuration.xml',data['files']['Configuration.xml']),data['root_id'])
-        if vendor.root_identity(node) != (data['root_id'],support):
-            raise ValueError('Changed historical vendor list binding')
+        xml = changes.get('Configuration.xml')
+        if xml is not None:
+            verify_support_owner(xml, data['root_id'], support)
     if 'prior_dump' in data:
         raw, target = complete_delta.revision_blocks(
             data['prior_dump'], previous, current, permitted=permitted, links=links, support_key=support)
