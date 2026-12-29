@@ -1282,7 +1282,7 @@
       "name": "crs_tools.exports.historical_types",
       "language": "Python",
       "path": "src/crs_tools/exports/historical_types.py",
-      "purpose": "Проверяет владельцев TypeId на двух соседних нативных состояниях по описи предыдущего дерева Git."
+      "purpose": "Сверяет именованные типы владельца и табличных частей с описью Git и нативными телами соседних версий."
     },
     "python:crs_tools.exports.legacy_constant_export": {
       "name": "crs_tools.exports.legacy_constant_export",
@@ -2020,7 +2020,7 @@
       "name": "crs_tools.workspace.historical_schema",
       "language": "Python",
       "path": "src/crs_tools/workspace/historical_schema.py",
-      "purpose": "Подтверждает содержимое исторической схемы компоновки обратной компиляцией по декларациям соседней версии."
+      "purpose": "Подтверждает содержимое исторической схемы компоновки обратной компиляцией по проверенным типам и вспомогательным декларациям выбранной версии."
     },
     "python:crs_tools.workspace.historical_xml": {
       "name": "crs_tools.workspace.historical_xml",
@@ -2624,9 +2624,9 @@
     {
       "module": "python:crs_tools.changes.object_resources",
       "function": "source_values_equal",
-      "signature": "source_values_equal(route, before, after, *, require_schema=False, historical=False)",
+      "signature": "source_values_equal(route, before, after, *, require_schema=False, historical=False, types=None)",
       "inputs": "Маршрут ресурса и два полных нативных payload",
-      "outputs": "Сравнение структуры контейнера и всех документов СКД. Только исторический аудит допускает пропуск подтверждённых пустых элементов схемы и настроек. Сравнение не изменяет данные."
+      "outputs": "Сравнение структуры контейнера и всех документов СКД. Исторический аудит учитывает пропуск подтверждённых пустых элементов и переход от имени типа к проверенному TypeId в том же поле. Сравнение не изменяет данные."
     },
     {
       "module": "python:crs_tools.formats.schema_content",
@@ -19214,7 +19214,19 @@
     },
     {
       "caller": "python:crs_tools.exports.historical_types",
+      "callee": "python:crs_tools.metadata.native_features"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_types",
+      "callee": "python:crs_tools.metadata.native_identity"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_types",
       "callee": "python:crs_tools.metadata.native_object_profiles"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_types",
+      "callee": "python:crs_tools.metadata.native_tabular"
     },
     {
       "caller": "python:crs_tools.exports.historical_types",
@@ -22358,6 +22370,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.changes.xml_metadata_references"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
       "callee": "python:crs_tools.compiler.compiler_report"
     },
     {
@@ -22383,6 +22399,14 @@
     {
       "caller": "python:crs_tools.workspace.historical_schema",
       "callee": "python:crs_tools.formats.xml_qnames"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.metadata.compiled_graph"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.metadata.metadata_structure"
     },
     {
       "caller": "python:crs_tools.workspace.historical_schema",
@@ -46446,8 +46470,8 @@
       "caller": "python:crs_tools.exports.historical_types",
       "callee": "python:crs_tools.changes.native_references",
       "functions": [
-        "Entry",
-        "generated_groups",
+        "generated_body",
+        "owner_ids",
         "owner_type_id"
       ]
     },
@@ -46476,8 +46500,10 @@
       "caller": "python:crs_tools.exports.historical_types",
       "callee": "python:crs_tools.metadata.compiled_graph",
       "functions": [
+        "features",
         "generated",
-        "generated_type_aliases"
+        "generated_type_aliases",
+        "named_features"
       ]
     },
     {
@@ -46489,11 +46515,34 @@
     },
     {
       "caller": "python:crs_tools.exports.historical_types",
+      "callee": "python:crs_tools.metadata.native_features",
+      "functions": [
+        "features"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_types",
+      "callee": "python:crs_tools.metadata.native_identity",
+      "functions": [
+        "common_identity"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_types",
       "callee": "python:crs_tools.metadata.native_object_profiles",
       "functions": [
+        "generated_layout",
         "layout",
         "profiles",
         "reference_types"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_types",
+      "callee": "python:crs_tools.metadata.native_tabular",
+      "functions": [
+        "kinds",
+        "section_identities"
       ]
     },
     {
@@ -51074,6 +51123,7 @@
       "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.formats.schema_content",
       "functions": [
+        "named_types",
         "type_ids"
       ]
     },
@@ -52262,6 +52312,13 @@
     },
     {
       "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.changes.xml_metadata_references",
+      "functions": [
+        "type_provider_paths"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
       "callee": "python:crs_tools.compiler.export_xml",
       "functions": [
         "declaration"
@@ -52271,8 +52328,10 @@
       "caller": "python:crs_tools.workspace.historical_schema",
       "callee": "python:crs_tools.exports.historical_types",
       "functions": [
+        "Unavailable",
         "registered",
-        "resolve"
+        "resolve",
+        "verify_features"
       ]
     },
     {
@@ -52287,6 +52346,8 @@
       "caller": "python:crs_tools.workspace.historical_schema",
       "callee": "python:crs_tools.formats.schema_content",
       "functions": [
+        "named_types",
+        "needs_predefined",
         "type_ids",
         "unpack"
       ]
@@ -52296,6 +52357,20 @@
       "callee": "python:crs_tools.formats.xml_namespaces",
       "functions": [
         "render"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.metadata.compiled_graph",
+      "functions": [
+        "generated_type_aliases"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.metadata.metadata_structure",
+      "functions": [
+        "xml_name"
       ]
     },
     {
