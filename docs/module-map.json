@@ -49511,6 +49511,8 @@
         "names",
         "registered",
         "registrations",
+        "reordered",
+        "replace_registrations",
         "verify_registration",
         "verify_subtrees"
       ]
@@ -49561,7 +49563,8 @@
       "callee": "python:crs_tools.exports.partial_delta_export",
       "functions": [
         "_git_xml_matches",
-        "selected_outputs"
+        "selected_outputs",
+        "verify_root_properties"
       ]
     },
     {

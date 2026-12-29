@@ -714,6 +714,28 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(invalid=invalid),self.assertRaisesRegex(ValueError,'Incomplete'):
                 changes({a:invalid,b:right[b]})
 
+    def test_reorder_within_replaced_membership_uses_both_complete_lists(self):
+        from crs_tools.changes import partial_delta_inventory as inventory
+        left, right = ['first','old','last'], ['last','new','first']
+        self.assertTrue(inventory.reordered(left,right,set(left),set(right)))
+        self.assertFalse(inventory.reordered(left,['new','first','last'],set(left),set(right)))
+        root = str(uuid.uuid4())
+        def declaration(names):
+            members = ''.join(f'\t\t\t<Role>{name}</Role>\r\n' for name in names)
+            return (f'<MetaDataObject xmlns="{inventory.Q[1:-1]}"><Configuration uuid="{root}">'
+                    '<Properties><Name>Test</Name></Properties><ChildObjects>\r\n'
+                    + members + '</ChildObjects></Configuration></MetaDataObject>').encode()
+        def definitions(names):
+            return {key:dict(definition=dict(name=key,kind='Role')) for key in names}
+        def project(old, names):
+            return inventory.replace_registrations(declaration(old),root,definitions(left),
+                                                   definitions(names),{'Role':(left,names)})
+        self.assertEqual(project(left,right),declaration(right))
+        with self.assertRaisesRegex(ValueError,'native order'):
+            project(left[::-1],right)
+        with self.assertRaisesRegex(ValueError,'Duplicate registration'):
+            project(left,['last','LAST','first'])
+
     def test_order_only_is_a_registration_without_membership_change(self):
         from crs_tools.changes import partial_delta_inventory as inventory
         cls = next(r['item_class_id'] for r in inventory.metadata_structure.profile('Configuration')['collections']

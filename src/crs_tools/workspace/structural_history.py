@@ -161,7 +161,7 @@ def _transition(row, previous, current, head, seed, receipts, permitted, checked
     source, data, links, candidates = inputs(
         row, previous, current, head, seed, receipts, permitted, checked_files)
     structure = structural_delta.plan(data, previous.state['objects'], current.state,
-                                      previous, current, links, candidates, source)
+                                      previous, current, links, candidates, source, historical=True)
     return source, data, structure, links, candidates
 
 

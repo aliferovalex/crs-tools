@@ -125,6 +125,11 @@ def verify_registered(oid, kind, raw, expected, platform):
     return groups
 
 
+def reordered(left, right, previous, current):
+    """Compare only surviving identities, never labels or positions of new members."""
+    return [i for i in left if i in current] != [i for i in right if i in previous]
+
+
 def registrations(oid, kind, before, after, previous, current, platform, *, compact_root=False, renamed=()):
     """Account for all incoming or removed children, including their order."""
     classes = _registered_classes(kind)
@@ -138,7 +143,7 @@ def registrations(oid, kind, before, after, previous, current, platform, *, comp
         # The compact root writer verifies both full lists against their XML.
         # Other routes still require stable relative order of surviving children.
         if cls not in classes or (not (compact_root and kind == 'Configuration')
-                and [i for i in a if i in current] != [i for i in b if i in previous]):
+                                  and reordered(a, b, previous, current)):
             raise ValueError('Unverified registration class or reorder')
         result[classes[cls]] = a,b
     if not result:

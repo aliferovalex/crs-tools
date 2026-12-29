@@ -878,6 +878,15 @@ class FinalTreeTests(unittest.TestCase):
                 types.resolve(index,source,left,replacement,delta,before,{new_type})
 
     def test_historical_mixed_subtrees_against_independent_exports(self):
+        self.mixed_subtrees(False)
+
+    def test_historical_mixed_subtrees_reorder_another_root_list(self):
+        self.mixed_subtrees(True)
+
+    def test_historical_reorder_with_replacement_in_one_root_list(self):
+        self.mixed_subtrees(True, replace_form=True)
+
+    def mixed_subtrees(self, reorder, *, replace_form=False):
         t = self.t
         root = t.state['root_id']
         old, new = self.owner, str(uuid.uuid4())
@@ -885,10 +894,35 @@ class FinalTreeTests(unittest.TestCase):
         git.initialize()
         states, exports = [], []
         generation = uuid.uuid4().hex
+        if reorder:
+            classes = inventory._registered_classes('Configuration')
+            kind = 'CommonForm' if replace_form else 'Language'
+            first, = (k for k,r in t.state['objects'].items()
+                      if r['parent_id']==root and classes[r['class_id']]==kind)
+            second = str(uuid.uuid4())
         for number in (1,2):
             image = t.original.copy()
             state = copy.deepcopy(t.state)
             objects = state['objects']
+            if reorder:
+                cls = objects[first]['class_id']
+                order = [first,second] if number==1 else [second,first]
+                if replace_form:
+                    extra = str(uuid.uuid4())
+                    for oid,name in ((second,b'Stable'),(extra,b'OldForm' if number==1 else b'NewForm')):
+                        objects[oid] = dict(objects[first],local=oid,original=oid,externals={oid+'.0':oid})
+                        image[oid] = image[first].replace(first.encode(),oid.encode()).replace(
+                            b'CRSAPI_StartPage',name)
+                        image[oid+'.0'] = image[first+'.0']
+                    order.insert(1,extra)
+                else:
+                    # Only the order of the languages changes, keeping the default language.
+                    objects[second] = dict(objects[first],local=second,original=second)
+                    image[second] = image[first].replace(first.encode(),second.encode()).replace(
+                        'Русский'.encode(),b'English').replace(b'"ru"}',b'"en"}')
+                member = f'{{{cls},1,{first}}}'.encode()
+                self.assertEqual(image[root].count(member),1)
+                image[root] = image[root].replace(member, ('{'+cls+','+str(len(order))+','+','.join(order)+'}').encode())
             if number==2:
                 for key in (self.child,*objects.pop(self.child)['externals']):
                     image.pop(key)
@@ -923,6 +957,18 @@ class FinalTreeTests(unittest.TestCase):
             row = dict(number=2,repository_version=right.version,series={},preceding=meta)
             inputs = row,left,right,head,seed,receipts(left,right),t.config
             step,updates = structural_history.project_transition(*inputs)
+            if reorder:
+                path = 'Configuration.xml'
+                self.assertNotEqual(files[path],expected[path])
+                self.assertEqual(step.root_projection,(path,expected[path]))
+                for bad in (files[path],expected[path]+b' '):
+                    with self.assertRaisesRegex(ValueError,'verified registration order'):
+                        step.verify({**updates,path:bad})
+                with self.assertRaisesRegex(ValueError,'reorder'):
+                    inventory.registrations(root,'Configuration',left(root)[1],right(root)[1],
+                        left.state['objects'],right.state['objects'],t.platform)
+            else:
+                self.assertIsNone(step.root_projection)
             self.assertEqual(step.discarded,files.keys()-expected.keys())
             self.assertEqual(updates,{p:v for p,v in expected.items() if files.get(p)!=v})
             with history_git.HistoryGit(git) as writer:
