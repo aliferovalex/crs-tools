@@ -480,7 +480,9 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
     if compact:
         def stripped(read):
             return native_collections.project_root_members(read(root)[1],root,state['platform'],set())
-        if stripped(old) != stripped(new):
+        left, right = stripped(old), stripped(new)
+        if left != right and not (historical and native_collections.same_root_xml(
+                left, right, root, state['platform'])):
             raise ProjectionError('Root properties changed alongside large collections')
         # A permutation changes the registration but adds or removes no children.
         parents = parents | {root}
