@@ -48,9 +48,9 @@ def _stream_name(objects, names, key, *, producer=None, inline=None, retained=No
 
 
 def _features(body, kind, name, platform):
-    if kind in ('Document', 'Catalog'):
+    if object_rows.supports(kind):
         return object_rows.native_children(body, kind, name, platform)
-    if kind not in ('CommonModule', 'Role', 'Template', 'Form', 'CommonForm'):
+    if kind not in ('Role', 'Template', 'Form', 'CommonForm'):
         raise ValueError('Unsupported changed declaration')
     return {}
 
@@ -93,7 +93,7 @@ def _branch(view, owners, retained=None):
         if not label.isidentifier():
             raise ValueError('Invalid historical object name: '+oid)
         name = ('' if parent == root else names[parent]+'.') + kind+'.'+label
-        if kind in ('Document', 'Catalog'):
+        if object_rows.supports(kind):
             inventory.registered(oid, kind, raw, records, platform)
         if kind in ('CommonTemplate', 'CommonPicture', 'XDTOPackage') and retained and retained.get(oid) == name:
             inline = {}
@@ -201,7 +201,7 @@ def _expand(original, old, state, previous, wanted, bodies, added, streams, stru
         body, = native.Parser(raw.decode('utf-8-sig')).documents()
         native_identity.common_identity(body, key, label)
         suffix = object_rows._suffix(_features(body, kind, names[key], state['platform']))
-        if kind not in ('Document','Catalog') and sections[key][1] != suffix:
+        if not object_rows.supports(kind) and sections[key][1] != suffix:
             raise ValueError('Unsupported changed declaration')
         sections[key] = sections[key][0], suffix
     xml = _root(original, old, state, names, bodies[root], structure) if added else None
