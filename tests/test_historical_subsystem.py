@@ -108,3 +108,66 @@ class Content(TestCase):
                            lambda l,r,x:x['entries'][self.b].update(version=uid())):
                 with self.assertRaises(ValueError):
                     self.run_pair(mode,old,new,mutate=change)
+
+    def test_only_the_original_unresolved_positions_can_supply_literal_uuids(self):
+        missing = uid()
+        for mode in ('partial','complete'):
+            old = [self.a,missing,self.b,missing]
+            for new in (old,[self.a,self.b],[missing,self.b],[self.b,missing,self.a,missing]):
+                self.assertEqual(self.run_pair(mode,old,new),self.xml(new))
+            for bad in (old+[missing],old+[uid()],old+[n.ZERO]):
+                with self.assertRaises(ValueError):
+                    self.run_pair(mode,old,bad)
+            for raw in (self.xml(old).replace(missing.encode(),uid().encode()),
+                        self.xml(old).replace(b'MDObjectRef',b'String'),
+                        self.xml([missing,self.a,self.b,missing])):
+                with self.assertRaises(ValueError):
+                    self.run_pair(mode,old,old,xml=raw)
+
+            def extra(l,r,index):
+                r.state['objects'][missing] = self.objects[self.a]
+            with self.assertRaises(ValueError):
+                self.run_pair(mode,old,old,mutate=extra)
+            def sparse(l,r,index):
+                index['objects'][self.b]['definition'] = None
+            self.assertIsNone(self.run_pair(mode,old,old,mutate=sparse))
+
+    def test_legacy_content_can_only_be_read_explicitly(self):
+        for marker in ('20','21'):
+            docs = n.Parser(self.body([self.a]).decode()).documents()
+            fields = docs[0][1]
+            fields[0] = n.atom(marker)
+            fields.pop()
+            self.assertEqual(sub.reader.subsystem_content(n.text_bytes(docs),legacy=True),(self.a,))
+            with self.assertRaises(ValueError):
+                sub.reader.subsystem_content_field(docs)
+            for atom in (n.atom('22'),n.atom('19'),n.atom(marker,True)):
+                fields[0] = atom
+                with self.assertRaises(ValueError):
+                    sub.reader.subsystem_content_atoms(docs,legacy=True)
+            fields[0] = n.atom(marker)
+            fields[7][1] = n.atom(2)
+            with self.assertRaises(ValueError):
+                sub.reader.subsystem_content_atoms(docs,legacy=True)
+            fields[7][1] = n.atom(1)
+            fields[7][2][1] = n.atom(uid())
+            with self.assertRaises(ValueError):
+                sub.reader.subsystem_content_atoms(docs,legacy=True)
+
+    def test_legacy_identity_requires_exact_counted_tail_and_nonzero_uuids(self):
+        from crs_tools.metadata import native_identity as identities
+        for revision,marker,last in (('1','0',''),('2','1',','+n.ZERO)):
+            row, = n.Parser('{'+revision+',{'+marker+',0,'+self.a+'},"Name",{},0,0,1,'+self.b+',3'+last+'}').documents()
+            self.assertEqual(identities.common_identity([row],self.a,'Name'),row)
+            with self.assertRaises(ValueError):
+                identities.common_identity([row,row],self.a)
+            with self.assertRaises(ValueError):
+                identities.common_identity([row],self.a,'Other')
+            for pos,bad in ((5,n.atom(1)),(6,n.atom(2)),(7,n.atom(n.ZERO)),(7,n.atom(uid(),True)),
+                            (8,n.atom(4)),(2,n.atom('Name')),(-1,n.atom(uid()))):
+                changed = deepcopy(row)
+                changed[pos] = bad
+                self.assertIsNone(identities.common_identity_uuid(changed))
+            self.assertIsNone(identities.common_identity_uuid(row+[n.atom(0)]))
+            row[1][2] = n.atom(self.a,True)
+            self.assertIsNone(identities.common_identity_uuid(row))

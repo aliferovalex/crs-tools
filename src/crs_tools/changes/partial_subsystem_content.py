@@ -64,9 +64,9 @@ def project_names(names, oid, body, old, target):
     return original, effective
 
 
-def verify_positions(raw,proofs):
+def verify_positions(raw,proofs,*,legacy=False):
     if not proofs:return
-    values=native_object_reader.subsystem_content(raw)
+    values=native_object_reader.subsystem_content(raw,legacy=legacy)
     for name,row in proofs.items():
         if any(not 0<=index<len(values) or values[index]!=row['owner_id'] for index in row['positions']):
             raise ValueError('Native Subsystem Content differs at the registered position: '+name)
