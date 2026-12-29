@@ -1,6 +1,17 @@
 """Verify a stable release or an explicitly supported preview."""
 import re
 import subprocess
+import sys
+
+
+MIN_PYTHON = (3, 11)
+PYTHON_VERSION = '.'.join(map(str, MIN_PYTHON))
+
+
+def require_python():
+    """Fail before importing a command that needs the supported Python runtime."""
+    if sys.version_info < MIN_PYTHON:
+        raise SystemExit(f'CRS Tools requires Python {PYTHON_VERSION} or newer.')
 
 
 _RELEASE = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\+[0-9A-Za-z.-]+)?')

@@ -99,7 +99,6 @@ class ReferenceTests(unittest.TestCase):
         raw = json.dumps(client).encode()
         self.assertEqual(setup.registration("json", raw, {"crs-tools": server}), raw)
 
-    @unittest.skipIf(sys.version_info < (3, 11), "Codex registration needs the standard TOML parser")
     def test_codex_registration_example(self):
         raw, = examples("mcp-install.md", "toml")
         server = dict(self.example_server(), env_vars=[], startup_timeout_sec=30,
