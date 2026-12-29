@@ -99,6 +99,84 @@ class SchemaTests(TestCase):
             with self.assertRaisesRegex(ValueError,'Native DCS differs'):
                 object_resources.source_values_equal(self.route,self.raw,bad,require_schema=True)
 
+    def test_only_historical_inverse_may_omit_legacy_empty_slots(self):
+        field = (f'<dataSet xmlns:xsi="{dcs.XSI}"><field xsi:type="DataSetFieldField">'
+                 '<dataPath>A</dataPath><field>A</field><title/><valueType/><appearance/>'
+                 '</field><query>select 1</query></dataSet>')
+        calculated = ('<calculatedField><dataPath>B</dataPath><expression>A</expression>'
+                      '<title/><appearance/><valueType/></calculatedField>')
+        variants = ''.join(f'<settingsVariant><name xmlns="{dcs.SETTINGS}">{n}</name></settingsVariant>'
+                           for n in ('First','Second'))
+        first = f'<Settings xmlns="{dcs.SETTINGS}">\n\t<outputParameters/>\n</Settings>'
+        nested = (f'<Settings xmlns="{dcs.SETTINGS}" xmlns:xsi="{dcs.XSI}">'
+                  '<selection/><filter>keep</filter><outputParameters/>'
+                  '<item xsi:type="StructureItemGroup"><groupItems/><order/><selection/><outputParameters/>'
+                  '<item xsi:type="StructureItemGroup"><order/><selection/><outputParameters/>'
+                  '</item></item></Settings>')
+        def build(body=field+calculated, settings=nested, layout=self.layout):
+            return bundle(wrap(body+variants), [first.encode(),settings.encode()], layout)
+
+        empty = f'<Settings xmlns="{dcs.SETTINGS}"/>'.encode()
+        clean = bundle(wrap((field+calculated).replace('<appearance/>','')+variants),
+                       [empty,nested.replace('<outputParameters/>','').encode()],self.layout)
+        raw = build()
+        self.assertTrue(object_resources.source_values_equal(self.route,raw,clean,
+                                                             require_schema=True,historical=True))
+        self.assertFalse(object_resources.source_values_equal(self.route,raw,clean))
+        self.assertEqual(object_resources.schema_difference(clean,raw,historical=True),'schema')
+        self.assertIsNone(object_resources.schema_difference(raw,clean,historical=True))
+        for marker in ('<appearance value="1"/>','<appearance> </appearance>',
+                       '<appearance>text</appearance>', '<appearance><value/></appearance>',
+                       '<appearance><!--kept--></appearance>', '<appearance xmlns="urn:other"/>',
+                       '<appearance/>important','<appearance/><appearance/>','<inputParameters/>'):
+            with self.subTest(marker=marker):
+                changed = build(field.replace('<appearance/>',marker)+calculated)
+                self.assertEqual(object_resources.schema_difference(changed,clean,historical=True),'schema')
+        for marker in ('<outputParameters x="1"/>','<outputParameters>text</outputParameters>',
+                       '<outputParameters><item/></outputParameters>', '<outputParameters xmlns="urn:bad"/>',
+                       '<inputParameters/>','<outputParameters/>important'):
+            with self.subTest(marker=marker):
+                changed = build(settings=nested.replace('<outputParameters/>',marker,1))
+                self.assertEqual(object_resources.schema_difference(changed,clean,historical=True),'Settings[2]')
+        for old,new in (('StructureItemGroup','OtherGroup'),('item','otherNode')):
+            unsupported = nested.replace(old,new)
+            main,one,_,tail = dcs.unpack(clean)
+            altered = bundle(main,[one,unsupported.replace('<outputParameters/>','').encode()],tail)
+            self.assertEqual(object_resources.schema_difference(build(settings=unsupported),altered,
+                                                               historical=True),'Settings[2]')
+        for old,new in (('DataSetFieldField','OtherField'),('dataSet','unrelated'),
+                        ('<dataSet ', '<dataSet xml:space="preserve" ')):
+            unsupported = field.replace(old,new)
+            main = wrap((unsupported+calculated).replace('<appearance/>','')+variants)
+            altered = bundle(main,dcs.unpack(clean)[1:-1],self.layout)
+            self.assertEqual(object_resources.schema_difference(build(unsupported+calculated),altered,
+                                                               historical=True),'schema')
+        for altered in (field.replace('select 1','select 2'),
+                        field.replace('<valueType/><appearance/>','<appearance/><valueType/>')):
+            self.assertEqual(object_resources.schema_difference(build(altered+calculated),clean,
+                                                               historical=True),'schema')
+        for src, dst in ((b'keep',b'wrong'), (b'<filter>keep</filter>',b'<filter/>'),
+                         (b'<order/><selection/>',b'<selection/><order/>')):
+            main,one,two,tail = dcs.unpack(clean)
+            altered = bundle(main,[one,two.replace(src,dst)],tail)
+            self.assertEqual(object_resources.schema_difference(raw,altered,historical=True),'Settings[2]')
+        layout = wrap(calculated)
+        self.assertEqual(object_resources.schema_difference(build(layout=layout),
+                         clean.replace(self.layout,wrap(calculated.replace('<appearance/>',''))),
+                         historical=True),'layout')
+
+    def test_no_default_omission_in_other_paths_or_for_types(self):
+        def difference(old, new):
+            return object_resources.schema_difference(bundle(wrap(old),[],self.layout),
+                bundle(wrap(new),[],self.layout),historical=True)
+        for owner in ('unrelated','calculatedField','dataSet'):
+            value = f'<{owner}><appearance/></{owner}>'
+            self.assertEqual(difference(value,value.replace('<appearance/>','')),'schema')
+        extra = ('<calculatedField><dataPath>B</dataPath><expression>A</expression>'
+                 '<title/><appearance/><valueType/></calculatedField>')
+        for old,new in (('<inputParameters/>',''),('<Type>sample</Type>',f'<TypeId>{self.type_id}</TypeId>')):
+            self.assertEqual(difference(extra+old,extra.replace('<appearance/>','')+new),'schema')
+
     def test_foreign_owner_stream_or_missing_provider_never_reaches_audit(self):
         record = dict(path='CommonTemplates/Test.xml',kind='CommonTemplate')
         state = dict(root_id='root',entries={'root':'pinned'},objects={self.owner:dict(parent_id='root')})
