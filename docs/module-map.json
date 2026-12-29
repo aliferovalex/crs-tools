@@ -2624,9 +2624,9 @@
     {
       "module": "python:crs_tools.changes.object_resources",
       "function": "source_values_equal",
-      "signature": "source_values_equal(route, before, after, *, require_schema=False)",
+      "signature": "source_values_equal(route, before, after, *, require_schema=False, historical=False)",
       "inputs": "Маршрут ресурса и два полных нативных payload",
-      "outputs": "Сравнение всех исходных значений: СКД → читатель framing + все XML-документы схемы/настроек/макета; изменение любого документа или неизвестный хвост не разрешается. Writer не вызывается"
+      "outputs": "Сравнение структуры контейнера и всех документов СКД. Только исторический аудит допускает пропуск подтверждённых пустых элементов схемы и настроек. Сравнение не изменяет данные."
     },
     {
       "module": "python:crs_tools.formats.schema_content",
@@ -40085,6 +40085,7 @@
       "caller": "python:crs_tools.changes.object_resources",
       "callee": "python:crs_tools.changes.xml_compare",
       "functions": [
+        "canonical",
         "document",
         "file_document",
         "file_equal"

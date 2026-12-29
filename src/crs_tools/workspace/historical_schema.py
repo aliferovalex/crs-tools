@@ -177,4 +177,4 @@ def verify(driver, platform, inputs, record, route, key, raw, files):
                             for reason in reasons)):
                 return False
             raise ValueError('DCS inverse compilation rejected for '+key) from exc
-    return object_resources.source_values_equal(route, raw, rebuilt, require_schema=True)
+    return object_resources.source_values_equal(route, raw, rebuilt, require_schema=True, historical=True)
