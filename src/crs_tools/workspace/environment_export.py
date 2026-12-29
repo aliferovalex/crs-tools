@@ -14,7 +14,7 @@ from crs_tools.exports.platform_extension import extension_identity as _extensio
 from crs_tools.build import extension_refresh
 from crs_tools.exports.platform_extension import verify_properties
 from crs_tools.exports import partial_baseline
-from crs_tools.workspace.timing import stage as timed
+from crs_tools.workspace.timing import entering, stage as timed
 
 
 def check_extensions(main, extensions, executable, timeout):
@@ -25,7 +25,7 @@ def check_extensions(main, extensions, executable, timeout):
             raise ValueError('Duplicate extension name')
         images[name.casefold()] = (source, image, name)
     with TemporaryDirectory(prefix='verify-', dir=main.parent) as temp, \
-            platform_export.loaded(main, Path(temp), executable, timeout) as session:
+            entering('platform.load', platform_export.loaded(main, Path(temp), executable, timeout)) as session:
         session.check_extensions(images.values())
         for i, (source, image, name) in enumerate(images.values()):
             saved = Path(temp) / (str(i) + '.cfe')
@@ -40,7 +40,7 @@ def export_extension(source, xml, platform, executable, timeout, basis):
         work = Path(temp)
         saved = work / 'result.cfe'
 
-        with platform_export.loaded(source, work, executable, timeout, extension=name) as session:
+        with entering('platform.load', platform_export.loaded(source, work, executable, timeout, extension=name)) as session:
             return _project_extension(session, source, xml, image, name, basis, work, saved)
 
 
@@ -242,6 +242,28 @@ def _historical_extension(repository, row, config, folder, args, binding, old, n
     return _extension_xml(row, config, folder, args, source, result, pending, previous_index=old)
 
 
+def frozen_component(config, row, pin):
+    """Export a verified, locally staged version even when the depot has moved on."""
+    from crs_tools.workspace import repository_baseline
+    directory = Path(config['cache_directory'])
+    header = repository_baseline.header(directory)
+    if (header['baseline_id'] != pin['baseline_id'] or header['platform'] != config['platform']
+            or any(header[k] != row[k] for k in ('repository_id', 'repository_version'))
+            or header['root_id'] != pin['root_id']):
+        raise ValueError('Active XML baseline changed')
+    return _frozen(directory, header, dict(profile=row['profile'], endpoint=config['url'], number=row['number']))
+
+
+def _frozen(directory, header, args):
+    from crs_tools.workspace import repository_baseline
+    base = directory / 'baselines' / header['baseline_id']
+    if header.get('kind') == 'partial':
+        return partial_component(base, binding=header, **args), {}
+    files = repository_baseline.complete_inventory(base, header)
+    return git_baseline.component(**args, binding=header, directory=git_baseline.source(base, header),
+                                  files=files, coverage='complete'), {}
+
+
 def export_component(repository, row, config, folder):
     args = dict(profile=row['profile'], endpoint=config['url'], number=row['number'])
     if row.get('historical'):
@@ -260,12 +282,7 @@ def export_component(repository, row, config, folder):
             if header['repository_id'] != row['repository_id'] or header['platform'] != config['platform']:
                 raise ValueError('Another repository owns the configured CF cache')
             if header['repository_version'] == row['repository_version']:
-                base = cache.directory / 'baselines' / header['baseline_id']
-                if header.get('kind') == 'partial':
-                    return partial_component(base, binding=header, **args), {}
-                files = repository_baseline.complete_inventory(base, header)
-                return git_baseline.component(**args, binding=header, directory=git_baseline.source(base, header),
-                                          files=files, coverage='complete'), {}
+                return _frozen(cache.directory, header, args)
             if header.get('kind') != 'partial':
                 raise ValueError('Refresh the active full CF baseline before synchronizing')
             if header.get('workspace_layout') == 'git':
@@ -319,6 +336,10 @@ def export_component(repository, row, config, folder):
 
 
 def _extension_xml(row, config, folder, args, source, binding, pending=None, *, previous_index=None):
+    from crs_tools.workspace.repository_baseline import WorkspaceCompilerError
+    tool = platform_export.extension_tool(config)
+    if not tool or not Path(tool).is_file():
+        raise WorkspaceCompilerError('CFE sync requires a configured platform_tool or runtime.designer')
     xml = folder / 'xml'
     if not pending and not row.get('historical') and row.get('preceding'):
         preceding = row['preceding']
@@ -329,7 +350,6 @@ def _extension_xml(row, config, folder, args, source, binding, pending=None, *, 
     basis = pending or extension_xml_delta.baseline(row, config, binding)
     if basis is not None and previous_index is not None:
         basis = extension_xml_delta.HistoricalBasis(basis, previous_index)
-    tool = platform_export.extension_tool(config)
     with timed(platform_export.tool_name(tool)+'.'+row['path']):
         proof, projection = export_extension(source, xml, binding['platform'], tool,
                                              config['compiler_timeout_seconds'], basis)

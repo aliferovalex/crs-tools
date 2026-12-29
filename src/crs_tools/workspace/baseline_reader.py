@@ -22,12 +22,23 @@ def _file_rows(files):
     return rows
 
 
-def complete_inventory(folder, manifest):
-    """Use the same full-export fingerprint for frozen files and pinned Git trees."""
+def complete_inventory(folder, manifest, *, observe=None, audit=False, coverage=None):
+    """Use a pinned inventory for normal reads. Explicit audits reread all Git blobs."""
     if 'git_xml' in manifest:
         from crs_tools.workspace import git_baseline
         from crs_tools.workspace import environment_snapshot as snapshot
-        rows = git_baseline.Source(manifest).inventory()
+        from crs_tools.exports import complete_types, xml_inventory
+        source = git_baseline.Source(manifest)
+        if coverage is None and folder is not None and 'inventory_schema' in manifest:
+            coverage = complete_types.read(folder, manifest, keyed=('objects','entries'))
+        if coverage is not None:
+            rows = xml_inventory.identities(coverage['files'])
+            if audit:
+                with git_baseline.inventory_scope():
+                    if rows != source.inventory():
+                        raise ValueError('Frozen complete baseline XML was modified')
+        else:
+            rows = source.inventory(observe=observe) if observe else source.inventory()
         if len(rows) != manifest['file_count'] or snapshot.index_hash(rows) != manifest['git_xml']['index_sha256']:
             raise ValueError('Unexpected complete Git inventory')
         files = export.ExportFiles(None, {k:(v['bytes'],v['sha256']) for k,v in rows.items()})
@@ -38,12 +49,46 @@ def complete_inventory(folder, manifest):
     return rows if 'git_xml' in manifest else _file_rows(files)
 
 
+def complete_index(folder, manifest, state):
+    """Migrate older Git snapshots while verifying the original fingerprint."""
+    from crs_tools.exports import complete_types, partial_baseline, partial_vendor_support
+    from crs_tools.workspace import git_baseline
+    data = complete_types.read(folder, manifest)
+    if data is not None and 'files' in data:
+        complete_inventory(folder, manifest, coverage=data)
+        return data
+    parsed = complete_types.Declarations(state['objects'])
+    files = complete_inventory(folder, manifest, observe=(complete_types.declaration, parsed.collect))
+    owners = partial_baseline.replace_types({}, state['objects'], parsed.types)
+    if data is not None and owners != data['type_owners']:
+        raise ValueError('Type owners differ from the frozen baseline')
+    vendor = partial_vendor_support.frozen_bindings(git_baseline.Source(manifest), files)
+    return dict(parsed.finish(state, files, vendor), type_owners=owners)
+
+
+def lookup(folder, manifest, *, verify_complete=()):
+    """Addressed access to the same three sections for both Git coverage modes."""
+    from crs_tools.exports import complete_types, partial_baseline
+    if manifest.get('kind') == 'partial':
+        return partial_baseline.lookup(folder, manifest)
+    if 'inventory_schema' not in manifest:
+        raise ValueError('Complete baseline requires inventory migration')
+    from crs_tools.workspace import git_baseline
+    source = git_baseline.Source(manifest)
+    data = complete_types.read(folder, manifest, keyed=('objects','entries','files'))
+    if verify_complete:
+        source.verify_files(data['files'], verify_complete)
+    return data
+
+
 def verify_xml(folder, manifest, *, verify_all_files=False, keyed=()):
     if manifest.get('kind')=='partial':
         from crs_tools.exports import partial_baseline
         return partial_baseline.verify(folder,manifest,all_files=verify_all_files,keyed=keyed)
-    else:
-        complete_inventory(folder, manifest)
+    if 'type_index_ref' in manifest and 'inventory_schema' not in manifest:
+        from crs_tools.exports import complete_types
+        complete_types.load(folder, manifest)
+    complete_inventory(folder, manifest, audit=verify_all_files)
 
 
 def read(directory,*,verify_all_files=False):

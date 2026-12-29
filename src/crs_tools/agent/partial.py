@@ -25,6 +25,14 @@ def baseline(config):
     return baseline_reader.locate(cache,value) if value.get('kind')=='partial' else None
 
 
+def bind_complete(result, basis):
+    """Keep the original pin on a review compiled in a temporary directory."""
+    pin = basis['git_xml']
+    result.update(baseline_kind='complete', addressed=True)
+    result['plan'].update(baseline_id=basis['baseline_id'], baseline_commit=pin['commit'],
+                          baseline_tree=pin['tree'], cache_generation=basis['cache_generation'])
+
+
 def prepare(params,config,basis,reader,*,verify_source=None):
     output=Path(params['output_directory']).resolve()
     if not output.is_dir() or any(output.iterdir()):raise ValueError('Partial preparation output must be a new empty directory')
@@ -94,6 +102,8 @@ def _prepare(params,config,basis,reader,packet_output,verify_source):
     if active!=basis:raise ValueError('Partial baseline changed during preparation')
     if verify_source is not None:
         original=verify_source(compiled)
+        if original['kind']=='complete':
+            bind_complete(result, original)
         result.update(baseline_directory=original['baseline_directory'],
                       baseline_id=original['baseline_id'],baseline_update_planned=False,
                       baseline_refresh_required=bool(compiled['has_changes']))

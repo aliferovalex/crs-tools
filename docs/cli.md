@@ -1214,6 +1214,7 @@ MCP `crs_history_versions` · Чтение · [Указатель](#указат
 | `offset` | integer | нет | — |
 | `limit` | integer | нет | — |
 | `user` | string | нет | — |
+| `include_user_names` | boolean | нет | `false` |
 | `date_from` | date | нет | — |
 | `date_to` | date | нет | — |
 | `label` | string | нет | — |
@@ -1249,6 +1250,10 @@ MCP `crs_history_versions` · Чтение · [Указатель](#указат
     "user": {
       "type": "string",
       "minLength": 1
+    },
+    "include_user_names": {
+      "type": "boolean",
+      "default": false
     },
     "date_from": {
       "type": "string",
@@ -2098,7 +2103,7 @@ MCP `crs_users_plan` · Чтение · [Указатель](#указатель
 
 ## workspace.cleanup
 
-Находит устаревшие поколения. Для удаления нужен plan_sha256 из просмотра и dry_run=false.
+Проверяет устаревшие поколения и незавершённую очистку подтверждённых точек. Для удаления нужен plan_sha256 из просмотра и dry_run=false.
 
 MCP `crs_workspace_cleanup` · Локально · [Указатель](#указатель)
 
@@ -2824,7 +2829,7 @@ MCP `crs_workspace_refresh` · Локально · [Указатель](#ука�
 
 ## workspace.status
 
-Проверяет локальную готовность. Для сверки с 1С передайте check_remote=true. После сбоя передайте last_sync_only=true для чтения последнего результата без обхода среды.
+Проверяет локальную готовность. Для сверки с 1С передайте check_remote=true. Передайте last_sync_only=true для чтения прогресса sync_progress, последних замеров sync_history и результата last_sync без обхода среды.
 
 MCP `crs_workspace_status` · Чтение · [Указатель](#указатель)
 
@@ -2879,7 +2884,7 @@ MCP `crs_workspace_status` · Чтение · [Указатель](#указат
 
 ## workspace.storage
 
-Считает занятое место с учётом общих данных проекта.
+Считает занятое место с учётом общих данных проекта и показывает количество ссылок и квитанций синхронизации.
 
 MCP `crs_workspace_storage` · Чтение · [Указатель](#указатель)
 

@@ -200,7 +200,8 @@ class EnvironmentTests(unittest.TestCase):
         for row in document['repositories'].values():
             row.update(username='test', password_env='TEST_ENV_SECRET')
         document['repositories']['primary'].update(cache_directory='test/cache', sync_environment='test')
-        document['runtime'] = dict(designer=__file__)
+        # Native CFE projection may complete without invoking a platform tool.
+        document['runtime'] = {}
         path = config['config_path']
         path.write_text(json.dumps(document))
         with self.assertRaises(ValueError):
@@ -339,6 +340,7 @@ class EnvironmentTests(unittest.TestCase):
         current = dict(key, baseline_id='a'*32, working_directory=str(self.work/'editable'))
         sources = {'primary': self.main, 'extra': self.extra}
         intermediate = {}
+        author_flags = []
 
         def backend(request, settings):
             if request['action'] == 'workspace.init':
@@ -349,6 +351,7 @@ class EnvironmentTests(unittest.TestCase):
                 target = params['target']
                 return (intermediate[target['number']] if target.get('historical') else row), {}
             head = self.heads(row)[request['profile']]
+            author_flags.append(params['include_authors'])
             if not params['include_revisions']:
                 head.pop('revisions')
             elif request['profile'] == 'extra':
@@ -368,10 +371,13 @@ class EnvironmentTests(unittest.TestCase):
             env = settings['environment_sync']
             preview = cli.run_configured(dict(action='workspace.sync', profile='test', params={}), env)
             self.assertTrue(preview['dry_run'])
+            self.assertEqual(author_flags, [False, False])
+            author_flags.clear()
             self.assertFalse(source.exists())
             cleanup.assert_not_called()
             xml_cleanup.assert_not_called()
             initialized = run()
+            self.assertTrue(author_flags and all(author_flags))
             first = initialized['sync']
             times = initialized['timings']
             stages = times['stages_seconds']
@@ -436,6 +442,82 @@ class EnvironmentTests(unittest.TestCase):
             self.assertEqual(run()['sync']['status'], 'failed')
             self.assertEqual(self.git.head(), merged['commit'])
 
+    def test_published_git_recovers_before_probe_with_both_commands(self):
+        from crs_tools.workspace import publication_recovery as recovery, repository_baseline, layers
+        from crs_tools.workspace import rlm_workspace as view
+        config = self.registry(self.main, self.extra)
+        root = self.work/'src'
+        cache = self.work/'cache'
+        cache.mkdir()
+        config.update(source_directory=root, initial_cache=cache)
+        main = dict(cache_directory=cache, environment_sync=config, limits={})
+        generation = 'c'*32
+        pointer = cache/'current.json'
+        pointer.write_text(json.dumps(dict(generation=generation, state_sha256='d'*64)))
+        start = None
+        for kind in ('partial','complete'):
+            docs = self.make('primary', 9 if not start else 10, coverage=kind)
+            pin = dict(docs[0], workspace_layout='git', baseline_id=('a' if not start else 'b')*32,
+                       cache_generation=generation, kind=kind, file_count=len(docs[2]))
+
+            def before_update(target):
+                self.assertEqual(self.git.head(), start)
+                from crs_tools.workspace.environment_resume import Exports
+                checkpoints = Exports(self.git, config, start)
+                checkpoints.save(docs[0], docs, {}, None, snapshot.import_tree)
+                config['checkpoint_claims'] = checkpoints.claims
+                cf = snapshot.read_snapshot(self.git, target, 'test')['src/cf']
+                pin.update(git_xml=dict(directory=str(self.git.directory), environment='test',
+                                         commit=target, tree=cf['tree'], index_sha256=cf['index_sha256']))
+                recovery.record(config, pin, start, target, 'per_revision')
+
+            head = self.publish(docs, self.extra, expected=start, before_update=before_update)
+            dispatch = Mock(side_effect=AssertionError('unexpected RPC or export'))
+            params = dict(dry_run=False, expected_commit=head)
+            def run(init=None):
+                return agent_sync.run(config, params, None, dispatch, cli.CLIError, main=main, init_request=init)
+            with patch.object(repository_baseline, 'header', return_value=pin), \
+                 patch.object(repository_baseline, 'reuse_current', side_effect=lambda *a, **k:dict(pin)), \
+                 patch.object(view, '_inventory', return_value=(docs[2], {})), \
+                 patch.object(environment_sources.baseline_publication, 'pin_git') as bind:
+                with self.assertRaisesRegex(cli.CLIError, 'expected_commit'):
+                    recovery.recover(config, dict(params, expected_commit='0'*40), main, cli.CLIError)
+                with self.assertRaisesRegex(ValueError, 'generation changed'):
+                    with patch.object(repository_baseline, 'header', return_value=dict(pin, cache_generation='f'*32)):
+                        recovery.recover(config, params, main, cli.CLIError)
+                pin['git_xml']['commit'] = None
+                self.git.execute('update-ref', git_baseline._stage_ref(pin['baseline_id']), pin['git_xml']['tree'])
+                bind.side_effect = ValueError('interrupted after src')
+                self.assertFalse(run()['ready'])
+                self.assertEqual(len(self.checkpoints()), 1)
+                rows = snapshot.read_snapshot(self.git, head, 'test')
+                layer = layers._sources(config, head, rows, pin)
+                self.assertEqual((layer['status'], layer['publication']), ('ready','pending'))
+                good = dict(status='ready')
+                self.assertFalse(layers.layers_ready(dict(cache=good, xml=good, sources=layer, rlm=good)))
+                bind.side_effect = None
+                pin['git_xml']['commit'] = head
+                path = root/'cf/Configuration.xml'
+                raw = path.read_bytes()
+                path.write_bytes(b'local edit')
+                self.assertFalse(run()['ready'])
+                self.assertEqual(path.read_bytes(), b'local edit')
+                path.write_bytes(raw)
+                with patch.object(view, 'project', side_effect=AssertionError('repeated projection')):
+                    with patch('crs_tools.cache.baseline_state.header', return_value=pin):
+                        result = run(dict(params={}))['sync'] if not start else run()
+                    self.assertTrue(result['ready'], result)
+                    self.assertEqual(bind.call_count, 1)
+                    self.assertEqual(result['sources']['extension_files_changed'], 0)
+                self.assertEqual(result['server']['status'], 'not_checked')
+                self.assertTrue(result['local_recovery'])
+                self.assertEqual(result['checkpoint_cleanup']['status'], 'removed')
+                self.assertFalse(self.checkpoints())
+                self.assertEqual(result['commit'], head)
+                self.assertFalse((cache/'local-publication.json').exists())
+                dispatch.assert_not_called()
+            start = head
+
     def test_managed_commands_share_plan_and_retry_after_index_failure(self):
         config = self.registry(self.main, self.extra)
         document = config['document']
@@ -486,6 +568,8 @@ class EnvironmentTests(unittest.TestCase):
             self.assertEqual(calls, ['probe:primary', 'probe:extra', 'baseline', 'export:extra',
                                      'probe:primary', 'probe:extra'])
             self.assertEqual(failed['failed_stage'], 'rlm')
+            self.assertEqual(failed['checkpoint_cleanup']['status'], 'deferred')
+            self.assertTrue(self.checkpoints())
             self.assertFalse(failed['ready'])
             self.assertEqual(failed['cf_cleanup']['status'], 'deferred')
             self.assertEqual(failed['generation_cleanup']['status'], 'deferred')
@@ -656,6 +740,95 @@ class EnvironmentTests(unittest.TestCase):
                     author='Автор теста', comment=comment,
                     labels=[dict(name='Проверено', number=meta['number'], comment='Метка')])
 
+    def initial_series(self, *, mode='per_revision', continuous=False, changed_id=False, gap=False):
+        cf = {n:self.make('primary', n) for n in range(804, 809)}
+        cfe = {n:self.make('extra', n, 'Extension') for n in (31, 32)}
+        config = dict(self.registry(cf[804], cfe[31]), initial_cache=self.work/'cache')
+        live = dict(primary=804, extra=31)
+        calls = []
+
+        def probe(name, prior):
+            number = live[name]
+            sources = cf if name == 'primary' else cfe
+            row = self.heads(sources[number])[name]
+            row.pop('revisions')
+            if prior and number > prior['number']:
+                if prior.get('verify_ancestor'):
+                    row['verified_ancestor'] = 'wrong' if changed_id else sources[prior['number']][0]['repository_version']
+                if prior.get('tree') and mode == 'per_revision' and not gap:
+                    row['revisions'] = [self.revision(sources[n], n - 804 if n > 800 else 5)
+                                        for n in range(prior['number']+1, number+1)]
+            return row
+
+        def prepare(target):
+            if target['number'] == 804:
+                self.assertEqual(calls[0], ('extra', 31))
+                live.update(primary=807, extra=32)
+            elif continuous:
+                live['primary'] = 808
+            return dict(cf[target['number']][0], baseline_id='a'*32)
+
+        def export(row, directory):
+            number = row['number']
+            calls.append((row['profile'], number))
+            return (cf if row['kind'] == 'cf' else cfe)[number], {}
+
+        def run():
+            return agent_sync.synchronize(config, dict(dry_run=False, commit_mode=mode),
+                                           probe, export, cli.CLIError, prepare_main=prepare)
+        return cf, cfe, run, calls
+
+    def test_initial_follow_exact_versions_and_reuse(self):
+        cf, cfe, run, calls = self.initial_series()
+        result = run()
+        self.assertTrue(result['ready'])
+        self.assertEqual([x.get('number') for x in result['commits']], [None, 805, 806, 807, 32])
+        for item, number, extension in zip(result['commits'], (804,805,806,807,807), (31,31,31,31,32)):
+            rows = snapshot.read_snapshot(self.git, item['commit'], 'test')
+            for source in (cf[number], cfe[extension]):
+                meta, folder, files = source
+                self.assertEqual(rows[meta['path']]['repository_version'], meta['repository_version'])
+                self.assertEqual(self.git.files(item['commit']+':'+meta['path']),
+                                 {path:(folder/path).read_bytes() for path in files})
+        self.assertEqual(len(calls), 6)
+        self.assertFalse(run()['changed'])
+        self.assertEqual(len(calls), 6)
+
+    def test_initial_does_not_wait_forever(self):
+        _, _, run, _ = self.initial_series(mode='combined', continuous=True)
+        result = run()
+        self.assertFalse(result['ready'])
+        self.assertEqual(result['behind'], {'src/cf':808})
+        self.assertEqual(len(result['commits']), 2)
+        self.assertEqual(snapshot.read_snapshot(self.git, self.git.head(), 'test')['src/cf']['number'], 807)
+
+    def test_initial_rejects_replaced_ancestor(self):
+        _, _, run, _ = self.initial_series(changed_id=True)
+        with self.assertRaisesRegex(cli.CLIError, 'Source changed'):
+            run()
+        self.assertIsNone(self.git.head())
+
+    def test_restart_after_failed_publication_uses_exact_first_components(self):
+        cf, cfe, run, calls = self.initial_series()
+        with patch.object(snapshot, 'publish', side_effect=OSError('interrupted')), self.assertRaises(OSError):
+            run()
+        self.assertIsNone(self.git.head())
+        self.assertEqual(calls, [('extra',31), ('primary',804)])
+        # A local publication has been staged, but Git does not yet have a branch tip.
+        checkpoint = self.work/'cache'/'initial-xml'
+        checkpoint.mkdir(parents=True)
+        result = run()
+        self.assertEqual(len(calls), 6)
+        rows = snapshot.read_snapshot(self.git, result['initial_commit'], 'test')
+        self.assertEqual(rows['src/cf']['repository_version'], cf[804][0]['repository_version'])
+        self.assertEqual(rows['src/cfe/Extension']['repository_version'], cfe[31][0]['repository_version'])
+
+    def test_initial_gap_keeps_stable_base(self):
+        _, _, run, _ = self.initial_series(gap=True)
+        with self.assertRaisesRegex(cli.CLIError, 'Missing revision history'):
+            run()
+        self.assertEqual(snapshot.read_snapshot(self.git, self.git.head(), 'test')['src/cf']['number'], 804)
+
     def test_revision_default_preserves_each_diff_and_combined_tip(self):
         start = self.publish(self.main, self.extra, expected=None)
         a = self.make('primary', 10)
@@ -760,6 +933,12 @@ class EnvironmentTests(unittest.TestCase):
         tree = snapshot.stage_component(self.git, new, old)
         staged = new[0], snapshot.StagedTree(tree), new[2]
         proof = snapshot.removal_digest(old, dict(new[0], tree=tree), self.main[2].keys() - new[2].keys())
+        with self.assertRaisesRegex(ValueError, 'staged evidence'):
+            snapshot.staged_membership(self.git, old, old, staged, '0'*64)
+        self.assertEqual(snapshot.staged_membership(self.git, old, old, staged, proof),
+                         snapshot.membership_digest(old, dict(new[0],tree=tree),
+                                                    new[2].keys()-self.main[2].keys(),
+                                                    self.main[2].keys()-new[2].keys()))
         with self.assertRaisesRegex(ValueError, 'confirmed deletion'):
             self.publish(staged, expected=start, removal_sha256='0'*64)
         with self.assertRaisesRegex(ValueError, 'staged paths'):
@@ -770,18 +949,93 @@ class EnvironmentTests(unittest.TestCase):
 
     def test_batch_cleanup_preserves_a_replaced_checkpoint(self):
         from crs_tools.workspace.environment_resume import Exports
+        from crs_tools.workspace.maintenance import checkpoint_retention as retention
         first = self.publish(self.main, expected=None)
         second = self.publish(self.make('primary', 10), expected=first)
         config = dict(environment='test')
         prefix = Exports(self.git, config, first).prefix
-        a, b = prefix + 'a'*64, prefix + 'b'*64
+        a, b = (prefix + key*64 + '-' + key*32 for key in ('a','b'))
         for ref in (a, b):
             self.git.execute('update-ref', ref, first)
         exports = Exports(self.git, config, first)
         self.git.execute('update-ref', b, second, first)
-        exports.finish()
-        self.assertEqual(self.checkpoints(), {b:second})
+        self.assertEqual(exports.claims, {})
+        exports._claim(b, first, {})
+        result = retention.git_only(self.git, second, 'test', exports.claims)
+        self.assertEqual(result['status'], 'deferred')
+        self.assertEqual(self.checkpoints(), {a:first, b:second})
         self.assertEqual(self.git.head(), second)
+
+    def test_streamed_history_survives_interruption_and_resumes_from_verified_tree(self):
+        self._stream_retry('complete')
+
+    def test_partial_history_resumes_from_verified_tree(self):
+        self._stream_retry('partial')
+
+    def _stream_retry(self, mode):
+        start = self.publish(self.make('primary',9,coverage=mode), self.extra, expected=None)
+        a,b,c = (self.make('primary', n,coverage=mode) for n in (10,11,12))
+        extension = self.make('extra', 3, 'Расширение')
+        config = self.registry(c, extension)
+        heads = self.heads(c, extension)
+        heads['primary']['revisions'] = [self.revision(v, i) for i,v in enumerate((a,b,c), 1)]
+        exports, sessions, closed = [], [], []
+        module = 'CommonModules/Имя модуля/Ext/Module.bsl'
+
+        def export(row, directory):
+            n = row['number']
+            exports.append(n)
+            if not row.get('historical'):
+                return (extension if row['kind'] == 'cfe' else c), {}
+            stream = row['series']['git_history']
+            self.assertNotIn(stream, closed)
+            if stream not in sessions:
+                row['series']['resources'].callback(closed.append, stream)
+            sessions.append(stream)
+            meta, folder, files = (a if n == 10 else b)
+            base = row['preceding']['tree']
+            self.assertEqual(stream.view(base).blob(module), f'// {n-1}\r\n'.encode())
+            tree = stream.project(base, {module:(folder/module).read_bytes()})
+            if exports == [10, 11]:
+                raise cli.CLIError('export', 'interrupted')
+            return git_baseline.component(profile='primary', endpoint=meta['endpoint'], binding=meta,
+                                          number=n, directory=tree, files=files, coverage=mode), {}
+
+        def run():
+            return agent_sync.sync_report.track(agent_sync.synchronize, config, dict(dry_run=False),
+                                                 lambda profile, prior: heads[profile], export, cli.CLIError)
+
+        with self.assertRaisesRegex(cli.CLIError, 'interrupted'):
+            run()
+        failed, = self.environment_status(config, last_sync_only=True)['sync_history']
+        self.assertEqual((failed['prepared_versions'], failed['total_versions'], failed['number']), (1, 4, 11))
+        self.assertIs(sessions[0], sessions[1])
+        self.assertEqual(closed, [sessions[0]])
+        self.assertIsNotNone(sessions[0].proc.poll())
+        self.assertEqual(self.git.head(), start)
+        (ref, oid), = self.checkpoints().items()
+        # A stale legacy entry must not hide a verified attempt for this revision.
+        legacy = ref.rsplit('-', 1)[0]
+        self.assertNotEqual(ref, legacy)
+        self.git.execute('update-ref', legacy, start)
+        exports.clear()
+        result = run()
+        self.assertNotIn(10, exports)
+        self.assertEqual(result['resumed_components'], ['src/cf#10'])
+        done = self.environment_status(config, last_sync_only=True)['sync_history'][0]
+        self.assertEqual((done['prepared_versions'],done['total_versions'],done['restored_versions']), (4,4,1))
+        self.assertEqual(done['targets']['src/cf']['prepared_versions'],3)
+        self.assertEqual(done['targets']['src/cfe/Расширение']['prepared_versions'],1)
+        self.assertEqual(len(result['commits']), 4)
+        self.assertEqual(self.checkpoints(), {legacy:start})
+        self.assertNotEqual(sessions[-1], sessions[0])
+        self.assertEqual(closed, [sessions[0], sessions[-1]])
+        self.assertEqual(sessions[-1].proc.returncode, 0)
+        self.assertFalse(self.git.execute('for-each-ref', 'refs/crs-import/').stdout)
+        for step in result['commits']:
+            if step['path'] == 'src/cf':
+                raw = self.git.execute('show',step['commit']+':src/cf/'+module).stdout
+                self.assertEqual(raw, f"// {step['number']}\r\n".encode())
 
     def test_revision_interruption_gap_and_resume(self):
         start = self.publish(self.main, expected=None)
@@ -806,6 +1060,47 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(export.call_count, 3)
         self.assertEqual(self.checkpoints(), {})
         self.assertEqual(len(result['commits']), 2)
+
+    def test_transient_paths_require_each_proof_before_one_branch_update(self):
+        from crs_tools.workspace.history_git import HistoryGit
+        first = self.make('primary',9,coverage='partial',keep=False)
+        start = self.publish(first,expected=None)
+        before = snapshot.read_snapshot(self.git,start,'test')['src/cf']
+        files = first[2]
+        steps = []
+        a,b,form = 'A.xml','B.xml','B/Forms/F.xml'
+        with HistoryGit(self.git) as stream:
+            for n, (updates, moves, removed) in enumerate((
+                    ({a:b'A'},[],[]), ({b:b'B'},[(a,b)],[]),
+                    ({form:b'form'},[],[]), ({},[],[b,form])),10):
+                src = self.make('primary',n,coverage='partial',keep=False)
+                view = stream.project(before['tree'],updates,moves=moves,removed=removed,files=files)
+                after_files = dict(files)
+                for p in removed + [p for p,_ in moves]:
+                    del after_files[p]
+                for p,raw in updates.items():
+                    after_files[p] = dict(bytes=len(raw),sha256=sha256(raw).hexdigest())
+                after = dict(src[0],tree=view.tree,files=len(after_files),
+                             index_sha256=snapshot.index_hash(after_files))
+                proof = snapshot.membership_digest(before,after,after_files.keys()-files.keys(),
+                                                   files.keys()-after_files.keys())
+                steps.append(('src/cf',dict(self.revision(src),membership_sha256=proof),after if n<13 else None))
+                stream.checkpoint('refs/crs-sync/'+'1'*64+'/'+str(n)*32,dict(tree=view.tree))
+                before,files = after,after_files
+        final = (src[0],snapshot.StagedTree(view.tree),files)
+        self.assertEqual(view.tree,snapshot.read_snapshot(self.git,start,'test')['src/cf']['tree'])
+        invalid = list(steps)
+        invalid[-1] = ('src/cf',self.revision(src),None)
+        with self.assertRaisesRegex(ValueError,'revision 13'):
+            self.publish(final,expected=start,steps=invalid)
+        self.assertEqual(self.git.head(),start)
+        commits = []
+        tip = self.publish(final,expected=start,steps=steps,commits=commits)
+        self.assertEqual(self.git.head(),tip)
+        self.assertEqual([c['number'] for c in commits],[10,11,12,13])
+        for item, (_,_,row) in zip(commits,steps):
+            actual = snapshot.read_snapshot(self.git,item['commit'],'test')['src/cf']
+            self.assertEqual(actual,row or before)
 
     def test_revision_partial_export_cannot_drop_retained_files(self):
         start = self.publish(self.make('primary', 8, coverage='partial'), expected=None)
@@ -966,7 +1261,7 @@ class EnvironmentTests(unittest.TestCase):
             return cli.run_configured(request, config)
 
         with patch.object(cli, 'python_repository_backend', backend), patch.object(cli, 'configuration',
-                return_value=dict(limits={}, designer=__file__)):
+                return_value=dict(limits={})):
             with self.assertRaisesRegex(cli.CLIError, 'interrupted') as caught:
                 apply(dry_run=False)
             report = caught.exception.diagnostic
@@ -980,7 +1275,12 @@ class EnvironmentTests(unittest.TestCase):
             self.assertEqual(self.environment_status(config, last_sync_only=True)['last_sync'], report)
             self.assertEqual(before, self.checkpoints())
             result = apply(dry_run=False)
-            completed = self.environment_status(config, last_sync_only=True)['last_sync']
+            status = self.environment_status(config, last_sync_only=True)
+            completed = status['last_sync']
+            latest, failed = status['sync_history']
+            self.assertEqual(status['sync_progress'], [])
+            self.assertEqual((failed['status'], failed['stage'], failed['prepared_versions']), ('failed','export',2))
+            self.assertEqual((latest['total_versions'], latest['prepared_versions'], latest['restored_versions']), (3,3,2))
             self.assertEqual(result['diagnostic'], completed)
             self.assertEqual(completed['status'], 'ready')
             self.assertNotIn('reason', completed)
@@ -1046,7 +1346,7 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(calls, ['primary', 'extra'])
         self.assertFalse(result['resumed_components'])
         self.assertEqual(self.git.execute('show', result['commit']+':src/cf/'+name).stdout, b'// 9\r\n')
-        self.assertEqual(self.checkpoints(), {other: oid})
+        self.assertEqual(self.checkpoints(), {other: oid, ref: damaged})
 
     def test_resume_refuses_changed_branch_tip(self):
         _, _, calls, apply = self.interrupted_sync(self.main, self.extra)
@@ -1064,6 +1364,46 @@ class EnvironmentTests(unittest.TestCase):
             apply()
         self.assertEqual(calls, ['extra'])
         self.assertEqual(self.git.head(), head)
+
+    def test_completion_requires_staged_parent_and_preserves_extension_on_retry(self):
+        partial = self.make('primary', 9, coverage='partial')
+        first = self.publish(partial, self.extra, expected=None)
+        old = snapshot.read_snapshot(self.git, first, 'test')
+        cf = old['src/cf']
+        info = b'checked hierarchy'
+        files = dict(partial[2], **{'ConfigDumpInfo.xml':dict(bytes=len(info), sha256=sha256(info).hexdigest())})
+        identity = 'e'*32
+        basis = dict(git_xml=dict(commit=first, tree=cf['tree'], directory=str(self.git.directory),
+                                  environment='test', index_sha256=cf['index_sha256']))
+        link = git_baseline.stage(git_baseline.Tree(self.git, cf['tree']), basis, partial[2],
+                                  {'ConfigDumpInfo.xml':info}, files, identity, cf['repository_version'])
+        pin = dict(partial[0], kind='complete', git_xml=link, workspace_layout='git',
+                   file_count=len(files), baseline_id=identity)
+        config = self.registry(partial, self.extra)
+        heads = self.heads(partial, self.extra)
+
+        def sync(candidate):
+            return agent_sync.synchronize(config, dict(dry_run=False), lambda name, old: heads[name],
+                Mock(side_effect=AssertionError('unexpected export')), cli.CLIError, prepare_main=lambda target:candidate)
+
+        with self.assertRaisesRegex(cli.CLIError, 'partial parent'):
+            sync(dict(pin, git_xml=dict(link, origin_commit='0'*40)))
+        with self.assertRaisesRegex(ValueError, 'Staged complete'):
+            sync(dict(pin, file_count=0))
+        with self.assertRaisesRegex(ValueError, 'same revision'):
+            self.publish(self.main, self.extra, expected=first)
+        with patch.object(snapshot, '_chain', side_effect=ValueError('interrupted')):
+            with self.assertRaisesRegex(ValueError, 'interrupted'):
+                sync(pin)
+        self.assertEqual(self.git.head(), first)
+        head = sync(pin)['commit']
+        after = snapshot.read_snapshot(self.git, head, 'test')
+        self.assertEqual(after[self.extra[0]['path']], old[self.extra[0]['path']])
+        self.assertEqual(after['src/cf'], dict(cf, files=len(files), index_sha256=link['index_sha256'],
+                                               coverage='complete', tree=link['tree']))
+        self.assertEqual(sync(pin)['commit'], head)
+        updated = self.make('primary', 10)
+        self.assertNotEqual(self.publish(updated, self.extra, expected=head), head)
 
     def test_resume_rechecks_managed_baseline_even_on_same_repository_revision(self):
         partial = self.make('primary', 10, coverage='partial')
@@ -1197,8 +1537,18 @@ class EnvironmentTests(unittest.TestCase):
                     produce(row, self.work)
                 full.assert_called_once()
 
-    def test_resume_module_delta_and_recheck_after_last_export(self):
+    def test_history_cannot_downgrade_coverage_on_module_change(self):
         head = self.publish(self.main, expected=None)
+        prior = snapshot.read_snapshot(self.git, head, 'test')
+        meta, folder, files = self.make('primary', 10, coverage='partial')
+        tree = self.git.tree({name:(folder/name).read_bytes() for name in files})
+        with self.assertRaisesRegex(ValueError, 'Unverified intermediate partial'):
+            snapshot._cf_history(self.git, prior, {'src/cf':dict(meta, tree=tree)},
+                                 [('src/cf', {}, None)], files, None)
+        self.assertEqual(self.git.head(), head)
+
+    def test_resume_module_delta_and_recheck_after_last_export(self):
+        head = self.publish(self.make('primary', 9, coverage='partial'), expected=None)
         prior = snapshot.read_snapshot(self.git, head, 'test')['src/cf']
         meta, _, files = self.make('primary', 10, coverage='partial')
         name = 'CommonModules/Имя модуля/Ext/Module.bsl'
@@ -1207,9 +1557,11 @@ class EnvironmentTests(unittest.TestCase):
         heads = self.heads(main, self.extra)
         export = Mock(side_effect=[(main, dict(mode='module_delta')), (self.extra, {})])
         probe = Mock(side_effect=[heads['primary'], heads['extra'], heads['primary'],
-                                  dict(heads['extra'], number=3)])
+                                  dict(heads['extra'], number=3, repository_version=str(uuid.uuid4())),
+                                  heads['primary'], heads['extra']])
         with self.assertRaisesRegex(cli.CLIError, 'Source changed'):
             agent_sync.synchronize(config, dict(dry_run=False), probe, export, cli.CLIError)
+        self.assertEqual(probe.call_count, 6)
         self.assertEqual(self.git.head(), head)
         result = agent_sync.synchronize(config, dict(dry_run=False), lambda name, old: heads[name], export, cli.CLIError)
         self.assertEqual(result['resumed_components'], ['src/cf', 'src/cfe/Расширение'])
@@ -1263,8 +1615,10 @@ class EnvironmentTests(unittest.TestCase):
         def advance(row, work):
             heads['primary']['repository_version'] = str(uuid.uuid4())
             return self.extra, {}
-        with self.assertRaisesRegex(cli.CLIError, 'Source changed'):
+        with self.assertRaisesRegex(cli.CLIError, r'src/cf \(revision_conflict\)') as conflict:
             apply(advance)
+        self.assertEqual(conflict.exception.code, 'workspace_conflict')
+        self.assertIn('Source changed during export: src/cf', str(conflict.exception.__context__))
         self.assertEqual(self.git.head(), head)
         self.assertEqual(self.git.execute('for-each-ref', 'refs/crs-import').stdout, b'')
 
@@ -1938,6 +2292,18 @@ with agent_worktree.guard(dict(git_directory=sys.argv[2]), 'workspace.prepare', 
             self.assertEqual(apply(new)[0], 0)
         self.assertTrue(os.path.samestat(fixed, (dest/'Configuration.xml').stat()))
         self.assertEqual(module.read_bytes(), b'// 3\r\n')
+
+    def test_status_waits_for_active_sync(self):
+        self.publish(self.main, expected=None)
+        config = self.registry(self.main)
+        def run(*args):
+            with agent_sync.timed('git.publish'):
+                status = self.environment_status(config)
+                self.assertEqual(status['next_action'],'wait_for_sync')
+                self.assertEqual(status['sync_progress'][0]['stage'],'git.publish')
+            return dict(ready=True)
+        agent_sync.sync_report.track(run,config,dict(dry_run=False))
+        self.assertFalse(self.environment_status(config)['sync_progress'])
 
     def test_status_task_no_sync_or_merge(self):
         self.task_checkout()
@@ -2686,7 +3052,7 @@ with agent_worktree.guard(dict(git_directory=sys.argv[2]), 'workspace.prepare', 
             (self.directory/self.path).write_bytes(b'changed')
             (self.directory/self.other).unlink()
             result = self.task_diff()
-        self.assertEqual(commands, [('cat-file', '--batch')])
+        self.assertEqual(commands, [('cat-file', '--batch', '--buffer')])
         rows = {r['path']: r for r in result['files']}
         self.assertEqual(rows[self.path]['before_sha256'], sha256(b'// 9\r\n').hexdigest())
         self.assertEqual(rows[self.other]['before_sha256'], sha256(b'// 2\r\n').hexdigest())

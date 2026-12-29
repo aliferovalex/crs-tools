@@ -9,7 +9,7 @@ import stat
 import subprocess
 import time
 import uuid
-from crs_tools.workspace import rlm_delta
+from crs_tools.workspace import rlm_delta, rlm_recovery
 from crs_tools.workspace.timing import stage as timed
 
 from crs_tools.storage.frozen_inputs import frozen_file, is_link, relative, require_link
@@ -96,6 +96,42 @@ def _metadata(manifest, files):
                 configuration_sha256=files['Configuration.xml']['sha256'])
 
 
+def verify_projection(root, files):
+    """Verify actual files on recovery, including additions outside the journal."""
+    seen = set()
+    def visit(folder, prefix):
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                name = prefix + entry.name
+                info = entry.stat(follow_symlinks=False)
+                if is_link(info):
+                    raise ValueError('Unsafe link in managed sources')
+                if stat.S_ISDIR(info.st_mode):
+                    visit(entry.path, name + '/')
+                elif not _regular(info) or name not in files or resource_limits.file_digest(Path(entry.path)) != files[name]:
+                    raise ValueError('Unmanaged or edited RLM file: ' + name)
+                else:
+                    seen.add(name)
+    visit(root, '')
+    if seen != files.keys():
+        raise ValueError('Missing files in managed sources')
+
+
+def resume_stage(root, old, tree):
+    if not old or root.exists() or not old.get('stage') or old.get('tree') != tree:
+        return
+    name, device, inode = old['stage']
+    if (len(name) != 2 or any(c not in '0123456789abcdef' for c in name)
+            or old['status'] != 'pending' or not inode):
+        raise ValueError('Invalid projection journal')
+    stage = root.with_name(name)
+    info = stage.lstat()
+    if is_link(info) or (info.st_dev, info.st_ino) != (device, inode):
+        raise ValueError('Projection stage changed')
+    verify_projection(stage, old['files'])
+    stage.rename(root)
+
+
 def _first(source, root, files, branches, state_file, state):
     if root.exists() or root.is_symlink():
         raise ValueError('RLM directory must be new or managed by CRS')
@@ -116,7 +152,10 @@ def _first(source, root, files, branches, state_file, state):
     pending = False
     try:
         _initial(source, stage, files, branches)
-        _save(state_file, dict(state, status='pending'))
+        journal = dict(state, status='pending')
+        if isinstance(source, git_baseline.Tree):
+            journal['stage'] = [stage.name, identity.st_dev, identity.st_ino]
+        _save(state_file, journal)
         pending = True
         if not os.path.samestat(identity, stage.lstat()) or root.exists() or root.is_symlink():
             raise ValueError('RLM publication directory changed')
@@ -214,7 +253,7 @@ def _apply(source, root, files, state_file, state, old, paths):
                 before[name] = resource_limits.file_digest(root/name)
             else:
                 before.pop(name, None)
-        _save(state_file, dict(old, status='pending', files=before,
+        _save(state_file, dict(old, status='pending', source_status='pending', files=before,
                                replacing={k: current.get(k) for k in replacements}))
         for name, src in replacements.items():
             dest = root/name
@@ -303,6 +342,12 @@ def _listing_plan(plan, files, previous, names):
                 return path.endswith('.bsl') and path.count('/') <= 3
             growth = sum((path in files) - (path in previous) for path in names if shallow(path))
             plan.update(listing=listing, previous_modules=listing['modules'] - growth)
+            # The root inventory is a navigation file, not a metadata descriptor.
+            if (plan.get('release') == '1.53.0'
+                    and all(path in previous and path in files and
+                            (path.endswith('.bsl') or path == 'ConfigDumpInfo.xml') for path in names)
+                    and any(path.endswith('.bsl') for path in names)):
+                plan['module_delta'] = True
             if any(not path.lower().endswith('.bsl') for path in names):
                 plan['navigation'] = rlm_delta.navigation_digest(files)
 
@@ -318,6 +363,8 @@ def _update_delta(settings, source, old, state, names, extensions=None, *, exten
     if plan is None:
         return False
     plan['release'] = settings['release']
+    if state.get('attempt'):
+        plan['receipt'] = rlm_recovery.token(state)
     _listing_plan(plan, state['files'], old['files'], names)
     plan['role_selectors'] = _verified_selectors(settings.get('role_projections', {}), names,
                                                  old['files'], state['files'])
@@ -326,7 +373,7 @@ def _update_delta(settings, source, old, state, names, extensions=None, *, exten
         plan['extensions'] = extensions
         plan['previous_tree'] = old['tree']
         plan['tree'] = state['tree']
-        if all(path.lower().endswith('.bsl') for path in names):
+        if plan.get('module_delta') or all(path.lower().endswith('.bsl') for path in names):
             plan['previous_scans'] = old.get('override_scans', {})
     done = subprocess.run([str(python), '-I', '-B', rlm_delta.__file__],
                           input=json.dumps(plan, ensure_ascii=False).encode(), capture_output=True,
@@ -336,6 +383,8 @@ def _update_delta(settings, source, old, state, names, extensions=None, *, exten
     if done.returncode:
         raise ValueError('RLM index delta failed')
     result = json.loads(done.stdout)
+    if result.get('confirmed') and 'receipt' in plan:
+        state['managed'] = True
     state['delta_stats'] = result['delta']
     if 'extensions' in plan:
         state['override_scans'] = result['scans']
@@ -394,8 +443,11 @@ def _finish(cache, root, side, state, index_file):
     if not index_file.is_file():
         raise ValueError('RLM index is missing')
     counts = _check(index_file, state['files'], root)
+    if state.get('managed') and not rlm_recovery.confirmed(index_file, root, state):
+        raise ValueError('RLM transaction does not match the selected trees')
     if repository_baseline.header(cache)['baseline_id'] != state['baseline_id']:
         raise ValueError('XML snapshot changed during indexing')
+    state.pop('previous_index', None)
     _save(side, dict(state, status='ready', counts=counts, index_file=str(index_file)))
     return counts
 
@@ -414,8 +466,14 @@ def _synchronize(config, result, root, settings):
     old = json.loads(side.read_bytes()) if side.is_file() else None
     if old is not None:
         if (old['schema'] != 1 or old['repository_id'] != manifest['repository_id']
-                or old['root_id'] != manifest['root_id'] or not root.is_dir()):
+                or old['root_id'] != manifest['root_id']):
             raise ValueError('RLM directory belongs to another workspace or is missing')
+        if isinstance(source, git_baseline.Tree):
+            resume_stage(root, old, source.tree)
+        if not root.is_dir():
+            raise ValueError('RLM directory is missing')
+        if result.get('verify_sources') and settings and old.get('release') != settings.get('release'):
+            old = dict(old, status='pending')
     profile = {k: settings[k] for k in ('index_directory', 'executable', 'compact')} if settings else None
     binding = result.get('analysis_binding', {})
     extensions = result.get('analysis_extensions')
@@ -426,6 +484,19 @@ def _synchronize(config, result, root, settings):
     if binding and isinstance(source, git_baseline.Tree) and source.tree != binding['tree']:
         raise ValueError('RLM source differs from the published Git tree')
     inventory = result.get('analysis_inventory')
+    if result.get('verify_sources') and old and not old.get('replacing'):
+        verify_projection(root, old['files'])
+        if binding and old.get('tree') == binding['tree']:
+            inventory = inventory or _inventory(folder, manifest)
+            if old['files'] != {k:v['sha256'] for k,v in inventory[0].items()}:
+                raise ValueError('Recovered projection differs from Git')
+    if old and old['status'] == 'ready' and settings and old.get('profile') == profile:
+        db = _index_path(profile, old['index_file'])
+        if old.get('managed') and not rlm_recovery.confirmed(db, root, old):
+            old = dict(old, status='pending')
+        elif (result.get('verify_sources') and not old.get('managed') and isinstance(source, git_baseline.Source)
+              and old.get('tree') == source.tree and not _delta_plan(source, old, old, db, root, set())):
+            old = dict(old, status='pending')
     if old and old['status'] == 'ready' and old.get('profile') == profile:
         if not _existing(root, 'Configuration.xml'):
             raise ValueError('RLM configuration file is missing')
@@ -445,26 +516,59 @@ def _synchronize(config, result, root, settings):
                 old['status'] = 'pending'
             else:
                 if binding and (any(old.get(k) != v for k,v in binding.items()) or old.get('counts') != counts):
-                    _save(side, dict(old, counts=counts, **binding))
+                    updated = dict(old, counts=counts, **binding)
+                    if updated.get('commit') != old.get('commit'):
+                        updated.pop('managed', None)
+                    _save(side, updated)
                 return dict(status='ready', operation='reuse', changed_files=0,
                             path_counts=dict(added=0, modified=0, removed=0), **counts)
     files, branches = inventory or _inventory(folder, manifest)
     state = dict(_metadata(manifest, files), profile=profile, status='pending',
                  files={k: row['sha256'] for k, row in files.items()}, **binding)
+    previous = rlm_recovery.remember(old) if settings else None
+    if previous:
+        old = dict(old, previous_index=previous)
     verified = set()
+    retry = old and old['status'] == 'pending'
+    projected = (retry and old.get('source_status') == 'ready' and not old.get('replacing')
+                 and all(old.get(k) == v for k,v in state.items() if k != 'status'))
     with timed('sources.cf'):
-        changed, rebuild, paths = project(source, root, files, branches, side, state, old, verified=verified)
+        if projected:
+            if not result.get('verify_sources'):
+                verify_projection(root, state['files'])
+            changed, rebuild, paths = 0, True, dict(added=0, modified=0, removed=0)
+        else:
+            changed, rebuild, paths = project(source, root, files, branches, side, state, old, verified=verified)
+            if retry and result.get('verify_sources'):
+                verify_projection(root, state['files'])
+    state['source_status'] = 'ready'
     if not settings:
         _save(side, dict(state, status='ready'))
         return dict(status='ready', operation='project', changed_files=changed, path_counts=paths)
+    state['release'] = settings.get('release')
+    if projected and old.get('index_file') and old.get('release') == settings.get('release'):
+        db = _index_path(profile, old['index_file'])
+        if rlm_recovery.confirmed(db, root, old):
+            state.update(managed=True, attempt=old['attempt'])
+            counts = _finish(cache, root, side, state, db)
+            return dict(status='ready', operation='reuse', mode='recovered', changed_files=0,
+                        path_counts=paths, **counts)
+    if retry and previous:
+        restored = rlm_recovery.previous(previous, source, state, files, root, _delta_plan)
+        if restored:
+            old, verified = restored
+            extensions_changed = bool(old.get('rescan') or old.get('extension_trees', {}) != (extensions or {}))
+            rebuild = not (verified or extensions_changed)
     rebuild = rebuild or old.get('profile') != profile or not Path(old['index_file']).is_file()
+    if not rebuild:
+        state.update(attempt=uuid.uuid4().hex, index_file=old['index_file'], previous_index=previous)
     _save(side, state)
     started = time.monotonic()
     with timed('rlm.delta'):
         delta = not rebuild and (bool(verified) or extensions_changed) and _update_delta(
             settings, source, old, state, verified, extensions, extensions_changed=extensions_changed)
     # RLM may ignore the entire CF delta, e.g. a picture changed alongside an extension.
-    if not delta and extensions_changed:
+    if not delta and (extensions_changed or retry):
         rebuild = True
     operation = 'build' if rebuild else 'update'
     if not delta:

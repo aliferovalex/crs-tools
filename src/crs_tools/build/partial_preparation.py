@@ -450,6 +450,7 @@ def assemble(request,bound,diff_file,verify):
     if not isinstance(repository,str) or not repository:raise ValueError('Missing repository identity')
     changed={};source_descriptions=[];externals=[];verification=[];version_code='';version_resolved=False
     kept=dict(bound.objects)
+    addressed = request.get('_addressed_root')
     for oid,names in sorted(bound.changed.items()):
         frame=bound.frames[oid];body=bound.after[oid];streams=names-{oid}
         if s.val(frame.metadata[2])==native_configuration_reader.ROOT_CLASS:
@@ -459,6 +460,9 @@ def assemble(request,bound,diff_file,verify):
                                                      {name:bound.after[name] for name in streams},platform=request['platform'])
         if oid in bound.relations:entry.docs[0][14]=copy.deepcopy(bound.relations[oid])
         if oid in bound.features:entry.docs[0][13]=[s.atom(len(bound.features[oid]))]+[s.atom(value) for value in bound.features[oid]]
+        if addressed is not None:
+            changed[oid] = entry
+            continue
         original=packets.descriptor_version(frame.metadata,7)
         source=packets.description(frame.metadata,original,packets.descriptor_version(frame.metadata,8))
         source.update(version=int(s.val(frame.metadata[5])),own_version=int(s.val(frame.metadata[6])),deleted=False)
@@ -472,6 +476,15 @@ def assemble(request,bound,diff_file,verify):
         if oid in bound.features:verification[-1]['features']=list(bound.features[oid])
         if s.val(frame.metadata[4])!=s.ZERO:
             verification[-1].update(parent_id=s.val(frame.metadata[3]),owner_id=s.val(frame.metadata[4]))
+    if addressed is not None:
+        # Preserve the addressed contract. Only changed owners enter the request.
+        from crs_tools.build import addressed_content
+        verify()
+        result = addressed_content.assemble_verified(request, changed, bound.objects, addressed, {})
+        result['review'] = dict(bound.receipt, kind='partial-preparation', has_changes=True,
+                                packet_ready=True, packet_sha256=result['packet_sha256'],
+                                diff_file=str(diff_file.resolve()), diff_sha256=bound.review['diff_sha256'])
+        return result
     descriptions,requested=packets.project_request(kept,changed)
     verify()
     records=(entry.packet_record() for entry in changed.values())

@@ -244,6 +244,21 @@ def bind_paths(root,raw,names):
     return {} if identity is None else support_bindings(*root_identity(root),identity)
 
 
+def verified_list(root, bindings, before, after, streams):
+    """Project settings only, never a new supplier, attachment or feature."""
+    identity = support_identity(before, bindings, require_known=True)
+    if (support_bindings(*root_identity(root), identity) != bindings
+            or support_identity(after, bindings, require_known=True) != identity):
+        raise ValueError('Changed vendor support binding: ' + LIST_PATH)
+    key = bindings[LIST_PATH]
+    if not streams.get(key):
+        raise ValueError('Missing vendor support list version: ' + key)
+    supplier, attachment = identity
+    if supplier and not attachment and root.get('uuid') + '.' + supplier in streams:
+        raise ValueError('Unexpected nested vendor CF: ' + supplier)
+    return after
+
+
 def native_delta(source,target,unchanged):
     """Compare contents and paths independently for each native key."""
     if source and not target:
@@ -361,6 +376,14 @@ def protected_records(data):
     return set(data.get('vendor_support',{}).values())|set(data.get('opaque_vendor_streams',()))
 
 
+def frozen_bindings(source, files):
+    support = {k:None for k in files if vendor_path(k)}
+    if support:
+        for path in ('Configuration.xml', LIST_PATH):
+            support[path] = frozen_bytes(source, path, files[path])
+    return embedded_bindings(support)
+
+
 def embedded_bindings(files,records=None):
     """Resolve verified layouts, leaving unknown lists on the existing opaque route."""
     identity=support_identity(files.get(LIST_PATH),files)
@@ -378,8 +401,12 @@ def embedded_bindings(files,records=None):
     return support_bindings(*root_identity(roots[0]),identity)
 
 
-def verify_image(image,bindings,files):
+def verify_image(image,bindings,files,*,chunks=None):
     for name,key in bindings.items():
+        if chunks and name.startswith(CF_PREFIX):
+            size, sha = files.identity(name)
+            verify_payload(key, chunks(key), dict(bytes=size, sha256=sha))
+            continue
         raw=image.get(key)
         if raw is None:
             raise ValueError('Missing native vendor support record: '+key)

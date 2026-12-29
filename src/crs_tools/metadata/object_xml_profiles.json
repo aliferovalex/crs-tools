@@ -9,23 +9,28 @@
     }
   },
   "Catalog": {
+    "declaration_rows": "both",
     "modules": {
       "ObjectModule": ".0",
       "ManagerModule": ".3"
     }
   },
   "Document": {
+    "declaration_rows": "both",
     "modules": {
       "ObjectModule": ".0",
       "ManagerModule": ".2"
     }
   },
   "Enum": {
+    "declaration_rows": "history",
     "modules": {
       "ManagerModule": ".0"
     }
   },
-  "CommonModule": {},
+  "CommonModule": {
+    "declaration_rows": "both"
+  },
   "DataProcessor": {
     "folder": "DataProcessors",
     "modules": {
@@ -41,6 +46,7 @@
     }
   },
   "Subsystem": {
+    "declaration_rows": "history",
     "folder": "Subsystems",
     "modules": {}
   },
@@ -77,6 +83,7 @@
     }
   },
   "InformationRegister": {
+    "declaration_rows": "history",
     "folder": "InformationRegisters",
     "modules": {
       "RecordSetModule": ".1",
@@ -131,6 +138,7 @@
     }
   },
   "DefinedType": {
+    "declaration_rows": "history",
     "folder": "DefinedTypes",
     "modules": {}
   },
@@ -171,6 +179,7 @@
   "ExchangePlan": {},
   "CalculationRegister": {},
   "FilterCriterion": {
+    "declaration_rows": "history",
     "folder": "FilterCriteria"
   },
   "ExternalDataSource": {

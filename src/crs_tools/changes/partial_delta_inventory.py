@@ -1,5 +1,7 @@
 """Prove an incoming inventory change against native owner collections and frozen XML."""
 from collections import Counter
+from dataclasses import dataclass
+from crs_tools.exports import xml_inventory
 from crs_tools.storage import workspace_index
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
@@ -57,7 +59,24 @@ def candidates(data, old_cf, state, previous, prior=None):
             or prior['entries'][k] != current[k]}
 
 
-def owners(previous, current, root, entries):
+@dataclass(frozen=True)
+class Dependencies:
+    before: dict
+    after: dict
+    parents: set
+
+    def groups(self, keys, *, previous=False):
+        """Group only requested records. Dependencies never become export targets."""
+        bindings = self.before if previous else self.after
+        result = {}
+        for key in keys:
+            if key not in bindings:
+                raise ProjectionError('Missing native record owner: ' + key)
+            result.setdefault(bindings[key], set()).add(key)
+        return result
+
+
+def dependencies(previous, current, root, entries=None):
     """Only whole object trees may enter or leave. Surviving streams keep their owner."""
     shared = previous.keys() & current.keys()
     if root not in shared:
@@ -68,10 +87,12 @@ def owners(previous, current, root, entries):
             raise ProjectionError('Changed object ownership or class: ' + oid)
     # A new or removed stream has only one producer. A surviving stream cannot move,
     # including between two objects which are themselves added and removed.
-    for oid, obj in current.items():
-        for key in obj['externals']:
-            if key in entries and entries[key]['owner_id'] != oid:
-                raise ProjectionError('Changed stream ownership: ' + key)
+    left, right = xml_inventory.owners(previous), xml_inventory.owners(current)
+    for key, oid in left.items():
+        if entries is not None and (key not in entries or entries[key]['owner_id'] != oid):
+            raise ProjectionError('Invalid source record owner: ' + key)
+        if key in right and right[key] != oid:
+            raise ProjectionError('Changed stream ownership: ' + key)
     parents = set()
     for objects in (previous, current):
         for oid in objects.keys() - shared:
@@ -82,7 +103,7 @@ def owners(previous, current, root, entries):
                 seen.add(oid)
                 oid = objects[oid]['parent_id']
             parents.add(oid)
-    return parents
+    return Dependencies(left, right, parents)
 
 
 def _registered_classes(kind):
@@ -90,26 +111,39 @@ def _registered_classes(kind):
             if r['storage']=='stored_name' and r.get('item_class_id')}
 
 
-def registrations(oid, kind, before, after, previous, current, platform, *, compact_root=False):
+def registered(oid, kind, raw, objects, platform):
+    expected = {key:r['class_id'] for key,r in objects.items() if r['parent_id']==oid}
+    return verify_registered(oid, kind, raw, expected, platform)
+
+
+def verify_registered(oid, kind, raw, expected, platform):
+    """Compare every native collection with the child classes indexed for this owner."""
+    groups = native_collections.groups(raw, oid, kind, platform, expected.values())[1]
+    pairs = [(child, cls) for cls, children in groups.items() for child in children]
+    if len(pairs) != len(expected) or dict(pairs) != expected:
+        raise ValueError('Incomplete native registration for ' + oid)
+    return groups
+
+
+def reordered(left, right, previous, current):
+    """Compare only surviving identities, never labels or positions of new members."""
+    return [i for i in left if i in current] != [i for i in right if i in previous]
+
+
+def registrations(oid, kind, before, after, previous, current, platform, *, compact_root=False, renamed=()):
     """Account for all incoming or removed children, including their order."""
     classes = _registered_classes(kind)
-    def read(raw, objects):
-        expected = {key:r['class_id'] for key,r in objects.items() if r['parent_id']==oid}
-        groups = native_collections.groups(raw, oid, kind, platform, expected.values())[1]
-        pairs = [(child, cls) for cls, children in groups.items() for child in children]
-        if len(pairs) != len(expected) or dict(pairs) != expected:
-            raise ValueError('Incomplete native registration for ' + oid)
-        return groups
-    left, right = read(before, previous), read(after, current)
+    left = registered(oid, kind, before, previous, platform)
+    right = registered(oid, kind, after, current, platform)
     result = {}
     for cls in left.keys() | right.keys():
         a,b = left.get(cls,[]),right.get(cls,[])
-        if a == b:
+        if a == b and not any(child in renamed for child in a):
             continue
         # The compact root writer verifies both full lists against their XML.
         # Other routes still require stable relative order of surviving children.
         if cls not in classes or (not (compact_root and kind == 'Configuration')
-                and [i for i in a if i in current] != [i for i in b if i in previous]):
+                                  and reordered(a, b, previous, current)):
             raise ValueError('Unverified registration class or reorder')
         result[classes[cls]] = a,b
     if not result:
@@ -247,10 +281,16 @@ def root_xml(source, data, target, changes, *, read_before=None, read_after=None
     oid = data['root_id']
     name = data['objects'][oid]['definition']['path']
     raw = frozen_bytes(source,name,data['files'][name])
+    return name, replace_registrations(raw, oid, data['objects'], target, changes,
+                                       read_before=read_before, read_after=read_after)
+
+
+def replace_registrations(raw, oid, previous, target, changes, *, read_before=None, read_after=None):
+    """Preserve the frozen XML outside proven root collections."""
     original = metadata_xml(raw,oid)
     eol = b'\r\n' if b'\r\n' in raw else b'\n'
     for kind,(old,new) in changes.items():
-        prior = names(data['objects'],kind,old,parent=oid,read=read_before)
+        prior = names(previous,kind,old,parent=oid,read=read_before)
         wanted = names(target,kind,new,parent=oid,read=read_after)
         verify_registration(original,kind,prior)
         def block(values):
@@ -260,7 +300,7 @@ def root_xml(source, data, target, changes, *, read_before=None, read_after=None
             raise ValueError('No unique root registration block: ' + kind)
         raw = raw.replace(before, block(wanted), 1)
         verify_registration(metadata_xml(raw,oid),kind,wanted)
-    return name,raw
+    return raw
 
 
 def update_dump(original, incoming, added, removed):
@@ -303,5 +343,9 @@ def merge(data, target, added, removed, deleted_files, current):
         # The compiler fragment may omit unchanged siblings. Use the complete inventory.
         definition = (target['objects'] if oid in added else objects)[oid]['definition']
         objects[oid] = covered_object(oid, current[oid], data['entries'], definition)
+    recount(data)
+
+
+def recount(data):
     counts = Counter(row['status'] for row in data['entries'].values())
     data['counts'] = {k: counts[k] for k in data['counts']}

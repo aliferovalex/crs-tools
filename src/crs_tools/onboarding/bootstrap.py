@@ -91,21 +91,15 @@ def prepare(env, allow_partial):
         report['stage'] = 'preview'
         current = invoke(env, 'workspace.status', check_remote=True)
         report['components'] = current['server']['components']
-        if not current['server']['checked'] or current['next_action'] == 'check_lock':
+        if current['next_action'] in ('check_lock', 'wait_for_sync'):
+            return dict(report, error='workspace_busy', next_action=current['next_action'])
+        if not current['server']['checked']:
             raise ValueError('Blocked components or busy workspace')
         if current['next_action'] == 'workspace.init':
             return dict(report, stage='migration', error='workspace_conflict', next_action='workspace.init')
         if current['local_ready'] and current['server']['status'] == 'current':
             report['operation'] = 'reuse'
         else:
-            from crs_tools.workspace import sync as agent_sync
-            for component in report['components']:
-                root = component['path']
-                if root.startswith('src/cfe/') and component['action'] != 'reuse':
-                    report['stage'] = 'platform_tool'
-                    settings = agent_config.platform_settings(env['document'], env['config_path'], env['components'][root])
-                    if not agent_sync.extension_tool_available(settings):
-                        raise ValueError('Missing CFE platform tool')
             if not current['commit']:
                 report['stage'] = 'workspace.init'
                 sync = invoke(env, 'workspace.init', allow_partial=allow_partial)['sync']
@@ -114,6 +108,7 @@ def prepare(env, allow_partial):
                 sync = invoke(env, 'workspace.sync', dry_run=False, expected_commit=current['commit'])
             if not sync['ready']:
                 report['stage'] = sync.get('failed_stage', report['stage'])
+                report['diagnostic'] = sync.get('diagnostic', {})
                 raise ValueError('Incomplete publication')
             report['operation'] = report['stage']
             current = invoke(env, 'workspace.status')
@@ -136,8 +131,13 @@ def prepare(env, allow_partial):
             raise ValueError('Concurrent publication')
         report.update(ready=True, stage='ready')
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, ElementTree.ParseError) as error:
+        diagnostic = getattr(error, 'diagnostic', None) or report.get('diagnostic', {})
+        if diagnostic:
+            report['diagnostic'] = diagnostic
+        action = {'task':'inspect_task', 'preview':'check_history', 'workspace.init':'inspect_initial_export',
+                  'workspace.sync':'inspect_sync'}.get(report['stage'], 'doctor_and_retry')
         report.update(error=getattr(error, 'code', 'bootstrap_failed'),
-                      next_action='inspect_task' if report['stage'] == 'task' else 'doctor_and_retry')
+                      next_action=diagnostic.get('next_action', action))
     return report
 
 

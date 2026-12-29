@@ -25,7 +25,7 @@ class UserRequestRejected(ValueError):
     pass
 
 
-def _reply(session, method, build_params, *, include_online=False, identity_only=False):
+def _reply(session, method, build_params, *, include_online=False, identity_only=False, names_only=False):
     reading_users = method == STATISTICS
     finding_user = method == FIND_USER
     parser = expat.ParserCreate(namespace_separator='|')
@@ -107,7 +107,7 @@ def _reply(session, method, build_params, *, include_online=False, identity_only
         if field and name in ('first', 'id', 'name', 'rights', 'password', 'removed', 'online'):
             if name in row or 'value' not in attrs:
                 raise ValueError('Invalid repository user field')
-            row[name] = attrs['value']
+            row[name] = None if names_only and name == 'password' else attrs['value']
 
     def end(_tag):
         nonlocal exception_depth
@@ -142,11 +142,50 @@ def _reply(session, method, build_params, *, include_online=False, identity_only
     return users
 
 
-def read_users(session, *, include_online=False):
+def _statistics(session, *, include_online=False, author_root=None, names_only=False):
     def params(root):
-        ET.SubElement(root, 'crs:objRefs')
+        refs = ET.SubElement(root, 'crs:objRefs')
+        if author_root is not None:
+            ET.SubElement(refs, 'crs:value', value=author_root)
         ET.SubElement(root, 'crs:removed', value='true')
-    return _reply(session, STATISTICS, params, include_online=include_online)
+    return _reply(session, STATISTICS, params, include_online=include_online, names_only=names_only)
+
+
+def read_users(session, *, include_online=False):
+    return _statistics(session, include_online=include_online)
+
+
+def scoped_authors(session):
+    return session.platform == '8.3.27.1936'
+
+
+def author_names(session, *, component=None, required=(), login=None):
+    """Resolve historical names only. The root filter is not a general statistics filter."""
+    root = None
+    if scoped_authors(session):
+        ids = getattr(session, 'depot_info_ids', None)
+        if isinstance(ids, dict) and ids:
+            depot = UUID(ids['depotID'] or '') if 'depotID' in ids else None
+            advertised = UUID(ids['rootID'] or '') if 'rootID' in ids else None
+            if component is not None and (
+                    (depot and str(depot) != component[0]) or
+                    (advertised and component[1] and str(advertised) != component[1])):
+                raise ValueError('Repository identity changed during author lookup')
+            if depot and depot.int and advertised and advertised.int:
+                root = str(advertised)
+        if component is not None and component[1]:
+            root = component[1]
+
+    def names(oid):
+        rows = _statistics(session, author_root=oid, names_only=True)
+        return {uid: record['name'] for uid, (record, _) in rows.items()}
+
+    if root:
+        selected = names(root)
+        if (all(selected.get(uid) for uid in required)
+                and (login is None or any(n.casefold() == login.casefold() for n in selected.values()))):
+            return selected
+    return names(None)
 
 
 def _lookup(session, name, *, identity_only):

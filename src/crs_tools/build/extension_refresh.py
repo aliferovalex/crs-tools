@@ -421,7 +421,8 @@ def refresh(repository,source,output,*,source_archive=None,expected=None,config=
         raise ValueError('An archive requires a source CFE')
     archive=extension_repository_base.bind(image,source_archive,source=source) if source_archive is not None else None
     binding=repository_cache.repository_binding(repository)
-    if expected and any(binding[k]!=expected[k] for k in ('repository_id','repository_version')):
+    if expected and (any(binding[k]!=expected[k] for k in ('repository_id','repository_version'))
+                     or expected.get('platform', binding['platform']) != binding['platform']):
         raise ValueError('Extension changed after synchronization preview')
     version=binding['repository_version']
     if image is None:

@@ -63,7 +63,9 @@ class ReviewTests(unittest.TestCase):
             row = request['params'].get('target')
             return (versions[row['repository_version']],{}) if row else heads[request['profile']]
         def run():
-            return sync.run(config,dict(dry_run=False),lambda *a:dict(limits={},designer=__file__),dispatch,cli.CLIError)
+            # dispatch supplies ready historical XML. No native CF or exporter is used here.
+            with patch('crs_tools.workspace.complete_history.preflight', return_value=None):
+                return sync.run(config,dict(dry_run=False),lambda *a:dict(limits={},designer=__file__),dispatch,cli.CLIError)
         with patch.object(analyzer,'analyze',side_effect=ValueError('not public')):
             initial_run = run()
             self.assertTrue(initial_run['ready'])

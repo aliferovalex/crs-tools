@@ -9,7 +9,8 @@ import subprocess
 
 from crs_tools.workspace import environment as agent_environment
 from crs_tools.workspace import layers as workspace_layers
-from crs_tools.exports import partial_baseline
+from crs_tools.workspace import baseline_reader
+from crs_tools.workspace.maintenance import checkpoint_retention
 from crs_tools.cache import baseline_state
 from crs_tools.cache import repository_cache
 from crs_tools.storage import workspace_index
@@ -85,6 +86,8 @@ def _retire(root, plan, candidates, current, protected, report):
 
 
 def _check_idle(root, env):
+    if os.path.lexists(root/'initial-xml'):
+        raise ValueError('initial_export_pending')
     if (os.path.lexists(root/'write.lock') or
             os.path.lexists(Path(env['source_directory'])/'.sources.sync'/'write.lock')):
         raise ValueError('workspace_locked')
@@ -103,7 +106,9 @@ def finish(config, baseline_id, *, dry_run=False, inspected=None, expected_plan=
         generation = current['cache_generation']
         if current['baseline_id'] != baseline_id or not current.get('git_xml', {}).get('commit'):
             raise ValueError('baseline_not_published')
-        if not any(_candidates(root, generation)):
+        manual = (dry_run or expected_plan is not None) and env.get('git_directory')
+        generations = any(_candidates(root, generation))
+        if not generations and not manual:
             if expected_plan is not None:
                 raise ValueError('cleanup_plan_changed')
             return report
@@ -112,6 +117,8 @@ def finish(config, baseline_id, *, dry_run=False, inspected=None, expected_plan=
         else:
             git, head, rows = agent_environment.local_snapshot(env)
             layers = workspace_layers.local_layers(env, head, rows)
+        if os.path.lexists(root/'local-publication.json'):
+            raise ValueError('local_publication_pending')
         if (not workspace_layers.layers_ready(layers)
                 or layers['xml']['baseline_id'] != baseline_id or layers['cache']['generation'] != generation
                 or current['git_xml']['commit'] != head):
@@ -119,8 +126,20 @@ def finish(config, baseline_id, *, dry_run=False, inspected=None, expected_plan=
         if dry_run:
             _check_idle(root, env)
         with nullcontext() if dry_run else cache.locked():
+            if os.path.lexists(root/'initial-xml'):
+                raise ValueError('initial_export_pending')
             expected = cache.index_checksum(generation)
             _check_binding(cache, current, expected, git, head)
+            checkpoints = None
+            if manual:
+                checkpoints = checkpoint_retention.pending(git, env['environment'], head, current, expected)
+                if checkpoints[0]:
+                    report['checkpoint_cleanup'] = checkpoint_retention.collect(
+                        config, git, head, current, checkpoints, dry_run=True)
+                elif not generations:
+                    if expected_plan is not None:
+                        raise ValueError('cleanup_plan_changed')
+                    return report
             _physical(root/workspace_index.DATABASE)
             _physical(root/'generations'/generation, directory=True)
             _physical(root/'generations'/generation/workspace_index.NATIVE)
@@ -128,8 +147,8 @@ def finish(config, baseline_id, *, dry_run=False, inspected=None, expected_plan=
             if any(state[k] != current[k] for k in
                    ('repository_id','platform','repository_version','root_id','cf_sha256')):
                 raise ValueError('native_and_xml_differ')
-            if current.get('kind') == 'partial':
-                coverage = partial_baseline.lookup(root/'baselines'/baseline_id, current)
+            if current.get('kind') == 'partial' or 'inventory_schema' in current:
+                coverage = baseline_reader.lookup(root/'baselines'/baseline_id, current)
                 if coverage.get('cache_index_sha256', expected) != expected:
                     raise ValueError('coverage_and_native_differ')
             protected = baseline_state.retained_inputs(root, current)
@@ -144,6 +163,8 @@ def finish(config, baseline_id, *, dry_run=False, inspected=None, expected_plan=
                 sizes = workspace_index.preview_generations(root, candidates, current, protected)
                 proof = [str(root), head, baseline_id, generation, expected, sorted(candidates),
                          sorted(protected.baselines), sorted(protected.versions), sizes]
+                if 'checkpoint_cleanup' in report:
+                    proof.extend((checkpoints[0], report['checkpoint_cleanup']))
                 token = repository_cache.digest(json.dumps(proof, sort_keys=True).encode())
                 if expected_plan is not None and token != expected_plan:
                     raise ValueError('cleanup_plan_changed')
@@ -158,8 +179,12 @@ def finish(config, baseline_id, *, dry_run=False, inspected=None, expected_plan=
                 return dict(report, status='preview', plan_sha256=token, candidates=sorted(key for key, _ in candidates),
                             bytes_planned=sum(stamp[2] for _, stamp, _ in plan), **sizes)
             _check_binding(cache, current, expected, git, head)
-            _retire(root, plan, candidates, current, protected, report)
-            if report['removed']:
+            if 'checkpoint_cleanup' in report:
+                checkpoint_retention.collect(config, git, head, current, checkpoints,
+                                             expected=report['checkpoint_cleanup'])
+            if plan:
+                _retire(root, plan, candidates, current, protected, report)
+            if report['removed'] or 'checkpoint_cleanup' in report:
                 report['status'] = 'removed'
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
         report.update(status='deferred', reason=str(exc) if isinstance(exc, ValueError) else type(exc).__name__)

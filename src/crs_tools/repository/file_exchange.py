@@ -1,6 +1,7 @@
 """Bounded HTTP/TCP exchange and streaming CRS base64 file processing."""
 import base64
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import errno
 import hashlib
@@ -22,6 +23,7 @@ from crs_tools.formats.native_storage_file import FileStorage,publish_new
 
 CHUNK = 64*1024
 _TRACE_RUN = uuid.uuid4().hex
+received_counter = ContextVar('crs_received_counter', default=None)
 NS = 'http://v8.1c.ru/8.2/crs'
 END = bytes.fromhex('6653b2a6')
 
@@ -194,6 +196,7 @@ def _receive_request(url, open_request, size, method, write, response_budget, *,
     if parts.scheme not in ('tcp','http','https') or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
         raise ValueError('Invalid repository transport URL')
     count = 0; digest = hashlib.sha256()
+    counter = received_counter.get()
     started_at=datetime.now(timezone.utc)
     started=time.monotonic();code=None;length=None;completed=False
     def check_header():
@@ -209,6 +212,8 @@ def _receive_request(url, open_request, size, method, write, response_budget, *,
                 if remaining: raise ValueError('Truncated repository response')
                 break
             count += len(chunk)
+            if counter is not None:
+                counter(len(chunk))
             if response_budget is not None and count>response_budget:raise TransferLimitError('Response exceeds message byte limit')
             write(chunk)
             digest.update(chunk)

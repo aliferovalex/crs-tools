@@ -126,6 +126,18 @@ def inventory(context,*,compact=False):
     return _inventory(metadata_context.iter_context_objects(context),compact=compact)
 
 
+def record_descriptor(m):
+    if repository_metadata.revision(m)=='6':
+        original,local=(repository_metadata.version_bytes(m,slot).hex() for slot in (7,8))
+        streams=repository_metadata.stream_versions(m)
+    else:
+        original,local=(s.guid(s.val(m[slot])) for slot in (7,8))
+        streams=serialization_context.external_versions(m[11])
+    if native_streams.select(m,streams)!=set(streams):raise ValueError('Invalid cache stream ownership')
+    return dict(local=local,original=original,
+                class_id=s.val(m[2]),parent_id=s.val(m[3]),externals=streams)
+
+
 def _inventory(entries,*,compact=False,base=None,removed=frozenset()):
     objects={};roots=[];records={};names=set();identities={}
     for oid,docs in entries:
@@ -134,17 +146,11 @@ def _inventory(entries,*,compact=False,base=None,removed=frozenset()):
         for value in native_streams.identities(docs[0]):
             if value in identities:raise ValueError('Ambiguous cache stream owner identity')
             identities[value]=oid
-        if repository_metadata.revision(m)=='6':
-            original,local=(repository_metadata.version_bytes(m,slot).hex() for slot in (7,8))
-            streams=repository_metadata.stream_versions(m)
-        else:
-            original,local=(s.guid(s.val(m[slot])) for slot in (7,8))
-            streams=serialization_context.external_versions(m[11])
-        if native_streams.select(m,streams)!=set(streams) or names.intersection(streams):raise ValueError('Invalid cache stream ownership')
+        records[oid]=record_descriptor(m)
+        streams=records[oid]['externals']
+        if names.intersection(streams):raise ValueError('Invalid cache stream ownership')
         if oid in names:raise ValueError('Duplicate cache entry')
         names.update(streams);names.add(oid)
-        records[oid]=dict(local=local,original=original,
-                          class_id=s.val(m[2]),parent_id=s.val(m[3]),externals=streams)
         if compact:
             # Bootstrap compares precisely fields 0..11 against the complete
             # version; remaining documents/maps are not used by that operation.
@@ -273,13 +279,9 @@ class Cache:
     @contextmanager
     def locked(self):
         self.directory.mkdir(parents=True,exist_ok=True)
-        lock=self.directory/'write.lock'
-        try:fd=os.open(str(lock),os.O_WRONLY|os.O_CREAT|os.O_EXCL)
-        except FileExistsError:raise ValueError('Cache update is already running; inspect write.lock after a crashed process') from None
-        try:
-            os.write(fd,str(os.getpid()).encode());os.close(fd)
+        from crs_tools.runtime.operation_lock import writer
+        with writer(self.directory/'write.lock', 'Cache update is already running; inspect write.lock after a crashed process'):
             yield
-        finally:lock.unlink()
 
     def index_checksum(self, generation):
         path = self.directory/'current.json'
@@ -323,9 +325,12 @@ class Cache:
                 result[name] = packed
         return result
 
-    def load_state(self, *, keyed=False):
+    def load_state(self, *, keyed=False, expected_binding=None):
         """Verify the published state and CF hash without decoding its image."""
         state=self.load_index(keyed=True) if keyed else self.load_index()
+        if expected_binding and any(state[k] != expected_binding[k] for k in
+                                    ('repository_id', 'platform', 'repository_version')):
+            raise ValueError('Native cache does not match the selected repository revision')
         path=self.directory/'generations'/state['generation']/'base.cf'
         cf_budget=limits.get('cf_bytes',file_backed=True)
         if cf_budget is not None and path.stat().st_size>cf_budget:raise ValueError('Cache CF exceeds byte limit')

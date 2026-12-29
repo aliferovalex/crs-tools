@@ -123,8 +123,43 @@ def account_dimension_owner(body, oid, platform):
     return str(uuid.UUID(s.val(owner))) if limit and s.val(owner) != s.ZERO else None
 
 
+TYPE_DESCRIPTION = 'f5c65050-3bbb-11d5-b988-0050bae0a95d'
+
+
+def characteristic_items(raw):
+    """Read the ordered tree including non-identity fields of supported .7 rows."""
+    rows = []
+    try:
+        _read(raw, 'ChartOfCharacteristicTypes', characteristic=rows)
+    except (IndexError, TypeError, AttributeError, UnicodeError):
+        raise ValueError('Invalid native characteristic items') from None
+    return rows
+
+
+def _characteristic_schema(schema):
+    arms = ('"#",'+ids.value_type_id('PredefinedIdentity'), '"B"', '"S"', '"S"',
+            '"S",150,1', '"#",'+TYPE_DESCRIPTION, '"N"')
+    return len(schema) == 8 and all(
+        s.render(column) == '{'+str(i)+',"",{"Pattern",{'+arm+'}},"",0}'
+        for i,(column,arm) in enumerate(zip(schema[1:],arms), 1))
+
+
+def _characteristic_row(parent, identifier, cells):
+    _, flag, name, code, description, typed, reserved = cells
+    if (s.render(flag) not in ('{"B",0}', '{"B",1}') or s.render(reserved) != '{"N",0}'
+            or any(len(c) != 2 or s.render(c[0]) != '"S"' or not c[1].quoted
+                   for c in (name,code,description))
+            or len(typed) != 3 or s.render(typed[0]) != '"#"' or s.render(typed[1]) != TYPE_DESCRIPTION
+            or not isinstance(typed[2],list) or s.render(typed[2][0]) != '"Pattern"'):
+        raise ValueError('Invalid characteristic item properties')
+    if identifier == s.ZERO and (s.val(flag[1]) != '1' or len(typed[2]) != 1
+                                 or s.val(code[1]) or s.val(description[1])):
+        raise ValueError('Invalid characteristic synthetic root')
+    return parent, identifier, s.val(flag[1]) == '1', s.val(name[1]), s.val(code[1]), s.val(description[1]), typed[2]
+
+
 def _read(raw, kind, calculation_links=None, calculation_owner=None, *, account_cells=None, calculation_rows=None,
-          compiled_calculation=False):
+          compiled_calculation=False, characteristic=None):
     if kind not in FAMILIES:raise ValueError('Unsupported predefined owner family: '+str(kind))
     marker, _ = FAMILIES[kind]
     docs = s.Parser(raw.decode('utf-8-sig')).documents()
@@ -149,6 +184,8 @@ def _read(raw, kind, calculation_links=None, calculation_owner=None, *, account_
     offsets = {number(rows[pos + 1]): number(rows[pos]) for pos in range(2, 2 + 2 * count, 2)}
     if set(offsets) != set(columns) or set(offsets.values()) != set(range(count)):
         raise ValueError('Invalid predefined column mapping')
+    if characteristic is not None and not _characteristic_schema(schema):
+        raise ValueError('Unsupported characteristic item schema')
     names = {}; identifiers = set(); indexes = set()
 
     def item_list(node):
@@ -187,6 +224,12 @@ def _read(raw, kind, calculation_links=None, calculation_owner=None, *, account_
                     or not re.fullmatch(r'[^\W\d]\w{0,79}', name, re.UNICODE)):
                 raise ValueError('Duplicate or invalid predefined item identity/name')
             identifiers.add(identifier);names[name.casefold()] = (name, identifier)
+        if characteristic is not None:
+            if size != count:
+                raise ValueError('Incomplete characteristic row')
+            item = _characteristic_row(parent, identifier, [values[offsets[i]] for i in range(1,8)])
+            if not synthetic:
+                characteristic.append(item)
         if account_cells is not None:
             offset = offsets.get(6, count)
             if offset >= size or not isinstance(values[offset], list):

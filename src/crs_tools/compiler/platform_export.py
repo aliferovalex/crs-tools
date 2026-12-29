@@ -64,10 +64,12 @@ def executable_path(executable):
 
 
 def _run(work, executable, timeout, step, *args):
+    from crs_tools.runtime.operation_lock import child_options
     try:
-        result = subprocess.run([executable, *args], cwd=work, stdin=subprocess.DEVNULL,
+        with child_options() as options:
+            result = subprocess.run([executable, *args], cwd=work, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout,
-                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), **options)
     except subprocess.TimeoutExpired as exc:
         raise PlatformExportError('Platform timeout at ' + step) from exc
     except OSError as exc:

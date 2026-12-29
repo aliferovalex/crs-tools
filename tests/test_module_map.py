@@ -44,12 +44,87 @@ class ModuleMapTests(unittest.TestCase):
         self.assertIn(('python:crs_tools.agent.commit_execution', 'python:crs_tools.cache.repository_cache'), edges)
         self.assertIn(('python:crs_tools.cache.repository_cache', 'python:crs_tools.formats.cf_records'), edges)
         imports = {(row['caller'], row['callee']) for row in data['imports']}
+        proof = 'python:crs_tools.exports.row_contents'
+        resolver = 'python:crs_tools.exports.historical_types'
+        controls = 'python:crs_tools.exports.historical_controls'
+        self.assertIn((proof, controls), imports)
+        self.assertNotIn((controls, proof), imports)
+        self.assertNotIn((controls, 'python:crs_tools.workspace.complete_history'), imports)
+        fields = 'python:crs_tools.exports.historical_attributes'
+        documents = 'python:crs_tools.exports.object_rows'
+        self.assertIn((documents, fields), imports)
+        self.assertNotIn((fields, documents), imports)
+        self.assertNotIn((fields, 'python:crs_tools.workspace.structural_history'), imports)
+        items = 'python:crs_tools.exports.historical_predefined'
+        self.assertIn(('python:crs_tools.workspace.historical_rows', items), imports)
+        self.assertIn((items, resolver), imports)
+        self.assertNotIn((resolver, items), imports)
+        self.assertNotIn((items, 'python:crs_tools.workspace.historical_rows'), imports)
+        for caller in ('python:crs_tools.exports.partial_delta_export','python:crs_tools.workspace.historical_schema'):
+            self.assertIn((caller,resolver), imports)
+            self.assertNotIn((resolver,caller), imports)
+        for provider in ('native_features','native_tabular','compiled_graph'):
+            dependency = 'python:crs_tools.metadata.'+provider
+            self.assertIn((resolver,dependency),imports)
+            self.assertNotIn((dependency,resolver),imports)
+        audit = 'python:crs_tools.build.row_audit'
+        for caller in ('python:crs_tools.build.direct_xml','python:crs_tools.workspace.historical_schema'):
+            self.assertIn((caller, audit), imports)
+            self.assertNotIn((audit, caller), imports)
+        self.assertIn(('python:crs_tools.exports.partial_rows', proof), imports)
+        self.assertNotIn((proof, 'python:crs_tools.workspace.complete_history'), imports)
+        self.assertIn(('python:crs_tools.workspace.repository_baseline', 'python:crs_tools.workspace.initial_export'), imports)
+        for client, provider in [('sync', 'publication_recovery'), ('rlm_workspace', 'rlm_recovery'),
+                                 ('layers', 'rlm_recovery')]:
+            prefix = 'python:crs_tools.workspace.'
+            self.assertIn((prefix + client, prefix + provider), imports)
+            self.assertNotIn((prefix + provider, prefix + client), imports)
+        seal = 'python:crs_tools.exports.export_seal'
+        retention = 'python:crs_tools.workspace.maintenance.checkpoint_retention'
+        self.assertIn(('python:crs_tools.workspace.sync', retention), imports)
+        self.assertIn((retention, 'python:crs_tools.cache.shared_native'), imports)
+        self.assertNotIn((retention, 'python:crs_tools.workspace.sync'), imports)
+        self.assertNotIn(('python:crs_tools.workspace.environment_resume', retention), imports)
+        exports = 'python:crs_tools.exports.export_checkpoint'
+        self.assertIn(('python:crs_tools.workspace.initial_export', seal), imports)
+        self.assertIn((exports, seal), imports)
+        self.assertIn(('python:crs_tools.exports.partial_rows', exports), imports)
+        self.assertNotIn((exports, 'python:crs_tools.workspace.sync'), imports)
+        self.assertIn(('python:crs_tools.compiler.platform_export', 'python:crs_tools.runtime.operation_lock'), imports)
+        self.assertNotIn(('python:crs_tools.workspace.initial_export', 'python:crs_tools.workspace.sync'), imports)
+        self.assertNotIn(('python:crs_tools.runtime.operation_lock', 'python:crs_tools.workspace.sync_report'), imports)
         projection = 'python:crs_tools.workspace.extension_xml_delta'
         history = 'python:crs_tools.workspace.revision_delta'
         self.assertIn(('python:crs_tools.workspace.environment_export', history), imports)
         self.assertIn((history, 'python:crs_tools.build.extension_refresh'), imports)
         self.assertNotIn((history, 'python:crs_tools.workspace.sync'), imports)
         self.assertNotIn((history, 'python:crs_tools.build.historical_cf'), imports)
+        native = 'python:crs_tools.workspace.native_revision'
+        checkpoint = 'python:crs_tools.workspace.native_checkpoint'
+        for owner in ('environment_resume','native_revision'):
+            consumer = 'python:crs_tools.workspace.' + owner
+            self.assertIn((consumer, checkpoint), imports)
+            self.assertNotIn((checkpoint, consumer), imports)
+        self.assertNotIn((checkpoint, native), imports)
+        self.assertNotIn(('python:crs_tools.cache.shared_native', checkpoint), imports)
+        for consumer in (history, 'python:crs_tools.workspace.complete_history'):
+            self.assertIn((consumer, native), imports)
+            self.assertNotIn((native, consumer), imports)
+        self.assertNotIn((native, 'python:crs_tools.workspace.sync'), imports)
+        self.assertIn((native, 'python:crs_tools.formats.cf_records'), imports)
+        self.assertNotIn(('python:crs_tools.formats.cf_records', native), imports)
+        planner = 'python:crs_tools.workspace.structural_history'
+        structure = 'python:crs_tools.exports.structural_delta'
+        self.assertIn(('python:crs_tools.workspace.complete_history', planner), imports)
+        for consumer in (planner,'python:crs_tools.workspace.partial_delta'):
+            self.assertIn((consumer,structure), imports)
+            self.assertNotIn((structure,consumer), imports)
+        self.assertNotIn((planner, 'python:crs_tools.workspace.sync'), imports)
+        self.assertNotIn((planner, 'python:crs_tools.workspace.complete_history'), imports)
+        for exporter in ('python:crs_tools.exports.partial_delta_export', 'python:crs_tools.build.ibcmd_backend',
+                         'python:crs_tools.exports.rename_dependencies'):
+            self.assertIn((planner, exporter), imports)
+            self.assertNotIn((exporter, planner), imports)
         direct = 'python:crs_tools.workspace.extension_sqlite_delta'
         self.assertIn(('python:crs_tools.workspace.environment_export', direct), imports)
         self.assertIn((direct, projection), imports)
@@ -65,6 +140,53 @@ class ModuleMapTests(unittest.TestCase):
         self.assertIn((projection, 'python:crs_tools.exports.export_coverage'), imports)
         self.assertNotIn((projection, 'python:crs_tools.workspace.environment_export'), imports)
         self.assertNotIn(('python:crs_tools.workspace.complete_delta', projection), imports)
+        inventory = 'python:crs_tools.exports.xml_inventory'
+        for consumer in ('partial_baseline', 'complete_types'):
+            self.assertIn(('python:crs_tools.exports.' + consumer, inventory), imports)
+        self.assertFalse(any(caller == inventory and callee.startswith('python:crs_tools.workspace.')
+                             for caller, callee in imports))
+        types = 'python:crs_tools.exports.complete_types'
+        for consumer in ('baseline_reader', 'baseline_publication', 'partial_delta'):
+            self.assertIn(('python:crs_tools.workspace.' + consumer, types), imports)
+        self.assertIn((types, 'python:crs_tools.exports.partial_baseline'), imports)
+        self.assertIn((types, 'python:crs_tools.storage.workspace_index'), imports)
+        self.assertFalse(any(caller == types and callee.startswith('python:crs_tools.workspace.')
+                             for caller, callee in imports))
+        rows = 'python:crs_tools.exports.object_rows'
+        stream = 'python:crs_tools.workspace.history_git'
+        self.assertIn(('python:crs_tools.workspace.sync', stream), imports)
+        self.assertIn((stream, 'python:crs_tools.workspace.git_baseline'), imports)
+        self.assertIn((stream, 'python:crs_tools.workspace.git_repository'), imports)
+        self.assertFalse(any(caller == stream and callee.endswith(('.sync', '.environment_resume',
+                                                                   '.complete_history')) for caller, callee in imports))
+        history = 'python:crs_tools.workspace.complete_history'
+        self.assertNotIn((history, 'python:crs_tools.cache.repository_cache'), imports)
+        for consumer, supplier in ((native, 'cache.repository_cache'), (history, 'exports.partial_vendor_support')):
+            provider = 'python:crs_tools.' + supplier
+            self.assertIn((consumer, provider), imports)
+            self.assertNotIn((provider, consumer), imports)
+        registrations = 'python:crs_tools.workspace.complete_registrations'
+        root_reader = 'python:crs_tools.metadata.native_configuration_reader'
+        self.assertIn((registrations, root_reader), imports)
+        self.assertNotIn((root_reader, registrations), imports)
+        self.assertIn(('python:crs_tools.workspace.complete_delta', registrations), imports)
+        self.assertNotIn((registrations, 'python:crs_tools.workspace.complete_delta'), imports)
+        for consumer in ('complete_history', 'complete_delta', 'complete_registrations'):
+            self.assertIn(('python:crs_tools.workspace.' + consumer, rows), imports)
+        self.assertIn((rows, 'python:crs_tools.exports.partial_rows'), imports)
+        dependencies = 'python:crs_tools.changes.partial_delta_inventory'
+        for consumer in ('complete_delta', 'partial_delta'):
+            self.assertIn(('python:crs_tools.workspace.' + consumer, dependencies), imports)
+        inventory = 'python:crs_tools.exports.xml_inventory'
+        for provider in (dependencies, 'python:crs_tools.exports.historical_types'):
+            self.assertIn((rows, provider), imports)
+            self.assertNotIn((provider, rows), imports)
+        self.assertIn((dependencies, inventory), imports)
+        self.assertNotIn((inventory, dependencies), imports)
+        for consumer in (rows, 'python:crs_tools.exports.partial_delta_export'):
+            self.assertIn((consumer, 'python:crs_tools.changes.partial_cf'), imports)
+        self.assertFalse(any(caller == rows and callee.startswith('python:crs_tools.workspace.')
+                             for caller, callee in imports))
         catalog = 'python:crs_tools.workspace.diagnostic_catalog'
         self.assertIn(('python:crs_tools.workspace.diagnostic_history', catalog), imports)
         self.assertFalse(any(caller == catalog for caller, _ in imports))
@@ -141,6 +263,13 @@ Factory.build()
         self.assertIn('python:crs_tools.agent.objects', graph['python:crs_tools.agent.preparation'])
         self.assertIn('python:crs_tools.agent.history_entries', graph['python:crs_tools.agent.objects'])
         self.assertIn('python:crs_tools.build.configuration_commit', graph['python:crs_onescript'])
+        incoming = 'python:crs_tools.exports.rename_dependencies'
+        shared = 'python:crs_tools.changes.reference_name_projection'
+        self.assertIn(shared, graph[incoming])
+        self.assertNotIn(incoming, graph[shared])
+        self.assertTrue(graph[incoming].isdisjoint({
+            'python:crs_tools.workspace.complete_delta', 'python:crs_tools.workspace.partial_delta',
+            'python:crs_tools.agent.preparation'}))
         TopologicalSorter(graph).prepare()
 
     def test_history_and_packet_helpers_load_without_dispatch_or_flat_imports(self):
@@ -279,6 +408,14 @@ assert not {'_crs_path', 'repository_cache', 'shared_native', 'cf_retention', 'r
             'partial_baseline', 'partial_workspace', 'crs_tools.workspace.partial_workspace', 'crs_tools.exports.partial_baseline', 'configuration_export', 'crs_tools.exports.configuration_export', 'ibcmd_backend', 'crs_tools.build.ibcmd_backend', 'crs_tools.agent.cli'} & sys.modules.keys()
 """
         subprocess.run([sys.executable, '-I', '-B', '-c', code, str(ROOT / 'src')], check=True)
+
+    def test_completion_cannot_call_the_dispatcher_or_publish_the_environment(self):
+        imports = {row['callee'] for row in self.current['imports']
+                   if row['caller'] == 'python:crs_tools.workspace.baseline_completion'}
+        self.assertIn('python:crs_tools.workspace.baseline_publication', imports)
+        self.assertFalse(any(name.startswith('python:crs_tools.agent.') for name in imports))
+        self.assertFalse(imports & {'python:crs_tools.workspace.repository_baseline',
+                                    'python:crs_tools.workspace.sync'})
 
     def test_platform_fallback_does_not_depend_on_command_or_workspace_handlers(self):
         helpers = {'python:crs_tools.' + name for name in
@@ -1494,6 +1631,16 @@ assert not {'crs_tools.agent.cli','workspace_timing','agent_module_merge','works
 """
         subprocess.run([sys.executable, '-I', '-B', '-c', code, str(ROOT / 'src')],
                        cwd=ROOT.parent, check=True)
+
+    def test_monitoring_does_not_load_sync_or_cli(self):
+        code = """
+import sys
+sys.path.insert(0,sys.argv[1])
+from crs_tools.workspace import sync_progress
+assert not {'crs_tools.agent.cli', 'crs_tools.workspace.sync', 'crs_tools.workspace.repository_baseline',
+            'crs_tools.workspace.rlm_workspace'} & sys.modules.keys()
+"""
+        subprocess.run([sys.executable, '-I', '-B', '-c', code, str(ROOT / 'src')], cwd=ROOT.parent, check=True)
 
     def test_adapter_and_cli_share_the_package_timer(self):
         code = """

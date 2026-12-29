@@ -5,7 +5,7 @@ import re
 import subprocess
 
 from .settings import rlm_settings
-from crs_tools.workspace import environment_sources
+from crs_tools.workspace import environment_sources, rlm_recovery
 from crs_tools.cache import baseline_state
 
 
@@ -66,7 +66,21 @@ def _sources(config, head, rows, xml):
     state = read_marker(root / '.crs-sources.json')
     result = dict(status=state['status'], commit=state['commit'], baseline_id=state['baseline_id'])
     if result['status'] == 'pending':
-        return result
+        if state.get('projection') != 'started':
+            return result
+        result.update(publication='pending', components={})
+        for path, row in rows.items():
+            cf = path == 'src/cf'
+            marker = '.cf.crs.json' if cf else '.cfe-' + path.split('/')[-1] + '.crs.json'
+            data = read_marker(root / marker) if (root / marker).is_file() else {}
+            projected = (not data.get('replacing') and
+                         (data.get('status') == 'ready' or cf and data.get('source_status') == 'ready')
+                         and all(data.get(k) == row[k] for k in ('tree','repository_id','repository_version','root_id'))
+                         and (not cf or (data.get('commit') == head and data.get('baseline_id') == state['baseline_id']
+                                         and data.get('index_sha256') == row['index_sha256'])))
+            result['components'][path] = 'ready' if projected else 'pending'
+        if rows and all(value == 'ready' for value in result['components'].values()):
+            result['status'] = 'ready'
     if (state['environment'] != config['environment'] or state['commit'] != head
             or state['baseline_id'] != xml.get('baseline_id')
             or state['components'] != {k: v['tree'] for k, v in rows.items()}):
@@ -101,6 +115,8 @@ def _rlm(root, base, settings, xml, rows, head):
         result['status'] = 'stale'
     elif not index.is_file():
         result['status'] = 'missing'
+    elif state.get('managed') and not rlm_recovery.confirmed(index, directory, state):
+        result['status'] = 'invalid'
     else:
         result.update(modules=int(state['counts']['modules']), methods=int(state['counts']['methods']))
     return result
@@ -138,4 +154,5 @@ def local_layers(config, head, rows):
 def layers_ready(layers):
     """Only an explicitly unconfigured RLM layer may be absent from the publication."""
     return (all(layers.get(name, {}).get('status') == 'ready' for name in ('cache', 'xml', 'sources'))
+            and layers.get('sources', {}).get('publication') != 'pending'
             and layers.get('rlm', {}).get('status') in ('ready', 'not_configured'))

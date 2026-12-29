@@ -4,6 +4,7 @@ from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
 from crs_tools.changes import form_conditional_appearance as rules, xml_compare, xml_metadata_references
+from crs_tools.changes import form_layout_properties as layout
 from crs_tools.exports.export_coverage import declaration_node
 from crs_tools.formats import native_metadata as native, xml_namespaces
 from crs_tools.formats.xml_qnames import MD
@@ -47,53 +48,176 @@ def _attributes(raw, record):
     return list(walk(docs)), docs[0]
 
 
+def _translations(common):
+    if (len(common) != 9 or native.render(common[0]) != '3'
+            or not isinstance(common[3], list) or not common[3]):
+        raise ValueError('Unsupported native text properties')
+    count, *pairs = common[3]
+    if (len(pairs) % 2 or native.render(count) != str(len(pairs) // 2)
+            or not all(isinstance(v, native.Atom) and v.quoted for v in (common[2], *pairs, common[4]))):
+        raise ValueError('Invalid native translation layout')
+    values = {lang.value: text for lang, text in zip(pairs[::2], pairs[1::2])}
+    if len(values) * 2 != len(pairs) or any(not lang or not text.value for lang, text in values.items()):
+        raise ValueError('Ambiguous native translation')
+    return values
+
+
+def _properties(owner, body, record, uid):
+    if uid == record['id']:
+        return owner
+    sections = []
+    if record['kind'] in native_tabular.kinds():
+        for entry in native_tabular.collection(body, record['kind']):
+            section, *fields = native_tabular.feature_ids(entry)
+            if uid in fields:
+                sections.append((section, native.val(native_tabular.common(entry)[2])))
+    if sections:
+        (section, title), = sections
+        owner, = owner.findall(MD+'ChildObjects/'+MD+'TabularSection[@uuid="'+section+'"]')
+        if owner.findtext(MD+'Properties/'+MD+'Name', '') != title:
+            raise ValueError('Tabular section differs from previous XML')
+    attr, = owner.findall(MD+'ChildObjects/'+MD+'Attribute[@uuid="'+uid+'"]')
+    return attr
+
+
+def _texts(node, old, new, scalar, edits):
+    props, = node.findall(MD+'Properties')
+    core = '{'+xml_namespaces.CORE+'}'
+    prior, current = _translations(old), _translations(new)
+    name, = props.findall(MD+'Name')
+    if (list(prior) != list(current) or native.val(old[2]) != name.text
+            or native.val(new[2]) != name.text or len(name)):
+        raise ValueError('Unverified property identity or languages')
+    comment, = props.findall(MD+'Comment')
+    synonym, = props.findall(MD+'Synonym')
+    items = synonym.findall(core+'item')
+    if len(items) != len(prior) or len(synonym) != len(items) or (synonym.text or '').strip():
+        raise ValueError('Translation list differs from previous XML')
+    pairs = [(comment, old[4], new[4])]
+    seen = set()
+    for item in items:
+        language, = item.findall(core+'lang')
+        content, = item.findall(core+'content')
+        lang = language.text
+        if lang not in prior or lang in seen or len(language) or len(item) != 2:
+            raise ValueError('Ambiguous translation language')
+        seen.add(lang)
+        pairs.append((content, prior[lang], current[lang]))
+    for field, a, b in pairs:
+        if (field.text or '') != a.value or field.attrib or len(field):
+            raise ValueError('Property differs from previous XML')
+        if a.value != b.value:
+            scalar[field] = b.value
+            edits.append((a.start, a.end, native.render(b)))
+
+
 def declaration(before, after, xml, record):
-    """No registration changes are allowed, even when the end tree differs."""
+    """Project only text edits that reproduce the entire selected native record."""
     root = ET.fromstring(xml)
     owner = declaration_node(root, record['id'], record['kind'], record['name'])
     if before == after:
         return xml
     left, body = _attributes(before, record)
     right, _ = _attributes(after, record)
-    if [k for k,_ in left] != [k for k,_ in right] or len(dict(left)) != len(left):
+    if [k for k, _ in left] != [k for k, _ in right] or len(dict(left)) != len(left):
         raise ValueError('Changed or ambiguous child registration')
-    [(uid, old, new)] = [(k,a,b) for (k,a),(_,b) in zip(left,right) if native.render(a)!=native.render(b)]
-    uid = native_identity.identifier(uid)
-    sections = []
-    if record['kind'] in native_tabular.kinds():
-        for entry in native_tabular.collection(body,record['kind']):
-            section, *fields = native_tabular.feature_ids(entry)
-            if uid in fields:
-                sections.append(section)
-    if sections:
-        [section] = sections
-        [owner] = owner.findall(MD+'ChildObjects/'+MD+'TabularSection[@uuid="'+section+'"]')
-    [attr] = owner.findall(MD+'ChildObjects/'+MD+'Attribute[@uuid="'+uid+'"]')
-    if sum(node.get('uuid')==uid for node in root.iter())!=1:
-        raise ValueError('Ambiguous attribute UUID')
-    [props] = attr.findall(MD+'Properties')
-    core = '{'+xml_namespaces.CORE+'}'
-    [item] = props.findall(MD+'Synonym/'+core+'item')
-    [language] = item.findall(core+'lang')
-    [content] = item.findall(core+'content')
-    [comment] = props.findall(MD+'Comment')
-    for row in (old,new):
-        if (len(row)!=9 or native.val(row[0])!='3' or not isinstance(row[3],list)
-                or len(row[3])!=3 or native.val(row[3][0])!='1'
-                or not all(isinstance(v,native.Atom) and v.quoted for v in (row[2],*row[3][1:],row[4]))
-                or native.val(row[2])!=props.findtext(MD+'Name')
-                or native.val(row[3][1])!=language.text):
-            raise ValueError('Unverified attribute text layout')
     scalar, edits = {}, []
-    for node, a, b in ((content,old[3][2],new[3][2]), (comment,old[4],new[4])):
-        if (node.text or '')!=native.val(a) or node.attrib:
-            raise ValueError('Attribute differs from previous XML')
-        if a.value!=b.value:
-            scalar[node]=b.value
-            edits.append((a.start,a.end,native.render(b)))
-    if not new[3][2].value or native.splice(before,before.decode('utf-8-sig'),edits)!=after:
+    for (key, old), (_, new) in zip(left, right):
+        if native.render(old) == native.render(new):
+            continue
+        uid = native_identity.identifier(key)
+        if sum(node.get('uuid') == uid for node in root.iter()) != 1:
+            raise ValueError('Ambiguous property UUID')
+        _texts(_properties(owner, body, record, uid), old, new, scalar, edits)
+    if not edits or native.splice(before, before.decode('utf-8-sig'), edits) != after:
         raise ValueError('Other native declaration changes')
-    return _replace(xml,root,scalar)
+    return _replace(xml, root, scalar)
+
+
+def _group_titles(raw):
+    """Only explicit translations on identified revision 22 ordinary groups."""
+    titles = {}
+    for _, row in layout.control_rows(rules.forms.bundle(raw)[1], classes={layout.GROUP_CLASS}):
+        extra = int(native.render(row[4]))
+        if (native.render(row[0]) != '22' or extra not in (0, 1)
+                or native.render(row[5+extra]) != '5'):
+            continue
+        identity = layout.control_identity(row, 6+extra)
+        title = row[7+extra]
+        if not isinstance(title, list) or native.render(title[0]) != '1':
+            continue
+        if int(native.render(title[1])) != len(title)-2:
+            raise ValueError('Invalid native group translations')
+        for language, text in title[2:]:
+            key = (*identity, native.val(language))
+            if not language.quoted or not text.quoted or key in titles:
+                raise ValueError('Ambiguous native group translation')
+            titles[key] = text
+    return titles
+
+
+def group_titles(before, after, xml):
+    """Independent byte witness for rows output. Require the entire native diff to be explained."""
+    old, new = _group_titles(before), _group_titles(after)
+    if old.keys() != new.keys():
+        return None
+    edits = [(atom.start, atom.end, native.render(new[k])) for k,atom in old.items()
+             if atom.value != new[k].value]
+    if not edits or native.splice(before, before.decode('utf-8-sig'), edits) != after:
+        return None
+    root = ET.fromstring(xml)
+    q, core = rules.forms.Q, '{'+xml_namespaces.CORE+'}'
+    changes = {}
+    for key, atom in old.items():
+        if atom.value == new[key].value:
+            continue
+        number, name, lang = key
+        group, = (g for g in root.iter(q+'UsualGroup') if g.get('id') == number and g.get('name') == name)
+        item, = (i for i in group.findall(q+'Title/'+core+'item') if i.findtext(core+'lang') == lang)
+        node, = item.findall(core+'content')
+        if node.text != atom.value or not new[key].value:
+            return None
+        changes[node] = new[key].value
+    return _replace(xml, root, changes)
+
+
+def form_properties(before, after, xml):
+    """Derive scalar layout changes, requiring an exact native round trip."""
+    old, new = layout.native_properties(before), layout.native_properties(after)
+    if old != new:
+        if layout.explicit_properties(xml) != old:
+            return None
+        edits = {k:new.get(k) for k in old.keys() | new.keys() if old.get(k) != new.get(k)}
+        if layout.apply_xml(before, edits) == after:
+            return layout.edit_properties(xml, edits)
+        return None
+
+    # Measured 4/59 layout and the canonical 2.21 spelling of AutoTitle.
+    bundle = rules.forms.bundle(before)
+    visual = bundle[1]
+    if native.val(bundle[0]) != '4' or len(visual) != 60 or native.val(visual[0]) != '59':
+        return None
+    slot = visual[9]
+    value = native.render(slot)
+    if value not in ('0','1'):
+        return None
+    replacement = '0' if value == '1' else '1'
+    if native.splice(before, before.decode('utf-8-sig'), [(slot.start, slot.end, replacement)]) != after:
+        return None
+    root = ET.fromstring(xml)
+    q = rules.forms.Q
+    if root.tag != q+'Form' or root.get('version') != '2.21' or len(root.findall(q+'AutoCommandBar')) != 1:
+        return None
+    marker = b'\r\n\t<AutoCommandBar '
+    explicit = b'\r\n\t<AutoTitle>false</AutoTitle>'+marker
+    if xml.count(marker) != 1:
+        return None
+    fields = root.findall(q+'AutoTitle')
+    if value == '1' and not fields:
+        return xml.replace(marker, explicit)
+    if value == '0' and len(fields) == 1 and fields[0].text == 'false' and explicit in xml:
+        return xml.replace(explicit, marker)
+    return None
 
 
 def _settings(raw):

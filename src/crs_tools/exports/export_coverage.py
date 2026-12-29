@@ -276,11 +276,11 @@ class OmittedPredefinedExport(ValueError):
         self.path=path
 
 
-def require_complete_export(image,records,files,*,exact_streams=(),root_feature=None):
+def require_complete_export(image,records,files,*,exact_streams=(),root_feature=None,vendor_chunks=None):
     """Prove whole assets and return exact file -> native stream ownership."""
     from crs_tools.exports import partial_vendor_support as vendor
     bindings=vendor.embedded_bindings(files,records)
-    vendor.verify_image(image,bindings,files)
+    vendor.verify_image(image,bindings,files,chunks=vendor_chunks)
     vendor_keys=set(bindings.values())
     records=native_asset_owners.asset_owners(records)
     for name in sorted(image):
@@ -294,6 +294,10 @@ def require_complete_export(image,records,files,*,exact_streams=(),root_feature=
             continue
         if record is None:raise ValueError('Native stream owner is absent from XML export: '+name)
         kind=native_streams.family(record['kind']);route=native_streams.routes(kind).get('.'+suffix)
+        def require(relative):
+            if relative not in files:raise ValueError('Compiler omitted native asset from complete XML export: '+relative+' ('+name+')')
+            if relative in bindings and bindings[relative]!=name:raise ValueError('Compiler file has multiple native stream owners: '+relative)
+            bindings[relative]=name
         if route is None:
             if not raw:raise ValueError('Unmapped empty native stream: '+name)
             if (kind=='Configuration' and suffix=='d' and root_feature
@@ -301,14 +305,16 @@ def require_complete_export(image,records,files,*,exact_streams=(),root_feature=
                     and hashlib.sha256(raw).hexdigest()==root_feature['sha256']):
                 continue
             if kind=='Table' and suffix=='1' and _empty_table_module(raw):
+                # Designer may omit this empty slot. An existing Git output must match it exactly.
+                path=str(Path(record['path']).with_suffix('')/'Ext/ManagerModule.bsl')
+                if path in files:
+                    require(path)
+                    if files[path]!=b'\xef\xbb\xbf':
+                        raise ValueError('Unexpected content of empty table module: '+path)
                 continue
             raise ValueError('Unmapped nonempty native stream: '+kind+' '+name)
         if not raw:continue
         path=native_streams.export_path(record,route);codec=route['codec']
-        def require(relative):
-            if relative not in files:raise ValueError('Compiler omitted native asset from complete XML export: '+relative+' ('+name+')')
-            if relative in bindings and bindings[relative]!=name:raise ValueError('Compiler file has multiple native stream owners: '+relative)
-            bindings[relative]=name
         if codec=='Predefined':
             values=native_predefined_reader.read(raw,kind) if kind=='ChartOfCalculationTypes' or path not in files else None
             if path not in files and values:

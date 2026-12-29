@@ -120,7 +120,115 @@ class IndexedPreparationTests(unittest.TestCase):
         for name in ('packet.bin', 'plan.diff'):
             self.assertEqual((self.case.work/'original'/name).read_bytes(), (self.case.work/'pinned'/name).read_bytes())
 
+    def complete_pin(self, *, ambiguous=False, corrupt=None):
+        from crs_tools.exports import complete_types
+        from crs_tools.repository.cf_versions import SERVICE
+        from crs_tools.workspace import environment_snapshot as snapshot
+        xml = Path(self.case.basis['baseline_directory'])
+        coverage = copy.deepcopy(self.case.coverage)
+        files = coverage['files']
+        self.assertIn('ConfigDumpInfo.xml', files)
+        old = json.loads((xml.parent/'manifest.json').read_bytes())
+        git = git_baseline.Git(self.case.work/'complete.git','storage/test')
+        git.initialize()
+        component = git_baseline.component(profile='fixture',endpoint=self.config['url'],binding=old,
+                                          number=1, directory=xml,files=files,coverage='complete')
+        commit = snapshot.publish(git,'test',[component],expected=None)
+        row = snapshot.read_snapshot(git, commit,'test')['src/cf']
+        pin = dict(directory=str(git.directory), environment='test',commit=commit,
+                   tree=row['tree'],index_sha256=row['index_sha256'])
+        if ambiguous:
+            path = next(p for p in files if p.endswith('/Ext/Form.xml'))
+            files[path]['owner_ids'] = [self.oid, self.root]
+        if corrupt:
+            files[corrupt]['sha256'] = 'f'*64
+        inventory = dict(objects=coverage['objects'],files=files,
+                         entries={k:v for k,v in coverage['entries'].items() if k not in SERVICE})
+        manifest = dict(old,kind='complete',workspace_layout='git',git_xml=pin,file_count=len(files),
+                        cache_index_sha256=coverage['cache_index_sha256'])
+        for field in ('coverage_sha256','coverage_ref'):
+            manifest.pop(field,None)
+        manifest['baseline_id'] = uuid.uuid4().hex
+        complete_types.save(xml.parent.parent/manifest['baseline_id'],manifest,coverage['type_owners'],inventory=inventory)
+        self.publish_pin(manifest)
+        xml.rename(xml.with_name('offline'))
+        self.config.update(shared_native_directory=str(self.pool))
+        return manifest
+
+    def publish_pin(self, manifest):
+        raw = json.dumps(manifest)
+        partial_baseline.json_file(self.case.cache.directory/'baseline.json',
+            dict(baseline_id=manifest['baseline_id'],manifest=raw,manifest_sha256=cache.digest(raw.encode())))
+
+    @unittest.skipUnless(shutil.which('git'), 'Git is required')
+    def test_complete_packet_matches_partial_without_xml_copy(self):
+        with self.fixed_versions():
+            self.prepare('partial')
+            manifest = self.complete_pin()
+            self.assertTrue(agent_indexed.available(dict(object_id=self.oid),self.config))
+            result = self.prepare('complete')
+        self.assertEqual(result['baseline_kind'],'complete')
+        self.assertEqual(result['baseline_id'],manifest['baseline_id'])
+        self.assertEqual(result['plan']['baseline_id'], manifest['baseline_id'])
+        self.assertEqual(result['plan']['baseline_commit'], manifest['git_xml']['commit'])
+        self.assertEqual(result['plan']['baseline_tree'], manifest['git_xml']['tree'])
+        self.assertEqual(agent_indexed._basis(self.config)['kind'],'complete')
+        def contents(kind):
+            folder = self.case.work/kind
+            packet = native.inflate((folder/'packet.bin').read_bytes()[len(native.SERIALIZER):])
+            _, end = native.read_record(packet, 0)
+            storage, _ = native.read_record(packet, end+4)
+            return storage, (folder/'plan.diff').read_bytes()
+        # Only the addressed owner belongs in the complete request graph.
+        self.assertEqual(contents('partial'), contents('complete'))
+        packet = commit_artifacts.artifact(self.case.work/'complete')['packet']
+        self.assertEqual(packet['changed_ids'], [self.oid])
+        self.assertEqual([row['id'] for row in packet['requested']], [self.oid])
+
+    @unittest.skipUnless(shutil.which('git'), 'Git is required')
+    def test_complete_rejects_bad_pin_bad_index_and_ambiguous_owner(self):
+        manifest = self.complete_pin(ambiguous=True)
+        for field, update in [('owner',{}),('tree',dict(git_xml=dict(manifest['git_xml'],tree='f'*40))),
+                              ('index',dict(type_index_ref='{}')),('generation',dict(cache_generation='f'*32))]:
+            with self.subTest(field=field):
+                self.publish_pin(dict(manifest,**update))
+                with self.assertRaises(ValueError) as failed:
+                    self.prepare(field)
+                self.assertNotIsInstance(failed.exception, agent_indexed.NotApplicable)
+                if field=='owner':
+                    self.assertIn('Ambiguous complete',str(failed.exception))
+                self.assertFalse((self.case.work/field/'packet.bin').exists())
+        self.repo.cache_snapshots.assert_not_called()
+
+    @unittest.skipUnless(shutil.which('git'), 'Git is required')
+    def test_complete_rejects_stale_version_before_packet_publication(self):
+        self.complete_pin()
+        self.repo.check_version.side_effect = [None, None, ValueError('version changed')]
+        with self.assertRaisesRegex(ValueError, 'version changed'):
+            self.prepare('late')
+        self.assertFalse((self.case.work/'late/packet.bin').exists())
+
+    @unittest.skipUnless(shutil.which('git'), 'Git is required')
+    def test_complete_requires_bound_platform_inventory_and_sqlite(self):
+        self.complete_pin(corrupt='ConfigDumpInfo.xml')
+        with self.assertRaisesRegex(ValueError, 'ConfigDumpInfo'):
+            self.prepare('invalid')
+        self.repo.cache_snapshots.assert_not_called()
+        self.config.pop('shared_native_directory')
+        db = self.case.cache.directory/workspace_index.DATABASE
+        db.rename(db.with_suffix('.offline'))
+        with self.assertRaisesRegex(ValueError, 'Missing complete workspace index'):
+            agent_indexed.available(dict(object_id=self.oid),self.config)
+
     def test_auto_cli_shared_records_and_warm_packet(self):
+        self.check_cli('partial')
+
+    @unittest.skipUnless(shutil.which('git'), 'Git is required')
+    def test_auto_cli_complete_shared_records_and_warm_packet(self):
+        self.complete_pin()
+        self.check_cli('complete')
+
+    def check_cli(self, kind):
         self.config.update(shared_native_directory=str(self.pool),username='reader',password_env='TEST_CRS')
         with (patch('crs_tools.repository.repository_objects.RepositoryObjects',return_value=self.repo),
               patch('crs_tools.repository.repository_connection.RepositorySession.authenticate'),
@@ -131,7 +239,9 @@ class IndexedPreparationTests(unittest.TestCase):
                 output.mkdir()
                 params = dict(directory=str(self.case.working), output_directory=str(output),
                               object_id=self.oid, expected_version=dict(cache.descriptor_fields(self.headers))[self.oid]['version'])
-                result = agent_cli.backend(dict(schema=1,action='changes.prepare',profile='fixture',params=params),self.config)
+                request = dict(schema=1,action='changes.prepare',profile='fixture',params=params)
+                result = agent_cli.enrich(request,agent_cli.backend(request,self.config),self.config)
+                self.assertEqual(result['baseline_kind'], kind)
                 self.assertTrue(result['baseline_refresh_required'])
                 self.assertTrue((output/'packet.bin').is_file())
         self.repo.cache_snapshots.assert_called_once()
