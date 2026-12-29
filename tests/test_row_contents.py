@@ -103,5 +103,5 @@ class ContentTests(TestCase):
     def test_incomplete_proof_never_authorizes_a_template(self):
         for kind in ('SpreadsheetDocument','DataCompositionSchema'):
             self.assertIsNone(self.convert('CommonTemplate',b'raw',{'Template.xml':b'<Changed/>'},template=kind))
-            self.assertFalse(historical_rows.eligible({'id'},{'key'},{'id':{}},{
+            self.assertEqual(kind == 'DataCompositionSchema',historical_rows.eligible({'id'},{'key'},{'id':{}},{
                 'key':dict(codec='Template',owner_id='id',template_type=kind)}))

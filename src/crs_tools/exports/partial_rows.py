@@ -78,7 +78,7 @@ def _dump(driver, folder, target, image, selected, platform):
 
 
 def verified_conversion(driver, folder, image, selected, platform, declarations, paths, before, previous, roots,
-                        *, expected=None):
+                        *, expected=None, check_schema=None):
     batch = export_checkpoint.active()
     index = None
     if batch:
@@ -94,13 +94,13 @@ def verified_conversion(driver, folder, image, selected, platform, declarations,
         report, target = _convert(driver, folder, image, selected, platform)
     try:
         return _verify(report, target, declarations, paths, image, before, previous, roots,
-                       index=index, expected=expected)
+                       index=index, expected=expected, check_schema=check_schema)
     except (ValueError, KeyError, TypeError, IndexError, ParseError) as exc:
         raise ContentMismatch('Unverified addressed export: '+str(exc)) from exc
 
 
 def _verify(report, target, declarations, paths, image, before, previous, root_owners, *,
-            retained_help=None, index=None, expected=None, readback=False):
+            retained_help=None, index=None, expected=None, readback=False, check_schema=None):
     if index is None:
         index = partial_baseline.scan(target)
     index.pop('manifest.json', None)
@@ -133,7 +133,8 @@ def _verify(report, target, declarations, paths, image, before, previous, root_o
     actual = export_coverage.require_complete_export(streams, records, files, exact_streams=streams)
     if actual != externals:
         raise ValueError('Addressed record differs from expected file ownership')
-    if streams and not readback and not row_contents.verify(records, externals, image, previous, before, files):
+    if streams and not readback and not row_contents.verify(
+            records, externals, image, previous, before, files, check_schema=check_schema):
         return None
     for name, key in externals.items():
         if name.endswith('/Ext/Predefined.xml'):
@@ -174,7 +175,8 @@ def verify_owner(driver, data, oid, target, files, before, platform):
         raise ValueError('Direct XML readback differs from requested owner files')
 
 
-def project(driver, data, source, prior, state, old, new, bodies, selected, paths, *, header=None, expected=None):
+def project(driver, data, source, prior, state, old, new, bodies, selected, paths, *,
+            header=None, expected=None, check_schema=None):
     """Return a proven pair or leave verification to the existing CF route."""
     keys = set(paths.values())
     owners = {data['entries'][k]['owner_id'] for k in keys}
@@ -228,5 +230,6 @@ def project(driver, data, source, prior, state, old, new, bodies, selected, path
     roots = {oid for oid in owners if data['objects'][oid]['parent_id'] == root}
     with TemporaryDirectory(dir=driver.work) as work:
         after = verified_conversion(driver, Path(work), image, keys | owners, platform,
-                                    declarations, paths, before, previous, roots, expected=expected)
+                                    declarations, paths, before, previous, roots, expected=expected,
+                                    check_schema=check_schema)
     return ({p:before[p] for p in paths}, after) if after is not None else None

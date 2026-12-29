@@ -94,7 +94,7 @@ def _binary(raw):
     return coverage.help_payload(payload)
 
 
-def verify(records, bindings, image, previous, before, files):
+def verify(records, bindings, image, previous, before, files, *, check_schema=None):
     """False means unsupported. A contradiction is always an exception."""
     routes = native_asset_owners.routes(records)
     supported = True
@@ -125,7 +125,10 @@ def verify(records, bindings, image, previous, before, files):
                 module_stream.verify_companions(old, new)
         elif codec == 'Template':
             kind = route['template_type']
-            if kind not in TEMPLATES:
+            if kind == 'DataCompositionSchema':
+                if not check_schema or not check_schema(record, route, key, new, files):
+                    supported = False
+            elif kind not in TEMPLATES:
                 supported = False
             elif kind in ('TextDocument','BinaryData'):
                 for raw, outputs in ((old, prior), (new, group)):

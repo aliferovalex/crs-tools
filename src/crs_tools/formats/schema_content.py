@@ -70,10 +70,51 @@ def _parts(raw):
 
 
 def unpack(raw):
-    """Validate native framing and return main, variants and layout XML bytes."""
+    """Validate native framing, XML roles and the ordered variant-to-Settings binding."""
     parts = _parts(raw)
-    for part in parts:
-        _parse(part)
+    for index, part in enumerate(parts):
+        wrapper = index in (0, len(parts)-1)
+        role = ('schema' if not index else 'layout') if wrapper else f'Settings[{index}]'
+        try:
+            with _parse(part) as doc:
+                root = doc.documentElement
+                for node in doc.getElementsByTagName('*'):
+                    if (node.namespaceURI, node.localName) == (CORE, 'TypeId'):
+                        _type_id(node)
+                    if node.hasAttributeNS(XSI, 'type'):
+                        value = node.getAttributeNS(XSI, 'type').strip()
+                        if not value or value.count(':') > 1 or any(not t for t in value.split(':')):
+                            raise ValueError('Invalid xsi:type')
+                        if ':' in value:
+                            _qname(node, value)
+                if not wrapper:
+                    if (root.namespaceURI, root.localName) != (SETTINGS, 'Settings'):
+                        raise ValueError('Expected Settings')
+                    continue
+                children = _elements(root)
+                if (root.tagName != 'SchemaFile' or root.namespaceURI or len(children) != 1
+                        or (children[0].namespaceURI, children[0].localName) != (SCHEMA, 'dataCompositionSchema')
+                        or any(n.nodeType in (Node.TEXT_NODE,Node.CDATA_SECTION_NODE) and n.data.strip()
+                               for n in root.childNodes)):
+                    raise ValueError('Expected SchemaFile with one dataCompositionSchema')
+                body = children[0]
+                variants = body.getElementsByTagNameNS('*', 'settingsVariant')
+                if any(v.namespaceURI != SCHEMA for v in variants):
+                    raise ValueError('Invalid settingsVariant namespace')
+                if len(variants) != (len(parts)-2 if index == 0 else 0):
+                    raise ValueError('settingsVariant count differs from Settings blocks')
+                names = set()
+                for variant in variants:
+                    labels = [n for n in _elements(variant) if (n.namespaceURI,n.localName)==(SETTINGS,'name')]
+                    if variant.parentNode is not body or len(labels)!=1 or _elements(labels[0]):
+                        raise ValueError('Invalid variant identity')
+                    name = ''.join(n.data for n in labels[0].childNodes
+                                   if n.nodeType in (Node.TEXT_NODE, Node.CDATA_SECTION_NODE)).strip()
+                    if not name or name in names:
+                        raise ValueError('Missing or ambiguous variant name')
+                    names.add(name)
+        except ValueError as exc:
+            raise ValueError('Invalid DCS '+role+': '+str(exc)) from exc
     return parts
 
 

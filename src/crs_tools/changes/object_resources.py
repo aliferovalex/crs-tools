@@ -851,9 +851,28 @@ def empty_source_files(files,names,image):
     return result
 
 
-def source_values_equal(route,before,after):
+def schema_difference(before, after):
+    """Return the first mismatching part after validating both containers."""
+    from crs_tools.formats import schema_content
+    left, right = schema_content.unpack(before), schema_content.unpack(after)
+    if len(left) != len(right):
+        return 'Settings count'
+    for i, (a, b) in enumerate(zip(left, right)):
+        if a != b and xml_compare.document(a.decode('utf-8-sig')) != xml_compare.document(b.decode('utf-8-sig')):
+            return 'schema' if i == 0 else 'layout' if i == len(left)-1 else f'Settings[{i}]'
+    return None
+
+
+def source_values_equal(route,before,after,*,require_schema=False):
     """Compare complete source values, including nontext module companions."""
     from crs_tools.formats import native_metadata as native
+    if route.get('codec')=='Template' and route.get('template_type')=='DataCompositionSchema':
+        difference = schema_difference(before, after)
+        if require_schema and difference:
+            raise ValueError('Native DCS differs in '+difference)
+        return difference is None
+    if require_schema:
+        raise ValueError('Expected a DataCompositionSchema template')
     if before==after:return True
     if route['codec']=='Module':
         from crs_tools.exports import export_coverage
@@ -874,10 +893,6 @@ def source_values_equal(route,before,after):
         right_xml=after.decode('utf-8-sig').lstrip().startswith('<')
         if left_xml or right_xml:
             return left_xml and right_xml and xml_compare.file_equal(route['path'],before,after)
-    if route['codec']=='Template' and route.get('template_type')=='DataCompositionSchema':
-        from crs_tools.formats import schema_content
-        return ([xml_compare.document(raw.decode('utf-8-sig')) for raw in schema_content.unpack(before)]
-            ==[xml_compare.document(raw.decode('utf-8-sig')) for raw in schema_content.unpack(after)])
     if route['codec']=='Aggregates':
         from crs_tools.metadata.native_resource_references import empty_aggregates
         # With no rows, 1C omits the file even if the table retains columns

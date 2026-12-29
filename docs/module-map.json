@@ -306,6 +306,12 @@
       "path": "src/crs_tools/build/repository_xml_view.py",
       "purpose": "Отбирает тела и потоки согласованного контекста, включая потоки именованных значений для деклараций, форм и маршрутов. Формирует внутренний снимок для подготовки и проверяет состав читаемых файлов."
     },
+    "python:crs_tools.build.row_audit": {
+      "name": "crs_tools.build.row_audit",
+      "language": "Python",
+      "path": "src/crs_tools/build/row_audit.py",
+      "purpose": "Готовит ограниченную регистрацию и сверяет манифест обратной компиляции XML в нативные строки."
+    },
     "python:crs_tools.cache": {
       "name": "crs_tools.cache",
       "language": "Python",
@@ -2004,6 +2010,12 @@
       "path": "src/crs_tools/workspace/historical_rows.py",
       "purpose": "Проверяет адресную выгрузку форм соседних версий CF по записям, привязкам и исходным файлам владельца."
     },
+    "python:crs_tools.workspace.historical_schema": {
+      "name": "crs_tools.workspace.historical_schema",
+      "language": "Python",
+      "path": "src/crs_tools/workspace/historical_schema.py",
+      "purpose": "Подтверждает содержимое исторической схемы компоновки обратной компиляцией по декларациям соседней версии."
+    },
     "python:crs_tools.workspace.historical_xml": {
       "name": "crs_tools.workspace.historical_xml",
       "language": "Python",
@@ -2606,7 +2618,7 @@
     {
       "module": "python:crs_tools.changes.object_resources",
       "function": "source_values_equal",
-      "signature": "source_values_equal(route, before, after)",
+      "signature": "source_values_equal(route, before, after, *, require_schema=False)",
       "inputs": "Маршрут ресурса и два полных нативных payload",
       "outputs": "Сравнение всех исходных значений: СКД → читатель framing + все XML-документы схемы/настроек/макета; изменение любого документа или неизвестный хвост не разрешается. Writer не вызывается"
     },
@@ -9196,6 +9208,10 @@
     },
     {
       "caller": "python:crs_tools.build.direct_xml",
+      "callee": "python:crs_tools.build.row_audit"
+    },
+    {
+      "caller": "python:crs_tools.build.direct_xml",
       "callee": "python:crs_tools.cache.repository_cache"
     },
     {
@@ -9236,10 +9252,6 @@
     },
     {
       "caller": "python:crs_tools.build.direct_xml",
-      "callee": "python:crs_tools.exports.export_snapshot"
-    },
-    {
-      "caller": "python:crs_tools.build.direct_xml",
       "callee": "python:crs_tools.exports.partial_baseline"
     },
     {
@@ -9253,10 +9265,6 @@
     {
       "caller": "python:crs_tools.build.direct_xml",
       "callee": "python:crs_tools.formats.native_metadata"
-    },
-    {
-      "caller": "python:crs_tools.build.direct_xml",
-      "callee": "python:crs_tools.formats.xml_namespaces"
     },
     {
       "caller": "python:crs_tools.build.direct_xml",
@@ -9281,10 +9289,6 @@
     {
       "caller": "python:crs_tools.build.direct_xml",
       "callee": "python:crs_tools.repository.repository_metadata"
-    },
-    {
-      "caller": "python:crs_tools.build.direct_xml",
-      "callee": "python:crs_tools.runtime.resource_limits"
     },
     {
       "caller": "python:crs_tools.build.direct_xml",
@@ -11448,6 +11452,30 @@
     },
     {
       "caller": "python:crs_tools.build.repository_xml_view",
+      "callee": "python:crs_tools.runtime.resource_limits"
+    },
+    {
+      "caller": "python:crs_tools.build.row_audit",
+      "callee": "python:crs_tools.compiler.export_xml"
+    },
+    {
+      "caller": "python:crs_tools.build.row_audit",
+      "callee": "python:crs_tools.exports.export_snapshot"
+    },
+    {
+      "caller": "python:crs_tools.build.row_audit",
+      "callee": "python:crs_tools.formats.native_metadata"
+    },
+    {
+      "caller": "python:crs_tools.build.row_audit",
+      "callee": "python:crs_tools.formats.xml_namespaces"
+    },
+    {
+      "caller": "python:crs_tools.build.row_audit",
+      "callee": "python:crs_tools.repository.cf_versions"
+    },
+    {
+      "caller": "python:crs_tools.build.row_audit",
       "callee": "python:crs_tools.runtime.resource_limits"
     },
     {
@@ -22228,6 +22256,62 @@
     },
     {
       "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.workspace.historical_schema"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.workspace.timing"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.build.row_audit"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.changes.native_owner_paths"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.changes.object_resources"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.changes.partial_cf"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.compiler.compiler_report"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.compiler.export_xml"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.exports.partial_baseline"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.formats.schema_content"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.formats.xml_namespaces"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.formats.xml_qnames"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.metadata.metadata_type_sets"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.storage.frozen_inputs"
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
       "callee": "python:crs_tools.workspace.timing"
     },
     {
@@ -26928,6 +27012,15 @@
     },
     {
       "caller": "python:crs_tools.build.direct_xml",
+      "callee": "python:crs_tools.build.row_audit",
+      "functions": [
+        "compile_row",
+        "parse",
+        "restricted_root"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.build.direct_xml",
       "callee": "python:crs_tools.cache.repository_cache",
       "functions": [
         "digest",
@@ -26966,13 +27059,6 @@
     },
     {
       "caller": "python:crs_tools.build.direct_xml",
-      "callee": "python:crs_tools.compiler.export_xml",
-      "functions": [
-        "read"
-      ]
-    },
-    {
-      "caller": "python:crs_tools.build.direct_xml",
       "callee": "python:crs_tools.compiler.ibcmd_runtime",
       "functions": [
         "require"
@@ -26992,13 +27078,6 @@
       "callee": "python:crs_tools.exports.cf_projection",
       "functions": [
         "scoped_members"
-      ]
-    },
-    {
-      "caller": "python:crs_tools.build.direct_xml",
-      "callee": "python:crs_tools.exports.export_snapshot",
-      "functions": [
-        "write_bootstrap_source"
       ]
     },
     {
@@ -27029,18 +27108,10 @@
       "callee": "python:crs_tools.formats.native_metadata",
       "functions": [
         "Parser",
-        "compress",
         "decode_storage",
         "inflate",
         "metadata_relations",
         "val"
-      ]
-    },
-    {
-      "caller": "python:crs_tools.build.direct_xml",
-      "callee": "python:crs_tools.formats.xml_namespaces",
-      "functions": [
-        "render"
       ]
     },
     {
@@ -27076,13 +27147,6 @@
       "callee": "python:crs_tools.repository.repository_metadata",
       "functions": [
         "revision"
-      ]
-    },
-    {
-      "caller": "python:crs_tools.build.direct_xml",
-      "callee": "python:crs_tools.runtime.resource_limits",
-      "functions": [
-        "ContextBudget"
       ]
     },
     {
@@ -31754,6 +31818,49 @@
       "functions": [
         "ContextBudget",
         "get"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.build.row_audit",
+      "callee": "python:crs_tools.compiler.export_xml",
+      "functions": [
+        "read"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.build.row_audit",
+      "callee": "python:crs_tools.exports.export_snapshot",
+      "functions": [
+        "write_bootstrap_source"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.build.row_audit",
+      "callee": "python:crs_tools.formats.native_metadata",
+      "functions": [
+        "compress",
+        "inflate"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.build.row_audit",
+      "callee": "python:crs_tools.formats.xml_namespaces",
+      "functions": [
+        "render"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.build.row_audit",
+      "callee": "python:crs_tools.repository.cf_versions",
+      "functions": [
+        "digest"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.build.row_audit",
+      "callee": "python:crs_tools.runtime.resource_limits",
+      "functions": [
+        "ContextBudget"
       ]
     },
     {
@@ -51904,9 +52011,100 @@
     },
     {
       "caller": "python:crs_tools.workspace.historical_rows",
+      "callee": "python:crs_tools.workspace.historical_schema",
+      "functions": [
+        "context",
+        "verify"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_rows",
       "callee": "python:crs_tools.workspace.timing",
       "functions": [
         "stage"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.build.row_audit",
+      "functions": [
+        "compile_row",
+        "parse",
+        "restricted_root"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.changes.native_owner_paths",
+      "functions": [
+        "declarations",
+        "owner_chain",
+        "stored_path"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.changes.object_resources",
+      "functions": [
+        "source_values_equal"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.changes.partial_cf",
+      "functions": [
+        "provider_paths"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.compiler.export_xml",
+      "functions": [
+        "declaration"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.exports.partial_baseline",
+      "functions": [
+        "register_types",
+        "type_ids"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.formats.schema_content",
+      "functions": [
+        "type_ids",
+        "unpack"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.formats.xml_namespaces",
+      "functions": [
+        "render"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.metadata.metadata_type_sets",
+      "functions": [
+        "profile"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.storage.frozen_inputs",
+      "functions": [
+        "frozen_bytes"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.historical_schema",
+      "callee": "python:crs_tools.workspace.timing",
+      "functions": [
+        "history_call"
       ]
     },
     {
