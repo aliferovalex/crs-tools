@@ -362,6 +362,13 @@ def _render(config, record, obj, raw, names, versions, source, files, state, rea
         prior_body = prior
         declarations = {}
         wanted = _wanted(body)
+        # A receipt for an external stream alone does not change the child declaration.
+        # Its stream is verified separately by the owner projection.
+        prior_state = history[0].state
+        changed = {key for key in changed if key not in prior_state['objects'] or key not in state['objects']
+                   or prior_state['entries'][key] != state['entries'][key]
+                   or any(prior_state['objects'][key][k] != state['objects'][key][k]
+                          for k in ('local','parent_id','class_id'))}
     elif type_owners is not None:
         try:
             wanted = _type_ids(body)
