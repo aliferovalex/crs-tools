@@ -329,9 +329,8 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
             if any(target[4].get(k) != v for k,v in versions.items()):
                 raise ValueError('Platform changed historical version identities')
     if root in owners and data.get('bindings'):
-        node = vendor.metadata_xml(changes.get('Configuration.xml', result['Configuration.xml']), root)
-        if vendor.root_identity(node) != (root, data['bindings'][vendor.LIST_PATH]):
-            raise ValueError('Historical vendor feature changed')
+        structural_history.verify_support_owner(changes.get('Configuration.xml', result['Configuration.xml']),
+                                                root, data['bindings'][vendor.LIST_PATH])
     delta.combine(changes, support)
     retained = other.keys() & direct.keys()
     if retained:
@@ -408,6 +407,9 @@ def _complete(repository, history, row, config, folder, records, source, data, s
 
 def _partial_files(data, files, source, step, store, state, series):
     """Only self-contained BSL and verified unchanged head records skip a native context."""
+    # A head list matching this receipt may still replace a different predecessor.
+    if state.get('root_id') in step.objects and vendor.LIST_PATH in files:
+        return None
     if step.packed.keys() & step.objects.keys():
         return None
     outputs = {}
@@ -459,6 +461,25 @@ def _partial(repository, history, row, config, folder, records, source, data, st
     if links.before != links.after:
         raise ValueError('Changed historical owner or stream membership')
     changed = {key for key in candidates if left.state['entries'][key] != right.state['entries'][key]}
+    result = {}
+    root = state['root_id']
+    support = None
+    if root in step.objects and vendor.LIST_PATH in files:
+        bindings = data.get('vendor_support', {})
+        key = bindings.get(vendor.LIST_PATH)
+        if not key or key not in step.objects[root]['externals']:
+            raise ValueError('Unverified partial vendor support')
+        if candidates.intersection(vendor.protected_records(data)):
+            if data.get('opaque_vendor_streams'):
+                raise ValueError('Unverified opaque vendor attachment')
+            structural_history.require_same_source(left, right)
+            if right.source_generation != state['generation']:
+                raise ValueError('Historical support differs from the pinned generation')
+            support, raw = structural_history.support_change(before, index, left, right, candidates, pinned=bindings)
+            if not support:
+                raise ValueError('Missing historical vendor support change')
+            result[vendor.LIST_PATH] = raw
+            changed.discard(support)
     covered = partial_delta_export.selected_outputs(index, changed)
     owners = {links.after[key] for key in changed}
     declarations = {}
@@ -471,7 +492,6 @@ def _partial(repository, history, row, config, folder, records, source, data, st
     routes = native_asset_owners.routes(declarations)
     bodies = _previous_bodies(repository, history, row, folder, records, step.objects, changed,
                               None, data, view=left)
-    result = {}
 
     def inputs(key, path):
         if covered.get(path) != key:
@@ -508,6 +528,8 @@ def _partial(repository, history, row, config, folder, records, source, data, st
                 if edits is None:
                     raise ValueError('Unverified historical CF body or stream: '+oid)
         delta.combine(result, edits)
+    if support and 'Configuration.xml' in result:
+        structural_history.verify_support_owner(result['Configuration.xml'], root, support)
     return result
 
 

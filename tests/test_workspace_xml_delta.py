@@ -382,6 +382,87 @@ class WorkspaceDeltaTests(unittest.TestCase):
         self.assertEqual(permitted, {self.key, self.nested})
         return store, state, data, prior, target, before, files
 
+    def test_partial_support_history_with_module_and_restart(self):
+        from crs_tools.workspace import baseline_reader, complete_history as h, git_baseline as git
+        from crs_tools.workspace import environment_snapshot as snap, native_revision as nr
+        from crs_tools.exports import xml_inventory
+        from test_partial_vendor_support import SECOND_VENDOR, VENDOR
+
+        store, state, data, prior, source, before, _ = self._support_history()
+        pin = data['pin']
+        root, key, oid = state['root_id'], self.list_key, self.case.selected
+        def scoped(tree):
+            return git.Tree(before.git,before.git.tree({},base=tree.tree,removed=[self.dump.name]))
+        start, head = scoped(before), scoped(source)
+        seed = baseline_reader.complete_index(self.case.cache/'baselines'/pin['baseline_id'],pin,state)
+        seed['files'].pop(self.dump.name)
+        seed.update(root_id=root,vendor_support=data['bindings'])
+        middle = self.first_list.replace(b'1.0',b'2.0')
+        module = self.image[self.stream]
+        # Use the same XML export encoding for both snapshots.
+        start = git.Tree(start.git,start.git.tree({self.module:module},base=start.tree))
+        updated = head.blob(self.module).decode('utf-8-sig').encode('utf-8-sig')
+        head = git.Tree(head.git,head.git.tree({self.module:updated},base=head.tree))
+        seed['files'][self.module].update(head.inventory()[self.module])
+        token = pin['git_xml']['history_source']['records']
+        def view(n, reader, value, version):
+            objects = copy.deepcopy(state['objects'])
+            objects[root]['externals'][key] = version
+            values = {key:h.native.compress(value)}
+            if n==1:
+                objects[oid]['externals'][self.stream] = str(uuid.uuid4())
+                values[self.stream] = h.native.compress(module)
+            return nr.View(state,reader,objects,values,set(xml_inventory.owners(objects)),n,str(uuid.uuid4()))
+
+        def project(tree, left, right, *, settings=seed):
+            files = tree.inventory()
+            meta = dict(prior,coverage='partial',tree=tree.tree,files=len(files),index_sha256=snap.index_hash(files),
+                        number=left.number,repository_version=left.version)
+            row = dict(series={},preceding=meta,number=right.number,repository_version=right.version)
+            owners = {k:right.state['objects'][k] for k in (root,oid)}
+            receipts = {k:dict(id=k,deleted=False,version=right.number,own_version=3,
+                           class_id=v['class_id'],parent_id=v['parent_id'],
+                           local=h.repository_metadata.wire_version(v['local'])) for k,v in owners.items()}
+            values = {k:b for k,b in right.packed.items() if right.state['entries'][k]!=state['entries'][k]}
+            step = nr.Delta(owners,values,{})
+            with mock.patch.object(h.structural_history,'views',return_value=(left,right)):
+                return h._partial(None,None,row,{},None,None,head,settings,state,store,files,receipts,step)
+
+        with store.history_reader(state) as reader:
+            left = view(1,reader,self.first_list,token[key]['version'])
+            right = view(2,reader,middle,str(uuid.uuid4()))
+            end = view(3,reader,self.image[key],state['objects'][root]['externals'][key])
+            changes = project(start,left,right)
+            self.assertEqual(changes,{self.list_path:middle,self.module:head.blob(self.module)})
+            saved = git.Tree(start.git,start.git.tree(changes,base=start.tree))
+            # No series state survives. The last receipt matches the head, not its predecessor.
+            final = project(saved,right,end)
+            self.assertEqual(final,{self.list_path:self.image[key]})
+            self.assertEqual(start.git.tree(final,base=saved.tree),head.tree)
+            broken = git.Tree(start.git,start.git.tree({self.list_path:middle},base=start.tree))
+            with self.assertRaisesRegex(ValueError,'Frozen vendor support'):
+                project(broken,left,right)
+            with self.assertRaises(ValueError):
+                project(start,left,right,settings=dict(seed,opaque_vendor_streams=[self.nested]))
+            with self.assertRaises(ValueError):
+                project(start,left,right,settings=dict(seed,vendor_support={self.list_path:key}))
+            for bad in (view(2,reader,middle,token[key]['version']),
+                        view(2,reader,middle.replace(VENDOR.encode(),SECOND_VENDOR.encode()),str(uuid.uuid4()))):
+                with self.assertRaises(ValueError):
+                    project(start,left,bad)
+            with mock.patch.object(right,'source_generation',str(uuid.uuid4())):
+                with self.assertRaisesRegex(ValueError,'generation'):
+                    project(start,left,right)
+            with mock.patch.dict(right.packed,{key:h.native.compress(self.first_list)}):
+                with self.assertRaisesRegex(ValueError,'Damaged private'):
+                    project(start,left,right)
+            with mock.patch.dict(right.state['entries'],{self.nested:'0'*64}):
+                with self.assertRaisesRegex(ValueError,'attachment'):
+                    project(start,left,right)
+            with mock.patch.dict(right.state['entries'],{key:'0'*64}):
+                with self.assertRaisesRegex(ValueError,'checksum'):
+                    project(start,left,right)
+
     def test_complete_support_list_each_historical_version(self):
         from crs_tools.workspace import complete_history as h
         store, state, data, prior, target, before, files = self._support_history()
