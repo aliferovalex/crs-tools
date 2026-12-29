@@ -5,8 +5,7 @@ import shutil
 import tempfile
 import unittest
 from hashlib import sha256
-from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from crs_tools.workspace import environment_resume, git_baseline, history_git
 from crs_tools.workspace.git_repository import Git
@@ -259,6 +258,7 @@ class HistoryGitTests(unittest.TestCase):
         self.assertIsNone(self.git.head())
 
     def test_finish_uses_one_digest_and_preserves_checkpoint_checks(self):
+        from crs_tools.exports.structural_delta import Transition
         from crs_tools.workspace import structural_history as history
         snap = history_git.snapshot
         uid = '12345678-0000-4000-8000-000000000001'
@@ -280,8 +280,11 @@ class HistoryGitTests(unittest.TestCase):
                 expected[name] = value
                 target = git_baseline.Tree(self.git,self.git.tree(expected))
                 oracle = target.inventory()
-                plan = SimpleNamespace(verify=Mock(),paths={self.name:dest},target=dict(files=oracle),
-                                       added={},discarded=set()) if move else None
+                plan = Transition(
+                    target=dict(files=oracle,objects={}), removed=set(), moving=set(),
+                    paths={self.name:dest}, parents={}, labels={}, plans={}, links=None,
+                    added={}, renamed={}, changed=set(), discarded=frozenset(),
+                ) if move else None
                 with self.subTest(mode=mode,move=move,value=value), history_git.HistoryGit(self.git) as stream:
                     blocks = snap.IndexBlocks()
                     row = dict(series=dict(index_blocks=blocks,git_history=stream),
