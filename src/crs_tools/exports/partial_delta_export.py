@@ -454,6 +454,13 @@ def compact_collections(root, previous, current):
                for side in (previous, current))
 
 
+def verify_root_properties(root, platform, before, after, *, historical):
+    left = native_collections.project_root_members(before, root, platform, set())
+    right = native_collections.project_root_members(after, root, platform, set())
+    if left != right and not (historical and native_collections.same_root_xml(left, right, root, platform)):
+        raise ProjectionError('Root properties changed alongside large collections')
+
+
 def project(data, state, previous, old, new, keys, config, source, added, removed, parents, *,
             compiler_factory, prior=None, links=None, structure=None, historical=False, type_transition=None, target_coverage=None):
     root = data['root_id']
@@ -476,14 +483,11 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
                 or not removed.isdisjoint(keys)):
             raise ProjectionError('Historical deletion differs from the verified subtree')
         removed = set()
-    compact = root in keys and compact_collections(root, previous, current)
+    projected_root = structure.root_projection if historical and structure else None
+    compact = root in keys and (projected_root is not None or compact_collections(root, previous, current))
     if compact:
-        def stripped(read):
-            return native_collections.project_root_members(read(root)[1],root,state['platform'],set())
-        left, right = stripped(old), stripped(new)
-        if left != right and not (historical and native_collections.same_root_xml(
-                left, right, root, state['platform'])):
-            raise ProjectionError('Root properties changed alongside large collections')
+        if projected_root is None:
+            verify_root_properties(root, state['platform'], old(root)[1], new(root)[1], historical=historical)
         # A permutation changes the registration but adds or removes no children.
         parents = parents | {root}
         keys = keys - {root}
@@ -639,7 +643,8 @@ def project(data, state, previous, old, new, keys, config, source, added, remove
                   'Changed native records have no observable file delta')
         raise ProjectionError(reason + ': ' + _record(data, key))
     if compact:
-        name, raw = inventory.root_xml(source,data,definitions,plans[root],read_before=old,read_after=new)
+        name, raw = projected_root or inventory.root_xml(
+            source, data, definitions, plans[root], read_before=old, read_after=new)
         changed[name] = raw
     if structure:
         structure.verify(changed)

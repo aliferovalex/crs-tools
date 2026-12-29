@@ -49,6 +49,7 @@ class Transition:
     discarded: frozenset
     dependents: rename_dependencies.Dependents = None
     subsystem_outputs: dict = field(default_factory=dict)
+    root_projection: tuple[str, bytes] | None = None
 
     @property
     def replacement(self):
@@ -70,6 +71,10 @@ class Transition:
             raise ValueError('Subsystem membership transition requires target inventory proof')
 
     def verify(self, outputs):
+        if self.root_projection is not None:
+            path, expected = self.root_projection
+            if outputs.get(path) != expected:
+                raise ValueError('Historical root differs from verified registration order')
         if not set(self.paths.values()) <= outputs.keys():
             raise ValueError('Missing projected subtree output')
         objects = self.target['objects']
@@ -204,7 +209,7 @@ def _subsystems(transition, data, source, paths, old, new, prefixes, seconds):
         transition.subsystem_outputs[path] = result
 
 
-def plan(data, previous, state, old, new, links, candidates, source, *, compact_root=False):
+def plan(data, previous, state, old, new, links, candidates, source, *, compact_root=False, historical=False):
     """Classify by identity before looking at paths or matching old and new names."""
     current, root = state['objects'], state['root_id']
     objects = data['objects']
@@ -319,18 +324,32 @@ def plan(data, previous, state, old, new, links, candidates, source, *, compact_
     incoming = _insertions(added, definitions, state, new, occupied, moving)
     inventory.verify_subtrees(previous, affected, old, objects, original, state['platform'])
     parents, registrations = {}, {}
+    projected_root = None
     for oid in owner_ids:
         definition = objects[oid]['definition']
         if not definition:
             raise ValueError('Opaque structural parent: '+oid)
-        plans = inventory.registrations(oid, definition['kind'], old(oid)[1], new(oid)[1],
+        mixed = oid == root and historical and bool(added and deleted) and not moving
+        if mixed:
+            if previous is not old.state['objects'] or state is not new.state or root not in candidates:
+                raise ValueError('Unbound historical root transition')
+            before, after = historical_types.body_bytes(old, root), historical_types.body_bytes(new, root)
+        else:
+            before, after = old(oid)[1], new(oid)[1]
+        plans = inventory.registrations(oid, definition['kind'], before, after,
                                         previous, current, state['platform'], renamed=moving,
-                                        compact_root=compact_root and not affected and oid == root)
+                                        compact_root=mixed or (compact_root and not affected and oid == root))
         registrations[oid] = plans
         path = definition['path']
         if claims.get(path) != oid:
             raise ValueError('Missing structural parent output: '+oid)
-        node = _declaration(objects, oid, original.get(path) or frozen_bytes(source, path, data['files'][path]))
+        raw = original.get(path) or frozen_bytes(source, path, data['files'][path])
+        node = _declaration(objects, oid, raw)
+        if mixed and any(inventory.reordered(a,b,previous,current) for a,b in plans.values()):
+            # Also bind the final step, which consumes a ready Git tree without running the exporter.
+            scoped.verify_root_properties(root, state['platform'], before, after, historical=True)
+            projected_root = path, inventory.replace_registrations(
+                raw, root, objects, definitions, plans, read_before=old, read_after=new)
         parents[oid] = {}
         for kind, (left, right) in plans.items():
             inventory.verify_registration(node, kind, inventory.names(objects, kind, left, parent=oid, read=old))
@@ -343,7 +362,8 @@ def plan(data, previous, state, old, new, links, candidates, source, *, compact_
                         for cls, children in groups.items() if children}
     transition = Transition(target, removed, moving, moves, parents, labels, registrations, links,
                             incoming, renamed, candidates & links.before.keys() & links.after.keys(),
-                            frozenset(p for p, key in paths.items() if key in removed))
+                            frozenset(p for p, key in paths.items() if key in removed),
+                            root_projection=projected_root)
     history = 'type_binding' in data or hasattr(old,'source_generation')
     if not affected and not history:
         return transition
