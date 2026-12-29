@@ -4,7 +4,7 @@ from xml.etree import ElementTree as ET
 
 from crs_tools.cache import shared_native
 from crs_tools.changes import native_owner_paths
-from crs_tools.exports import object_rows, partial_delta_export, partial_vendor_support as vendor
+from crs_tools.exports import historical_exchange, object_rows, partial_delta_export, partial_vendor_support as vendor
 from crs_tools.formats import cf_records, native_metadata as native, schema_content
 from crs_tools.metadata import native_asset_owners
 from crs_tools.repository import cf_versions, repository_metadata
@@ -526,6 +526,9 @@ def project(repository, history, row, config, folder, args, records, source, dat
         return structural_history.replay(repository, history, row, config, folder, args, records,
                                          source, data, state, cf, files, rows)
     step = native_revision.read(repository, row, folder, records, state, rows)
+    if historical_exchange.standalone(step, series.get('native_view')):
+        return structural_history.replay(repository, history, row, config, folder, args, records,
+                                         source, data, state, cf, files, rows, step=step)
     objects, values = step.objects, step.packed
     if prior:
         changes, merged = _complete(repository, history, row, config, folder, records,

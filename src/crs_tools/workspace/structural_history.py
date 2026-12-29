@@ -3,10 +3,10 @@ from pathlib import Path
 
 from crs_tools.build import ibcmd_backend
 from crs_tools.cache import shared_native
-from crs_tools.changes import partial_delta_inventory as inventory, native_owner_paths
+from crs_tools.changes import partial_delta_inventory as inventory, native_owner_paths, partial_exchange_content as exchange
 from crs_tools.formats import cf_records
 from crs_tools.metadata import native_streams
-from crs_tools.exports import historical_types, partial_vendor_support as vendor
+from crs_tools.exports import historical_exchange, historical_types, partial_vendor_support as vendor
 from crs_tools.exports import complete_types, partial_baseline, partial_delta_export, structural_delta, xml_inventory
 from crs_tools.repository import cf_versions, repository_metadata
 from crs_tools.storage.frozen_inputs import frozen_bytes
@@ -216,15 +216,14 @@ def _direct(source, data, previous, current, structure, candidates, permitted):
     return outputs, excluded | {key}, key
 
 
-def _stable_modules(source, data, previous, current, structure, links, keys):
-    """Project standalone BSL in mixed receipts without re-exporting its owner."""
-    if not structure or structure.moving:
-        return {}
+def _stable_streams(source, data, previous, current, structure, links, keys):
+    """Project independent resources without re-exporting a stable owner."""
     old, new = previous.state, current.state
     groups = links.groups(keys)
     selected = {}
     for oid, streams in groups.items():
-        if oid in structure.parents or oid in keys or oid == data['root_id']:
+        if oid in keys or oid == data['root_id'] or (structure and (
+                oid in structure.parents or oid in structure.moving)):
             continue
         record = old['objects'][oid]
         after = new['objects'][oid]
@@ -236,9 +235,15 @@ def _stable_modules(source, data, previous, current, structure, links, keys):
         definition = data['objects'][oid]['definition']
         if not definition or not streams <= record['externals'].keys():
             continue
+        if definition['kind'] == 'ExchangePlan' and streams == {oid+exchange.SUFFIX}:
+            selected[oid] = streams
+            continue
+        if not structure or structure.moving:
+            continue
         routes = native_streams.routes(definition['kind'])
-        if all(k.partition('.')[0] == oid and routes.get('.'+k.partition('.')[2],{}).get('codec') == 'Module'
-               for k in streams):
+        if all(
+                k.partition('.')[0] == oid and routes.get('.'+k.partition('.')[2],{}).get('codec') == 'Module'
+                for k in streams):
             selected[oid] = streams
     if not selected:
         return {}
@@ -253,12 +258,23 @@ def _stable_modules(source, data, previous, current, structure, links, keys):
         expected = definition['kind'], definition['name'], path
         if (left.get(oid) != expected or right.get(oid) != expected
                 or data['entries'][oid]['outputs'] != [path] or paths.get(path) != oid):
-            raise ValueError('Unverified retained module owner')
+            raise ValueError('Unverified retained stream owner')
         original = frozen_bytes(source,path,data['files'][path])
         structural_delta._declaration(data['objects'],oid,original)
         for key in members:
             if old['objects'][oid]['externals'][key] == new['objects'][oid]['externals'][key]:
-                raise ValueError('Changed historical module under unchanged token')
+                raise ValueError('Changed historical stream under unchanged token')
+            if definition['kind'] == 'ExchangePlan' and key == oid+exchange.SUFFIX:
+                name = path[:-4]+exchange.CONTENT_PATH
+                entry = data['entries'][key]
+                if (paths.get(name) != key or entry['outputs'] != [name] or entry['owner_id'] != oid
+                        or data['entries'][oid]['owner_id'] != oid
+                        or data['entries'][oid]['version'] != old['objects'][oid]['local']
+                        or entry['version'] != old['objects'][oid]['externals'][key]):
+                    raise ValueError('Unverified exchange content output')
+                prior = frozen_bytes(source,name,data['files'][name])
+                outputs[name] = historical_exchange.project(previous,current,key,name,prior)
+                continue
             name, raw = partial_delta.module_file(data,key,historical_types.body_bytes(previous,key),
                                                    historical_types.body_bytes(current,key),source)
             route = native_streams.module_source_path(name)
@@ -303,7 +319,7 @@ def project_transition(row, previous, current, head, seed, receipts, config, *, 
     keys = {k for k in candidates if previous.state['entries'][k] != current.state['entries'][k]}
     direct, excluded, support = _direct(source,data,previous,current,structure,candidates,permitted)
     keys.difference_update(excluded)
-    complete_delta.combine(direct, _stable_modules(source,data,previous,current,structure,links,keys))
+    complete_delta.combine(direct, _stable_streams(source,data,previous,current,structure,links,keys))
     if final_files is not None and not structure:
         if data['files'].keys() != final_files.keys():
             raise ValueError('Unverified final CF membership')
@@ -416,10 +432,10 @@ def seed_for(row, config, data, state):
     return baseline_reader.complete_index(directory, pin, state)
 
 
-def replay(repository, history, row, config, folder, args, records, head, data, state, store, files, rows):
+def replay(repository, history, row, config, folder, args, records, head, data, state, store, files, rows, *, step=None):
     """Verify the receipt against its predecessor even when the cumulative path diff is empty."""
     permitted = data.get('permitted', ())
-    left, right = views(repository, history, row, folder, records, state, data, store, rows)
+    left, right = views(repository, history, row, folder, records, state, data, store, rows, step=step)
     if state['root_id'] in rows and (permitted or data.get('bindings')):
         if not data.get('origin'):
             raise ValueError('Missing historical root stream proof')

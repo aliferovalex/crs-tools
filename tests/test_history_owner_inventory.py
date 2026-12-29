@@ -111,17 +111,17 @@ class HistoryOwners(TestCase):
                 patch.object(history.historical_types,'body_bytes',return_value=b'body'), \
                 patch.object(history.partial_delta,'module_file',return_value=(target,b'new')) as project:
             keys = {key}
-            self.assertEqual(history._stable_modules(*args,keys),{target:b'new'})
+            self.assertEqual(history._stable_streams(*args,keys),{target:b'new'})
             self.assertFalse(keys)
             right.state['entries'][CHILD]='different'
-            self.assertEqual(history._stable_modules(*args,{key}),{})
+            self.assertEqual(history._stable_streams(*args,{key}),{})
             right.state['entries'][CHILD]='body'
             right.state['objects'][CHILD]['externals'][key]='old'
             with self.assertRaisesRegex(ValueError,'unchanged token'):
-                history._stable_modules(*args,{key})
+                history._stable_streams(*args,{key})
             blobs[path] += b' '
             with self.assertRaises(ValueError):
-                history._stable_modules(*args,{key})
+                history._stable_streams(*args,{key})
             project.assert_called_once()
 
     def test_equal_bodies_share_sections_but_not_stream_checks(self):

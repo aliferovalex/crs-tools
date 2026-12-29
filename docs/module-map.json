@@ -1278,6 +1278,12 @@
       "path": "src/crs_tools/exports/graphical_template_export.py",
       "purpose": "Сверяет ID, имена и виды фигур. Возвращает исходные свойства в целый XML графического макета и проверяет состав картинок."
     },
+    "python:crs_tools.exports.historical_exchange": {
+      "name": "crs_tools.exports.historical_exchange",
+      "language": "Python",
+      "path": "src/crs_tools/exports/historical_exchange.py",
+      "purpose": "Сверяет нативный состав плана обмена с предыдущим XML и формирует целевые строки с режимами регистрации в порядке UUID."
+    },
     "python:crs_tools.exports.historical_predefined": {
       "name": "crs_tools.exports.historical_predefined",
       "language": "Python",
@@ -19189,6 +19195,26 @@
       "callee": "python:crs_tools.metadata.native_resource_references"
     },
     {
+      "caller": "python:crs_tools.exports.historical_exchange",
+      "callee": "python:crs_tools.changes.partial_delta_inventory"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_exchange",
+      "callee": "python:crs_tools.changes.partial_exchange_content"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_exchange",
+      "callee": "python:crs_tools.exports.historical_types"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_exchange",
+      "callee": "python:crs_tools.metadata.metadata_identifiers"
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_exchange",
+      "callee": "python:crs_tools.metadata.native_resource_references"
+    },
+    {
       "caller": "python:crs_tools.exports.historical_predefined",
       "callee": "python:crs_tools.changes.metadata_targets"
     },
@@ -21882,6 +21908,10 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
+      "callee": "python:crs_tools.exports.historical_exchange"
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.exports.object_rows"
     },
     {
@@ -23482,7 +23512,15 @@
     },
     {
       "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.changes.partial_exchange_content"
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.exports.complete_types"
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.exports.historical_exchange"
     },
     {
       "caller": "python:crs_tools.workspace.structural_history",
@@ -46651,6 +46689,43 @@
       ]
     },
     {
+      "caller": "python:crs_tools.exports.historical_exchange",
+      "callee": "python:crs_tools.changes.partial_delta_inventory",
+      "functions": [
+        "registered"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_exchange",
+      "callee": "python:crs_tools.changes.partial_exchange_content",
+      "functions": [
+        "MODES.items",
+        "members"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_exchange",
+      "callee": "python:crs_tools.exports.historical_types",
+      "functions": [
+        "body_bytes",
+        "registered"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_exchange",
+      "callee": "python:crs_tools.metadata.metadata_identifiers",
+      "functions": [
+        "class_id"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.exports.historical_exchange",
+      "callee": "python:crs_tools.metadata.native_resource_references",
+      "functions": [
+        "exchange_plan_modes"
+      ]
+    },
+    {
       "caller": "python:crs_tools.exports.historical_predefined",
       "callee": "python:crs_tools.changes.metadata_targets",
       "functions": [
@@ -51574,6 +51649,13 @@
     },
     {
       "caller": "python:crs_tools.workspace.complete_history",
+      "callee": "python:crs_tools.exports.historical_exchange",
+      "functions": [
+        "standalone"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.complete_history",
       "callee": "python:crs_tools.exports.object_rows",
       "functions": [
         "available",
@@ -54545,6 +54627,13 @@
         "Declarations",
         "bind_new",
         "declaration"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.exports.historical_exchange",
+      "functions": [
+        "project"
       ]
     },
     {
