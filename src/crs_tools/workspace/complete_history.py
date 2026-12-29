@@ -533,6 +533,15 @@ def _partial(repository, history, row, config, folder, records, source, data, st
     return result
 
 
+def _support_documents(step, state, data):
+    """A later root body can differ even when only the list changed at this step."""
+    root = state['root_id']
+    bindings = data.get('bindings') or data.get('vendor_support', {})
+    owners = step.objects.keys() - {root}
+    return (root in step.objects and bindings.get(vendor.LIST_PATH) in step.packed and bool(owners)
+            and object_rows.document_owners(step.objects, owners))
+
+
 def project(repository, history, row, config, folder, args, records, source, data, state, cf):
     previous = row['preceding']
     series = row['series']
@@ -549,6 +558,7 @@ def project(repository, history, row, config, folder, args, records, source, dat
                                          source, data, state, cf, files, rows)
     step = native_revision.read(repository, row, folder, records, state, rows, stable=False)
     if (structural_history.changed_streams(row, step, state, data, files, prior)
+            or (config.get('ibcmd') and _support_documents(step, state, data))
             or historical_exchange.standalone(step, series.get('native_view'))):
         return structural_history.replay(repository, history, row, config, folder, args, records,
                                          source, data, state, cf, files, rows, step=step)

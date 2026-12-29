@@ -6,7 +6,7 @@ from crs_tools.cache import shared_native
 from crs_tools.changes import partial_delta_inventory as inventory, native_owner_paths, partial_exchange_content as exchange
 from crs_tools.formats import cf_records
 from crs_tools.metadata import native_streams
-from crs_tools.exports import historical_exchange, historical_types, partial_vendor_support as vendor
+from crs_tools.exports import historical_exchange, historical_types, object_rows, partial_vendor_support as vendor
 from crs_tools.exports import complete_types, partial_baseline, partial_delta_export, structural_delta, xml_inventory
 from crs_tools.repository import cf_versions, repository_metadata
 from crs_tools.storage.frozen_inputs import frozen_bytes
@@ -179,7 +179,7 @@ def plan(row, previous, current, head, seed, receipts, *, permitted=(), checked_
     return _transition(row, previous, current, head, seed, receipts, permitted, checked_files)[2]
 
 
-def _direct(source, data, previous, current, structure, candidates, permitted):
+def _direct(source, data, previous, current, structure, candidates, permitted, *, pinned=None):
     """Prove context-only XML and versioned support files before choosing compiler inputs."""
     outputs, excluded = {}, set()
     if structure and not structure.moving and structure.subsystem_outputs:
@@ -194,7 +194,7 @@ def _direct(source, data, previous, current, structure, candidates, permitted):
                 raise ValueError('Moved historical subsystem declaration')
         outputs.update(expected)
         excluded.update(owners)
-    key, raw = support_change(source, data, previous, current, candidates, permitted)
+    key, raw = support_change(source, data, previous, current, candidates, permitted, pinned=pinned)
     if key:
         outputs[vendor.LIST_PATH] = raw
         excluded.add(key)
@@ -322,7 +322,7 @@ def _check_targets(data, structure, changes, target):
 
 
 def project_transition(row, previous, current, head, seed, receipts, config, *, permitted=(),
-                       checked_files=None, final_files=None):
+                       checked_files=None, final_files=None, pinned=None):
     """Project adjacent states, including edits to objects absent at the pinned head."""
     source, data, structure, links, candidates = _transition(
         row, previous, current, head, seed, receipts, permitted, checked_files)
@@ -334,11 +334,16 @@ def project_transition(row, previous, current, head, seed, receipts, config, *, 
     if (added or removed) and not structure:
         raise ValueError('Unverified stream change on existing historical object')
     keys = {k for k in candidates if previous.state['entries'][k] != current.state['entries'][k]}
-    direct, excluded, support = _direct(source,data,previous,current,structure,candidates,permitted)
+    direct, excluded, support = _direct(source,data,previous,current,structure,candidates,permitted,pinned=pinned)
     if structure:
         complete_delta.combine(direct, structure.modules.outputs)
     keys.difference_update(excluded)
     complete_delta.combine(direct, _stable_streams(source,data,previous,current,structure,links,keys))
+    if support and not structure and final_files is None and keys <= current.state['objects'].keys():
+        documents = object_rows.document_additions(config, source, data, previous, current, keys, receipts)
+        if documents is not None:
+            complete_delta.combine(direct, documents)
+            keys.clear()
     if final_files is not None and not structure:
         if data['files'].keys() != final_files.keys():
             raise ValueError('Unverified final CF membership')
@@ -503,7 +508,14 @@ def replay(repository, history, row, config, folder, args, records, head, data, 
     seed = seed_for(row, config, data, state)
     inputs = row, left, right, head, seed, rows
     final = row.get('verify_final')
+    pinned = data.get('bindings') or data.get('vendor_support')
+    if pinned and state['root_id'] in rows:
+        if right.source_generation != state['generation']:
+            raise ValueError('Historical support differs from the pinned generation')
+        if data.get('opaque_vendor_streams'):
+            pinned = {}  # No addressed change of an opaque attachment is proven.
     structure, updates = project_transition(*inputs, config, permitted=permitted, checked_files=files,
+                                            pinned=pinned,
                                             final_files=data['files'] if final else None)
     if structure:
         for oid, name in structure.renamed.items():
