@@ -77,7 +77,7 @@ class Transition:
             if sections.names.get(oid) != name:
                 raise ValueError('Unexpected target declaration name: '+oid)
             node = _declaration(objects, oid, outputs[definition['path']])
-            if (definition['kind'] in ('Document', 'Catalog')
+            if (object_rows.supports(definition['kind'])
                     and object_rows.xml_suffix(node, name) != sections.sections[oid][1]):
                 raise ValueError('Historical native feature path differs from XML: '+oid)
 
@@ -123,7 +123,7 @@ class Transition:
                 name, nested = observed[oid]
                 if name != _label(self.target['objects'], oid):
                     raise ValueError('Unexpected target declaration name: '+oid)
-                if definition['kind'] in ('Document', 'Catalog'):
+                if object_rows.supports(definition['kind']):
                     if object_rows._children(_declaration(self.target['objects'], oid, outputs[path]), name) != nested:
                         raise ValueError('Unexpected nested platform registrations: '+oid)
 

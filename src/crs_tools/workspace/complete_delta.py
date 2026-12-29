@@ -829,7 +829,7 @@ def project(files, previous, old, state, cf, config, permitted, *, selection=Non
                     for oid in owners:
                         name = current[1][oid]
                         path, kind, _ = declaration(name)
-                        if kind in ('Document', 'Catalog'):
+                        if object_rows.supports(kind):
                             node = ET.fromstring(changes[path])[0]
                             if sections[oid][1] != object_rows.xml_suffix(node, name):
                                 raise ValueError('Platform nested registrations differ from SQLite')

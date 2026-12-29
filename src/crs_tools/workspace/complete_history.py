@@ -233,17 +233,23 @@ def _project(source, files, state, cf, previous, objects, values, config, folder
     rendered = {}
     reader = data['native'] if isinstance(cf, shared_native.SharedCache) else None
 
+    historical = None
+
     def render(oid, record, raw):
+        nonlocal historical
         if (not config.get('ibcmd') or not isinstance(cf, shared_native.SharedCache)
                 or not object_rows.eligible(objects[oid], state['root_id'])):
             return None
         if raw is None:
             raw = native.inflate(other[oid])
         view = context_at()
+        if historical is None and previous_at and inventory_at:
+            left = previous_at(view)
+            historical = left, view, inventory_at(left)
         with timing.reserve(view.number, {oid}, {oid}, 'declaration_conversion'), timed('history.object_rows'):
             converted = object_rows.render(config, record, objects[oid], raw, previous, before,
                                            files, view.state, view.fragment_record,
-                                           {k for k in owners if versions[k] != prior.get(k)}, end=(target, read))
+                                           owners, end=(target, read), history=historical)
         if converted is None:
             # Preserve the old bounded text projection if the row converter declined.
             if recover and (not bodies or oid not in bodies):
@@ -483,8 +489,8 @@ def _partial(repository, history, row, config, folder, records, source, data, st
             with timing.reserve(right.number, {oid}, {oid}, 'declaration_conversion'), timed('history.object_rows'):
                 return object_rows.render_partial(
                     config, record, obj, raw, names, cf_versions.expected_versions(left.state), before, files,
-                    right.state, right.fragment_record, changed & owners, prior_body=native.inflate(bodies[oid]),
-                    type_owners=index['type_owners'])
+                    right.state, right.fragment_record, set(rows), prior_body=native.inflate(bodies[oid]),
+                    type_owners=index['type_owners'], history=(left,right,index))
 
         keys = changed & ({oid} | obj['externals'].keys())
         edits = delta.project_owner(record, obj, keys, routes, inputs, partial_delta.project_module,

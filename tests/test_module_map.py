@@ -168,6 +168,9 @@ class ModuleMapTests(unittest.TestCase):
         for consumer in ('complete_delta', 'partial_delta'):
             self.assertIn(('python:crs_tools.workspace.' + consumer, dependencies), imports)
         inventory = 'python:crs_tools.exports.xml_inventory'
+        for provider in (dependencies, 'python:crs_tools.exports.historical_types'):
+            self.assertIn((rows, provider), imports)
+            self.assertNotIn((provider, rows), imports)
         self.assertIn((dependencies, inventory), imports)
         self.assertNotIn((inventory, dependencies), imports)
         for consumer in (rows, 'python:crs_tools.exports.partial_delta_export'):
