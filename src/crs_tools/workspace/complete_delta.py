@@ -622,7 +622,7 @@ def prior_state(basis, old_cf):
 
 
 def replacements(source, files, basis, old_cf, state, cf, config, *, store=None, module_projector=None,
-                 type_owners=None, previous_state=None, evidence=None, structure=None, links=None):
+                 type_owners=None, previous_state=None, evidence=None, structure=None, links=None, module_pair=None):
     if DUMP not in files:
         raise ValueError('Complete Git delta requires a versioned hierarchical dump')
     old = previous_state if previous_state is not None else prior_state(basis, old_cf)
@@ -671,6 +671,19 @@ def replacements(source, files, basis, old_cf, state, cf, config, *, store=None,
         node = vendor.metadata_xml(frozen_bytes(source, 'Configuration.xml', files['Configuration.xml']), root)
         vendor.verified_list(node, bindings, before, support, state['objects'][root]['externals'])
         support = (key, support)
+    if module_pair:
+        left, right, proof = module_pair
+        if (left.state is not old or right.state is not state or structure or support
+                or links.before.keys() - links.after.keys() != proof.outgoing.keys()
+                or links.after.keys() - links.before.keys() != proof.incoming.keys()):
+            raise ValueError('Unverified final module transition')
+        prior = blocks(raw,previous)
+        wanted = cf_versions.expected_versions(state)
+        for k in permitted:
+            del wanted[k]
+        sections, names, edits = complete_registrations.revision(prior,left,right,links,wanted)
+        dump, _ = _assemble(prior,sections,names,wanted,edits)
+        return {DUMP:dump, **proof.outputs}, current_feature
     changes = _project_changes(source, files, raw, previous, old, old_cf, state, cf, config, permitted,
                                store, module_projector, type_owners, links, support, structure)
     if support is not None and changes.get(vendor.LIST_PATH) != support[1]:

@@ -161,7 +161,8 @@ def _transition(row, previous, current, head, seed, receipts, permitted, checked
     source, data, links, candidates = inputs(
         row, previous, current, head, seed, receipts, permitted, checked_files)
     structure = structural_delta.plan(data, previous.state['objects'], current.state,
-                                      previous, current, links, candidates, source, historical=True)
+                                      previous, current, links, candidates, source, historical=True,
+                                      module_projector=partial_delta.project_module)
     return source, data, structure, links, candidates
 
 
@@ -248,19 +249,11 @@ def _stable_streams(source, data, previous, current, structure, links, keys):
     if not selected:
         return {}
     streams = set().union(*selected.values())
-    paths = partial_delta_export.selected_outputs(data,streams | selected.keys())
-    left = historical_types.registered(previous,selected)
-    right = historical_types.registered(current,selected)
+    paths = structural_delta.stream_owners(data, source, previous, current, selected.keys(), streams)
     outputs = {}
     for oid, members in selected.items():
         definition = data['objects'][oid]['definition']
         path = definition['path']
-        expected = definition['kind'], definition['name'], path
-        if (left.get(oid) != expected or right.get(oid) != expected
-                or data['entries'][oid]['outputs'] != [path] or paths.get(path) != oid):
-            raise ValueError('Unverified retained stream owner')
-        original = frozen_bytes(source,path,data['files'][path])
-        structural_delta._declaration(data['objects'],oid,original)
         for key in members:
             if old['objects'][oid]['externals'][key] == new['objects'][oid]['externals'][key]:
                 raise ValueError('Changed historical stream under unchanged token')
@@ -268,7 +261,6 @@ def _stable_streams(source, data, previous, current, structure, links, keys):
                 name = path[:-4]+exchange.CONTENT_PATH
                 entry = data['entries'][key]
                 if (paths.get(name) != key or entry['outputs'] != [name] or entry['owner_id'] != oid
-                        or data['entries'][oid]['owner_id'] != oid
                         or data['entries'][oid]['version'] != old['objects'][oid]['local']
                         or entry['version'] != old['objects'][oid]['externals'][key]):
                     raise ValueError('Unverified exchange content output')
@@ -289,14 +281,15 @@ def _stable_streams(source, data, previous, current, structure, links, keys):
 def _check_targets(data, structure, changes, target):
     """Prove every added file against its native producer, independently of Git diff."""
     incoming = structure.links.after.keys() - structure.links.before.keys()
-    paths = partial_delta_export.selected_outputs(target,incoming)
-    if (paths.keys() != changes.keys() - data['files'].keys() - set(structure.paths.values())
+    projected = incoming - structure.modules.incoming.keys()
+    paths = partial_delta_export.selected_outputs(target,projected) if projected else {}
+    if (paths.keys() | structure.modules.outputs.keys() != changes.keys() - data['files'].keys() - set(structure.paths.values())
             or not paths.keys().isdisjoint(structure.discarded)):
         raise ValueError('Unverified historical addition paths')
     for oid, definition in structure.added.items():
         if definition != target['objects'][oid]['definition']:
             raise ValueError('Historical added declaration differs from target coverage')
-    for key in incoming:
+    for key in projected:
         if target['entries'][key]['owner_id'] != structure.links.after[key]:
             raise ValueError('Foreign incoming native stream')
 
@@ -313,11 +306,12 @@ def project_transition(row, previous, current, head, seed, receipts, config, *, 
     removed = links.before.keys() - links.after.keys()
     if structure:
         structure.require_projectable(historical=True)
-    if (added and (not structure or any(links.after[k] not in structure.added for k in added))
-            or removed and not structure):
+    if (added or removed) and not structure:
         raise ValueError('Unverified stream change on existing historical object')
     keys = {k for k in candidates if previous.state['entries'][k] != current.state['entries'][k]}
     direct, excluded, support = _direct(source,data,previous,current,structure,candidates,permitted)
+    if structure:
+        complete_delta.combine(direct, structure.modules.outputs)
     keys.difference_update(excluded)
     complete_delta.combine(direct, _stable_streams(source,data,previous,current,structure,links,keys))
     if final_files is not None and not structure:
@@ -332,10 +326,13 @@ def project_transition(row, previous, current, head, seed, receipts, config, *, 
         # receipt instead of running the compiler again or trusting a Git diff.
         target = _bindings(head, data, xml_inventory.identities(final_files), current.state)
         outputs = partial_delta_export.selected_outputs(target, keys | added | structure.parents.keys())
-        changes = {p:frozen_bytes(head, p, final_files[p]) for p in outputs}
+        for key, path in structure.modules.incoming.items():
+            if outputs.get(path) != key or target['entries'][key]['outputs'] != [path]:
+                raise ValueError('Unverified final module binding: '+path)
+        changes = {p:frozen_bytes(head, p, final_files[p]) for p in outputs if p not in direct}
         if any(frozen_bytes(head,p,final_files[p]) != raw for p,raw in direct.items()):
             raise ValueError('Verified dependency differs from final XML')
-    elif not (keys or added or removed or structure):
+    elif not (keys or (structure and (structure.added or structure.moving or structure.parents))):
         changes = {}
     else:
         if not config.get('ibcmd'):
@@ -343,7 +340,8 @@ def project_transition(row, previous, current, head, seed, receipts, config, *, 
         state = dict(current.state, generation=current.source_generation)
         changes = partial_delta_export.project(
             data, state, previous.state['objects'], previous.fragment_record, current.fragment_record, keys,
-            config, source, added, removed, links.parents, links=links,
+            config, source, added - structure.modules.incoming.keys() if structure else added,
+            removed, links.parents, links=links,
             compiler_factory=ibcmd_backend.Compiler, structure=structure, historical=True,
             type_transition=(previous, current, receipts), target_coverage=target)
     complete_delta.combine(changes,direct)
@@ -364,6 +362,38 @@ def project_transition(row, previous, current, head, seed, receipts, config, *, 
             structure.verify_sections(target, changes)
         changes[complete_delta.DUMP] = raw
     return structure, changes
+
+
+def changed_streams(row, step, state, data, files, prior):
+    """The selected descriptor can agree with the head but differ from its own predecessor."""
+    previous = row['series'].get('native_view')
+    for oid, item in step.objects.items():
+        end = state['objects'].get(oid)
+        actual = item['externals'].keys()
+        if not end or actual != end['externals'].keys():
+            return True
+        if previous and previous.number == row['preceding']['number'] and previous.version == row['preceding']['repository_version']:
+            old = previous.state['objects'].get(oid)
+            if not old or actual != old['externals'].keys():
+                return True
+            continue
+        if oid == state.get('root_id'):
+            continue
+        if prior:
+            # The dump identifies the native key directly, even for nested owners.
+            kind = prior[3][oid].split('.')[-2]
+        else:
+            definition = data['objects'][oid].get('definition')
+            if not definition:
+                continue
+            kind = definition['kind']
+        for suffix, rule in native_streams.routes(kind).items():
+            if rule['codec'] == 'Module':
+                present = (oid+suffix in prior[4] if prior else
+                           native_streams.export_path(definition, rule) in files)
+                if present != (oid+suffix in actual):
+                    return True
+    return False
 
 
 def requires_projection(row, rows, data, state, files, names=None):
@@ -520,7 +550,7 @@ def _paths(previous, files, structure, updates, index_blocks):
         raise ValueError('Historical XML paths differ from the structural plan')
     if not snapshot.matches_inventory(files, previous, blocks=index_blocks):
         raise ValueError('Historical structural inventory differs from predecessor')
-    if not structure.added and not updates.keys() <= retained.keys():
+    if not structure.added and not updates.keys() <= retained.keys() | structure.modules.outputs.keys():
         raise ValueError('Unverified historical XML addition')
     return {p for p in updates if p not in files}, removed | moves.keys()
 

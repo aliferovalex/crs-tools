@@ -382,6 +382,26 @@ class FinalTreeTests(unittest.TestCase):
         self.platform_tool = os.environ['CRS_TEST_DESIGNER_851']
         self.dependencies(True,fallback=True)
 
+    def test_partial_module_membership(self):
+        self.final_module_membership(False)
+
+    def test_complete_module_membership(self):
+        self.final_module_membership(True)
+
+    def final_module_membership(self, complete):
+        self.start(complete)
+        t = self.t
+        key = self.owner+'.0'
+        for present in (True,False):
+            state = copy.deepcopy(t.state)
+            image = t.original.copy()
+            if present:
+                image[key] = '// standalone'.encode('utf-8-sig')
+                state['objects'][self.owner]['externals'][key] = str(uuid.uuid4())
+            self.publish(image,state)
+            data = self.verify(complete)
+            self.assertEqual(key in data['entries'],present)
+
     def test_partial(self):
         self.exercise(False)
 
@@ -574,6 +594,11 @@ class FinalTreeTests(unittest.TestCase):
     def test_per_revision_stable_catalog_and_module(self):
         self.membership_series('stable')
 
+    def test_per_revision_existing_owner_streams(self):
+        for scenario in ('gain','loss'):
+            with self.subTest(scenario=scenario):
+                self.membership_series(scenario)
+
     def test_per_revision_transient_membership(self):
         for scenario in ('insert','remove','transient'):
             with self.subTest(scenario=scenario):
@@ -586,7 +611,8 @@ class FinalTreeTests(unittest.TestCase):
 
         t, n = self.t, native_metadata
         root, owner, child = t.state['root_id'], self.owner, self.child
-        stages = dict(insert=[0,1,2], remove=[2,1,0], transient=[0,2,3,4,0], stable=[2,5,2,3])[scenario]
+        stages = dict(insert=[0,1,2], remove=[2,1,0], transient=[0,2,3,4,0], stable=[2,5,2,3],
+                      gain=[2,6,2], loss=[6,2,6])[scenario]
         images, states, outputs, versions, events, descriptions = [], [], [], [], {}, {}
         last = {}
         edited = t.original[self.stream].replace(b'previous', b'modified')
@@ -606,7 +632,11 @@ class FinalTreeTests(unittest.TestCase):
             if stage:
                 image[owner] = native_collections.project_members(
                     image[owner],owner,'Catalog',t.platform,objects).replace(b'NewStoredCatalog',label.encode())
-            if stage >= 3:
+            if stage == 6:
+                key = owner+'.0'
+                image[key] = '// standalone'.encode('utf-8-sig')
+                objects[owner]['externals'][key] = str(uuid.uuid4())
+            elif stage >= 3:
                 image[self.stream] = edited
             if stage == 5:
                 from crs_tools.metadata import native_identity
@@ -619,7 +649,7 @@ class FinalTreeTests(unittest.TestCase):
                 obj = objects[oid]
                 obj['local'] = str(uuid.uuid4()) if images[-1][oid] != image[oid] else prior[oid]['local']
                 for key in obj['externals']:
-                    obj['externals'][key] = (str(uuid.uuid4()) if images[-1][key] != image[key]
+                    obj['externals'][key] = (str(uuid.uuid4()) if images[-1].get(key) != image[key]
                                              else prior[oid]['externals'][key])
             state['repository_number'] = number
             self.publish(image,state)
@@ -885,6 +915,97 @@ class FinalTreeTests(unittest.TestCase):
 
     def test_historical_reorder_with_replacement_in_one_root_list(self):
         self.mixed_subtrees(True, replace_form=True)
+
+    def test_existing_owner_module_membership(self):
+        self.module_membership(False)
+
+    def test_existing_owner_gains_and_loses_form_with_module(self):
+        self.module_membership(True)
+
+    def module_membership(self, with_form):
+        t = self.t
+        oid = self.owner
+        key = oid+'.0'
+        path = self.old+'/Ext/ObjectModule.bsl'
+        git = git_baseline.Git(self.sync['git_directory'])
+        git.initialize()
+        generation = uuid.uuid4().hex
+        states, exports = [], []
+        for number in (1,2,3):
+            image = t.original.copy()
+            state = copy.deepcopy(t.state)
+            objects = state['objects']
+            if with_form and number==2:
+                image[self.child] = image[self.child].replace(b'"Main"',b'"OwnerSpecificForm"')
+            if with_form and number!=2:
+                for name in (self.child,*objects.pop(self.child)['externals']):
+                    image.pop(name)
+                image[oid] = native_collections.project_members(image[oid],oid,'Catalog',t.platform,objects)
+                objects[oid]['local'] = str(uuid.uuid4())
+            if number==2:
+                self.assertNotIn(key,image)
+                image[key] = '// Проверка\r\n'.encode('utf-8-sig')
+                objects[oid]['externals'][key] = str(uuid.uuid4())
+            state['repository_number'] = number
+            self.publish(image,state)
+            values = {k:native_metadata.compress(image[k]) for k in xml_inventory.owners(objects)}
+            state.update(entries={k:native.digest(image[k]) for k in ('root','version')},
+                         packed_entries={},generation=generation)
+            def reader(k,raw=image):
+                return native_metadata.compress(raw[k]),raw[k]
+            states.append(native_revision.View(state,reader,objects,values,set(values),number,state['repository_version']))
+            exports.append(export.index_files(self.xml))
+        for mode in ('partial','complete'):
+            samples = [sample(git,mode,v,x) for v,x in zip(states,exports)]
+            for i,(left,right) in enumerate(zip(states,states[1:])):
+                source,meta,initial,files = samples[i]
+                head,_,seed,expected = samples[i+1]
+                row = dict(number=right.number,repository_version=right.version,series={},preceding=meta)
+                inputs = row,left,right,head,seed,receipts(left,right),t.config if with_form else {}
+                step, updates = structural_history.project_transition(*inputs)
+                self.assertEqual(step.modules.incoming,{key:path} if not i else {})
+                self.assertEqual(step.modules.outgoing,{key:path} if i else {})
+                self.assertEqual(updates,{p:v for p,v in expected.items() if files.get(p)!=v})
+                with history_git.HistoryGit(git) as writer:
+                    view,added,removed = structural_history.write_tree(writer,meta,initial['files'],step,updates)
+                    self.assertEqual(view.tree,head.tree)
+                    self.assertEqual(added,expected.keys()-files.keys())
+                    self.assertEqual(removed,files.keys()-expected.keys())
+                    writer.checkpoint('refs/crs-sync/'+'d'*64+'/'+view.tree.ljust(64,'0'),dict(tree=view.tree))
+                _,selected = structural_history.project_transition(*inputs,final_files=seed['files'])
+                self.assertEqual(selected,updates)
+                with self.assertRaises(ValueError):
+                    step.verify_dependencies({**updates,path:b'wrong'})
+                with self.assertRaisesRegex(ValueError,'receipt'):
+                    structural_history.project_transition(*inputs[:5],{},{})
+                delta = native_revision.Delta({oid:right.state['objects'][oid]}, {}, {})
+                prior = complete_delta.blocks(files['ConfigDumpInfo.xml'],history=True) if mode=='complete' else None
+                for series in ({},{'native_view':left}):
+                    self.assertTrue(structural_history.changed_streams(
+                        dict(row,series=series),delta,right.state,seed,files,prior))
+                initial['root_id'] = t.state['root_id']
+                def prove():
+                    return structural_delta.modules(initial,source,left,right,step.links,partial_delta.project_module)
+                present = left if i else right
+                with mock.patch.dict(present.state['entries'],{key:'0'*64}):
+                    with self.assertRaisesRegex(ValueError,'checksum'):
+                        prove()
+                with mock.patch.dict(initial['objects'][oid],parent_id=oid):
+                    with self.assertRaisesRegex(ValueError,'registration'):
+                        prove()
+                if not i:
+                    with mock.patch.dict(initial['files'],{path.upper():{}}):
+                        with self.assertRaisesRegex(ValueError,'Conflicting'):
+                            prove()
+                else:
+                    with mock.patch.dict(initial['entries'][key],version=str(uuid.uuid4())):
+                        with self.assertRaisesRegex(ValueError,'binding'):
+                            prove()
+                    altered = dict(files)
+                    altered[path] += b'// tampered'
+                    fake,_,inventory_before,_ = sample(git,mode,left,altered)
+                    with self.assertRaisesRegex(ValueError,'content'):
+                        structural_delta.modules(dict(inventory_before,root_id=t.state['root_id']),fake,left,right,step.links,partial_delta.project_module)
 
     def mixed_subtrees(self, reorder, *, replace_form=False):
         t = self.t
