@@ -4,6 +4,7 @@ from copy import deepcopy
 from typing import NamedTuple, Optional
 
 from crs_tools.metadata import native_identity
+from crs_tools.metadata.native_predefined_reader import TYPE_DESCRIPTION
 from crs_tools.exports import export_coverage
 from crs_tools.formats import native_metadata as native
 from crs_tools.changes import xml_compare
@@ -16,7 +17,6 @@ KIND = 'ChartOfCharacteristicTypes'
 Q = export_coverage.Q
 XR = export_coverage.XR
 CORE = '{'+xml_namespaces.CORE+'}'
-TYPE_DESCRIPTION = 'f5c65050-3bbb-11d5-b988-0050bae0a95d'
 STANDARD_ATTRIBUTE_BAG = '510405d3-2a0c-4fea-960a-7fee59b32f9b'
 FILL_VALUE = 'e6b3f5f3-bdf3-4ad0-bc60-7323b3feb208'
 FILL_PATH = Q+'Properties/'+Q+'StandardAttributes/'+XR+'StandardAttribute[@name="ValueType"]/'+XR+'FillValue'

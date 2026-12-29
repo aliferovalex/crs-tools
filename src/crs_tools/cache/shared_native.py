@@ -5,7 +5,6 @@ import heapq
 import json
 import mmap
 import os
-import re
 from pathlib import Path
 import sqlite3
 import struct
@@ -37,21 +36,21 @@ _ROWS = _SELECT + ' ORDER BY records.rowid'
 
 
 @contextmanager
-def database(path, *, write=False):
+def database(path, *, write=False, checkpoints=False):
     try:
-        with _transaction(path, write) as db:
+        with _transaction(path, write, checkpoints) as db:
             yield db
     except sqlite3.Error as error:
         raise ValueError('Shared native database error: '+str(error)) from error
 
 
 @contextmanager
-def _transaction(path, write):
+def _transaction(path, write, checkpoints=False):
     if path.resolve() != path.absolute() or path.is_symlink():
         raise ValueError('Unsafe shared native database path')
     if write:
         path.parent.mkdir(parents=True, exist_ok=True)
-    uri = path.as_uri() + ('?mode=rwc' if write else '?mode=ro')
+    uri = path.as_uri() + ('?mode=rwc' if write else '?mode=rw' if checkpoints else '?mode=ro')
     with closing(sqlite3.connect(uri, uri=True, timeout=30)) as db, db:
         db.execute('PRAGMA foreign_keys=ON')
         db.execute('PRAGMA trusted_schema=OFF')
@@ -164,9 +163,62 @@ def _head(db, env):
     return row and row[0]
 
 
+def _has_history(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_points'").fetchone()
+
+
 def _collect(db):
+    protected = (' AND NOT EXISTS (SELECT 1 FROM history_parts WHERE history_parts.blob=blobs.id)'
+                 if _has_history(db) else '')
     return db.execute('DELETE FROM blobs WHERE NOT EXISTS '
-                      '(SELECT 1 FROM records WHERE records.blob=blobs.id)').rowcount
+                      '(SELECT 1 FROM records WHERE records.blob=blobs.id)' + protected).rowcount
+
+
+def release_history(db, env, generation, points, *, apply=False, replay=False):
+    """Inspect only the selected manifests and their reverse blob references."""
+    if (_head(db, env) != generation or not _has_history(db)
+            or db.execute('PRAGMA foreign_keys').fetchone() != (1,) or not db.in_transaction):
+        raise ValueError('history_basis_changed')
+    candidates = {}
+    found = set()
+    for ref, link in points.items():
+        point = link['id']
+        row = db.execute('SELECT manifest FROM history_points WHERE id=?', (point,)).fetchone()
+        if not row and replay:
+            continue
+        if not row or hashlib.sha256(row[0]).hexdigest() != link['sha256']:
+            raise ValueError('history_manifest_changed')
+        doc = json.loads(row[0])
+        if (doc['env'] != env or doc['generation'] != generation or doc['id'] != point
+                or doc['binding']['ref'] != ref or doc['binding']['environment'] != link['environment']
+                or doc['binding']['baseline'] != link['baseline'] or point in found):
+            raise ValueError('history_binding_changed')
+        found.add(point)
+        hashes = {}
+        for key, blob, sha, size in db.execute(
+                'SELECT name,blob,sha,size FROM history_parts JOIN blobs ON blobs.id=history_parts.blob '
+                'WHERE point=?', (point,)):
+            candidates[blob] = size
+            hashes[key] = sha.hex()
+        if hashes != doc['hashes']:
+            raise ValueError('history_parts_changed')
+    if found and len(found) != len(points):
+        raise ValueError('incomplete_history_receipt')
+    free = {}
+    for blob, size in candidates.items():
+        if db.execute('SELECT 1 FROM records INDEXED BY record_users WHERE blob=? LIMIT 1', (blob,)).fetchone():
+            continue
+        users = db.execute('SELECT point FROM history_parts INDEXED BY history_users WHERE blob=?', (blob,))
+        if all(point in found for point, in users):
+            free[blob] = size
+    if apply:
+        db.executemany('DELETE FROM history_points WHERE id=?', ((key,) for key in found))
+        removed = db.executemany('DELETE FROM blobs WHERE id=? AND NOT EXISTS '
+            '(SELECT 1 FROM records WHERE blob=blobs.id) AND NOT EXISTS '
+            '(SELECT 1 FROM history_parts WHERE blob=blobs.id)', ((key,) for key in free))
+        if removed.rowcount != len(free):
+            raise ValueError('history_users_changed')
+    return dict(points=len(found), blobs=len(free), logical_bytes=sum(free.values()))
 
 
 def _retain(db, env, generation, protected):
@@ -341,11 +393,125 @@ def root_feature(index, store, *, previous=False):
     # reader checks the version table, snapshot identity, packed and decoded hashes.
     with store.reader(index, previous=previous) as read:
         raw = read(key)[1]
-    if not re.fullmatch(rb'\xef\xbb\xbf\{0,"[A-Za-z0-9+/]+={0,2}","[A-Za-z0-9+/]+={0,2}"\}', raw):
-        raise ValueError('Unsupported native root .d layout')
+    native.require_root_companion(raw)
     return dict(root_id=root, key=key, version=owner['externals'][key],
                 sha256=index['entries'][key], generation=index['generation'],
                 repository_version=index['repository_version'])
+
+
+def _record_reader(db, env, index):
+    streams = {k:v for obj in index['objects'].values() for k,v in obj['externals'].items()
+               if repository_metadata.PACKED_VERSION.fullmatch(v)}
+
+    def read(name):
+        packed = SharedCache._selected(db, env, index, (name,))[name]
+        if name in streams:
+            cache.check_packed_stream(name, streams[name], hashlib.sha1(packed).hexdigest())
+        raw = native.inflate(packed)
+        if cache.digest(raw) != index['entries'][name]:
+            raise ValueError('Decoded shared record checksum mismatch: ' + name)
+        return packed, raw
+
+    return read
+
+
+def _restore_context(db, env, state, service, target, *, omit=(), historical=None, packed=None):
+    updates = {}
+    if historical is not None:
+        if omit or not packed or not packed.keys() <= state['entries'].keys() - cache.SERVICE:
+            raise ValueError('Invalid historical platform context')
+        state['objects'] = historical
+        updates.update(packed)
+        updates['versions'] = native.compress(cache.service_versions(service, historical))
+    elif omit:
+        streams = {key for obj in state['objects'].values() for key in obj['externals']}
+        if not set(omit) <= streams:
+            raise ValueError('Only external streams can be omitted from platform input')
+        # Check compressed bytes without inflating or writing unchanged payloads.
+        for _, _, _, chunks in _members(db, env, omit, {}, False):
+            for _ in chunks:
+                pass
+        table = cache.versions(service['versions'])
+        for key in omit:
+            del table[key]
+            del state['packed_entries'][key]
+        updates['versions'] = native.compress(cache.version_bytes(table))
+    for key, data in updates.items():
+        state['entries'][key] = native.inflated_fingerprint(data)[1]
+        state['packed_entries'][key] = dict(bytes=len(data), sha256=cache.digest(data))
+    _restore(db, env, state, target, replacements=updates)
+
+
+class _HistoryReader:
+    def __init__(self, db, env, state, service, check, checkpoint_path):
+        self.checkpoint_path = checkpoint_path
+        self.db, self.env, self.check = db, env, check
+        self.state, self.service = state, service
+        self._read = _record_reader(db, env, state)
+
+    def __call__(self, name):
+        with self.db:
+            self.check()
+            return self._read(name)
+
+    def save_point(self, binding, payload, records):
+        """One short transaction before the Git checkpoint. No snapshot pointer changes."""
+        db = self.db
+        point = uuid.uuid4().hex
+        hashes = {k:hashlib.sha256(v).hexdigest() for k,v in records.items()}
+        manifest = json.dumps(dict(id=point, env=self.env, generation=self.state['generation'],
+                                   binding=binding, payload=payload, hashes=hashes),
+                              sort_keys=True, separators=(',', ':')).encode()
+        space = limits.OutputSpace(self.checkpoint_path.parent, purpose='native history')
+        space.consume(len(manifest))
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            self.check(db)
+            db.execute('CREATE TABLE IF NOT EXISTS history_points (id TEXT PRIMARY KEY, manifest BLOB NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS history_parts (point TEXT REFERENCES history_points(id) '
+                       'ON DELETE CASCADE, name TEXT, blob INTEGER NOT NULL REFERENCES blobs, '
+                       'PRIMARY KEY(point,name)) WITHOUT ROWID')
+            db.execute('CREATE INDEX IF NOT EXISTS history_users ON history_parts(blob)')
+            db.execute('INSERT INTO history_points VALUES (?,?)', (point, manifest))
+            for key, raw in records.items():
+                blob = _put(db, space, dict(bytes=len(raw), sha256=hashes[key]), (raw,))
+                db.execute('INSERT INTO history_parts VALUES (?,?,?)', (point,key,blob))
+        # A local commit changes the file stamp but not this connection's data_version.
+        with db:
+            self.check(own_commit=True)
+        return dict(id=point, sha256=hashlib.sha256(manifest).hexdigest())
+
+    def load_point(self, link, binding):
+        with self.db as db:
+            self.check()
+            if not _has_history(db):
+                return None
+            row = db.execute('SELECT manifest FROM history_points WHERE id=?', (link['id'],)).fetchone()
+            if not row or hashlib.sha256(row[0]).hexdigest() != link['sha256']:
+                return None
+            doc = json.loads(row[0])
+            if (doc['id'] != link['id'] or doc['env'] != self.env or doc['binding'] != binding
+                    or doc['generation'] != self.state['generation']):
+                return None
+            values = {}
+            for key, blob, sha, size in db.execute(
+                    'SELECT name,blob,sha,size FROM history_parts JOIN blobs ON blobs.id=history_parts.blob '
+                    'WHERE point=?', (link['id'],)):
+                if doc['hashes'].get(key) != sha.hex():
+                    return None
+                values[key] = b''.join(_parts(db, blob, sha, size))
+            if values.keys() != doc['hashes'].keys():
+                return None
+            return doc['payload'], values
+
+    def restore_context(self, target, historical, packed):
+        # The platform projection mutates only its own maps, never the watched snapshot.
+        state = dict(self.state, entries=dict(self.state['entries']),
+                     packed_entries=dict(self.state['packed_entries']))
+        with self.db:
+            self.check()
+            _restore_context(self.db, self.env, state, self.service, target,
+                             historical=historical, packed=packed)
 
 
 class SharedCache(cache.Cache):
@@ -369,16 +535,22 @@ class SharedCache(cache.Cache):
 
     @contextmanager
     def delta_source(self):
+        tokens = {}
+        with self._observe(tokens=tokens) as (_, state, service, check):
+            yield cache.DeltaSource(state, service, None, tokens, check)
+
+    @contextmanager
+    def _observe(self, *, tokens=None, checkpoints=False):
         """Watch commits on one connection without holding a read lock across RPC."""
         path, env = self.path, self.env
         stamp = cache.cf_stamp(path)
-        with database(path) as observer:
+        with database(path, checkpoints=checkpoints) as observer:
             version = observer.execute('PRAGMA data_version').fetchone()
-            tokens = {}
             state, service = _snapshot(observer, env, tokens=tokens)
             observer.commit()
 
-            def check(writer=None):
+            def check(writer=None, *, own_commit=False):
+                nonlocal version, stamp
                 # The writer already holds BEGIN IMMEDIATE. A preview needs a fresh read view.
                 if writer is None:
                     observer.execute('BEGIN')
@@ -389,11 +561,29 @@ class SharedCache(cache.Cache):
                     raise ValueError('Shared native cache changed before publication')
                 # data_version is only comparable on the same connection. A different
                 # component may have committed in the meantime, so validate again.
-                if not version or current != stamp or observer.execute('PRAGMA data_version').fetchone() != version:
+                observed = observer.execute('PRAGMA data_version').fetchone()
+                if own_commit and version and observed == version:
+                    stamp = current
+                if not version or current != stamp or observed != version:
                     if _snapshot(db, env) != (state, service):
                         raise ValueError('Shared native snapshot changed during delta')
+                    if writer is None:
+                        stamp, version = current, observed
 
-            yield cache.DeltaSource(state, service, None, tokens, check)
+            yield observer, state, service, check
+
+    @contextmanager
+    def history_reader(self, index, *, checkpoints=False):
+        """Validate one CF basis per replay. Keep the connection, not a read lock."""
+        with self._observe(checkpoints=checkpoints) as (db, state, service, check):
+            _match(index, state)
+            yield _HistoryReader(db, self.env, state, service, check, self.path if checkpoints else None)
+            with db:
+                check()
+
+    def has_previous(self):
+        with database(self.path) as db:
+            return bool(_head(db, self.env + ':xml'))
 
     @contextmanager
     def reader(self, index, *, previous=False, verify_chunks=False):
@@ -409,19 +599,30 @@ class SharedCache(cache.Cache):
                         'SELECT id,sha,size FROM blobs WHERE id IN (SELECT blob FROM records WHERE env=?)', (env,)):
                     for _ in _parts(db, blob, sha, size):
                         pass
-            streams = {k:v for obj in state['objects'].values() for k,v in obj['externals'].items()
-                       if repository_metadata.PACKED_VERSION.fullmatch(v)}
+            yield _record_reader(db, env, state)
 
-            def read(name):
-                packed = self._selected(db, env, index, (name,))[name]
-                if name in streams:
-                    cache.check_packed_stream(name, streams[name], hashlib.sha1(packed).hexdigest())
-                raw = native.inflate(packed)
-                if cache.digest(raw) != index['entries'][name]:
-                    raise ValueError('Decoded shared record checksum mismatch: ' + name)
-                return packed, raw
+    def restore_context(self, index, target, *, omit=(), historical=None, packed=None):
+        """Build a private platform input, never a published cache generation."""
+        with database(self.path) as db:
+            state, service = _snapshot(db, self.env)
+            _match(index, state)
+            _restore_context(db, self.env, state, service, target, omit=omit, historical=historical, packed=packed)
+        return target
 
-            yield read
+    def decoded_chunks(self, index, name):
+        """Read a large vendor record without joining its nested containers in RAM."""
+        with database(self.path) as db:
+            if _head(db, self.env) != index['shared_generation']:
+                raise ValueError('Shared snapshot changed while reading a large stream')
+            row = self._record(db, self.env, index, name)
+            if row is None:
+                raise ValueError('Shared stream content changed: '+name)
+            digest = hashlib.sha256()
+            for part in native.inflate_chunks(_parts(db, *row), limits.get('record_bytes', file_backed=True)):
+                digest.update(part)
+                yield part
+            if digest.hexdigest() != index['entries'][name]:
+                raise ValueError('Shared stream content changed: '+name)
 
     def selected(self, state, names):
         """Only reuse bytes proven by the caller's independent, pinned native index."""
@@ -432,18 +633,25 @@ class SharedCache(cache.Cache):
             return self._selected(db, self.env, state, sorted(names))
 
     @staticmethod
+    def _record(db, env, state, name):
+        row = db.execute('SELECT r.blob,b.sha,b.size,r.decoded FROM records r '
+                         'JOIN blobs b ON r.blob=b.id WHERE r.env=? AND r.name=?',
+                         (env, name)).fetchone()
+        if row is not None:
+            blob, sha, size, decoded = row
+            if (state['packed_entries'][name] == dict(bytes=size, sha256=sha.hex())
+                    and decoded.hex() == state['entries'][name]):
+                return blob, sha, size
+        return None
+
+    @staticmethod
     def _selected(db, env, state, names):
         found = {}
         for name in names:
-            row = db.execute('SELECT r.blob,b.sha,b.size,r.decoded FROM records r '
-                             'JOIN blobs b ON r.blob=b.id WHERE r.env=? AND r.name=?',
-                             (env, name)).fetchone()
+            row = SharedCache._record(db, env, state, name)
             if row is None:
                 continue
-            blob, sha, size, decoded = row
-            if (state['packed_entries'][name] != dict(bytes=size, sha256=sha.hex())
-                    or decoded.hex() != state['entries'][name]):
-                continue
+            blob, sha, size = row
             if size > limits.get('record_bytes'):
                 raise ValueError('Oversized selected native record')
             found[name] = b''.join(_parts(db, blob, sha, size))
@@ -470,7 +678,7 @@ class SharedCache(cache.Cache):
         retain = False
         if (self.directory/'baseline.json').is_file():
             active = baseline_state.header(self.directory)
-            if 'git_xml' in active and (active.get('kind') == 'partial' or active.get('root_feature')):
+            if 'git_xml' in active and active.get('kind') in ('partial', 'complete'):
                 retain = dict(active, protected_versions=baseline_state.retained_inputs(self.directory, active).versions)
         return _write(self.path, self.env, state, entries, _changes(updates, packed_streams or {}),
                       previous=state['generation'], removed=removed, verify=verify, retain=retain, basis=source)

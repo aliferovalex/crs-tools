@@ -1,4 +1,6 @@
 """Use the exact published component, independent of branch tips and worktrees."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -6,6 +8,19 @@ import re
 from crs_tools.workspace import environment_snapshot as snapshot
 from crs_tools.storage.frozen_inputs import frozen_bytes, checked_bytes
 from crs_tools.workspace.git_repository import Git
+
+
+_verified_blobs = ContextVar('verified_git_blobs', default=None)
+
+
+@contextmanager
+def inventory_scope():
+    """Only share hashes computed from immutable Git blobs in this one sync."""
+    token = _verified_blobs.set({})
+    try:
+        yield
+    finally:
+        _verified_blobs.reset(token)
 
 
 def _oid(value):
@@ -29,6 +44,16 @@ class Tree:
     def blob(self, name):
         return self.git.execute('cat-file', 'blob', self.tree + ':' + snapshot.checked_path(name)).stdout
 
+    def verify_files(self, files, names):
+        """Check selected immutable blobs without retaining large XML in memory."""
+        entries = self.git.entries(self.tree, names)
+        if entries.keys() != set(names):
+            raise ValueError('Missing required Git XML file')
+        actual = self._read_inventory({}, list(entries.items()), None)
+        for name, row in actual.items():
+            if name not in files or any(files[name][key] != value for key, value in row.items()):
+                raise ValueError('Frozen XML inventory differs from Git: '+name)
+
     def read_files(self, files, consume):
         if len(files) <= 1:
             for name, row in files.items():
@@ -47,9 +72,12 @@ class Tree:
 
         self.git.read_blobs(entries.items(), verified)
 
-    def inventory(self, target=None, *, previous=None):
+    def inventory(self, target=None, *, previous=None, observe=None):
         """Rebuild the SHA-256 inventory without checking out a second XML directory."""
         entries = []
+        hashes = _verified_blobs.get() if target is None and previous is None else None
+        if observe and (previous is not None or target is not None):
+            raise ValueError('Observation requires a complete inventory')
         paths = set()
         files = {}
         for record in self.git.execute('ls-tree', '-rlz' if previous else '-rz', self.tree).stdout.split(b'\0'):
@@ -64,11 +92,35 @@ class Tree:
             if target is None and previous and name in previous:
                 files[name] = dict(bytes=int(size[0]), sha256=previous[name])
                 continue
-            entries.append((name, oid))
+            if hashes is not None and oid in hashes and not (observe and observe[0](name)):
+                length, digest = hashes[oid]
+                files[name] = dict(bytes=length, sha256=digest)
+            else:
+                entries.append((name, oid))
 
+        return self._read_inventory(files, entries, hashes, target, observe)
+
+    def inventory_after(self, before, previous):
+        """Apply Git's changes to the verified inventory of the exact preceding tree."""
+        changed = self.changed(before)
+        if not changed:
+            return dict(previous)
+        entries = self.git.entries(self.tree, changed)
+        removed = changed - entries.keys()
+        if not entries.keys() <= changed or not removed <= previous.keys():
+            raise ValueError('Unexpected saved XML delta')
+        files = dict(previous)
+        for name in changed:
+            files.pop(name, None)
+        if len({name.casefold() for name in files.keys() | entries.keys()}) != len(files) + len(entries):
+            raise ValueError('Ambiguous saved XML paths')
+        return self._read_inventory(files, list(entries.items()), _verified_blobs.get())
+
+    def _read_inventory(self, files, entries, hashes, target=None, observe=None):
         def record(name, pipe, size):
             remaining = size
             digest = sha256()
+            capture = bytearray() if observe and observe[0](name) else None
             output = None
             if target is not None:
                 path = target / name
@@ -80,6 +132,8 @@ class Tree:
                     if not chunk:
                         raise ValueError('Truncated saved XML blob')
                     digest.update(chunk)
+                    if capture is not None:
+                        capture.extend(chunk)
                     if output:
                         output.write(chunk)
                     remaining -= len(chunk)
@@ -87,12 +141,17 @@ class Tree:
                 if output:
                     output.close()
             files[name] = dict(bytes=size, sha256=digest.hexdigest())
+            if capture is not None:
+                observe[1](name, capture)
 
         self.git.read_blobs(entries, record)
+        if hashes is not None:
+            for name, oid in entries:
+                hashes[oid] = files[name]['bytes'], files[name]['sha256']
         return files
 
     def changed(self, before):
-        paths = self.git.execute('diff-tree', '-r', '--no-renames', '--name-only', '-z',
+        paths = self.git.execute('diff-tree', '-r', '--no-renames', '--ignore-submodules=none', '--name-only', '-z',
                                  _oid(before), self.tree, '--').stdout.decode()
         return {snapshot.checked_path(p) for p in paths.split('\0') if p}
 
@@ -119,7 +178,51 @@ class Source(Tree):
                 raise ValueError('Git component differs from the frozen baseline')
 
 
-def component(*, profile, endpoint, binding, number, directory, files, coverage, extension=None):
+def history_inventory(row, source, data, *, stable):
+    """Consume only the inventory bound to the immediate CF predecessor."""
+    series, previous = row['series'], row['preceding']
+    stream = series['git_history']
+    if source.git.directory != stream.git.directory:
+        raise ValueError('Historical CF belongs to another Git repository')
+    before = stream.view(previous['tree'])
+    restored = series.pop('restored_inventory', None)
+    cached = series.pop('cf_inventory', None)
+    blocks = series.get('index_blocks')
+    if restored is None and cached is not None and blocks and blocks.confirmed(cached, before.tree, previous):
+        return before, cached
+
+    series.pop('stable_paths', None)
+    series.pop('index_blocks', None)
+    data.pop('bodies', None)
+    if restored and restored[0] == before.tree:
+        files = restored[1]
+    elif 'files' in data:
+        files = before.inventory_after(source.tree, data['files'])
+    else:
+        files = before.inventory()
+    if stable and files.keys() != data['files'].keys():
+        raise ValueError('Historical CF membership changed')
+    blocks = snapshot.IndexBlocks()
+    files = blocks.freeze(files)
+    blocks.bind(files, before.tree, previous)
+    series['index_blocks'] = blocks
+    return before, files
+
+
+def history_component(row, args, projected, files, coverage):
+    series = row['series']
+    binding = dict(row['preceding'], repository_version=row['repository_version'])
+    blocks = series['index_blocks']
+    if type(files) is not snapshot.HistoryInventory:
+        files = blocks.freeze(files)
+    result = component(**args, binding=binding, directory=projected, files=files,
+                       coverage=coverage, index_blocks=blocks)
+    blocks.bind(files, projected.tree, result[0])
+    series['cf_inventory'] = files
+    return result
+
+
+def component(*, profile, endpoint, binding, number, directory, files, coverage, extension=None, index_blocks=None):
     """Describe a verified export. Only an explicit subset of its binding goes to Git."""
     if coverage not in ('partial', 'complete') or type(number) is not int or number < 1:
         raise ValueError('Invalid coverage or repository version number')
@@ -137,7 +240,7 @@ def component(*, profile, endpoint, binding, number, directory, files, coverage,
     row = dict(kind=kind, path=path, profile=snapshot.snapshot_name(profile), endpoint=snapshot.snapshot_endpoint(endpoint),
                repository_id=snapshot.snapshot_id(binding['repository_id']), root_id=binding['root_id'],
                platform=binding['platform'], repository_version=snapshot.snapshot_id(binding['repository_version']),
-               number=number, coverage=coverage, files=len(files), index_sha256=snapshot.index_hash(files))
+               number=number, coverage=coverage, files=len(files), index_sha256=snapshot.index_hash(files, blocks=index_blocks))
     return row, folder, files
 
 

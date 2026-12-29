@@ -80,9 +80,9 @@ def _cleanup_preview(config, git, head, layers):
 
 def status(config, params, preview):
     from crs_tools.workspace import sync_report
-    last_sync = sync_report.last(config)
+    reports = sync_report.status(config)
     if params.get('last_sync_only'):
-        return dict(environment=config['environment'], last_sync=last_sync)
+        return dict(environment=config['environment'], **reports)
     git, head, rows = agent_environment.local_snapshot(config)
     items = list(_components(config, rows))
     layers = workspace_layers.local_layers(config, head, rows)
@@ -98,15 +98,19 @@ def status(config, params, preview):
     if git.head() != head:
         raise ValueError('Environment changed during inspection')
     action = None
-    if any(v['status'] == 'locked' for v in layers.values()):
+    if (any(item['status'] == 'running' for item in reports['sync_progress'])
+            or config.get('source_directory') and sync_report.writer_path(config).exists()):
+        action = 'wait_for_sync'
+    elif any(v['status'] == 'locked' for v in layers.values()):
         action = 'check_lock'
     elif layers['xml']['status'] == 'migration_required':
         action = 'workspace.init'
     elif not local or server['status'] in ('blocked', 'needs_sync'):
-        action = 'workspace.sync'
+        advice = (reports.get('last_sync') or {}).get('next_action')
+        action = advice if advice and advice != 'wait_for_sync' else 'workspace.sync'
     elif task and task['status'] != 'ready':
         action = 'workspace.update' if task['status'] == 'behind' else 'inspect_task'
-    return dict(environment=config['environment'], branch=git.source_branch, commit=head, last_sync=last_sync,
+    return dict(environment=config['environment'], branch=git.source_branch, commit=head, **reports,
                 git=dict(status='ready' if head else 'missing'), components=items, local_ready=local,
                 tasks_directory=str(config['tasks_directory']), task_branch_prefix=config['task_branch_prefix'],
                 task=task, tasks=tasks, server=server, next_action=action, **layers)

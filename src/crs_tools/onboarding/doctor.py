@@ -39,9 +39,11 @@ def check_environment(document, path, name):
         raise ValueError('Missing workspace binding')
     config.bind_workspace(document,path,primary,main)
     if len(settings['components']) > 1:
-        from crs_tools.workspace import sync as agent_sync
         for root, profile in settings['components'].items():
-            if root != 'src/cf' and not agent_sync.extension_tool_available(config.platform_settings(document, path, profile)):
+            if root == 'src/cf':
+                continue
+            tool = platform_export.extension_tool(config.platform_settings(document, path, profile))
+            if not tool or not Path(tool).is_file():
                 raise ValueError('Missing CFE platform tool')
     if 'rlm' in main:
         from crs_tools.workspace import rlm_workspace

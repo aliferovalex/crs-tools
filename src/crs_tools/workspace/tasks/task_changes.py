@@ -300,6 +300,8 @@ def _verify_packet(folder, result, row, removals=None, *, edits=None, modules=()
     from crs_tools.changes import commit_artifacts
     if row['kind'] == 'cf':
         plan = result.get('plan', {})
+        if 'baseline_tree' in plan and plan['baseline_tree'] != row['tree']:
+            raise WorktreeError('Prepared XML belongs to another component tree')
         actual = set(plan.get('module_removals', {}))
         actual.update(path for path in plan.get('root_resource_removals', {}) if native_streams.module_source_path(path))
         if actual != set(modules):

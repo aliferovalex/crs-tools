@@ -34,6 +34,17 @@ class ExtensionCache:
         self.prior = None
         self.restored = False
 
+    def missing(self):
+        """Only an absent scope may be initialized from the remote head."""
+        if not self.path.is_symlink() and not self.path.exists():
+            return True
+        with shared.database(self.path) as db:
+            if shared._head(db, self.env) is not None:
+                return False
+            if db.execute('SELECT 1 FROM records WHERE env=? LIMIT 1', (self.env,)).fetchone():
+                raise ValueError('Orphaned native CFE records')
+            return True
+
     @contextmanager
     def historical(self, series, root, revision):
         """Open a private delta over a pinned, read-only extension generation."""

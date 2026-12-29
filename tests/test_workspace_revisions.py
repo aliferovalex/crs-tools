@@ -47,6 +47,21 @@ class RevisionTests(unittest.TestCase):
             self.repo.context_delta.assert_called_once_with(old,self.version,7)
         self.assertFalse(preview_numbers(binding))
 
+    def test_initial_recheck_requires_continuity_and_exact_observed_version(self):
+        old, middle = str(uuid4()), str(uuid4())
+        prior = dict(repository_id=self.repository, repository_version=old, number=804, verify_ancestor=True)
+        rows = [dict(number=804,id=old),dict(number=806,id=self.version)]
+        with patch.object(History,'versions',return_value=rows), \
+                patch('crs_tools.changes.native_history.RepositoryObjects',return_value=self.repo):
+            with self.assertRaisesRegex(HistoryStateError, 'Incomplete history'):
+                sync.read_head(self.repo.session, self.work, prior)
+            rows.append(dict(number=805, id=middle))
+            result = sync.read_head(self.repo.session, self.work, prior)
+            self.assertEqual(result['verified_ancestor'], old)
+            prior.update(observed_head=(805, str(uuid4())))
+            with self.assertRaisesRegex(HistoryStateError, 'Observed revision'):
+                sync.read_head(self.repo.session, self.work, prior)
+
     def test_revision_headers_read_names_labels_and_validate_every_number(self):
         old = str(uuid4())
         prior = dict(repository_id=self.repository, repository_version=old, number=6)
@@ -57,7 +72,7 @@ class RevisionTests(unittest.TestCase):
             return sync.read_head(self.repo.session, self.work, prior, include_revisions=True)
         with patch.object(History, 'versions', return_value=versions), \
                 patch('crs_tools.changes.native_history.RepositoryObjects', return_value=self.repo), \
-                patch('crs_tools.repository.repository_user_rpc.read_users',
+                patch('crs_tools.repository.repository_user_rpc._statistics',
                       return_value={self.user: (dict(name='Иван'), 'never copied')}) as users:
             with self.assertRaisesRegex(HistoryStateError, 'Missing'):
                 probe()
@@ -72,6 +87,93 @@ class RevisionTests(unittest.TestCase):
             with self.assertRaises(HistoryStateError):
                 probe()
             self.assertNotIn('revisions', sync.read_head(self.repo.session, self.work, prior))
+
+    def test_scoped_authors_keep_git_metadata_and_preview_registration_checks(self):
+        from crs_tools.workspace import revision_history
+        from crs_tools.repository.repository_user_rpc import STATISTICS
+        from xml.etree import ElementTree as ET
+        from test_agent_mcp import crs_reply
+        old = str(uuid4())
+        prior = dict(repository_id=self.repository, repository_version=old, number=6, coverage='complete')
+        row = dict(number=8, id=self.version, user=self.user, comment='Full\ncomment',
+                   date='2026-03-12T10:01:05', labels=[dict(number=8, name='test')])
+        versions = [dict(number=6, id=old), dict(row, number=7, id=str(uuid4()), labels=[]), row]
+        requests = []
+
+        def receive(method, write, params):
+            self.assertEqual(method, STATISTICS)
+            node = ET.Element('params')
+            params(node)
+            self.assertEqual(node[1].attrib, dict(value='true'))
+            requests.append([ref.attrib['value'] for ref in node[0]])
+            write(crs_reply(f'<crs:users><crs:value><crs:first value="{self.user}"/><crs:second>'
+                            f'<crs:info><crs:id value="{self.user}"/><crs:name value="Old"/>'
+                            '<crs:rights value="1"/></crs:info><crs:removed value="true"/>'
+                            '</crs:second></crs:value></crs:users>'))
+
+        self.repo.session.receive.side_effect = receive
+        def probe(authors=True):
+            return sync.read_head(self.repo.session, self.work, prior, include_revisions=True,
+                                  include_authors=authors)
+        with patch.object(History, 'versions', return_value=versions), \
+                patch.object(History, 'objects', return_value=[]) as objects, \
+                patch('crs_tools.changes.native_history.RepositoryObjects', return_value=self.repo):
+            for kind in ('cf', 'cfe'):
+                prior['kind'] = kind
+                root = str(uuid4())
+                self.repo.depot_identifiers.return_value = (self.repository, root)
+                self.repo.session.platform = '8.3.27.1936'
+                self.assertEqual(len(probe(False)['revisions']), 2)
+                self.assertEqual(requests, [])
+                if kind == 'cf':
+                    self.assertEqual(objects.call_count, 2)
+                    objects.return_value = [dict(id=root, deleted=True)]
+                    self.assertIn('history_block', probe(False))
+                    objects.side_effect = [[dict(id=root, deleted=True)], []]
+                    self.assertTrue(probe(False)['revisions'][0]['cf_membership'])
+                    item = dict(id=root, class_id='doc', parent_id='owner', deleted=False, own_version=2)
+                    for change in (dict(name='B'), dict(parent_id='other'), dict(class_id='other')):
+                        objects.side_effect = [[dict(item, name='A')], [dict(item, **change)]]
+                        self.assertEqual('history_block' in probe(False), 'name' not in change)
+                    objects.side_effect = None
+                    objects.return_value = []
+                with patch.object(History, 'versions', return_value=versions[1:]):
+                    with self.assertRaises(HistoryStateError):
+                        probe(False)
+                selected = probe()['revisions']
+                self.assertEqual(requests, [[root]])
+                self.repo.session.platform = '8.3.25.1'
+                legacy = probe()['revisions']
+                self.assertEqual(requests.pop(), [])
+                self.assertEqual(selected, legacy)
+                for actual, expected in zip(selected, legacy):
+                    meta = dict(actual, path=kind, profile='lab', repository_id=self.repository)
+                    self.assertEqual(revision_history.commit_metadata(meta, actual),
+                                     revision_history.commit_metadata(meta, expected))
+                    self.assertEqual(actual['author'], 'Old')
+                requests.clear()
+                self.repo.session.platform = '8.3.27.1936'
+                self.repo.session.version.return_value = old
+                self.assertNotIn('revisions', probe())
+                self.assertEqual(requests, [])
+                self.repo.session.version.return_value = self.version
+
+    def test_unknown_author_keeps_uuid_after_one_full_fallback(self):
+        from crs_tools.agent.queries import versions
+        from crs_tools.workspace import revision_history
+        old, root = str(uuid4()), str(uuid4())
+        self.repo.session.platform = '8.3.27.1936'
+        self.repo.session.depot_info_ids = dict(depotID=self.repository, rootID=root)
+        item = dict(number=7, id=self.version, user=self.user, comment='test',
+                    date='2026-03-12T10:01:05', labels=[])
+        params = dict(offset=0, limit=1, include_user_names=True)
+        self.repo.versions.return_value = [item]
+        with patch('crs_tools.repository.repository_user_rpc._statistics', return_value={}) as stats:
+            page = versions(self.repo, self.repo.session, params)
+            self.assertEqual(page['versions'], [dict(item, user_name=None)])
+            rows = revision_history.read(self.repo.session, [item], {6:old, 7:self.version}, 6, 7)
+            self.assertEqual(rows[0]['author'], self.user)
+            self.assertEqual([x.kwargs['author_root'] for x in stats.call_args_list], [root, None, root, None])
 
     def historical(self, kind, root):
         path = 'src/cf' if kind == 'cf' else 'src/cfe/Example'
@@ -107,7 +209,7 @@ class RevisionTests(unittest.TestCase):
             with self.subTest(response=response), self.assertRaises(ValueError):
                 git = Mock()
                 git.execute.return_value.stdout = response
-                _membership_changes(git, before, [after])
+                _membership_changes(git, [(before, after)])
 
     def test_unavailable_baseline_never_downloads_a_version(self):
         for kind in ('cf','cfe'):
@@ -127,6 +229,22 @@ class RevisionTests(unittest.TestCase):
         row['preceding'] = dict(row['prior'], number=5)
         with self.assertRaisesRegex(ValueError, 'verified plan'):
             environment_export.export_component(self.repo, row, config, self.work)
+        self.repo.session.receive.assert_not_called()
+
+    def test_planned_versions_bind_predecessor_step_and_head_before_rpc(self):
+        from crs_tools.workspace import revision_delta
+        for kind in ('cf','cfe'):
+            for replaced in (7,8,9):
+                row,config = self.historical(kind,str(uuid4()))
+                row.update(number=8,head_number=9,preceding=dict(row['prior'],number=7,
+                           repository_version=str(uuid4())))
+                plan = {7:row['preceding']['repository_version'],8:row['repository_version'],
+                        9:row['head_version']}
+                plan[replaced] = str(uuid4())
+                row['series']['identities'] = plan
+                with self.subTest(kind=kind,number=replaced), self.assertRaisesRegex(ValueError,'verified plan'):
+                    revision_delta.check(self.repo,row,config)
+                self.repo.check_version.assert_not_called()
         self.repo.session.receive.assert_not_called()
 
     @unittest.skipUnless(os.environ.get('CRS_IBCMD_TEST_EXE'), 'Real compiler not selected')
@@ -175,14 +293,17 @@ class RevisionTests(unittest.TestCase):
         files = source.inventory()
         files[name]['owner_ids'] = [CHILD]
         coverage = dict(files=files, objects={CHILD:dict(class_id=mi.class_id('CommonModule'))},
-                        entries={CHILD:dict(outputs=[]), key:dict(owner_id=CHILD, status='supported', outputs=[name])})
+                        entries={CHILD:dict(owner_id=CHILD, outputs=[]),
+                                 key:dict(owner_id=CHILD, status='supported', outputs=[name])})
         token = str(uuid4())
         desc = dict(class_id=mi.class_id('CommonModule'), parent_id=root, externals={key:token})
         state = dict(objects={CHILD:desc}, entries={CHILD:sha256(b'body').hexdigest()})
         store, history = Mock(), Mock()
         store.selected.return_value = {key:native.compress(native_module(original))}
         row, config = self.historical('cf', root)
-        row['series']['basis'] = source, coverage, state, store
+        from crs_tools.workspace.history_git import HistoryGit
+        stream = self.enterContext(HistoryGit(git))
+        row['series'].update(basis=(source, coverage, state, store), git_history=stream)
         row['preceding'].update(tree=tree, files=len(files), index_sha256=delta.snapshot.index_hash(files))
 
         def step(number, stamp, body=b'body'):
@@ -190,12 +311,14 @@ class RevisionTests(unittest.TestCase):
             history.objects.return_value = [dict(id=CHILD, version=number, own_version=number,
                                                   deleted=False, **desc)]
             hdr = docs(CHILD,root,streams={key:stamp})
+            hdr[0][2] = native.atom(desc["class_id"])
             def read(repo, rows, head, folder, streams=None):
                 if rows:
                     yield CHILD,hdr,native.compress(body),({key:native.compress(native_module(edited))} if streams else {})
             with patch.object(delta,'records',read):
                 (meta, result, _), _ = delta.configuration(self.repo, history, row, config, self.work,
                     dict(number=number, endpoint=config['url'], profile='source'))
+            stream.checkpoint('refs/crs-sync/'+'a'*64+'/'+str(number)*64, dict(tree=result.oid))
             row['preceding'] = dict(meta, tree=result.oid)
             return result.oid
         first = step(7, str(uuid4()))
@@ -206,7 +329,7 @@ class RevisionTests(unittest.TestCase):
         self.repo.version_storage.assert_not_called()
 
     def test_existing_paths_round_trip_without_whole_index(self):
-        from crs_tools.workspace.environment_snapshot import replace_blobs
+        from crs_tools.workspace.history_git import HistoryGit
         from crs_tools.workspace.git_repository import Git
         git = Git(self.work/'local.git')
         git.initialize()
@@ -214,15 +337,19 @@ class RevisionTests(unittest.TestCase):
                     'CommonModules/Пример.xml': b'xml', 'Configuration.xml': b'root'}
         tree = git.tree(original)
         name = next(iter(original))
-        edited = replace_blobs(git, tree, {name:b'second', 'Configuration.xml':b'new'})
+        stream = self.enterContext(HistoryGit(git))
+        edited = stream.project(tree, {name:b'second', 'Configuration.xml':b'new'}).tree
+        ref = 'refs/crs-sync/'+'a'*64+'/'
+        stream.checkpoint(ref+'1'*64, dict(tree=edited))
         self.assertEqual(git.files(edited), {**original, name:b'second', 'Configuration.xml':b'new'})
-        self.assertEqual(replace_blobs(git, edited, original), tree)
+        self.assertEqual(stream.project(edited, original).tree, tree)
+        stream.checkpoint(ref+'2'*64, dict(tree=tree))
         from crs_tools.workspace.environment_snapshot import _membership_changes
         moved = git.tree({'New.xml':original[name]}, base=tree, removed=[name])
-        self.assertEqual(_membership_changes(git, tree, [edited, moved, tree, edited]),
-                         {edited:{}, moved:{name:b'D', 'New.xml':b'A'}, tree:{}})
+        self.assertEqual(_membership_changes(git, [(tree, x) for x in (edited, moved, tree, edited)]),
+                         {(tree,edited):{}, (tree,moved):{name:b'D', 'New.xml':b'A'}, (tree,tree):{}})
         with self.assertRaises(ValueError):
-            replace_blobs(git, tree, {'CommonModules/Other.xml': b'unknown'})
+            stream.project(tree, {}, removed=['CommonModules/Other.xml'])
         self.assertIsNone(git.head())
 
     def test_incomplete_or_repeated_history_is_not_a_delta(self):
@@ -248,7 +375,7 @@ class RevisionTests(unittest.TestCase):
             dict(id='changed', version=9, own_version=3, deleted=False),
             dict(id='removed', version=9, own_version=2, deleted=True),
         ]
-        before = {oid: dict(id=oid, deleted=False) for oid in ('changed', 'removed')}
+        before = {oid: dict(id=oid, version=8, deleted=False) for oid in ('changed', 'removed')}
         history.descriptions_at.return_value = before
         base = dict(repository_number=9, repository_version=self.version)
         row = dict(number=8, head_version=self.version)
@@ -265,6 +392,65 @@ class RevisionTests(unittest.TestCase):
             revision_delta.extension_delta(self.repo, history, base, row, self.work)
         self.repo.download_version.assert_not_called()
         self.repo.version_storage.assert_not_called()
+
+    def test_missing_extension_seeds_only_selected_scope_and_replays_from_head(self):
+        from crs_tools.workspace import revision_delta
+        from crs_tools.cache.shared_extension import ExtensionCache
+        from crs_tools.cache import shared_native
+        original, archive = self.cfe_fixture()
+        row, config = self.historical('cfe', original.manifest.root_id)
+        config['extension_scope'] = ('release', 'example')
+        other = ExtensionCache(dict(config, extension_scope=('dev','example')), row)
+        from crs_tools.changes.extension_repository_base import inspect_archive
+        other.publish(inspect_archive(archive), number=7)
+        with shared_native.database(other.path) as db:
+            prior = shared_native._head(db, other.env)
+        history = Mock()
+        history.objects.return_value = []
+        history.descriptions_at.return_value = {}
+        self.repo.cache_snapshots.return_value = {}
+        self.repo.version_storage.return_value = archive
+        cache = ExtensionCache(config, row)
+        self.assertTrue(cache.missing())
+        for _ in range(2):
+            row['series'] = dict(work=self.work)
+            with revision_delta.extension(self.repo, history, row, config, self.work, row) as (old, new, info):
+                self.assertEqual(old.entries, new.entries)
+                self.assertEqual((info['base_number'], info['target_number']), (8,7))
+        self.repo.version_storage.assert_called_once_with(self.version)
+        self.assertFalse(cache.missing())
+        with shared_native.database(cache.path, write=True) as db:
+            self.assertEqual(shared_native._head(db, other.env), prior)
+            db.execute("UPDATE snapshots SET proof=X'' WHERE env=?", (cache.env,))
+        row['series'] = dict(work=self.work)
+        with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+            with revision_delta.extension(self.repo, history, row, config, self.work, row):
+                self.fail('accepted corrupt extension')
+        self.repo.version_storage.assert_called_once_with(self.version)
+
+    def test_missing_extension_rejects_bad_head_identity_or_root(self):
+        from crs_tools.workspace import revision_delta
+        from crs_tools.cache.shared_extension import ExtensionCache
+        original, archive = self.cfe_fixture()
+        row, config = self.historical('cfe', original.manifest.root_id)
+        self.repo.version_storage.return_value = archive
+        for reason in ('repository_id','platform','head_version','number','advanced','root'):
+            current = dict(row)
+            history = Mock()
+            if reason == 'number':
+                history.check_version_identities.side_effect = ValueError('bad number')
+            elif reason == 'root':
+                current['prior'] = dict(row['prior'], root_id=str(uuid4()))
+            elif reason == 'advanced':
+                self.repo.check_version.side_effect = [None, ValueError('advanced')]
+            else:
+                current[reason] = str(uuid4())
+            with self.subTest(reason=reason), self.assertRaises(ValueError):
+                with revision_delta.extension(self.repo, history, current, config, self.work, current):
+                    self.fail('accepted mismatched extension')
+            self.repo.check_version.side_effect = None
+            self.assertTrue(ExtensionCache(config, row).missing())
+        self.assertEqual(self.repo.version_storage.call_count, 2)
 
     def test_extension_step_rejects_modified_private_data(self):
         from crs_tools.workspace import revision_delta
@@ -336,8 +522,10 @@ class RevisionTests(unittest.TestCase):
             (xml/'Configuration.xml').write_text(f'<MD><Configuration uuid="{root}"/></MD>', encoding='utf-8')
             return {}, None
 
+        tool = self.work/'1cv8.exe'
+        tool.touch()
         with patch.object(environment_export, 'export_extension', designer):
-            meta, _, _ = self.export('cfe', root, payload)
+            meta, _, _ = self.export('cfe', root, payload, designer=str(tool))
         self.assertEqual(meta['path'], 'src/cfe/Example')
         self.assertEqual(meta['number'], 7)
 

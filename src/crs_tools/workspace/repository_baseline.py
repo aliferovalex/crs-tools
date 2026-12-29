@@ -1,7 +1,5 @@
 """Explicit immutable repository baselines, independent of Git."""
 import base64
-from contextlib import ExitStack
-from tempfile import TemporaryDirectory
 import copy
 import json
 import os
@@ -19,7 +17,7 @@ from crs_tools.metadata.metadata_structure import bound_class_id
 from crs_tools.formats import native_metadata as s
 from crs_tools.changes.packet_builder import payload_digest
 from crs_tools.cache import repository_cache, shared_native
-from crs_tools.workspace import baseline_publication
+from crs_tools.workspace import baseline_publication, initial_export
 from crs_tools.workspace.baseline_publication import WorkspaceBindingError
 from crs_tools.workspace.baseline_reader import (
     _file_rows, complete_inventory, editable_directory, locate, read, read_with_coverage, verify_xml,
@@ -287,7 +285,10 @@ def reuse_current(cache, working_directory, *, repository_version, repository_id
                        ('repository_id', 'platform', 'root_id', 'repository_version', 'cf_sha256'))):
             return None
         folder = cache.directory/'baselines'/manifest['baseline_id']
-        verify_xml(folder, manifest)
+        if manifest.get('kind') == 'complete' and 'git_xml' in manifest and 'inventory_schema' not in manifest:
+            manifest = baseline_publication.upgrade_inventory(cache, folder, manifest, state)
+        else:
+            verify_xml(folder, manifest)
         if working is not None and allow_partial:
             from crs_tools.exports import partial_baseline
 
@@ -324,20 +325,61 @@ def initialize_workspace(repository, params, config):
     if git_only and directory is not None and prior['repository_version'] != binding['repository_version']:
         raise WorkspaceBindingError('Preserve the previous working directory and initialize Git in a separate cache')
     expected = config.get('expected_workspace_head')
+    from crs_tools.exports.export_checkpoint import pending_partial
+    resume_partial = git_only and not prior and params.get('allow_partial') and pending_partial(cache.directory)
+    resume = git_only and initial_export.pending(cache.directory)
+    staged = (git_only and prior and expected and expected.get('action') == 'initialize'
+              and prior.get('git_xml') and prior['repository_version'] == expected['repository_version'])
+    if staged:
+        if any(prior[k] != binding[k] for k in ('repository_id', 'platform')):
+            raise initial_export.InitialExportError()
+        binding['repository_version'] = prior['repository_version']
+    if resume or resume_partial:
+        saved = cache.load_index()
+        if ((prior and not staged) or (resume and params.get('allow_partial')) or not expected or
+                any(saved[k] != binding[k] for k in ('repository_id', 'platform')) or
+                saved['repository_version'] != expected['repository_version']):
+            raise initial_export.InitialExportError()
+        binding['repository_version'] = saved['repository_version']
     if expected and any(binding[key] != expected[key] for key in ('repository_id', 'repository_version')):
-        raise WorkspaceBindingError('Main configuration changed since preview')
+        from crs_tools.repository.repository_objects import RepositoryAdvanced
+        raise WorkspaceBindingError('Main configuration changed since preview') from RepositoryAdvanced()
     allow_partial = params.get('allow_partial', bool(git_only and prior and prior.get('kind') == 'partial'))
-    if git_only and prior and (prior.get('kind') == 'partial') != allow_partial:
+    completing = git_only and prior and prior.get('kind') == 'partial' and allow_partial is False
+    if completing and (directory is not None or not expected or prior['repository_version'] != binding['repository_version']):
+        raise WorkspaceBindingError('Synchronize the partial Git baseline before requesting full coverage')
+    if git_only and prior and prior.get('kind') != 'partial' and allow_partial:
         raise WorkspaceBindingError('Use the active Git baseline mode or initialize a separate cache')
     if git_only and prior and any(prior[k] != binding[k] for k in ('repository_id', 'platform')):
         raise WorkspaceBindingError('Git baseline belongs to another repository or platform')
     executable = config.get('ibcmd')
     shared = config.get('shared_native_directory') if git_only else None
-    with timed('baseline.reuse'):
-        result = reuse_current(cache, directory, allow_partial=allow_partial, shared=shared, **binding)
-    if result is not None:
+    if completing:
+        from crs_tools.workspace import baseline_completion
+        try:
+            result = baseline_completion.promote(cache, prior, config, repository)
+        except (ValueError, KeyError, ET.ParseError, OSError) as exc:
+            raise WorkspaceBindingError('Cannot complete partial Git baseline: '+str(exc)) from exc
+    else:
+        with timed('baseline.reuse'):
+            result = reuse_current(cache, directory, allow_partial=allow_partial, shared=shared, **binding)
+    if result is not None and staged and resume:
+        # A forced exit can split activation of the durable Git tree and disposal of its XML.
+        with cache.locked():
+            sync = config['environment_sync']
+            settings = dict(git_export={k:sync[k] for k in ('git_directory','environment')},
+                            cf_exporter=config.get('cf_exporter'), executable=executable,
+                            workspace_layout='git', shared_native_directory=shared)
+            checkpoint = initial_export.Checkpoint(cache, saved, settings, False)
+            files, _ = checkpoint.obtain(None)
+            if export.fingerprint(files) != result['xml_fingerprint']:
+                raise initial_export.InitialExportError()
+            checkpoint.finish()
+    if result is not None and not staged:
         repository.check_version(binding['repository_version'])
-    elif prior and not (git_only and directory is not None):
+    elif result is None and staged:
+        raise initial_export.InitialExportError()
+    elif result is None and prior and not (git_only and directory is not None):
         from crs_tools.workspace import partial_delta
         complete_git = git_only and 'git_xml' in prior and prior.get('kind') == 'complete'
         if complete_git or (allow_partial and prior.get('kind') == 'partial'
@@ -352,19 +394,21 @@ def initialize_workspace(repository, params, config):
             raise ValueError('Refresh and verify the existing editable baseline before switching to Git')
         from crs_tools.compiler import ibcmd_runtime
 
-        try:
-            if config.get('cf_exporter') and not allow_partial:
-                platform_export.executable_path(config['cf_exporter'])
-            else:
-                ibcmd_runtime.require(executable or '')
-        except ValueError as error:
-            raise WorkspaceCompilerError(str(error)) from error
+        if not resume:
+            try:
+                if config.get('cf_exporter') and not allow_partial:
+                    platform_export.executable_path(config['cf_exporter'])
+                else:
+                    ibcmd_runtime.require(executable or '')
+            except ValueError as error:
+                raise WorkspaceCompilerError(str(error)) from error
         sync = config.get('environment_sync') or {}
         git_export = git_only and sync.get('source_directory') and sync.get('git_directory')
         with timed('native.refresh'):
-            state = shared_native.refresh_workspace(repository, cache.directory, binding, config,
-                                                       temporary_cf=bool(git_export))
+            state = saved if resume or resume_partial else shared_native.refresh_workspace(
+                repository, cache.directory, binding, config, temporary_cf=bool(git_export))
         options = dict(cache_directory=config['cache_directory'], generation=state['generation'],
+                       expected_binding=binding,
                        executable=executable, working_directory=directory, allow_partial=allow_partial,
                        compiler_timeout_seconds=config.get('compiler_timeout_seconds'))
         if config.get('cf_exporter') and not allow_partial:
@@ -377,18 +421,24 @@ def initialize_workspace(repository, params, config):
                 options['git_export'] = {k:sync[k] for k in ('git_directory','environment')}
         if cache.auto_remove_previous_cf:
             options['auto_remove_previous_cf'] = True
-        repository.check_version(binding['repository_version'])
+        if not resume and not (expected and git_export and expected.get('action') == 'initialize'):
+            repository.check_version(binding['repository_version'])
         with timed('xml.initialize'):
             result = dict(initialize(options), reused=False)
+    if 'git_xml' in result and shared:
+        shared_native.SharedCache(cache.directory, shared).release_previous(result['repository_version'])
+    return workspace_result(cache, result, config, shared, executable)
+
+
+def workspace_result(cache, result, config, shared, executable):
+    """Keep local recovery and a live initialization on the same public contract."""
     if 'git_xml' in result:
-        for key in ('baseline_directory', 'coverage_file', 'manifest_file', 'coverage_ref'):
+        for key in ('baseline_directory', 'coverage_file', 'manifest_file', 'coverage_ref', 'type_index_ref', 'inventory_schema'):
             result.pop(key, None)
         cf = cache.directory/'generations'/result['cache_generation']/'base.cf'
         if shared and not cf.is_file():
             result.pop('base_cf', None)
             result['cf_storage'] = 'shared'
-        if shared:
-            shared_native.SharedCache(cache.directory, shared).release_previous(result['repository_version'])
     result['compiler_settings'] = dict(backend='ibcmd', executable=executable,
                                        cache_directory=config['cache_directory'], use_git=False)
     return result
@@ -401,8 +451,8 @@ def initialize(request, *, require_dump_info=False):
         return partial_workspace.initialize(request)
     cache=repository_cache.Cache(request['cache_directory'],
                                  auto_remove_previous_cf=request.get('auto_remove_previous_cf',False))
-    with cache.locked(), ExitStack() as scratch:
-        state,cf=cache.load_state()
+    with cache.locked():
+        state,cf=cache.load_state(expected_binding=request.get('expected_binding'))
         if request['generation']!=state['generation']:raise ValueError('Cache changed before baseline initialization')
         key=uuid.uuid4().hex
         folder=cache.directory/'baselines'/key
@@ -420,37 +470,52 @@ def initialize(request, *, require_dump_info=False):
             verify_complete_versions(original,state,embedded_bindings(original,original_records),
                 error='Existing XML has a different base version; initialize before edits or supply a known historical baseline')
         xml=folder/'xml'
+        checkpoint = None
         if git_only and request.get('git_export'):
-            xml=Path(scratch.enter_context(TemporaryDirectory(dir=cache.directory)))/'xml'
+            checkpoint = initial_export.Checkpoint(cache, state, request, require_dump_info)
+            xml = checkpoint.xml
         else:
             folder.mkdir(parents=True)
         options=dict(compiler=dict(backend='ibcmd',executable=request['executable'],base_cf=str(cf)),
                      compiler_timeout_seconds=request.get('compiler_timeout_seconds'))
-        if request.get('cf_exporter'):
-            platform_export.export(cf, xml, request['cf_exporter'], request.get('compiler_timeout_seconds') or 240)
-            require_dump_info = True
-        else:
+        def produce(target):
+            if request.get('cf_exporter'):
+                platform_export.export(cf, target, request['cf_exporter'], request.get('compiler_timeout_seconds') or 240)
+                return True
             with ibcmd_backend.Compiler(options) as compiler:
                 from crs_tools.exports import platform_fallback
-                if platform_fallback.configuration(compiler, cf, xml, state) is None and platform_export.fallback_tool():
-                    require_dump_info = True
+                if platform_fallback.configuration(compiler, cf, target, state) is None and platform_export.fallback_tool():
+                    return True
+            return require_dump_info
+
+        files = None
+        if checkpoint:
+            files, require_dump_info = checkpoint.obtain(produce)
+        else:
+            with timed('xml.export'):
+                require_dump_info = produce(xml)
         verified,verified_cf=cache.load_state()
         if verified!=state or verified_cf!=cf:raise ValueError('Cache changed during baseline export')
-        _,files,records,root=export.inventory(xml,file_backed=True)
+        with timed('xml.inventory'):
+            _,files,records,root=export.inventory(xml,file_backed=True,files=files)
         feature=None
         if git_only and request.get('shared_native_directory') and 'ConfigDumpInfo.xml' in files:
             store=shared_native.SharedCache(cache.directory,request['shared_native_directory'])
             feature=shared_native.root_feature(state,store)
         with cache.open_image(verified,verified_cf) as image:
-            bindings=require_complete_export(image,records,files,root_feature=feature)
-            evidence=export_version_evidence(state,image,records,root,files,bindings,
-                error='Baseline export differs from repository versions',require_dump_info=require_dump_info,
-                root_feature=feature)
+            with timed('xml.streams'):
+                bindings=require_complete_export(image,records,files,root_feature=feature)
+            with timed('xml.versions'):
+                evidence=export_version_evidence(state,image,records,root,files,bindings,
+                    error='Baseline export differs from repository versions',require_dump_info=require_dump_info,
+                    root_feature=feature)
             name=standalone_exchange.PATH;stream=bindings.get(name)
             needs_restore=stream is not None and standalone_exchange.settings_need_restore(files[name],image[stream])
         if needs_restore:
             from crs_tools.changes.partial_incoming import restore_complete_source
             restore_complete_source(options,cf,xml,state,files,records,stream)
+            if checkpoint:
+                checkpoint.restored_settings(files)
         created=not git_only and original is None
         if created:
             working.parent.mkdir(parents=True,exist_ok=True)
@@ -468,7 +533,16 @@ def initialize(request, *, require_dump_info=False):
         if xml != folder/'xml':
             rows = _file_rows(files)
             manifest.update(kind='complete',file_count=len(rows))
-            return baseline_publication.publish_initial_git(cache,folder,manifest,request['git_export'],xml,rows)
+            from crs_tools.exports import complete_types, xml_inventory
+            definitions = {oid:{k:r[k] for k in ('path','name','kind')} for oid,r in records.items()}
+            with timed('xml.bindings'):
+                inventory = xml_inventory.complete(state, rows, definitions, bindings)
+                types = complete_types.from_records(records)
+            with timed('xml.publish'):
+                result = baseline_publication.publish_initial_git(cache,folder,manifest,request['git_export'],xml,rows,
+                                                                  types=types, inventory=inventory)
+            checkpoint.finish()
+            return result
         return baseline_publication.publish(cache,folder,manifest)
 
 

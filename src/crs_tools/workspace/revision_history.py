@@ -13,26 +13,28 @@ def mode(config, params):
     return params.get('commit_mode', config.get('commit_mode', 'per_revision'))
 
 
-def read(session, versions, identities, previous, last):
+def read(session, versions, identities, previous, last, *, include_authors=True, component=None):
     from crs_tools.changes.native_history import HistoryStateError
-    from crs_tools.repository.repository_user_rpc import read_users
+    from crs_tools.repository.repository_user_rpc import author_names
     first = previous + 1
     ids = {n: oid for n, oid in identities.items() if previous <= n <= last}
     if len(ids) != last - previous + 1 or len(set(ids.values())) != len(ids):
         raise HistoryStateError('Missing or repeated revision. Use combined only for an intentional snapshot.',
                                 'history_diverged')
-    users = {uid: record['name'] for uid, (record, _) in read_users(session).items()}
     result = []
     items = {v['number']: v for v in versions if first <= v['number'] <= last}
     for number in range(first, last + 1):
         row = items[number]
         uid = str(UUID(row['user']))
-        author = users.get(uid) or uid
         labels = row['labels']
         if any(label['number'] != number for label in labels):
             raise HistoryStateError('Revision label belongs to another number', 'invalid_history')
-        result.append(dict(number=number, repository_version=ids[number], user_id=uid, author=author,
+        result.append(dict(number=number, repository_version=ids[number], user_id=uid,
                            date=row['date'], comment=row['comment'] or '', labels=labels))
+    if include_authors and result:
+        users = author_names(session, component=component, required={row['user_id'] for row in result})
+        for row in result:
+            row['author'] = users.get(row['user_id']) or row['user_id']
     return result
 
 

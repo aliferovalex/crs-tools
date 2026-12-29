@@ -1,5 +1,9 @@
 """Publish verified, independently versioned XML snapshots in a bare Git repository."""
+from bisect import bisect_left
+from collections.abc import Mapping
+from dataclasses import dataclass
 from hashlib import sha256
+from types import MappingProxyType
 from typing import NamedTuple
 import stat
 import json
@@ -123,8 +127,214 @@ class TreeDelta(NamedTuple):
     replacements: dict
 
 
-def index_hash(files):
+def _identity(row):
+    size, checksum = row['bytes'], row['sha256']
+    # Equal Python values such as 1, True and 1.0 encode differently.
+    if type(size) is not int or type(checksum) is not str:
+        raise ValueError('Invalid file inventory entry')
+    return size, checksum
+
+
+class _Block(NamedTuple):
+    names: tuple
+    rows: tuple
+    encoded: bytes
+
+
+def _block(names, rows):
+    return _Block(names, rows, _encoded(dict(zip(names, rows)))[1:-1])
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class HistoryInventory(Mapping):
+    """Only immutable paths and value tuples survive a verified CF history step."""
+    parts: tuple
+    ends: tuple
+    count: int
+
+    def __len__(self):
+        return self.count
+
+    def __iter__(self):
+        for part in self.parts:
+            yield from part.names
+
+    def __getitem__(self, path):
+        i = bisect_left(self.ends, path)
+        if i < len(self.parts):
+            part = self.parts[i]
+            offset = bisect_left(part.names, path)
+            if part.names[offset] == path:
+                size, checksum = part.rows[offset]
+                return MappingProxyType(dict(bytes=size, sha256=checksum))
+        raise KeyError(path)
+
+    def reused_paths(self, wanted):
+        """Keep only potential blob matches, not a second index of the whole tree."""
+        known = {}
+        for part in self.parts:
+            for path, (_, checksum) in zip(part.names, part.rows):
+                if checksum in wanted:
+                    known[checksum] = path
+            if len(known) == len(wanted):
+                break
+        return known
+
+
+def _split(names, rows):
+    # Balance a large batch so the last new block is not a tiny remainder.
+    count = (len(names) + 767) // 768
+    for i in range(count):
+        start, stop = len(names)*i//count, len(names)*(i+1)//count
+        yield _block(names[start:stop], rows[start:stop])
+
+
+def _updated_parts(files, updates, removed):
+    if removed & updates.keys():
+        raise ValueError('Conflicting file inventory operations')
+    grouped = {}
+    for path in updates.keys() | removed:
+        if type(path) is not str:
+            raise ValueError('Invalid file inventory path')
+        i = min(bisect_left(files.ends, path), max(0, len(files.parts)-1))
+        grouped.setdefault(i, []).append(path)
+    parts = []
+    for i, part in enumerate(files.parts or (_Block((), (), b''),)):
+        if i not in grouped:
+            parts.append(part)
+            continue
+        rows = dict(zip(part.names, part.rows))
+        for path in grouped[i]:
+            if path in removed:
+                if path not in rows:
+                    raise ValueError('Missing removed inventory path: '+path)
+                del rows[path]
+            else:
+                rows[path] = _identity(updates[path])
+        names = tuple(sorted(rows))
+        values = tuple(rows[name] for name in names)
+        if names == part.names and values == part.rows:
+            parts.append(part)
+        elif names:
+            # Delay encoding an underfull block until its neighbour is known.
+            if len(names) < 256 and len(names) < len(part.names):
+                parts.append(_Block(names, values, b''))
+            else:
+                parts.extend(_split(names, values))
+    i = 0
+    while i < len(parts):
+        if parts[i].encoded:
+            i += 1
+            continue
+        if len(parts) == 1:
+            parts[0] = _block(parts[0].names, parts[0].rows)
+            break
+        i = max(0, i-1)
+        a, b = parts[i:i+2]
+        names, rows = a.names+b.names, a.rows+b.rows
+        if len(names) < 256 and len(parts) > 2:
+            parts[i:i+2] = [_Block(names, rows, b'')]
+        else:
+            parts[i:i+2] = _split(names, rows)
+    return tuple(parts)
+
+
+class IndexBlocks:
+    """One trusted immutable inventory per series. Arbitrary mappings are checked each time."""
+
+    def __init__(self):
+        self._paths = {}
+        self._blocks = []
+        self._current = None
+        self._binding = None
+        self._states = ()
+
+    def freeze(self, files):
+        names = sorted(files)
+        parts = []
+        for i in range(0, len(names), 512):
+            group = tuple(names[i:i+512])
+            if any(type(p) is not str for p in group):
+                raise ValueError('Invalid file inventory path')
+            parts.append(_block(group, tuple(_identity(files[p]) for p in group)))
+        return self._install(tuple(parts))
+
+    def _install(self, parts):
+        old = self._current
+        first = 0
+        if old is not None:
+            for left, right in zip(old.parts, parts):
+                if left is not right:
+                    break
+                first += 1
+        states = list(self._states[:first])
+        digest = states[-1].copy() if states else sha256(b'{')
+        for part in parts[first:]:
+            if states:
+                digest.update(b',')
+            digest.update(part.encoded)
+            states.append(digest.copy())
+        digest.update(b'}')
+        self._states = tuple(states)
+        self._checksum = digest.hexdigest()
+        self._binding = None
+        self._current = HistoryInventory(parts, tuple(p.names[-1] for p in parts),
+                                         sum(len(p.names) for p in parts))
+        return self._current
+
+    def advance(self, files, updates, removed):
+        if files is not self._current or type(files) is not HistoryInventory:
+            raise ValueError('Foreign history inventory')
+        if not updates and not removed:
+            return files
+        return self._install(_updated_parts(files, updates, removed))
+
+    @staticmethod
+    def _key(tree, meta):
+        return (tree, *(meta.get(k) for k in BINDING), meta.get('repository_version'),
+                meta.get('number'), meta.get('coverage'), meta['files'], meta['index_sha256'])
+
+    def bind(self, files, tree, meta):
+        if files is not self._current or len(files) != meta['files'] or self._checksum != meta['index_sha256']:
+            raise ValueError('Historical CF inventory differs from Git')
+        self._binding = self._key(tree, meta)
+
+    def confirmed(self, files, tree, meta):
+        return (type(files) is HistoryInventory and files is self._current
+                and self._binding == self._key(tree, meta))
+
+    def digest(self, files):
+        if files is self._current and type(files) is HistoryInventory:
+            return self._checksum
+        if self._paths.keys() != files.keys():
+            paths = sorted(files)
+            self._paths = dict.fromkeys(paths)
+            self._blocks = [(paths[i:i + 512], None, None) for i in range(0, len(paths), 512)]
+
+        digest = sha256(b'{')
+        for i, (names, previous, encoded) in enumerate(self._blocks):
+            rows = []
+            for name in names:
+                rows.append(_identity(files[name]))
+            if rows != previous:
+                encoded = _encoded(dict(zip(names, rows)))[1:-1]
+                self._blocks[i] = names, rows, encoded
+            if i:
+                digest.update(b',')
+            digest.update(encoded)
+        digest.update(b'}')
+        return digest.hexdigest()
+
+
+def index_hash(files, *, blocks=None):
+    if blocks is not None:
+        return blocks.digest(files)
     return sha256(_encoded({name: (row['bytes'], row['sha256']) for name, row in files.items()})).hexdigest()
+
+
+def matches_inventory(files, component, *, blocks=None):
+    return (len(files) == component['files']
+            and index_hash(files, blocks=blocks) == component['index_sha256'])
 
 
 def check_root(raw, files, root_id):
@@ -153,33 +363,6 @@ def _tree(git, entries):
     data = b''.join(f'{mode} {kind} {oid}\t{name}\0'.encode()
                     for name, (mode, kind, oid) in entries.items())
     return _oid(git, 'mktree', '-z', input=data)
-
-
-def replace_blobs(git, tree, changes):
-    """Rebuild only existing directories on the edited paths, without a full Git index."""
-    updates = {}
-    for path, data in changes.items():
-        parts = checked_path(path).split('/')
-        node = updates
-        for part in parts[:-1]:
-            node = node.setdefault(part, {})
-        node[parts[-1]] = _oid(git, 'hash-object', '-w', '--stdin', input=data)
-
-    def replace(base, edits):
-        entries = {}
-        for item in git.execute('ls-tree', '-z', base).stdout.decode().split('\0'):
-            if item:
-                header, name = item.split('\t', 1)
-                entries[name] = header.split()
-        for name, value in edits.items():
-            directory = isinstance(value, dict)
-            expected = ['040000', 'tree'] if directory else ['100644', 'blob']
-            if name not in entries or entries[name][:2] != expected:
-                raise ValueError('Missing or mismatched historical XML path: ' + name)
-            entries[name][2] = replace(entries[name][2], value) if directory else value
-        return _tree(git, entries)
-
-    return replace(tree, updates) if updates else tree
 
 
 def _paths(git, tree):
@@ -233,7 +416,7 @@ def read_snapshot(git, expected, environment):
     return prior
 
 
-def _prior(git, expected, environment, rows):
+def _prior(git, expected, environment, rows, *, completion=None):
     if not expected:
         return {}, set()
     prior = read_snapshot(git, expected, environment)
@@ -256,7 +439,14 @@ def _prior(git, expected, environment, rows):
         if row['number'] < old['number']:
             raise ValueError('Component revision went backwards')
         if row['repository_version'] == old['repository_version'] or row['number'] == old['number']:
-            if dict(row, tree=old['tree']) != old:
+            if completion and row['path'] == 'src/cf':
+                if (old['coverage'] != 'partial' or row['coverage'] != 'complete'
+                        or completion['origin_commit'] != expected or completion['environment'] != environment
+                        or row['index_sha256'] != completion['index_sha256'] or row['files'] < old['files']
+                        or dict(row, tree=old['tree'], coverage='partial', files=old['files'],
+                                index_sha256=old['index_sha256']) != old):
+                    raise ValueError('Invalid same-version completion')
+            elif dict(row, tree=old['tree']) != old:
                 raise ValueError('Inconsistent snapshot for the same revision')
     return prior, set()
 
@@ -298,10 +488,27 @@ def removal_digest(before, after, removed):
     return sha256(_encoded(transition)).hexdigest()
 
 
-def _membership_changes(git, before, trees):
-    """Compare every tree to the same base. Parse Git's echoed pairs, including empty diffs."""
-    before = _object_id(before)
-    requests = {tree: f'{before} {_object_id(tree)}\n'.encode() for tree in trees}
+def membership_digest(before, after, added, removed):
+    transition = [[*projection_identity(row), row['number'], row['coverage']] for row in (before, after)]
+    transition.extend([sorted(added), sorted(removed)])
+    return sha256(_encoded(transition)).hexdigest()
+
+
+def staged_membership(git, origin, before, source, evidence):
+    """Bind the final move to a stable series prefix and its verified aggregate removal."""
+    meta, tree, files = source
+    after = dict(meta, tree=tree.oid)
+    paths = _paths(git, before['tree'])
+    removed = paths - files.keys()
+    if (origin['files'] != before['files'] or len(paths) != before['files']
+            or removal_digest(origin, after, removed) != evidence):
+        raise ValueError('Final CF removal differs from staged evidence')
+    return membership_digest(before, after, files.keys() - paths, removed)
+
+
+def _membership_changes(git, pairs):
+    """Parse each unique ordered pair, including repeated or empty trees."""
+    requests = {(a,b): f'{_object_id(a)} {_object_id(b)}\n'.encode() for a,b in pairs}
     raw = git.execute('diff-tree', '--stdin', '-r', '-z', '--no-renames', '--name-status',
                       '--diff-filter=AD', input=b''.join(requests.values())).stdout
     result = {}
@@ -323,14 +530,19 @@ def _membership_changes(git, before, trees):
     return result
 
 
-def _partial_history(git, prior, final, steps, staged, removal_sha256):
+def _cf_history(git, prior, final, steps, staged, removal_sha256):
     path = 'src/cf'
-    middle = [row for key, _, row in steps if key == path and row and row['coverage'] == 'partial']
-    if staged is None and not middle:
+    chain = [(entry, row or final[path]) for key, entry, row in steps if key == path]
+    if staged is None and len(chain) < 2 and not (chain and chain[0][0].get('membership_sha256')):
         return
     old, new = prior[path], final[path]
-    changes = _membership_changes(git, old['tree'], [new['tree'], *(r['tree'] for r in middle)])
-    allowed = changes[new['tree']]
+    pairs = [(old['tree'], new['tree'])]
+    before = old
+    for _, row in chain:
+        pairs.append((before['tree'], row['tree']))
+        before = row
+    changes = _membership_changes(git, pairs)
+    allowed = changes[pairs[0]]
     if staged is not None:
         removed = {name for name, kind in allowed.items() if kind == b'D'}
         if removed and removal_sha256 != removal_digest(old, new, removed):
@@ -339,9 +551,19 @@ def _partial_history(git, prior, final, steps, staged, removal_sha256):
         if (len(staged) != new['files'] or len(staged) != old['files'] + len(added) - len(removed)
                 or not added <= staged.keys() or not removed.isdisjoint(staged)):
             raise ValueError('Partial snapshot differs from staged paths')
-    for row in middle:
-        if not changes[row['tree']].keys() <= allowed.keys():
-            raise ValueError('Unverified intermediate partial XML removal at revision ' + str(row['number']))
+    before = old
+    for (entry, row), pair in zip(chain, pairs[1:]):
+        delta = changes[pair]
+        removed = {name for name, kind in delta.items() if kind == b'D'}
+        added = delta.keys() - removed
+        proof = entry.get('membership_sha256')
+        if (row['coverage'] != before['coverage'] or row['files'] != before['files'] + len(added) - len(removed)
+                or (proof is None and delta and row is not new)
+                or (proof is not None and proof != membership_digest(before, row, added, removed))
+                or (proof is None and any(allowed.get(p) != kind for p, kind in delta.items()))):
+            raise ValueError('Unverified intermediate ' + row['coverage'] +
+                             ' XML removal at revision ' + str(row['number']))
+        before = row
 
 
 def _snapshots(prior, final, steps):
@@ -424,7 +646,7 @@ def _author(name, email, date):
 
 
 def publish(git, environment, sources, *, expected, removal_sha256=None, stage=import_tree, recheck=None,
-            steps=(), commits=None):
+            steps=(), commits=None, completion=None, before_update=None):
     """Publish a complete component set, with one compare-and-swap on the source ref."""
     if git.source_branch != 'storage/' + snapshot_name(environment):
         raise ValueError('Wrong environment branch')
@@ -439,12 +661,19 @@ def publish(git, environment, sources, *, expected, removal_sha256=None, stage=i
     for key in ('path', 'profile', 'endpoint', 'repository_id'):
         if len({r[key].casefold() for r in rows}) != len(rows):
             raise ValueError('Duplicate component ' + key)
-    prior, legacy = _prior(git, expected, environment, rows)
+    prior, legacy = _prior(git, expected, environment, rows, completion=completion)
+    if completion:
+        _, target, files = sources[0]
+        if (steps or not isinstance(target, StagedTree) or target.oid != completion['tree']
+                or 'ConfigDumpInfo.xml' not in files or index_hash(files) != completion['index_sha256']
+                or not _paths(git, prior['src/cf']['tree']) <= files.keys()
+                or any(dict(r, tree=prior[r['path']]['tree']) != prior[r['path']] for r in rows[1:])):
+            raise ValueError('Unverified Git coverage transition')
     staged = None
     for row, (_, folder, files) in zip(rows, sources):
         path = row['path']
         old = prior.get(path)
-        if old and row['repository_version'] == old['repository_version']:
+        if old and row['repository_version'] == old['repository_version'] and not (completion and path == 'src/cf'):
             row['tree'] = old['tree']
             continue
         if path == 'src/cf' and old and isinstance(folder, StagedTree) and row['coverage'] == 'partial':
@@ -459,11 +688,13 @@ def publish(git, environment, sources, *, expected, removal_sha256=None, stage=i
             raise ValueError('Snapshot branch changed')
         return expected
     final = {r['path']: r for r in rows}
-    _partial_history(git, prior, final, steps, staged, removal_sha256)
+    _cf_history(git, prior, final, steps, staged, removal_sha256)
     chain = _chain(git, environment, prior, final, expected, steps)
     commit = chain[-1]['commit']
     if recheck is not None:
         recheck()
+    if before_update is not None:
+        before_update(commit)
     git.execute('update-ref', git.source_ref, commit, expected or '0' * 40)
     if commits is not None:
         commits.extend(chain)

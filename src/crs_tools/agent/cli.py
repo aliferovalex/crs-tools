@@ -457,15 +457,18 @@ def python_repository_backend(request, config, *, source_scope=None):
                 return agent_transfer.collect(session, folder, params['selection'], params['target'], config)
             if action == 'workspace.sync':
                 if 'target' in params:
-                    from crs_tools.workspace import environment_export
+                    from crs_tools.workspace import environment_export, repository_baseline
                     try:
                         return environment_export.export_component(RepositoryObjects(session, folder),
                             params['target'], config, params['folder'])
+                    except repository_baseline.WorkspaceCompilerError as exc:
+                        fail(str(exc), 'configuration_error')
                     except (ValueError, OSError) as exc:
                         fail(str(exc), 'workspace_export_failed')
                 from crs_tools.workspace import sync as agent_sync
                 return agent_sync.read_head(session, folder, params.get('prior'),
-                                            include_revisions=params.get('include_revisions', False))
+                                            include_revisions=params.get('include_revisions', False),
+                                            include_authors=params.get('include_authors', True))
             if action in agent_labels.ACTIONS:
                 return agent_labels.run(session, folder, action, request['profile'], params, fail=fail)
             if action in agent_queries.QUERY_ACTIONS:
@@ -610,6 +613,7 @@ def python_repository_backend(request, config, *, source_scope=None):
 
 
 def update_environment(config, params, **kwargs):
+    from crs_tools.runtime.operation_lock import Busy
     from crs_tools.workspace import sync as agent_sync, sync_report
 
     def resolve(profile, action):
@@ -621,7 +625,12 @@ def update_environment(config, params, **kwargs):
         with platform_export.component_scope(settings):
             return python_repository_backend(request, settings)
 
-    return sync_report.track(agent_sync.run, config, params, resolve, dispatch, CLIError, **kwargs)
+    try:
+        return sync_report.track(agent_sync.run, config, params, resolve, dispatch, CLIError, **kwargs)
+    except Busy as exc:
+        error = CLIError('workspace_conflict', 'Workspace is busy')
+        error.diagnostic = exc.diagnostic
+        raise error from exc
 
 
 def _task_backend(request, config):

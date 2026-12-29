@@ -96,6 +96,8 @@ def finish_temporary(config, baseline_id, commit):
         if not index.is_file() or 'temporary_cf' not in json.loads(index.read_bytes()):
             return
         with cache.locked():
+            if (cache.directory/'initial-xml').exists():
+                raise ValueError('initial_export_pending')
             pointer = json.loads(index.read_bytes())
             if 'temporary_cf' not in pointer:
                 return
@@ -138,6 +140,8 @@ def finish(config, baseline_id):
     cache = native.Cache(config['cache_directory'])
     try:
         with cache.locked(), native.verified_generations():
+            if (cache.directory/'initial-xml').exists():
+                raise ValueError('initial_export_pending')
             pointer = json.loads((cache.directory/'baseline.json').read_bytes())
             if pointer['baseline_id'] != baseline_id:
                 raise ValueError('baseline_changed')

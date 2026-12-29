@@ -3,9 +3,9 @@ from hashlib import sha256
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
-import zlib
 
 from crs_tools.cache import shared_native
+from crs_tools.formats import native_metadata
 from crs_tools.metadata import metadata_identifiers
 from crs_tools.storage import workspace_index
 from crs_tools.workspace import diagnostic_analysis, diagnostic_history, diagnostic_support
@@ -44,7 +44,7 @@ class SqliteOwnerTests(unittest.TestCase):
 
     def publish_cache(self, *, text=None, owners=None, digest=None, version=None):
         body = native_module(text if text is not None else self.raw.decode())
-        compressed = zlib.compress(body,wbits=-15)
+        compressed = native_metadata.compress(body)
         packed = sha256(compressed)
         stream = self.stream
         token = str(uuid4())
@@ -74,6 +74,8 @@ class SqliteOwnerTests(unittest.TestCase):
 
     def test_retained_snapshot_and_ambiguous_binding(self):
         self.publish_cache()
+        self.coverage_row(dict(self.binding, kind='complete-types', cache_generation=self.generation,
+                               cache_index_sha256=self.coverage['cache_index_sha256'], type_owners={}))
         self.coverage_row(dict(self.coverage,repository_version=str(uuid4())))
         result = diagnostic_history.run(self.config,dict(component='src/cf', view='scope',exclude_vendor_locked=True))
         self.assertEqual(result['vendor_filter']['sqlite_owners'],1)

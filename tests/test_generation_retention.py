@@ -42,6 +42,7 @@ class GenerationRetentionTests(unittest.TestCase):
                            sources=dict(status='ready'),rlm=dict(status='ready'))
         self.git = Mock()
         self.git.head.return_value = self.head
+        self.git.execute.return_value.stdout = b''
         for module, name, result in [(retention.agent_environment, 'local_snapshot',(self.git,self.head,{})),
                                      (retention.workspace_layers, 'local_layers', self.layers)]:
             p = patch.object(module, name, return_value=result)
@@ -78,6 +79,61 @@ class GenerationRetentionTests(unittest.TestCase):
         self.assertEqual(out['removed'],2)
         self.assertTrue(self.path(self.new).exists())
         self.assertEqual(run(dry_run=True)['status'],'unchanged')
+
+    def test_manual_cleanup_of_receipt_without_obsolete_generations(self):
+        from crs_tools.workspace.git_repository import Git
+        from crs_tools.cache import shared_native
+        from crs_tools.workspace.maintenance import storage, checkpoint_retention as points
+        self.assertEqual(self.finish()['removed'], 1)
+        git = Git(self.root/'xml.git', 'storage/demo')
+        git.initialize()
+        tree = git.tree({'a':b'a'})
+        head = git.execute('commit-tree', tree, '-m', 'test').stdout.decode().strip()
+        git.execute('update-ref', git.source_ref, head)
+        env = dict(self.config['environment_sync'], config_path=self.root/'crs.config.json',
+                   git_directory=git.directory, environment='demo', components={'src/cf':'demo'},
+                   document={'repositories':{'demo':dict(cache_directory=str(self.root),
+                                                          shared_native_directory='shared')}})
+        self.manifest['git_xml']['commit'] = head
+        baseline.activate(self.cache, baseline.git_pointer(self.manifest))
+        store = shared_native.SharedCache(self.root, self.root/'shared')
+        ref = points._prefix('demo','sync') + 'c'*64 + '-' + 'd'*32
+        binding = dict(environment='demo',baseline=self.bid,ref=ref)
+        with shared_native.database(store.path, write=True) as db:
+            db.execute("INSERT INTO snapshots VALUES(?,?,x'00',x'00')",(store.env,self.new))
+        with shared_native.database(store.path, checkpoints=True) as db:
+            db.commit()
+            reader = shared_native._HistoryReader(db, store.env, dict(self.active,objects={}), None,
+                                                  lambda *a, **k:None, store.path)
+            link = reader.save_point(binding, {}, {'name':b'unique'})
+        git.execute('update-ref',ref,tree)
+        claims = {ref:dict(oid=tree, native=link)}
+        points._seal(git,head,'demo',claims,dict(points._basis('demo',head,self.manifest,
+                        self.cache.index_checksum(self.new)),claims=claims))
+        with patch.object(retention.agent_environment, 'local_snapshot',return_value=(git,head,{})):
+            preview = storage.run(env,'workspace.cleanup',dict(dry_run=True))
+            self.assertEqual(preview['checkpoint_cleanup']['logical_bytes'], 6)
+            self.assertEqual(points.inspect(git,'demo')['receipts'],1)
+            with self.assertRaisesRegex(storage.StorageError,'cleanup_plan_changed'):
+                storage.run(env,'workspace.cleanup',dict(dry_run=False,plan_sha256='0'*64))
+            out = storage.run(env,'workspace.cleanup',dict(dry_run=False,plan_sha256=preview['plan_sha256']))
+            self.assertEqual(out['status'],'removed')
+            self.assertEqual(out['checkpoint_cleanup'],preview['checkpoint_cleanup'])
+            self.assertEqual(out['bytes_removed'],0)
+            self.assertEqual(points.inspect(git,'demo')['receipts'],0)
+            self.assertEqual(storage.run(env,'workspace.cleanup',dict(dry_run=True))['status'],'unchanged')
+
+    def test_complete_indexes_follow_their_generations(self):
+        for state, bid in [(self.old_state, 'd'*32), (self.active, self.bid)]:
+            gen = state['generation']
+            data = dict(self.meta, kind='complete-types', repository_version=state['repository_version'],
+                        cache_generation=gen, cache_index_sha256=native.digest(self.path(gen).read_bytes()),
+                        type_owners={'type':['shared']})
+            index.write_coverage(self.root/'baselines'/bid, data, inline=True)
+        self.assertEqual(self.finish()['released_snapshots'], 2)
+        with index._database(self.root) as db:
+            self.assertEqual(set(db.execute('SELECT id FROM snapshots')),
+                             {('generations/'+self.new,), ('baselines/'+self.bid,)})
 
     def test_release_index_and_coverage_preserves_shared_blocks_and_next_refresh(self):
         for gen, bid in [(self.old,'d'*32),(self.new,self.bid)]:
@@ -188,7 +244,8 @@ class GenerationRetentionTests(unittest.TestCase):
         from crs_tools.agent import cli as agent_cli
         from crs_tools.workspace import workspace_status as status
         env = dict(self.config['environment_sync'], config_path=self.root/'crs.config.json',
-                   environment='lab', components={'src/cf':'lab'}, tasks_directory=self.root/'tasks',
+                   git_directory=self.root/'xml.git', environment='lab',
+                   components={'src/cf':'lab'}, tasks_directory=self.root/'tasks',
                    task_branch_prefix='task/', document=dict(repositories={'lab':self.config}))
         with patch.object(status, '_tasks', return_value={}), patch.object(status, '_components', return_value=[]):
             before = status.status(env, {}, self.fail)
@@ -263,6 +320,14 @@ class GenerationRetentionTests(unittest.TestCase):
         agent_sync.finish_workspace(self.config, report, self.bid, True)
         self.assertNotIn('generation_cleanup',report)
         self.assertTrue(self.path(self.old).is_file())
+
+    def test_pending_initial_export_prevents_retirement(self):
+        checkpoint = self.root/'initial-xml'
+        checkpoint.mkdir()
+        self.assertEqual(self.finish()['reason'], 'initial_export_pending')
+        self.assertTrue(self.path(self.old).exists())
+        checkpoint.rmdir()
+        self.assertEqual(self.finish()['removed'], 1)
 
     def test_retire_only_old_accelerators(self):
         index.remember_sources(self.root, self.old, {'old':b'x'}, [('old', ['data'])])

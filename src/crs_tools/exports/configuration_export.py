@@ -25,7 +25,7 @@ from crs_tools.exports.configuration_inventory import (
 Q=preparation.Q
 
 
-def baseline_versions(raw,objects,bindings=()):
+def baseline_versions(raw,objects,bindings=(),*,root=None):
     if raw is None or b'<!DOCTYPE' in raw.upper():raise ValueError('Source export needs ConfigDumpInfo.xml')
     top=E.fromstring(raw)
     if top.tag!=D+'ConfigDumpInfo' or top.get('format')!='Hierarchical':raise ValueError('Only hierarchical source exports are supported')
@@ -38,7 +38,20 @@ def baseline_versions(raw,objects,bindings=()):
         found[oid]=value.lower()
     from crs_tools.exports.export_snapshot import check_versions
     from crs_tools.exports.partial_vendor_support import permitted_version_gap
-    check_versions(found,source_versions(objects),permitted_version_gap(bindings) if bindings else (),
+    permitted=permitted_version_gap(bindings) if bindings else set()
+    expected=source_versions(objects)
+    omitted={k for k in expected.keys()-found.keys() if k.endswith('.d')}
+    if root and len(omitted)==1:
+        # Planning can establish ownership, never the missing bytes. The compiler
+        # independently binds these to the native source before any conversion.
+        key,=omitted
+        oid=root['id']
+        owners=[k for k,docs in objects.items() for item in docs[0][11][1::2] if s.val(item)==key]
+        owner=native_asset_owners.asset_owners({oid:root}).get(key[:-2])
+        if (owners==[oid] and s.val(objects[oid][0][3])==s.ZERO and root['kind']=='Configuration'
+                and owner and owner['kind']=='Configuration' and owner['object_id']==oid and key[:-2]!=oid):
+            permitted.add(key)
+    check_versions(found,expected,permitted,
                    error='Source export object/stream versions differ from the current repository')
 
 
@@ -255,7 +268,7 @@ def plan(request, *, objects=None, inputs=None):
         support_paths.update(rename.values())
     source_cf=request.get('compiler',{}).get('base_cf')
     if 'ConfigDumpInfo.xml' in old_files:
-        baseline_versions(old_files['ConfigDumpInfo.xml'],objects,source_support)
+        baseline_versions(old_files['ConfigDumpInfo.xml'],objects,source_support,root=old_root)
     else:
         from crs_tools.cache.baseline_state import verify_frozen_versions
         source_cf=verify_frozen_versions(request,source,baseline_fingerprint,old_root['id'],objects)
