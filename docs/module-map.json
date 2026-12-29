@@ -2206,7 +2206,7 @@
       "name": "crs_tools.workspace.structural_history",
       "language": "Python",
       "path": "src/crs_tools/workspace/structural_history.py",
-      "purpose": "Сверяет структуру соседних версий CF и зависимые XML. Завершает обычные и структурные правки обеих основ, обновляет опись и подтверждает добавления и удаления без продвижения ветки."
+      "purpose": "Сверяет структуру соседних версий CF, совместные переносы и добавления, зависимые XML. Завершает обычные и структурные правки обеих основ, обновляет опись и подтверждает добавления и удаления без продвижения ветки."
     },
     "python:crs_tools.workspace.sync": {
       "name": "crs_tools.workspace.sync",
@@ -23629,6 +23629,10 @@
     {
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.exports.partial_vendor_support"
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.exports.rename_dependencies"
     },
     {
       "caller": "python:crs_tools.workspace.structural_history",
@@ -54866,7 +54870,8 @@
       "caller": "python:crs_tools.workspace.structural_history",
       "callee": "python:crs_tools.changes.partial_delta_inventory",
       "functions": [
-        "dependencies"
+        "dependencies",
+        "verify_subtrees"
       ]
     },
     {
@@ -54921,6 +54926,13 @@
         "frozen_bindings",
         "metadata_xml",
         "root_identity"
+      ]
+    },
+    {
+      "caller": "python:crs_tools.workspace.structural_history",
+      "callee": "python:crs_tools.exports.rename_dependencies",
+      "functions": [
+        "verify_references"
       ]
     },
     {

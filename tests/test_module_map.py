@@ -121,7 +121,8 @@ class ModuleMapTests(unittest.TestCase):
             self.assertNotIn((structure,consumer), imports)
         self.assertNotIn((planner, 'python:crs_tools.workspace.sync'), imports)
         self.assertNotIn((planner, 'python:crs_tools.workspace.complete_history'), imports)
-        for exporter in ('python:crs_tools.exports.partial_delta_export', 'python:crs_tools.build.ibcmd_backend'):
+        for exporter in ('python:crs_tools.exports.partial_delta_export', 'python:crs_tools.build.ibcmd_backend',
+                         'python:crs_tools.exports.rename_dependencies'):
             self.assertIn((planner, exporter), imports)
             self.assertNotIn((exporter, planner), imports)
         direct = 'python:crs_tools.workspace.extension_sqlite_delta'
